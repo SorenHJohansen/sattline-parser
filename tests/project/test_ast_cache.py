@@ -378,6 +378,9 @@ def test_load_or_create_hmac_key_publishes_complete_bytes(tmp_path: Path) -> Non
         follow_symlinks: bool = True,
     ) -> None:
         seen.append((tmp_path / str(source)).read_bytes())
+        if src_dir_fd is None and dst_dir_fd is None and follow_symlinks:
+            real_link(source, target)
+            return
         real_link(
             source,
             target,
