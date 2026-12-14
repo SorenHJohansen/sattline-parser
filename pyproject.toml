@@ -71,9 +71,15 @@ python_classes = ["Test*"]
 python_functions = ["test_*"]
 timeout = 60
 timeout_method = "thread"
+# Distribute tests across xdist workers and let idle workers steal queued
+# tests. Benchmarks opt out with `-n 0` because pytest-benchmark disables
+# itself while xdist is active.
 addopts = [
     "--strict-markers",
     "--strict-config",
+    "-n",
+    "auto",
+    "--dist=worksteal",
 ]
 
 [tool.coverage.run]
