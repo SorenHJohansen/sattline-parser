@@ -358,8 +358,9 @@ field is not considered breaking; removing or renaming one is.
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-pytest -q                                   # full configured suite
-pytest benchmarks --no-cov -q               # parse benchmarks
+pytest -q                                   # full configured suite, parallel by default
+pytest -q -n 0                              # full configured suite, serial
+pytest benchmarks --no-cov -q -n 0          # parse benchmarks, serial
 ruff check src tests scripts benchmarks fuzzing
 ruff format --check src tests scripts benchmarks fuzzing
 pyright src tests benchmarks fuzzing scripts
@@ -367,6 +368,11 @@ bandit -q -r src fuzzing -x tests -c pyproject.toml
 pip-audit
 python scripts/check_branch_coverage.py     # line >= 100%, branch >= 100%
 ```
+
+`pyproject.toml` configures pytest to run in parallel through xdist with
+`-n auto --dist=worksteal`. Pass `-n 0` to force a serial run; the benchmark
+commands need it because pytest-benchmark disables measurements while xdist is
+active.
 
 The repository also ships an OpenCode workspace in `.opencode/`: the
 `sattline-parser` skill, the `/verify`, `/release`, and `/review` commands, and a

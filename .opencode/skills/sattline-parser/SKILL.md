@@ -98,11 +98,15 @@ Use `.venv/bin/python` when the virtual environment exists. Otherwise use
 .venv/bin/python scripts/check_branch_coverage.py
 
 # 6. Benchmarks
-.venv/bin/python -m pytest benchmarks --no-cov -q
+.venv/bin/python -m pytest benchmarks --no-cov -q -n 0
 
 # 7. Documentation checks when Markdown changed
 .venv/bin/python scripts/check_docs.py
 ```
+
+`pytest` runs in parallel through xdist with `-n auto --dist=worksteal` by
+default. Pass `-n 0` for a serial run; benchmarks need it because
+pytest-benchmark disables measurements while xdist is active.
 
 The coverage script runs the full suite, so step 5 already proves the suite
 passes. Report each command and its result. If a check fails, stop and report

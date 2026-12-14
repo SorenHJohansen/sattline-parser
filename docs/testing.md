@@ -62,13 +62,21 @@ the `RecursionError` backstop.
 ## Running tests
 
 ```bash
-pytest -q                                   # full configured suite
+pytest -q                                   # full configured suite, parallel by default
+pytest -q -n 0                              # full configured suite, serial
 pytest tests/parser -q                      # parser only
 pytest tests/parser/test_parser_core_grammar.py -q
 python scripts/check_branch_coverage.py     # full suite plus both coverage gates
-pytest benchmarks --no-cov -q               # parse, validation, traversal, and project-load benchmarks
-pytest benchmarks --no-cov -q --benchmark-json=benchmark.json
+pytest benchmarks --no-cov -q -n 0          # parse, validation, traversal, and project-load benchmarks
+pytest benchmarks --no-cov -q -n 0 --benchmark-json=benchmark.json
 ```
+
+`pyproject.toml` configures pytest to distribute tests across xdist workers
+with `-n auto --dist=worksteal`, so idle workers steal queued tests as they
+finish. Pass `-n 0` to run serially. The benchmark commands need it because
+pytest-benchmark disables measurements while xdist is active.
+`scripts/check_branch_coverage.py` inherits the parallel configuration, and
+pytest-cov combines the worker reports before both coverage gates run.
 
 `benchmarks/test_bench_project.py` covers generated deep, wide, diamond, and
 module-type dependency graphs, and compares uncached, cold-cache, and warm-cache
@@ -84,6 +92,7 @@ baseline.
 - `testpaths = ["tests"]`
 - `timeout = 60`, `timeout_method = "thread"`
 - `--strict-markers`, `--strict-config`
+- `-n auto`, `--dist=worksteal`
 
 No custom marker is declared. A marker that no test uses and no workflow
 deselects is a documented behaviour that does not exist, so the former `slow`,

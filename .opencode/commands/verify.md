@@ -15,7 +15,7 @@ exists, otherwise use `uv run`.
 5. Run `bandit -q -r src fuzzing -x tests -c pyproject.toml`.
 6. Run `scripts/check_branch_coverage.py`. This runs the full suite and both
    coverage gates.
-7. Run `pytest benchmarks --no-cov -q`.
+7. Run `pytest benchmarks --no-cov -q -n 0`.
 8. If Markdown changed, run `scripts/check_docs.py`.
 
 Report each command and its result. If a check fails, stop and report the
