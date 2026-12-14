@@ -114,6 +114,10 @@ The important import-direction rules:
   `__str__` renderers call it at display time, so `models/` has no module-level
   import edge into `formatting/`. The downward-only rule therefore holds, and
   the public rendering helpers are still the same code path as model display.
+- The shared typing boundary helpers stay low in the stack: `_json_types.py`
+  and `models/_reflection.py` use only the standard library, and `_lark_errors.py`
+  depends only on Lark. Higher layers call them instead of repeating casts and
+  dynamic attribute probes.
 - `cli/` imports the public API and the project layer, and duplicates no parse
   or validation behaviour.
 - `sattline_parser.constants` is the top-level re-export of
@@ -132,11 +136,14 @@ The important import-direction rules:
 | `src/sattline_parser/serialization.py` | JSON-friendly data for the model | You export AST data |
 | `src/sattline_parser/source_io.py` | Parser cache, decoding, the source-to-`BasePicture` pipeline | You change parse orchestration |
 | `src/sattline_parser/source_document.py` | Original/normalized text and offset mapping | You change positions |
+| `src/sattline_parser/_lark_errors.py` | Typed snapshots of parse-failure fields and position writes | You format or remap a parse error |
+| `src/sattline_parser/_json_types.py` | Recursive JSON value types and runtime validation helpers | You decode catalogue, cache, or CLI JSON |
 | `src/sattline_parser/errors.py` | Parse-error sentences, structured details, logging | You change diagnostics |
 | `src/sattline_parser/names.py` | CP1252 identifier folding | You compare identifiers |
 | `src/sattline_parser/grammar/` | Lark grammar, constants, keyword casing, custom lexer | You change the language |
 | `src/sattline_parser/preprocessing/` | Coded stream decoding, compressed markers, IDE layout | You change source decoding |
 | `src/sattline_parser/models/` | AST dataclasses and expression nodes | You change the tree |
+| `src/sattline_parser/models/_reflection.py` | Typed dataclass field reflection returning `object` values | You traverse AST nodes structurally |
 | `src/sattline_parser/transformer/` | `SLTransformer` and responsibility mixins | You change tree construction |
 | `src/sattline_parser/validation/` | Strict single-source rules, scopes, typing | You add a rule |
 | `src/sattline_parser/builtins/` | Generated function catalogue and record specs | You change builtin facts |

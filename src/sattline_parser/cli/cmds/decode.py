@@ -11,12 +11,12 @@ from .._errors import CliError
 from .._exit import ExitCode
 from .._io import display_path, encoding_name, read_source
 from .._json import SCHEMA_PREFIX, dumps
-from ._common import add_source_flags, reject_companion
+from ._common import SubparserRegistry, add_source_flags, reject_companion
 
 __all__ = ["register", "run"]
 
 
-def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:  # pyright: ignore[reportPrivateUsage]
+def register(subparsers: SubparserRegistry) -> None:
     parser: argparse.ArgumentParser = subparsers.add_parser(
         "decode", help="decode a compact/coded source into plain text"
     )

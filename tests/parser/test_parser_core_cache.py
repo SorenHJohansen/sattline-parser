@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """Tests for the parser cache boundary and the on-disk Lark cache write.
 
 Two boundaries are pinned here. ``private_cache_dir`` proves a cache level and
@@ -28,7 +27,15 @@ from sattline_parser.source_io import (
     private_cache_dir,
 )
 
-_OWN_UID = os.getuid() if hasattr(os, "getuid") else 1000
+
+def _own_uid() -> int:
+    try:
+        return os.getuid()
+    except AttributeError:
+        return 1000
+
+
+_OWN_UID = _own_uid()
 
 
 def _directory_info(*, uid: int, mode: int, inode: int = 1) -> os.stat_result:
@@ -159,9 +166,9 @@ def test_a_cold_build_publishes_the_cache_atomically(tmp_path: Path, monkeypatch
     published: list[tuple[object, object]] = []
     real_replace = os.replace
 
-    def _replace(source: object, target: object, **kwargs: object) -> None:
+    def _replace(source: os.PathLike[str] | str, target: os.PathLike[str] | str) -> None:
         published.append((source, target))
-        real_replace(source, target, **kwargs)  # type: ignore[arg-type]
+        real_replace(source, target)
 
     with patch(f"{source_io.__name__}.os.replace", side_effect=_replace):
         parser = build_lark_parser()

@@ -70,15 +70,27 @@ so its values reach the tree even though the interim payload does not.
 
 `_module_shared.py` holds helpers and types shared by several mixins:
 `flatten_items`, `meta_span`, `tree_children`, `InterimCoords`,
-`TransformerItem`, and `TransformerTree`. It also holds the token-type
-constants the mixins inspect (`OUTVAR_TOKEN`, `INVAR_TOKEN`,
-`PREFIX_TOKENS`) and the typed `v_args` passthrough. The `STATE_SUFFIX` and
-`ENDDEF_KW` token names live in `grammar/constants.py` as `KEY_STATE_SUFFIX`
-and `KEY_ENDDEF_KW`.
-The passthrough keeps each decorated rule method's declared `(meta, items)`
-signature, because Lark's own annotation erases it to `Callable[[object],
-object]` and would hide a wrong argument order or return type from the type
-checker.
+`TransformerItem`, and `TransformerTree`. `TransformerTree` is
+`Tree[object]` and `TransformerItem` is `object`; rule methods take a real
+Lark `Meta` for position-bearing rules instead of untyped values. The
+module also holds the token-type constants the mixins inspect
+(`OUTVAR_TOKEN`, `INVAR_TOKEN`, `PREFIX_TOKENS`) and the typed `v_args`
+passthrough. The `STATE_SUFFIX` and `ENDDEF_KW` token names live in
+`grammar/constants.py` as `KEY_STATE_SUFFIX` and `KEY_ENDDEF_KW`.
+
+The shared typing guards and checked extractors live beside those aliases:
+`is_tree`, `is_token`, `is_item_list`, `is_object_tuple`, `is_coord_pair`,
+`is_coord_box`, `is_tail`, and `is_time_value_mapping` are `TypeGuard`
+predicates, while `require_expression`, `require_tail`, `float_tuple`,
+`coord_pair`, and `submodule_children` narrow or validate payloads before a
+rule consumes them. `meta_span(meta: Meta | None)` reads the lazily populated
+Lark position fields through the one `Meta` probe in this module and returns a
+`SourceSpan | None`. The `v_args` passthrough keeps each decorated rule
+method's declared `(meta, items)` signature, because Lark's own annotation
+erases it to `Callable[[object], object]` and would hide a wrong argument order
+or return type from the type checker. `SLTransformer` extends
+`Transformer_NonRecursive[Token, BasePicture]` and exposes
+`transform(self, tree: Tree[Token]) -> BasePicture`.
 
 ## Dispatch
 
@@ -146,7 +158,9 @@ built:
 | `BOOL` (`True`, `False`, `On`, `Off`) | `bool` |
 | `STATE_SUFFIX` | `"old"`, `"new"`, or `None` on a `VarRef` |
 
-`meta_span(meta)` converts a Lark `Meta` into a `SourceSpan`. It runs after
+`meta_span(meta)` converts a Lark `Meta` into a `SourceSpan | None`. Position
+rules declare `meta: Meta`, not an untyped value, and `_module_shared.py` reads
+the optional Lark fields through one typed probe. It runs after
 `remap_tree_to_original`, so the values are already original coordinates.
 
 ## Comments

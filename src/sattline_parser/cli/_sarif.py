@@ -107,7 +107,7 @@ def _rule_descriptors(findings: Sequence[Finding]) -> list[dict[str, object]]:
             "shortDescription": {"text": summary},
             "helpUri": _RULE_DOCS_URI if rule is not None else _FINDING_DOCS_URI,
         }
-        if rule is not None and rule.details:  # pragma: no cover - no active rule carries details today
+        if rule is not None and rule.details:
             descriptor["fullDescription"] = {"text": rule.details}
         descriptors[rule_id] = descriptor
     return [descriptors[rule_id] for rule_id in sorted(descriptors)]

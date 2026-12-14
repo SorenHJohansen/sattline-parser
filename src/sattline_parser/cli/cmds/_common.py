@@ -6,6 +6,7 @@ import argparse
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Protocol
 
 from ...project.formats import ALL_DISTRIBUTION_EXTENSIONS, ALL_GRAPHICS_EXTENSIONS
 from ...validation.rules import RuleStatus, UnknownRuleError, require_rule
@@ -16,6 +17,7 @@ from .._sarif import sarif_json
 
 __all__ = [
     "FAIL_ON_CHOICES",
+    "SubparserRegistry",
     "add_fail_on",
     "add_finding_filters",
     "add_output_flags",
@@ -36,6 +38,27 @@ __all__ = [
     "resolve_rule_filters",
     "selected_findings",
 ]
+
+
+class SubparserRegistry(Protocol):
+    """The slice of argparse's subparser action a command registers against."""
+
+    add_parser: Callable[..., argparse.ArgumentParser]
+
+
+def _namespace_flag(args: argparse.Namespace, name: str) -> bool:
+    """Read an optional boolean option from an argparse namespace.
+
+    Command namespaces carry different flag sets; a missing option reads as
+    false without probing attributes dynamically.
+    """
+    return bool(vars(args).get(name, False))
+
+
+def _namespace_limit(args: argparse.Namespace, name: str) -> int | None:
+    """Read an optional integer option from an argparse namespace."""
+    value: object = vars(args).get(name)
+    return value if isinstance(value, int) else None
 
 
 def _input_name(target: str, stdin_name: str | None) -> str:
@@ -194,7 +217,7 @@ def require_plain_output(args: argparse.Namespace) -> None:
     SARIF is a complete document of its own, so mixing the two would leave one
     silently ignored. The combination is a usage error instead.
     """
-    if getattr(args, "sarif", False) and (getattr(args, "json", False) or getattr(args, "jsonl", False)):
+    if _namespace_flag(args, "sarif") and (_namespace_flag(args, "json") or _namespace_flag(args, "jsonl")):
         raise CliError("--sarif cannot be combined with --json or --jsonl")
 
 
@@ -296,7 +319,7 @@ def emit_payload(
 ) -> None:
     """Write a JSON document unless the caller asked for text (handled before this)."""
     document = {"schema": f"{SCHEMA_PREFIX}.{schema}", **payload}
-    print(dumps(document, compact=compact or bool(getattr(args, "jsonl", False))))
+    print(dumps(document, compact=compact or _namespace_flag(args, "jsonl")))
 
 
 def finding_fields(
@@ -320,7 +343,7 @@ def finding_fields(
 
 
 def _limited(findings: Sequence[Finding], args: argparse.Namespace) -> list[Finding]:
-    limit = getattr(args, "max_findings", None)
+    limit = _namespace_limit(args, "max_findings")
     if limit is None or limit >= len(findings):
         return list(findings)
     withheld = len(findings) - limit

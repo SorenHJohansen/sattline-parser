@@ -1,34 +1,30 @@
-# pyright: reportMissingParameterType=false, reportUnknownMemberType=false, reportUnknownParameterType=false, reportUnknownVariableType=false
 """Transformer unit tests for SFC parsing behavior."""
-
-from typing import Any, cast
 
 from lark.lexer import Token
 from lark.tree import Tree
 
 from sattline_parser.grammar import constants as const
 from sattline_parser.models.ast_model import SFCCodeBlocks
+from sattline_parser.transformer.sl_transformer import SLTransformer
 
 
 def _tok(token_type: str, value: str) -> Token:
-    # Pyright/Pylance has a known signature issue for lark's Token (typed like bytes).
-    # Runtime construction is correct; cast to Any to avoid false-positive type errors.
-    return cast(Any, Token)(token_type, value)
+    return Token(token_type, value)
 
 
-def test_seqstep_uses_name_token(transformer):
+def test_seqstep_uses_name_token(transformer: SLTransformer) -> None:
     blocks = SFCCodeBlocks()
     step = transformer.seqstep([_tok("SEQSTEP", "SEQSTEP"), _tok("NAME", "Stopped"), blocks])
     assert step.name == "Stopped"
 
 
-def test_seqinitstep_uses_name_token(transformer):
+def test_seqinitstep_uses_name_token(transformer: SLTransformer) -> None:
     blocks = SFCCodeBlocks()
     step = transformer.seqinitstep([_tok("SEQINITSTEP", "SEQINITSTEP"), _tok("NAME", "Init"), blocks])
     assert step.name == "Init"
 
 
-def test_seqtransition_uses_optional_name_token(transformer):
+def test_seqtransition_uses_optional_name_token(transformer: SLTransformer) -> None:
     tr_named = transformer.seqtransition(
         [
             _tok("SEQTRANSITION", "SEQTRANSITION"),
@@ -45,8 +41,8 @@ def test_seqtransition_uses_optional_name_token(transformer):
     assert tr_unnamed.condition == 123
 
 
-def test_seqsub_uses_name_token(transformer):
-    body = Tree(const.KEY_SEQUENCE_BODY, [])
+def test_seqsub_uses_name_token(transformer: SLTransformer) -> None:
+    body: Tree[Token] = Tree(const.KEY_SEQUENCE_BODY, [])
     sub = transformer.seqsub(
         [
             _tok("SUBSEQUENCE", "SUBSEQUENCE"),
@@ -58,12 +54,12 @@ def test_seqsub_uses_name_token(transformer):
     assert sub.name == "MySub"
 
 
-def test_seqfork_uses_name_token(transformer):
+def test_seqfork_uses_name_token(transformer: SLTransformer) -> None:
     fork = transformer.seqfork([_tok("SEQFORK", "SEQFORK"), _tok("NAME", "NextStep")])
     assert fork.targets == ("NextStep",)
 
 
-def test_seqfork_collects_multiple_name_tokens(transformer):
+def test_seqfork_collects_multiple_name_tokens(transformer: SLTransformer) -> None:
     fork = transformer.seqfork(
         [
             _tok("SEQFORK", "SEQFORK"),

@@ -4,8 +4,6 @@ Handles grammar token-to-value conversion: STRING, NAME, numeric and boolean lit
 keywords, and terminal punctuation.
 """
 
-# pyright: reportUnusedClass=false
-
 from __future__ import annotations
 
 from lark import Token

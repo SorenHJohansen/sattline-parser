@@ -48,12 +48,12 @@ stack.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, is_dataclass
-from dataclasses import fields as dataclass_fields
+from dataclasses import dataclass
 from enum import Enum
-from typing import Literal, cast, overload
+from typing import Literal, TypeGuard, cast, overload
 
 from . import ast_model as m
+from ._reflection import dataclass_field_items, dataclass_field_value, is_dataclass_instance
 from .clauses import (
     Alignment,
     AssignClause,
@@ -88,6 +88,15 @@ from .header import HeaderInfo
 from .tails import LitStringTail, VarTail, is_expression_tail
 
 __all__ = ["LiteralLeaf", "NodeVisitor", "WalkEvent", "iter_child_nodes", "iter_literal_leaves", "walk"]
+
+
+def _is_list_or_tuple(value: object) -> TypeGuard[list[object] | tuple[object, ...]]:
+    return isinstance(value, (list, tuple))
+
+
+def _is_object_mapping(value: object) -> TypeGuard[Mapping[object, object]]:
+    return isinstance(value, Mapping)
+
 
 #: Model classes that count as AST nodes. Literals and leaves such as
 #: ``SourceSpan`` and ``ScalarDatatype`` are deliberately absent.
@@ -477,10 +486,10 @@ class _Ancestors(Sequence[object]):
         return iter(self._as_tuple())
 
     @overload
-    def __getitem__(self, index: int) -> object: ...  # pragma: no cover - type signature only
+    def __getitem__(self, index: int) -> object: ...
 
     @overload
-    def __getitem__(self, index: slice) -> Sequence[object]: ...  # pragma: no cover - type signature only
+    def __getitem__(self, index: slice) -> Sequence[object]: ...
 
     def __getitem__(self, index: int | slice) -> object | Sequence[object]:
         return self._as_tuple()[index]
@@ -488,8 +497,8 @@ class _Ancestors(Sequence[object]):
     def __eq__(self, other: object) -> bool:
         if isinstance(other, _Ancestors):
             return self._as_tuple() == other._as_tuple()
-        if isinstance(other, (tuple, list)):
-            return self._as_tuple() == tuple(cast("Sequence[object]", other))
+        if _is_list_or_tuple(other):
+            return self._as_tuple() == tuple(other)
         return NotImplemented
 
     def __hash__(self) -> int:
@@ -573,13 +582,13 @@ def _collect_tail_ids(value: object, into: set[int]) -> None:
     if _is_tail_value(value):
         into.add(id(value))
         return
-    if isinstance(value, (list, tuple)):
-        for item in cast("Sequence[object]", value):
+    if _is_list_or_tuple(value):
+        for item in value:
             _collect_tail_ids(item, into)
         return
-    if is_dataclass(value):
-        for field in dataclass_fields(value):
-            _collect_tail_ids(getattr(value, field.name), into)
+    if is_dataclass_instance(value):
+        for _name, item in dataclass_field_items(value):
+            _collect_tail_ids(item, into)
 
 
 def _descend(field: str, value: object, relation: str, indices: tuple[int, ...]) -> Iterator[_Child]:
@@ -587,8 +596,8 @@ def _descend(field: str, value: object, relation: str, indices: tuple[int, ...])
     if isinstance(value, _NODE_TYPES):
         yield _Child(relation, field, indices, value)
         return
-    if isinstance(value, (list, tuple)):
-        for index, item in enumerate(cast("Sequence[object]", value)):
+    if _is_list_or_tuple(value):
+        for index, item in enumerate(value):
             yield from _descend(field, item, f"{relation}[{index}]", (*indices, index))
 
 
@@ -617,13 +626,12 @@ def _literal_leaves(field: str, value: object, relation: str, indices: tuple[int
     if isinstance(value, (bool, int, float, str)):
         yield LiteralLeaf(relation, field, indices, value)
         return
-    if isinstance(value, Mapping):
-        payload = cast("Mapping[object, object]", value)
-        for key, item in payload.items():
+    if _is_object_mapping(value):
+        for key, item in value.items():
             yield from _literal_leaves(field, item, f"{relation}[{key}]", indices)
         return
-    if isinstance(value, (list, tuple)):
-        for index, item in enumerate(cast("Sequence[object]", value)):
+    if _is_list_or_tuple(value):
+        for index, item in enumerate(value):
             yield from _literal_leaves(field, item, f"{relation}[{index}]", (*indices, index))
 
 
@@ -639,9 +647,9 @@ def _property_literal_leaves(node: m.GraphObject | m.InteractObject) -> Iterator
 
 def _unowned_tail_entries(values: object, owned: set[int]) -> Iterator[_Child]:
     """Yield the flat tail entries whose owner did not already emit them."""
-    if not isinstance(values, (list, tuple)):
+    if not _is_list_or_tuple(values):
         return
-    for index, value in enumerate(cast("Sequence[object]", values)):
+    for index, value in enumerate(values):
         if id(value) in owned or not isinstance(value, _NODE_TYPES):
             continue
         yield _Child(f"properties.tails[{index}]", "tails", (index,), value)
@@ -669,16 +677,16 @@ def _property_entries(node: m.GraphObject | m.InteractObject) -> Iterator[_Child
         if isinstance(value, _NODE_TYPES):
             yield _Child(f"properties.{key}", key, (), value)
             continue
-        if isinstance(value, (list, tuple)):
-            for index, item in enumerate(cast("Sequence[object]", value)):
+        if _is_list_or_tuple(value):
+            for index, item in enumerate(value):
                 if isinstance(item, _NODE_TYPES):
                     yield _Child(f"properties.{key}[{index}]", key, (index,), item)
 
 
 def _iter_child_entries(node: object) -> Iterator[_Child]:
     """Yield the node children of ``node``, with field and index metadata."""
-    if isinstance(node, (list, tuple)):
-        for index, item in enumerate(cast("Sequence[object]", node)):
+    if _is_list_or_tuple(node):
+        for index, item in enumerate(node):
             if isinstance(item, _NODE_TYPES):
                 yield _Child(f"[{index}]", None, (index,), item)
         return
@@ -689,7 +697,7 @@ def _iter_child_entries(node: object) -> Iterator[_Child]:
     for name, kind in specs.items():
         if kind == "leaf":
             continue
-        value = getattr(node, name)
+        value = dataclass_field_value(node, name)
         if kind == "properties":
             yield from _property_entries(cast("m.GraphObject | m.InteractObject", node))
             continue
@@ -700,13 +708,11 @@ def iter_child_nodes(node: object) -> Iterator[tuple[str, object]]:
     """Yield ``(relation, child)`` pairs for the AST children of ``node``.
 
     A list or tuple is treated as a sequence of nodes and labelled by index.
-    Non-node values are filtered here, so callers may pass a field directly.
+    Non-node values are filtered out before an entry is built, so callers may
+    pass a field directly.
     """
     for child in _iter_child_entries(node):
-        # Every producer already filters through ``_NODE_TYPES`` before it
-        # builds a ``_Child``, so the false arm is defensive redundancy.
-        if isinstance(child.node, _NODE_TYPES):  # pragma: no cover - producers pre-filter
-            yield child.relation, child.node
+        yield child.relation, child.node
 
 
 def iter_literal_leaves(node: object) -> Iterator[LiteralLeaf]:
@@ -720,8 +726,8 @@ def iter_literal_leaves(node: object) -> Iterator[LiteralLeaf]:
     Containers, ``None``, spans, and enum members are not literal leaves. Use
     :func:`walk` to reach the nodes.
     """
-    if isinstance(node, (list, tuple)):
-        for item in cast("Sequence[object]", node):
+    if _is_list_or_tuple(node):
+        for item in node:
             if isinstance(item, _NODE_TYPES):
                 yield from iter_literal_leaves(item)
         return
@@ -733,11 +739,12 @@ def iter_literal_leaves(node: object) -> Iterator[LiteralLeaf]:
         if kind == "properties":
             yield from _property_literal_leaves(cast("m.GraphObject | m.InteractObject", node))
             continue
+        value = dataclass_field_value(node, name)
         if kind == "value":
-            yield from _literal_leaves(name, getattr(node, name), name, ())
+            yield from _literal_leaves(name, value, name, ())
             continue
         if kind == "leaf":
-            literal = _literal_scalar(getattr(node, name))
+            literal = _literal_scalar(value)
             if literal is not None:
                 yield LiteralLeaf(name, name, (), literal)
 
@@ -758,8 +765,8 @@ def walk(
     built deep AST cannot exhaust the Python call stack.
     """
     initial: list[_Child] = []
-    if isinstance(node, (list, tuple)):
-        for index, item in enumerate(cast("Sequence[object]", node)):
+    if _is_list_or_tuple(node):
+        for index, item in enumerate(node):
             initial.append(_Child(f"[{index}]", None, (index,), item))
     else:
         initial.append(_Child("", None, (), node))

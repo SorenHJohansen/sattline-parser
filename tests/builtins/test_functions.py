@@ -1,10 +1,8 @@
-# pyright: reportPrivateUsage=false
 """Tests for the builtin function registry."""
 
 from __future__ import annotations
 
-from typing import cast
-
+from sattline_parser._json_types import JsonObject, json_list_field, require_json_object, require_json_string
 from sattline_parser.builtins import (
     BUILTIN_ALIASES,
     BUILTIN_FUNCTIONS,
@@ -16,16 +14,13 @@ from sattline_parser.builtins import (
 from sattline_parser.validation.builtins import _adapt
 
 
-def _meta_bucket(key: str) -> dict[str, object]:
-    bucket = CATALOGUE_META[key]
-    assert isinstance(bucket, dict)
-    return cast("dict[str, object]", bucket)
+def _meta_bucket(key: str) -> JsonObject:
+    return require_json_object(CATALOGUE_META[key], path=f"catalogue.meta.{key}")
 
 
 def _meta_names(key: str) -> list[str]:
-    names = _meta_bucket(key)["names"]
-    assert isinstance(names, list)
-    return cast("list[str]", names)
+    names = json_list_field(_meta_bucket(key), "names", path=f"catalogue.meta.{key}")
+    return [require_json_string(name, path=f"catalogue.meta.{key}.names[{index}]") for index, name in enumerate(names)]
 
 
 def test_catalogue_carries_every_entry_and_alias() -> None:
@@ -47,8 +42,7 @@ def test_meta_states_coverage_and_provenance() -> None:
     assert CATALOGUE_META["typed_entries"] == 369
     assert CATALOGUE_META["untyped_entries"] == 2
     assert CATALOGUE_META["omissions"] == []
-    primary = CATALOGUE_META["primary_source"]
-    assert isinstance(primary, dict)
+    primary = _meta_bucket("primary_source")
     assert primary["title"] == "SattLine Language User manual"
     assert primary["edition"] == "System Version 3.1"
     not_located = _meta_bucket("not_located")

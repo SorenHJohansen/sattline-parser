@@ -1,6 +1,3 @@
-# pyright: reportPrivateUsage=false
-from types import SimpleNamespace
-
 import pytest
 from lark import Tree
 
@@ -16,20 +13,20 @@ from sattline_parser.transformer.sl_transformer import (
     _iter_tree_children,
 )
 
-from ._parser_core_test_support import _module_header
+from ._parser_core_test_support import _meta, _module_header
 
 
-def test_sl_transformer_top_level_helpers_cover_header_quote_and_tree_iteration_edges():
+def test_sl_transformer_top_level_helpers_cover_header_quote_and_tree_iteration_edges() -> None:
     nested_tree = Tree(
         parser_const.TREE_TAG_MODULE_BODY,
         ["beta", Tree(parser_const.TREE_TAG_BASE_MODULE_BODY, ["gamma"])],
     )
 
-    assert meta_span(SimpleNamespace(line=9, column=3, start_pos=40, end_pos=50)) == SourceSpan(
+    assert meta_span(_meta(line=9, column=3, start_pos=40, end_pos=50)) == SourceSpan(
         start=40, end=50, line=9, column=3
     )
-    assert meta_span(SimpleNamespace(line=9, column=3)) is None
-    assert meta_span(SimpleNamespace(line=None, column=3)) is None
+    assert meta_span(_meta(line=9, column=3)) is None
+    assert meta_span(_meta(line=None, column=3)) is None
     # ``TokensMixin.STRING`` already unquotes, so the header child is a plain str.
     assert _header_line_text(Tree("program_date_line", ["2026-04-30, name: UnitProgram"])) == (
         "2026-04-30, name: UnitProgram"
@@ -42,7 +39,7 @@ def test_sl_transformer_top_level_helpers_cover_header_quote_and_tree_iteration_
     assert list(_iter_tree_children("not-a-tree")) == []
 
 
-def test_header_lines_ignores_a_non_tree_and_a_description_without_a_comment():
+def test_header_lines_ignores_a_non_tree_and_a_description_without_a_comment() -> None:
     transformer = SLTransformer()
     header = transformer.header_lines(
         [
@@ -59,7 +56,7 @@ def test_header_lines_ignores_a_non_tree_and_a_description_without_a_comment():
     assert _header_description(Tree("change_description", [])) is None
 
 
-def test_header_info_reads_the_editor_fields_and_tolerates_other_spellings():
+def test_header_info_reads_the_editor_fields_and_tolerates_other_spellings() -> None:
     header = HeaderInfo(
         syntax_version_line="Syntax version 2.23, date: 2026-04-30-00:00:00.000 N",
         original_file_date_line="Original file date: ---",
@@ -83,7 +80,7 @@ def test_header_info_reads_the_editor_fields_and_tolerates_other_spellings():
     assert HeaderInfo("", "Original file date:", "Program date: 2026-04-30, name:").program_name is None
 
 
-def test_sl_transformer_start_paths_cover_header_name_and_errors():
+def test_sl_transformer_start_paths_cover_header_name_and_errors() -> None:
     transformer = SLTransformer()
 
     base_picture = BasePicture(header=_module_header("BasePicture"))

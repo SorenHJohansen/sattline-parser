@@ -1,17 +1,19 @@
-# pyright: reportPrivateUsage=false
 import queue
 import struct
+from io import BytesIO
 from pathlib import Path
-from typing import Any
 
 import pytest
+from lark.exceptions import UnexpectedToken
 
 from fuzzing import fuzz_harness as parser_fuzz_harness
+from fuzzing.fuzz_harness import _drain_worker_results
 
+from .._typing_support import invalid_value
 from ._parser_core_test_support import _repo_path
 
 
-def test_fuzz_harness_timeout_and_default_input_description(monkeypatch: pytest.MonkeyPatch):
+def test_fuzz_harness_timeout_and_default_input_description(monkeypatch: pytest.MonkeyPatch) -> None:
     sleeping_worker = "import time\nimport sys\nwhile True:\n    time.sleep(3600)\n"
     monkeypatch.setattr(parser_fuzz_harness, "_WORKER_SOURCE", sleeping_worker)
     result = parser_fuzz_harness.fuzz_parse_text("ABC", timeout=0.25)
@@ -24,7 +26,7 @@ def test_fuzz_harness_timeout_and_default_input_description(monkeypatch: pytest.
     assert result.duration_ms >= 250.0
 
 
-def test_fuzz_worker_survives_and_reuses_single_process():
+def test_fuzz_worker_survives_and_reuses_single_process() -> None:
     worker = parser_fuzz_harness._FuzzWorker()
     try:
         raw1 = worker.parse("garbage", 5.0)
@@ -37,9 +39,7 @@ def test_fuzz_worker_survives_and_reuses_single_process():
         worker.close()
 
 
-def test_reconstruct_error_resolves_known_and_unknown_classes():
-    from lark.exceptions import UnexpectedToken  # noqa: PLC0415
-
+def test_reconstruct_error_resolves_known_and_unknown_classes() -> None:
     token_error = parser_fuzz_harness._reconstruct_error("lark.exceptions.UnexpectedToken", "boom")
     assert isinstance(token_error, UnexpectedToken)
     assert str(token_error) == "boom"
@@ -50,7 +50,7 @@ def test_reconstruct_error_resolves_known_and_unknown_classes():
     assert isinstance(parser_fuzz_harness._reconstruct_error("OnlyClass", "msg"), RuntimeError)
 
 
-def test_fuzz_worker_resumes_after_killed_process():
+def test_fuzz_worker_resumes_after_killed_process() -> None:
     worker = parser_fuzz_harness._FuzzWorker()
     try:
         assert worker.parse("garbage", 5.0).get("ok") is False
@@ -63,7 +63,7 @@ def test_fuzz_worker_resumes_after_killed_process():
         worker.close()
 
 
-def test_fuzz_worker_close_terminates_process_and_reader():
+def test_fuzz_worker_close_terminates_process_and_reader() -> None:
     worker = parser_fuzz_harness._FuzzWorker()
     proc = worker._proc
     reader = worker._reader
@@ -73,11 +73,7 @@ def test_fuzz_worker_close_terminates_process_and_reader():
     assert reader.is_alive() is False
 
 
-def test_drain_worker_results_handles_eof_truncation_and_results():
-    from io import BytesIO  # noqa: PLC0415
-
-    from fuzzing.fuzz_harness import _drain_worker_results  # noqa: PLC0415
-
+def test_drain_worker_results_handles_eof_truncation_and_results() -> None:
     # A stream with one valid result then EOF.
     stream = BytesIO(struct.pack(">I", 2) + b"{}")
     results: queue.Queue[dict[str, object]] = queue.Queue()
@@ -103,7 +99,7 @@ def test_drain_worker_results_handles_eof_truncation_and_results():
     assert results4.empty()
 
 
-def test_fuzz_worker_restarts_when_process_is_gone_or_pipe_breaks():
+def test_fuzz_worker_restarts_when_process_is_gone_or_pipe_breaks() -> None:
     worker = parser_fuzz_harness._FuzzWorker()
     try:
         assert worker.parse("garbage", 5.0).get("ok") is False
@@ -116,14 +112,14 @@ def test_fuzz_worker_restarts_when_process_is_gone_or_pipe_breaks():
 
         # Broken pipe during write -> restart + WorkerError.
         class _BrokenPipe:
-            def write(self, _data: bytes) -> None:
+            def write(self, _data: bytes) -> int:
                 raise BrokenPipeError()
 
             def flush(self) -> None:
                 pass
 
         assert worker._proc is not None
-        worker._proc.stdin = _BrokenPipe()  # type: ignore[assignment]
+        worker._proc.stdin = invalid_value(_BrokenPipe())
         raw2 = worker.parse("garbage", 5.0)
         assert raw2.get("ok") is False
         assert worker._proc is not None
@@ -131,12 +127,12 @@ def test_fuzz_worker_restarts_when_process_is_gone_or_pipe_breaks():
         worker.close()
 
 
-def test_as_float_fallback_for_non_numeric_values():
+def test_as_float_fallback_for_non_numeric_values() -> None:
     assert parser_fuzz_harness._as_float(3.5) == 3.5
     assert parser_fuzz_harness._as_float("nope") == 0.0
 
 
-def test_as_summary_accepts_only_complete_payloads():
+def test_as_summary_accepts_only_complete_payloads() -> None:
     summary = parser_fuzz_harness._as_summary({"root_name": "BasePicture", "node_count": 7})
     assert summary == parser_fuzz_harness.FuzzSummary(root_name="BasePicture", node_count=7)
     assert parser_fuzz_harness._as_summary(None) is None
@@ -146,19 +142,19 @@ def test_as_summary_accepts_only_complete_payloads():
     assert parser_fuzz_harness._as_summary({"root_name": "BasePicture", "node_count": "2"}) is None
 
 
-def test_reconstruct_error_non_exception_class_falls_back_to_runtime_error():
+def test_reconstruct_error_non_exception_class_falls_back_to_runtime_error() -> None:
     error = parser_fuzz_harness._reconstruct_error("builtins.int", "not an exception")
     assert isinstance(error, RuntimeError)
 
 
-def test_run_random_fuzz_without_explicit_seed():
+def test_run_random_fuzz_without_explicit_seed() -> None:
     results = parser_fuzz_harness.run_random_fuzz(rounds=3, text_length=20)
     assert len(results) == 3
 
 
 def test_fuzz_harness_collect_corpus_inputs_uses_default_dir_and_skips_missing_or_unreadable_files(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-):
+) -> None:
     semantic_dir = tmp_path / "semantic"
     semantic_dir.mkdir()
     good_file = semantic_dir / "good.s"
@@ -167,10 +163,10 @@ def test_fuzz_harness_collect_corpus_inputs_uses_default_dir_and_skips_missing_o
     bad_file.write_text("bad", encoding="utf-8")
     original_read_text = Path.read_text
 
-    def fake_read_text(path: Path, *args: Any, **kwargs: Any) -> str:
+    def fake_read_text(path: Path, encoding: str | None = None, errors: str | None = None) -> str:
         if path == bad_file:
             raise OSError("unreadable")
-        return original_read_text(path, *args, **kwargs)
+        return original_read_text(path, encoding=encoding, errors=errors)
 
     monkeypatch.setattr(parser_fuzz_harness, "CORPUS_DIR", tmp_path)
     monkeypatch.setattr(Path, "read_text", fake_read_text)

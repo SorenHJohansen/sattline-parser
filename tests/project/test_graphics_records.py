@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """Structural graphics record scanning (``project/graphics_parsing``)."""
 
 from __future__ import annotations

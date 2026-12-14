@@ -1,5 +1,3 @@
-# pyright: reportUnusedClass=false
-
 """SFC (Sequence Function Chart) mixin for SLTransformer.
 
 Handles sequence elements, transitions, steps, equation blocks, and related SFC constructs.
@@ -7,9 +5,10 @@ Handles sequence elements, transitions, steps, equation blocks, and related SFC 
 
 from __future__ import annotations
 
-from typing import Any, Literal, cast
+from typing import Literal
 
 from lark import Token, Tree
+from lark.tree import Meta
 
 from sattline_parser.grammar import constants as const
 from sattline_parser.models.ast_model import (
@@ -49,6 +48,8 @@ from ._module_shared import (
     TransformerItem,
     TransformerTree,
     coord_pair,
+    is_item_list,
+    is_tree,
     meta_span,
     tree_children,
     v_args,
@@ -73,7 +74,7 @@ def _seq_control_flags(tree: TransformerTree) -> tuple[bool, bool]:
     return seqcontrol, seqtimer
 
 
-def _sequence_code(tree: TransformerTree) -> list[SFCBodyItem]:
+def _sequence_code(tree: TransformerTree, rule: str = "sequence") -> list[SFCBodyItem]:
     """Read one ``sequence_body`` tree into SFC body items."""
     code: list[SFCBodyItem] = []
     for child in tree_children(tree):
@@ -93,7 +94,7 @@ def _sequence_code(tree: TransformerTree) -> list[SFCBodyItem]:
         ):
             code.append(child)
         else:
-            raise ValueError(f"sequence unexpected code item: {type(child).__name__}: {child!r}")
+            raise ValueError(f"{rule} unexpected code item: {type(child).__name__}: {child!r}")
     return code
 
 
@@ -104,9 +105,8 @@ class SFCMixin:
         """Flatten code-comment runs into a flat code list with CodeComment inline."""
         flat: list[CodeItem] = []
         for item in items:
-            if isinstance(item, list):
-                nested = cast(list[TransformerItem], item)
-                for child in nested:
+            if is_item_list(item):
+                for child in item:
                     if isinstance(child, (Assignment, FuncCallStmt, IfStmt, CodeComment)):
                         flat.append(child)
                     else:
@@ -238,23 +238,25 @@ class SFCMixin:
         """Grammar seqtransitionsub -> SUBSEQTRANSITION NAME? sequence_body ENDSUBSEQTRANSITION."""
         if len(items) == 3:
             name: str | None = None
-            if not (isinstance(items[1], Tree) and items[1].data == const.KEY_SEQUENCE_BODY):
+            candidate = items[1]
+            if not is_tree(candidate) or candidate.data != const.KEY_SEQUENCE_BODY:
                 raise ValueError(
                     f"seqtransitionsub expected (SUBSEQTRANSITION, sequence_body, ENDSUBSEQTRANSITION); got: {items!r}"
                 )
-            tree = cast(TransformerTree, items[1])
+            tree = candidate
         elif len(items) == 4 and isinstance(items[1], str):
             name = items[1]
-            if not (isinstance(items[2], Tree) and items[2].data == const.KEY_SEQUENCE_BODY):
+            candidate = items[2]
+            if not is_tree(candidate) or candidate.data != const.KEY_SEQUENCE_BODY:
                 raise ValueError(
                     f"seqtransitionsub expected (SUBSEQTRANSITION, NAME, sequence_body, ENDSUBSEQTRANSITION); got: {items!r}"
                 )
-            tree = cast(TransformerTree, items[2])
+            tree = candidate
         else:
             raise ValueError(
                 f"seqtransitionsub expected (SUBSEQTRANSITION, [NAME], sequence_body, ENDSUBSEQTRANSITION); got: {items!r}"
             )
-        return SFCTransitionSub(name=name, body=cast(SfcBody, tree_children(tree)))
+        return SFCTransitionSub(name=name, body=_sequence_code(tree, "seqtransitionsub"))
 
     def _subsequence_body(self, items: list[TransformerItem], rule: str) -> tuple[str | None, SfcBody]:
         """Shared SUBSEQUENCE / SUBSEQSTEP shape: optional name plus a body."""
@@ -268,8 +270,8 @@ class SFCMixin:
             if isinstance(item, str) and name is None:
                 name = item
                 continue
-            if isinstance(item, Tree) and item.data == const.KEY_SEQUENCE_BODY:
-                body = cast(SfcBody, tree_children(cast(TransformerTree, item)))
+            if is_tree(item) and item.data == const.KEY_SEQUENCE_BODY:
+                body = _sequence_code(item, rule)
                 continue
             raise ValueError(f"{rule} unexpected item in the sub-sequence shape")
         if body is None:
@@ -291,13 +293,11 @@ class SFCMixin:
         for item in items:
             if isinstance(item, Token):
                 continue
-            if isinstance(item, Tree):
-                tree = cast(TransformerTree, item)
-                if tree.data != const.KEY_SEQUENCE_BODY:
-                    raise ValueError(f"{rule} expected sequence_body Trees; got Tree({tree.data!r})")
-                branches.append(cast(SfcBody, tree_children(tree)))
-                continue
-            raise ValueError(f"{rule} expected sequence_body Trees; got: {type(item).__name__}: {item!r}")
+            if not is_tree(item):
+                raise ValueError(f"{rule} expected sequence_body Trees; got: {type(item).__name__}: {item!r}")
+            if item.data != const.KEY_SEQUENCE_BODY:
+                raise ValueError(f"{rule} expected sequence_body Trees; got Tree({item.data!r})")
+            branches.append(_sequence_code(item, rule))
         if not branches:
             raise ValueError(f"{rule} expected at least two sequence_body branches; got: {items!r}")
         return branches
@@ -331,7 +331,7 @@ class SFCMixin:
         return SFCFork(targets=targets_tuple, has_break=has_break)
 
     @v_args(meta=True)
-    def seq_element(self, meta: Any, items: list[TransformerItem]) -> SFCBodyItem:
+    def seq_element(self, meta: Meta, items: list[TransformerItem]) -> SFCBodyItem:
         """Grammar seq_element -> the element node, carrying its source span.
 
         One hook for every position-bearing element (steps, transitions,
@@ -341,23 +341,28 @@ class SFCMixin:
         node = next((item for item in items if not isinstance(item, Token)), None)
         if node is None:
             raise ValueError(f"seq_element expected an element; got: {items!r}")
+        if not isinstance(
+            node,
+            (SFCStep, SFCTransition, SFCTransitionSub, SFCAlternative, SFCParallel, SFCSubsequence),
+        ):
+            raise ValueError(f"seq_element expected an element; got: {type(node).__name__}: {node!r}")
         span = meta_span(meta)
         if span is not None:
-            cast(Any, node).span = span
-        return cast(SFCBodyItem, node)
+            node.span = span
+        return node
 
     def sequence_body(self, items: list[TransformerItem]) -> TransformerTree:
         """Grammar sequence_body -> Tree of SFC sequence elements with CodeComments inline."""
-        flat: list[Any] = []
+        flat: list[TransformerItem] = []
         for item in items:
-            if isinstance(item, list):
-                flat.extend(cast(list[Any], item))
+            if is_item_list(item):
+                flat.extend(item)
             else:
                 flat.append(item)
-        return Tree(const.KEY_SEQUENCE_BODY, flat)
+        return Tree[object](const.KEY_SEQUENCE_BODY, flat)
 
     @v_args(meta=True)
-    def sequence(self, meta: Any, items: list[TransformerItem]) -> Sequence:
+    def sequence(self, meta: Meta, items: list[TransformerItem]) -> Sequence:
         """Grammar sequence -> Sequence with name, position, size, seqcontrol/seqtimer flags, code."""
         name: str | None = None
         position: tuple[float, float] | None = None
@@ -393,12 +398,12 @@ class SFCMixin:
                     size = coord
                 continue
 
-            if isinstance(item, Tree) and item.data == const.KEY_SEQ_CONTROL_OPS:
-                seqcontrol, seqtimer = _seq_control_flags(cast(TransformerTree, item))
+            if is_tree(item) and item.data == const.KEY_SEQ_CONTROL_OPS:
+                seqcontrol, seqtimer = _seq_control_flags(item)
                 continue
 
-            if isinstance(item, Tree) and item.data == const.KEY_SEQUENCE_BODY:
-                code = _sequence_code(cast(TransformerTree, item))
+            if is_tree(item) and item.data == const.KEY_SEQUENCE_BODY:
+                code = _sequence_code(item)
 
         if position is None:
             raise ValueError("Position can't be None")
@@ -418,7 +423,7 @@ class SFCMixin:
         )
 
     @v_args(meta=True)
-    def equationblock(self, meta: Any, items: list[TransformerItem]) -> Equation:
+    def equationblock(self, meta: Meta, items: list[TransformerItem]) -> Equation:
         """Grammar equationblock -> Equation; name/position/size are optional.
 
         The form accepts ``EQUATIONBLOCK``/``EQUATIONS`` with no name and no

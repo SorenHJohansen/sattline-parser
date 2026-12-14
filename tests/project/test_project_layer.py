@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """Unit tests for the project-layer domain model.
 
 Covers the ``sattline_parser.project`` value types, the registry contract, the

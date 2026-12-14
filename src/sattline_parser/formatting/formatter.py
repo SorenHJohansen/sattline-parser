@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import textwrap
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, Protocol, TypeGuard
+from typing import TYPE_CHECKING, Protocol, TypeGuard
 
 if TYPE_CHECKING:
     from ..models._ast_model_support import InitValue
     from ..models.ast_model import CodeItem
+from ..models import ast_model
 from ..models.ast_model import Variable
 from ..models.expressions import (
     Assignment,
@@ -249,13 +250,11 @@ def _format_expr(expr: object, indent: str, *, parent_precedence: int, parent_op
     return str(expr)
 
 
-def format_seq_nodes(nodes: list[Any], indent: str = _DEFAULT_INDENT) -> str:
+def format_seq_nodes(nodes: Sequence[object], indent: str = _DEFAULT_INDENT) -> str:
     """Pretty-print a list of SFC nodes recursively."""
     lines: list[str] = []
 
-    from ..models import ast_model  # noqa: PLC0415
-
-    def _fmt_stmt_list(statements: list[CodeItem], level: int = 2) -> None:
+    def _fmt_stmt_list(statements: Sequence[CodeItem], level: int = 2) -> None:
         for statement in statements:
             lines.append(indent * level + format_expr(statement, indent))
 
@@ -273,7 +272,7 @@ def format_seq_nodes(nodes: list[Any], indent: str = _DEFAULT_INDENT) -> str:
                 lines.append(indent + label + ":")
                 _fmt_stmt_list(block)
 
-    def _fmt_branches(header: str, footer: str, branches: list[list[Any]]) -> None:
+    def _fmt_branches(header: str, footer: str, branches: Sequence[Sequence[object]]) -> None:
         lines.append(header + ":")
         for index, branch in enumerate(branches, start=1):
             lines.append(indent + f"Branch {index}:")
@@ -281,7 +280,7 @@ def format_seq_nodes(nodes: list[Any], indent: str = _DEFAULT_INDENT) -> str:
                 lines.append(indent * 2 + line)
         lines.append(footer)
 
-    def _fmt_body(header: str, footer: str, body: list[Any]) -> None:
+    def _fmt_body(header: str, footer: str, body: Sequence[object]) -> None:
         lines.append(header)
         for line in format_seq_nodes(list(body), indent).splitlines():
             lines.append(indent + line)

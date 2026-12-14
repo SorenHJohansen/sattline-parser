@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """Unit tests for recursive program loading (``project/loader.py``)."""
 
 from __future__ import annotations
@@ -11,7 +10,7 @@ from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager
 from pathlib import Path
-from types import SimpleNamespace
+from types import SimpleNamespace, TracebackType
 from typing import NoReturn
 from unittest.mock import patch
 
@@ -53,7 +52,7 @@ from sattline_parser.project.executor import (
     rebuild_parse_failure,
 )
 from sattline_parser.project.formats import CompanionIndex
-from sattline_parser.project.models import LoadDiagnosticKind, SidecarState
+from sattline_parser.project.models import LoadDiagnosticKind, ProgramFormat, SidecarState
 from sattline_parser.project.parallel import load_in_progress, loads_in_progress, pool_allowed, start_method
 from sattline_parser.project.plan import Plan, ResolvedArtifact
 from sattline_parser.project.planner import ProjectPlanner
@@ -103,6 +102,10 @@ t
 _GFX_UNTERMINATED = " 4\n some\n none\n"
 
 
+def _no_uid() -> int:
+    return -1
+
+
 def _load(
     root: Path,
     *,
@@ -132,23 +135,33 @@ _Task = tuple[str, str, str | None]
 class _RecordingPool:
     """Wraps a real pool and records the tasks the parent dispatches to it."""
 
-    def __init__(self, pool: ProcessPoolExecutor, seen: list[str]) -> None:
+    def __init__(self: _RecordingPool, pool: ProcessPoolExecutor, seen: list[str]) -> None:
         self._pool = pool
         self._seen = seen
 
-    def __enter__(self) -> _RecordingPool:
+    def __enter__(self: _RecordingPool) -> _RecordingPool:
         self._pool.__enter__()
         return self
 
-    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> object:
-        return self._pool.__exit__(exc_type, exc_val, exc_tb)  # pyright: ignore[reportArgumentType]
+    def __exit__(
+        self: _RecordingPool,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> bool | None:
+        return self._pool.__exit__(exc_type, exc_val, exc_tb)
 
-    def map(self, function: Callable[[_Task], object], iterable: list[_Task], chunksize: int = 1) -> Iterator[object]:
+    def map(
+        self: _RecordingPool,
+        function: Callable[[_Task], object],
+        iterable: list[_Task],
+        chunksize: int = 1,
+    ) -> Iterator[object]:
         for task in iterable:
             self._seen.append(task[0])
-        return self._pool.map(function, iterable, chunksize=chunksize)  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        return self._pool.map(function, iterable, chunksize=chunksize)
 
-    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+    def shutdown(self: _RecordingPool, wait: bool = True, *, cancel_futures: bool = False) -> None:
         self._pool.shutdown(wait=wait, cancel_futures=cancel_futures)
 
 
@@ -594,7 +607,7 @@ def test_load_fails_closed_when_the_cache_root_is_foreign(monkeypatch: pytest.Mo
     write_file(tmp_path, "Main.s", _CODE)
     cache_dir = tmp_path / "cache"
     monkeypatch.setattr("sattline_parser.source_io._IS_WINDOWS", False)
-    monkeypatch.setattr("sattline_parser.source_io._getuid", lambda: -1)
+    monkeypatch.setattr("sattline_parser.source_io._getuid", _no_uid)
 
     project = _load(tmp_path, cache_dir=cache_dir)
 
@@ -898,6 +911,16 @@ def _companion_text(kind: str) -> str:
     return ""
 
 
+def _format_extension(program_format: ProgramFormat, kind: str) -> str | None:
+    if kind == "deps":
+        return program_format.deps_ext
+    if kind == "graphics":
+        return program_format.graphics_ext
+    if kind == "distribution":
+        return program_format.distribution_ext
+    raise AssertionError(f"unknown companion kind: {kind}")
+
+
 @pytest.mark.parametrize(("body", "companion", "kind", "expected_ext"), _FAMILY_CASES)
 def test_load_pairs_only_within_the_body_family(
     tmp_path: Path, body: str, companion: str, kind: str, expected_ext: str
@@ -907,7 +930,7 @@ def test_load_pairs_only_within_the_body_family(
 
     program = _load(tmp_path).programs()["main"]
 
-    resolved = getattr(program.format, f"{kind}_ext")
+    resolved = _format_extension(program.format, kind)
     assert resolved == expected_ext
 
 
@@ -918,7 +941,7 @@ def test_load_never_pairs_across_artifact_families(tmp_path: Path, body: str, co
 
     program = _load(tmp_path).programs()["main"]
 
-    assert getattr(program.format, f"{kind}_ext") is None
+    assert _format_extension(program.format, kind) is None
 
 
 def test_load_reports_a_same_directory_family_mismatch(tmp_path: Path) -> None:
@@ -983,13 +1006,13 @@ def test_parallel_parse_falls_back_when_the_pool_cannot_start_workers(
     write_file(tmp_path, "Main.l", "Lib\n")
 
     class UnstartablePool:
-        def __init__(self, *args: object, **kwargs: object) -> None:
+        def __init__(self: UnstartablePool, *args: object, **kwargs: object) -> None:
             pass
 
-        def map(self, *args: object, **kwargs: object) -> object:
+        def map(self: UnstartablePool, *args: object, **kwargs: object) -> object:
             raise OSError("cannot start a worker process")
 
-        def shutdown(self, *args: object, **kwargs: object) -> None:
+        def shutdown(self: UnstartablePool, *args: object, **kwargs: object) -> None:
             pass
 
     def unstartable(max_workers: int) -> UnstartablePool:
@@ -1486,16 +1509,16 @@ def test_parse_code_file_returns_a_cached_body_without_parsing(tmp_path: Path, m
 class _FailingPool:
     """A pool whose workers die before returning a result."""
 
-    def __enter__(self) -> _FailingPool:
+    def __enter__(self: _FailingPool) -> _FailingPool:
         return self
 
-    def __exit__(self, *exc_info: object) -> None:
+    def __exit__(self: _FailingPool, *exc_info: object) -> None:
         return None
 
-    def map(self, function: object, iterable: object, chunksize: int = 1) -> object:
+    def map(self: _FailingPool, function: object, iterable: object, chunksize: int = 1) -> object:
         raise BrokenProcessPool("a worker died")
 
-    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+    def shutdown(self: _FailingPool, wait: bool = True, *, cancel_futures: bool = False) -> None:
         return None
 
 
@@ -1708,19 +1731,19 @@ def test_a_worker_with_a_disabled_cache_never_hashes_the_source(
 class _InterruptedPool:
     """A pool that is interrupted while bodies are still queued."""
 
-    def __init__(self, shutdowns: list[dict[str, object]]) -> None:
+    def __init__(self: _InterruptedPool, shutdowns: list[dict[str, object]]) -> None:
         self._shutdowns = shutdowns
 
-    def __enter__(self) -> _InterruptedPool:
+    def __enter__(self: _InterruptedPool) -> _InterruptedPool:
         return self
 
-    def __exit__(self, *exc_info: object) -> None:
+    def __exit__(self: _InterruptedPool, *exc_info: object) -> None:
         return None
 
-    def map(self, function: object, iterable: object, chunksize: int = 1) -> object:
+    def map(self: _InterruptedPool, function: object, iterable: object, chunksize: int = 1) -> object:
         raise KeyboardInterrupt
 
-    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+    def shutdown(self: _InterruptedPool, wait: bool = True, *, cancel_futures: bool = False) -> None:
         self._shutdowns.append({"wait": wait, "cancel_futures": cancel_futures})
 
 
@@ -2295,8 +2318,11 @@ def test_a_companion_name_collision_is_reported_with_its_winner(
     loser = write_file(tmp_path, "Main.g", _GFX_UNTERMINATED)
     original = Path.iterdir
 
+    def by_name(entry: Path) -> str:
+        return entry.name
+
     def reversed_entries(self: Path) -> list[Path]:
-        return sorted(original(self), key=lambda entry: entry.name, reverse=True)
+        return sorted(original(self), key=by_name, reverse=True)
 
     monkeypatch.setattr(Path, "iterdir", reversed_entries)
 
@@ -2395,7 +2421,10 @@ def test_a_root_under_a_denied_ancestor_is_a_load_error(tmp_path: Path) -> None:
 def test_pool_allowed_rejects_a_process_that_belongs_to_an_outer_pool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(project_loader_parallel.multiprocessing, "parent_process", lambda: object())
+    def outer_process() -> object:
+        return object()
+
+    monkeypatch.setattr(project_loader_parallel.multiprocessing, "parent_process", outer_process)
 
     assert pool_allowed() is False
 
@@ -2409,7 +2438,7 @@ def test_pool_allowed_rejects_a_marked_pool_worker(monkeypatch: pytest.MonkeyPat
 def test_a_pool_worker_marks_itself_before_it_runs_a_task(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(project_loader_parallel.POOL_WORKER_ENV, raising=False)
 
-    project_loader_parallel._mark_pool_worker()  # pyright: ignore[reportPrivateUsage]
+    project_loader_parallel._mark_pool_worker()
 
     try:
         assert pool_allowed() is False

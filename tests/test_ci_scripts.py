@@ -5,23 +5,47 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
-from typing import Any, cast
+from types import ModuleType
+from typing import Protocol, runtime_checkable
+
+import pytest
+
+from ._typing_support import assert_isinstance
 
 _SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 
-def _load(name: str) -> Any:
+@runtime_checkable
+class _CheckDocsModule(Protocol):
+    def _slug(self, heading: str) -> str: ...
+
+    def _anchors(self, path: Path) -> set[str]: ...
+
+    def _check_links(self, path: Path, root: Path) -> list[str]: ...
+
+    def _markdown_files(self, root: Path) -> list[Path]: ...
+
+
+@runtime_checkable
+class _CheckBranchCoverageModule(Protocol):
+    def _scrubbed_env(self) -> dict[str, str]: ...
+
+
+def _load(name: str) -> ModuleType:
     spec = importlib.util.spec_from_file_location(name, _SCRIPTS / f"{name}.py")
     if spec is None or spec.loader is None:
         raise RuntimeError(f"cannot load {_SCRIPTS / name}.py")
-    module = cast(Any, importlib.util.module_from_spec(spec))
+    module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
 
-check_docs = _load("check_docs")
-check_branch_coverage = _load("check_branch_coverage")
+check_docs: _CheckDocsModule = assert_isinstance(_load("check_docs"), _CheckDocsModule)
+check_branch_coverage: _CheckBranchCoverageModule = assert_isinstance(
+    _load("check_branch_coverage"),
+    _CheckBranchCoverageModule,
+)
 
 
 def test_slug_matches_github_heading_anchors() -> None:
@@ -75,7 +99,7 @@ def test_markdown_files_covers_nested_docs_fragments_and_root_files(tmp_path: Pa
     assert tmp_path / "README.md" in files
 
 
-def test_scrubbed_env_drops_pytest_overrides(monkeypatch: Any) -> None:
+def test_scrubbed_env_drops_pytest_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PYTEST_ADDOPTS", "-k narrow")
     monkeypatch.setenv("PYTEST_PLUGINS", "some_plugin")
     monkeypatch.setenv("SATT_LINE_KEEP", "1")

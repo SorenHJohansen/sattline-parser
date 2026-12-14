@@ -848,11 +848,11 @@ def _tailed_coords_text(
             f"( {_coordinate_text(coords[0], groups, clippings, offset)} , "
             f"{_coordinate_text(coords[1], groups, clippings, offset + 1)} )"
         )
-    if isinstance(coords, tuple):
-        box = cast("tuple[object, object]", coords)
-        if len(box) == 2:
-            first = cast("tuple[object, object]", box[0])
-            second = cast("tuple[object, object]", box[1])
+    box = _two_tuple(coords)
+    if box is not None:
+        first = _two_tuple(box[0])
+        second = _two_tuple(box[1])
+        if first is not None and second is not None:
             return (
                 f"( {_coordinate_text(first[0], groups, clippings, offset)} , "
                 f"{_coordinate_text(first[1], groups, clippings, offset + 1)} ) "
@@ -942,18 +942,14 @@ def _interact_clause_lines(
     last = -1
     remaining = sum(len(sequence) for sequence in sequences)
     while remaining:
-        choice: int | None = None
-        choice_key = 0
+        active: list[tuple[int, int]] = []
         for index, sequence in enumerate(sequences):
             if positions[index] >= len(sequence):
                 continue
-            text, tails = sequence[positions[index]]
-            del text
+            tails = sequence[positions[index]][1]
             key = _tail_order(tail_order, tails[0]) if tails else last
-            if choice is None or key < choice_key:
-                choice, choice_key = index, key
-        if choice is None:  # pragma: no cover - remaining > 0 guarantees a candidate
-            break
+            active.append((key, index))
+        choice_key, choice = min(active)
         if choice_key < last:
             raise UnsupportedFormattingError(
                 "interactor clauses: their per-kind order and their written order disagree, "
@@ -1052,11 +1048,19 @@ def _tailed_clause_text(clause: TailedClause) -> str:
     return text
 
 
+def _two_tuple(value: object) -> tuple[object, object] | None:
+    """Return the two items of a length-two tuple, or ``None``."""
+    if not isinstance(value, tuple):
+        return None
+    items = cast("tuple[object, ...]", value)
+    if len(items) != 2:
+        return None
+    return items[0], items[1]
+
+
 def _is_pair(coords: object) -> TypeGuard[tuple[object, object]]:
-    if not isinstance(coords, tuple):
-        return False
-    pair = cast("tuple[object, object]", coords)
-    return len(pair) == 2 and all(isinstance(item, (int, float)) for item in pair)
+    pair = _two_tuple(coords)
+    return pair is not None and all(isinstance(item, (int, float)) for item in pair)
 
 
 def _as_float(value: object) -> float:

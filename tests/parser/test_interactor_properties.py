@@ -7,6 +7,7 @@ from pathlib import Path
 
 from sattline_parser import parse_source_text
 from sattline_parser.ast import (
+    FlagClause,
     InteractObject,
     InteractorPropertyKind,
     ScalarDatatype,
@@ -14,6 +15,8 @@ from sattline_parser.ast import (
     interactor_property_catalogue,
     typed_interactor_properties,
 )
+
+from .._typing_support import assert_isinstance
 
 _SOURCE = """\
 "Syntax version 2.23, date: 2026-04-23-12:00:00.000 N"
@@ -98,7 +101,7 @@ def test_typed_properties_yield_a_clause_once_when_both_shapes_hold_it() -> None
     body = text_box.properties.get("body")
     assert body is not None
     shared = body[0]
-    text_box.properties["flags"] = [shared]  # pyright: ignore[reportGeneralTypeIssues]
+    text_box.properties["flags"] = [assert_isinstance(shared, FlagClause)]
 
     typed = typed_interactor_properties(text_box)
 

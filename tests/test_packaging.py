@@ -1,4 +1,3 @@
-# pyright: reportArgumentType=false
 """Packaging and installed-package smoke tests.
 
 These tests live outside ``tests/parser`` on purpose: they verify the package
@@ -20,6 +19,7 @@ import sys
 import tomllib
 from pathlib import Path
 
+import lark
 import pytest
 from lark.exceptions import UnexpectedInput
 
@@ -36,6 +36,8 @@ from sattline_parser import (
 )
 from sattline_parser.api import parse_source_bytes as api_parse_source_bytes
 from sattline_parser.models.ast_model import BasePicture
+
+from ._typing_support import assert_isinstance
 
 _SMALL_PROGRAM = (
     '"SyntaxVersion"\n'
@@ -64,7 +66,7 @@ def _installed_distribution() -> importlib.metadata.Distribution | None:
         distribution = importlib.metadata.distribution("sattline-parser")
     except importlib.metadata.PackageNotFoundError:
         return None
-    location = Path(distribution.locate_file("")).resolve()
+    location = assert_isinstance(distribution.locate_file(""), Path).resolve()
     if location.is_relative_to(_SRC):
         return None
     return distribution
@@ -141,8 +143,6 @@ def _declared_lark_requirement() -> str:
 
 
 def test_installed_lark_version_satisfies_declared_range() -> None:
-    import lark  # noqa: PLC0415
-
     requirement = _declared_lark_requirement()
     match = _REQUIREMENT_BOUNDS.search(requirement)
     assert match is not None, requirement

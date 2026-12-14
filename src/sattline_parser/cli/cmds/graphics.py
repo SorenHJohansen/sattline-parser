@@ -14,7 +14,14 @@ from .._exit import ExitCode
 from .._findings import GRAPHICS_SCAN_RULE, Finding
 from .._io import display_path, read_source
 from .._json import SCHEMA_PREFIX, dumps
-from ._common import add_output_flags, add_source_flags, emit_findings, finding_fields, require_companion
+from ._common import (
+    SubparserRegistry,
+    add_output_flags,
+    add_source_flags,
+    emit_findings,
+    finding_fields,
+    require_companion,
+)
 
 __all__ = ["register", "run"]
 
@@ -41,7 +48,7 @@ def _normalize_scan_message(message: str) -> str:
     return line
 
 
-def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:  # pyright: ignore[reportPrivateUsage]
+def register(subparsers: SubparserRegistry) -> None:
     parser: argparse.ArgumentParser = subparsers.add_parser(
         "graphics", help="read a graphics companion: bindings and scan messages"
     )

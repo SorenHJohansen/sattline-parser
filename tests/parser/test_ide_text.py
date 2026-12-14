@@ -3,14 +3,14 @@ from __future__ import annotations
 import pytest
 
 from sattline_parser.api import parse_source_text
-from sattline_parser.preprocessing import MAX_IDE_LINE_LENGTH, render_ide_text
+from sattline_parser.preprocessing import MAX_IDE_LINE_LENGTH, ide_text, render_ide_text
 
 
-def test_render_ide_text_normalizes_line_endings_to_crlf():
+def test_render_ide_text_normalizes_line_endings_to_crlf() -> None:
     assert render_ide_text("a\nb\rc\r\nd") == "a\r\nb\r\nc\r\nd"
 
 
-def test_render_ide_text_wraps_long_lines_at_last_space_within_limit():
+def test_render_ide_text_wraps_long_lines_at_last_space_within_limit() -> None:
     raw = "TextObject ( 0.0 , 0.0 ) ( 1.0 , 1.0 ) " + "x" * 120 + " tail"
     out = render_ide_text(raw)
     lines = out.split("\r\n")
@@ -19,7 +19,7 @@ def test_render_ide_text_wraps_long_lines_at_last_space_within_limit():
     assert out == render_ide_text(out)
 
 
-def test_render_ide_text_never_splits_quoted_strings():
+def test_render_ide_text_never_splits_quoted_strings() -> None:
     # Spaces inside the string must not become break points; the break has to
     # wait for the space after the closing quote.
     raw = '"short string here"' + " " + "w" * 140
@@ -29,13 +29,13 @@ def test_render_ide_text_never_splits_quoted_strings():
     assert second == "w" * 140
 
 
-def test_render_ide_text_leaves_unsplittable_lines_intact():
+def test_render_ide_text_leaves_unsplittable_lines_intact() -> None:
     unbreakable = "z" * (MAX_IDE_LINE_LENGTH + 40)
 
     assert render_ide_text(unbreakable) == unbreakable
 
 
-def test_render_ide_text_reproduces_batchlib_roundtrip_split():
+def test_render_ide_text_reproduces_batchlib_roundtrip_split() -> None:
     # Real overlong line from the decoded BatchLib corpus; this exact split
     # was accepted by the IDE.
     raw = (
@@ -49,7 +49,7 @@ def test_render_ide_text_reproduces_batchlib_roundtrip_split():
     assert second.startswith("5.96046E-08")
 
 
-def test_render_ide_text_never_splits_a_quoted_identifier():
+def test_render_ide_text_never_splits_a_quoted_identifier() -> None:
     # The only space within the limit after the assignment is inside the quoted
     # name. Breaking there would cut one token into two.
     quoted = "'" + "a" * 10 + " " + "b" * 140 + "'"
@@ -61,7 +61,7 @@ def test_render_ide_text_never_splits_a_quoted_identifier():
     assert rendered.split("\r\n") == ["X :=", quoted + " + 1"]
 
 
-def test_rendered_text_with_an_overlong_quoted_identifier_still_parses():
+def test_rendered_text_with_an_overlong_quoted_identifier_still_parses() -> None:
     quoted = "'" + "a" * 10 + " " + "b" * 140 + "'"
     program = (
         '"SyntaxVersion"\n"OriginalFileDate"\n"ProgramDate"\n'
@@ -93,8 +93,6 @@ def test_render_ide_text_wraps_comment_text_across_lines() -> None:
 
 def test_render_ide_text_scans_the_source_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """The wrapper must not rescan the whole line for every split."""
-    from sattline_parser.preprocessing import ide_text  # noqa: PLC0415
-
     calls: list[int] = []
     real_scan = ide_text.scan_opaque_regions
 

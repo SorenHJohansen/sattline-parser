@@ -1,5 +1,3 @@
-# pyright: reportMissingParameterType=false, reportPrivateUsage=false, reportUnknownArgumentType=false, reportUnknownMemberType=false, reportUnknownParameterType=false, reportUnknownVariableType=false
-
 """Coverage for the coded-stream binary decode layer.
 
 A coded file is a 5-byte header (``\x80 3.1``) + CRLF followed by 100-byte
@@ -7,6 +5,10 @@ blocks, each terminated by CRLF. Bytes are xored with ``key[n] = (7n + 8) %
 128``; a stored ``0x01`` is a sync byte that is skipped without advancing
 ``n``. A short non-text trailer may follow the final ``\r`` and is dropped.
 """
+
+from __future__ import annotations
+
+from pathlib import Path
 
 import pytest
 from lark.exceptions import UnexpectedToken
@@ -110,13 +112,13 @@ def test_decode_coded_stream_rejects_bad_terminator() -> None:
         decode_coded_stream(_HEADER + b"\r\n" + b"\x80" * 100 + b"\n\n")
 
 
-def test_api_load_source_text_decodes_coded_file(tmp_path) -> None:
+def test_api_load_source_text_decodes_coded_file(tmp_path: Path) -> None:
     path = tmp_path / "coded.sl"
     path.write_bytes(_encode("Coded := 1;\nMore := 2;"))
     assert load_source_text(path) == "Coded := 1;\nMore := 2;"
 
 
-def test_api_load_source_text_expands_markers_inside_a_coded_stream(tmp_path) -> None:
+def test_api_load_source_text_expands_markers_inside_a_coded_stream(tmp_path: Path) -> None:
     """A coded body can still be marker-compressed underneath its framing."""
     compressed = '"Syntax version 2.23 C"\n#71 Demo\n#84\n'
     path = tmp_path / "coded.x"
@@ -125,7 +127,7 @@ def test_api_load_source_text_expands_markers_inside_a_coded_stream(tmp_path) ->
     assert load_source_text(path) == '"Syntax version 2.23 C"\nMODULEDEFINITION Demo\nModuleCode\n'
 
 
-def test_api_load_source_text_strips_a_utf8_bom_before_classifying_a_coded_stream(tmp_path) -> None:
+def test_api_load_source_text_strips_a_utf8_bom_before_classifying_a_coded_stream(tmp_path: Path) -> None:
     # Every other entry point strips the byte-order mark first. Without that,
     # the coded header is hidden behind three cp1252 characters and the stream
     # decodes as garbage instead of text.
@@ -136,7 +138,7 @@ def test_api_load_source_text_strips_a_utf8_bom_before_classifying_a_coded_strea
     assert load_source_text(path) == parser_api.decode_source_bytes(path.read_bytes())
 
 
-def test_parse_source_file_and_load_source_text_agree_on_a_bom_coded_file(tmp_path) -> None:
+def test_parse_source_file_and_load_source_text_agree_on_a_bom_coded_file(tmp_path: Path) -> None:
     program = (
         '"SyntaxVersion"\n"OriginalFileDate"\n"ProgramDate"\n'
         "BasePicture Invocation (0.0,0.0,0.0,1.0,1.0) : MODULEDEFINITION DateCode_ 1\n"
@@ -164,7 +166,7 @@ def test_decode_coded_file_bytes_direct() -> None:
         parser_api._decode_coded_file_bytes(_HEADER + b"\r\n" + b"A" * 101)
 
 
-def test_parse_source_file_decodes_coded_before_parsing(tmp_path) -> None:
+def test_parse_source_file_decodes_coded_before_parsing(tmp_path: Path) -> None:
 
     path = tmp_path / "coded.x"
     path.write_bytes(_encode("\nInvalid SattLine = ;"))

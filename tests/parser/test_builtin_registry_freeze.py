@@ -8,7 +8,7 @@ copy it built at import, so the two answers disagreed. The registries are now
 from __future__ import annotations
 
 import pickle
-from typing import Any, cast
+from collections.abc import Mapping
 
 import pytest
 
@@ -23,7 +23,9 @@ from sattline_parser.builtins import (
 )
 from sattline_parser.models.freeze import FrozenMapping
 
-_REGISTRIES = (
+from .._typing_support import invalid_value
+
+_REGISTRIES: tuple[tuple[str, Mapping[str, object]], ...] = (
     ("BUILTIN_FUNCTIONS", BUILTIN_FUNCTIONS),
     ("BUILTIN_ALIASES", BUILTIN_ALIASES),
     ("CATALOGUE_META", CATALOGUE_META),
@@ -32,13 +34,13 @@ _REGISTRIES = (
 
 
 @pytest.mark.parametrize(("name", "registry"), _REGISTRIES, ids=[entry[0] for entry in _REGISTRIES])
-def test_a_registry_is_a_frozen_mapping(name: str, registry: object) -> None:
+def test_a_registry_is_a_frozen_mapping(name: str, registry: Mapping[str, object]) -> None:
     assert isinstance(registry, FrozenMapping), f"{name} is mutable, so a caller can desynchronise it"
 
-    writable = cast("Any", registry)
-    key = next(iter(writable))
+    writable = invalid_value(registry)
+    key = next(iter(registry))
     with pytest.raises(TypeError):
-        writable[key] = writable[key]
+        writable[key] = registry[key]
     with pytest.raises(TypeError):
         del writable[key]
 
@@ -59,7 +61,7 @@ def test_the_public_lookup_and_validation_agree_after_a_refused_mutation() -> No
     assert BUILTIN_ALIASES["EqualString"] == "equalstrings"
 
     with pytest.raises(TypeError):
-        cast("Any", BUILTIN_FUNCTIONS)["EqualString"] = "not a signature"
+        invalid_value(BUILTIN_FUNCTIONS)["EqualString"] = "not a signature"
 
     assert get_function_signature("EqualString") is signature
     source = (

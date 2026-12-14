@@ -14,8 +14,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from pathlib import Path
-from typing import cast
 
 from sattline_parser.models.ast_model import BasePicture, DataType, ModuleTypeDef, SourceSpan
 from sattline_parser.names import fold_identifier
@@ -31,6 +29,15 @@ from .plan import ResolvedArtifact
 from .reachability import invoked_moduletypes, iter_moduletype_refs
 
 __all__ = ["ProjectValidator"]
+
+
+def _source_file_name(program: SattLineProgram) -> str:
+    """The code file name for *program*; a loaded program always records one."""
+    source_path = program.source_path
+    if source_path is None:
+        raise AttributeError("'NoneType' object has no attribute 'name'")
+    return source_path.name
+
 
 _TYPE_REFERENCE_CODES = frozenset(
     {
@@ -139,17 +146,14 @@ class ProjectValidator:
         # One global search decides whether any closure needs the per-unit walk.
         # A project with no recursive module type, which is the normal case,
         # then costs one pass over the edge set instead of a search per unit.
-        if first_cycle([edge for owner_edges in edges_by_owner.values() for edge in owner_edges]) is None:
+        global_cycle = first_cycle([edge for owner_edges in edges_by_owner.values() for edge in owner_edges])
+        if global_cycle is None:
             return
-        # A global cycle guarantees that at least one unit closure contains it,
-        # so this loop always raises before it can run out. The no-iteration arm
-        # is therefore unreachable once the global search above found a cycle.
-        for visible_keys in visible_by_key.values():  # pragma: no cover - always raises below
-            edges = [edge for owner_key in sorted(visible_keys) for edge in edges_by_owner.get(owner_key, ())]
-            cycle = first_cycle(edges)
-            if cycle is not None:
-                display = tuple(labels[node] for node in cycle)
-                raise ModuleTypeCycleError(owners[cycle[0]], display)
+        # A global cycle guarantees that at least one unit closure contains it;
+        # the global cycle is only a fallback if that closure search finds none.
+        cycle = _first_closure_cycle(visible_by_key, edges_by_owner) or global_cycle
+        display = tuple(labels[node] for node in cycle)
+        raise ModuleTypeCycleError(owners[cycle[0]], display)
 
     def validate_invoked(self) -> None:
         """Add diagnostics for the module types each target actually invokes."""
@@ -197,8 +201,8 @@ class ProjectValidator:
                 extra = self._program_diagnostics(
                     program.code,
                     dependencies=self._resolved_dependencies.get(key, ()),
-                    library=cast(str, program.library),
-                    file_name=cast(Path, program.source_path).name,
+                    library=program.library,
+                    file_name=_source_file_name(program),
                     key=key,
                 )
                 self._registry[key] = replace(program, diagnostics=(*program.diagnostics, *extra))
@@ -207,8 +211,8 @@ class ProjectValidator:
             program = self._registry[key]
             extra = self._datecode_conflicts(
                 program.code,
-                library=cast(str, program.library),
-                file_name=cast(Path, program.source_path).name,
+                library=program.library,
+                file_name=_source_file_name(program),
             )
             self._registry[key] = replace(program, diagnostics=(*program.diagnostics, *extra))
         self.validate_invoked()
@@ -299,7 +303,7 @@ class ProjectValidator:
         basepicture: BasePicture,
         *,
         dependencies: Sequence[str],
-        library: str,
+        library: str | None,
         file_name: str,
         key: str,
     ) -> tuple[Diagnostic, ...]:
@@ -319,7 +323,7 @@ class ProjectValidator:
         self,
         basepicture: BasePicture,
         *,
-        library: str,
+        library: str | None,
         file_name: str,
     ) -> list[Diagnostic]:
         """Report a name this unit declares with two different datecodes.
@@ -384,6 +388,19 @@ class ProjectValidator:
                 datatype.declaration_span,
             )
         return conflicts
+
+
+def _first_closure_cycle(
+    visible_by_key: Mapping[str, frozenset[str]],
+    edges_by_owner: Mapping[str, Sequence[tuple[str, str]]],
+) -> tuple[str, ...] | None:
+    """The first cycle in any unit's visible closure, or ``None``."""
+    for visible_keys in visible_by_key.values():
+        edges = [edge for owner_key in sorted(visible_keys) for edge in edges_by_owner.get(owner_key, ())]
+        cycle = first_cycle(edges)
+        if cycle is not None:
+            return cycle
+    return None
 
 
 def _moduletype_edges(

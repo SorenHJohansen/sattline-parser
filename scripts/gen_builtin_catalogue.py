@@ -41,8 +41,9 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Final, cast
+from typing import Final, NoReturn
 
+from sattline_parser._json_types import JsonObject, JsonValue, load_json_object
 from sattline_parser.builtins.records import BUILTIN_DECLARED_DATATYPE_NAMES
 
 _ROOT: Final[Path] = Path(__file__).resolve().parents[1]
@@ -62,15 +63,57 @@ _KNOWN_DATATYPES: Final[frozenset[str]] = frozenset(
 )
 
 
+def _fail(message: str) -> NoReturn:
+    raise SystemExit(f"invalid builtin catalogue source: {message}")
+
+
 def _require(condition: object, message: str) -> None:
     if not condition:
-        raise SystemExit(f"invalid builtin catalogue source: {message}")
+        _fail(message)
 
 
-def _validate_datatype(owner: str, value: object, where: str) -> str:
+def _require_object(value: JsonValue | None, message: str) -> JsonObject:
+    if not isinstance(value, dict):
+        _fail(message)
+    return value
+
+
+def _require_list(value: JsonValue | None, message: str) -> list[JsonValue]:
+    if not isinstance(value, list):
+        _fail(message)
+    return value
+
+
+def _require_non_empty_string(value: JsonValue | None, message: str) -> str:
+    if not isinstance(value, str) or not value:
+        _fail(message)
+    return value
+
+
+def _require_bool(value: JsonValue | None, message: str) -> bool:
+    if not isinstance(value, bool):
+        _fail(message)
+    return value
+
+
+def _require_choice(value: JsonValue | None, choices: frozenset[str], message: str) -> str:
+    if not isinstance(value, str) or value not in choices:
+        _fail(message)
+    return value
+
+
+def _require_strings(values: list[JsonValue], message: str) -> list[str]:
+    names: list[str] = []
+    for value in values:
+        if not isinstance(value, str):
+            _fail(message)
+        names.append(value)
+    return names
+
+
+def _validate_datatype(owner: str, value: JsonValue | None, where: str) -> str:
     """Reject a datatype name no scalar, declared record, or ``AnyType`` covers."""
-    _require(isinstance(value, str) and value, f"{owner}: {where} is missing")
-    text = cast("str", value)
+    text = _require_non_empty_string(value, f"{owner}: {where} is missing")
     _require(
         text.casefold() in _KNOWN_DATATYPES,
         f"{owner}: {where} {text!r} is not a scalar, a declared builtin record, or AnyType",
@@ -78,28 +121,36 @@ def _validate_datatype(owner: str, value: object, where: str) -> str:
     return text
 
 
-def _validate_parameter(name: str, parameter: object) -> dict[str, object]:
-    _require(isinstance(parameter, dict), f"{name}: parameter is not an object")
-    entry = cast("dict[str, object]", parameter)
-    for key in ("name", "datatype", "direction", "sorting", "ownership"):
-        _require(isinstance(entry.get(key), str) and entry[key], f"{name}: parameter is missing {key}")
-    _validate_datatype(name, entry["datatype"], f"parameter {entry['name']!r} datatype")
-    _require(entry["direction"] in _DIRECTIONS, f"{name}: unknown direction {entry['direction']!r}")
-    _require(entry["sorting"] in _SORTING, f"{name}: unknown sorting {entry['sorting']!r}")
-    _require(entry["ownership"] in _OWNERSHIP, f"{name}: unknown ownership {entry['ownership']!r}")
-    optional = entry.get("optional", False)
-    _require(isinstance(optional, bool), f"{name}: parameter optional must be a boolean")
-    accepts_const_string = entry.get("accepts_const_string", False)
-    _require(
-        isinstance(accepts_const_string, bool),
+def _validate_arity(value: JsonValue, message: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        _fail(message)
+    return value
+
+
+def _validate_parameter(name: str, parameter: JsonValue) -> JsonObject:
+    entry = _require_object(parameter, f"{name}: parameter is not an object")
+    param_name = _require_non_empty_string(entry.get("name"), f"{name}: parameter is missing name")
+    raw_datatype = _require_non_empty_string(entry.get("datatype"), f"{name}: parameter is missing datatype")
+    raw_direction = _require_non_empty_string(entry.get("direction"), f"{name}: parameter is missing direction")
+    raw_sorting = _require_non_empty_string(entry.get("sorting"), f"{name}: parameter is missing sorting")
+    raw_ownership = _require_non_empty_string(entry.get("ownership"), f"{name}: parameter is missing ownership")
+    datatype = _validate_datatype(name, raw_datatype, f"parameter {param_name!r} datatype")
+    direction = _require_choice(raw_direction, _DIRECTIONS, f"{name}: unknown direction {raw_direction!r}")
+    sorting = _require_choice(raw_sorting, _SORTING, f"{name}: unknown sorting {raw_sorting!r}")
+    ownership = _require_choice(raw_ownership, _OWNERSHIP, f"{name}: unknown ownership {raw_ownership!r}")
+    optional = _require_bool(entry.get("optional", False), f"{name}: parameter optional must be a boolean")
+    accepts_const_string = _require_bool(
+        entry.get("accepts_const_string", False),
         f"{name}: parameter accepts_const_string must be a boolean",
     )
-    validated: dict[str, object] = {
-        "name": entry["name"],
-        "datatype": entry["datatype"],
-        "direction": entry["direction"],
-        "sorting": entry["sorting"],
-        "ownership": entry["ownership"],
+    validated: JsonObject = {
+        "name": param_name,
+        "datatype": datatype,
+        "direction": direction,
+        "sorting": sorting,
+        "ownership": ownership,
     }
     if optional:
         validated["optional"] = True
@@ -108,35 +159,31 @@ def _validate_parameter(name: str, parameter: object) -> dict[str, object]:
     return validated
 
 
-def _validate_function(name: str, raw: object) -> dict[str, object]:
-    _require(isinstance(raw, dict), f"{name}: entry is not an object")
-    entry = cast("dict[str, object]", raw)
-    kind = entry.get("kind")
-    _require(kind in _KINDS, f"{name}: unknown kind {kind!r}")
-    typed = entry.get("typed")
-    _require(isinstance(typed, bool), f"{name}: typed must be a boolean")
+def _validate_function(name: str, raw: JsonValue) -> JsonObject:
+    entry = _require_object(raw, f"{name}: entry is not an object")
+    raw_kind = entry.get("kind")
+    kind = _require_choice(raw_kind, _KINDS, f"{name}: unknown kind {raw_kind!r}")
+    typed = _require_bool(entry.get("typed"), f"{name}: typed must be a boolean")
     return_type = entry.get("return_type")
-    _require(return_type is None or isinstance(return_type, str), f"{name}: return_type must be a string or null")
+    if return_type is not None and not isinstance(return_type, str):
+        _fail(f"{name}: return_type must be a string or null")
     if return_type is not None:
         _validate_datatype(name, return_type, "return_type")
-    precision_scangroup = entry.get("precision_scangroup")
-    _require(isinstance(precision_scangroup, bool), f"{name}: precision_scangroup must be a boolean")
+    precision_scangroup = _require_bool(
+        entry.get("precision_scangroup"),
+        f"{name}: precision_scangroup must be a boolean",
+    )
     # An untyped entry has no transcribed parameter list, so it must say what is
     # known about its arity: a non-negative integer, or ``null`` for unknown.
     # Without that evidence the validator cannot tell "no arguments" from "the
     # list was never transcribed", and it would reject every real call.
+    arity: int | None = None
     if typed:
         _require("arity" not in entry, f"{name}: a typed entry derives its arity from its parameters")
     else:
         _require("arity" in entry, f"{name}: an untyped entry must record arity as an integer or null")
-        arity = entry["arity"]
-        _require(
-            arity is None or (isinstance(arity, int) and not isinstance(arity, bool) and arity >= 0),
-            f"{name}: arity must be a non-negative integer or null",
-        )
-    parameters = entry.get("parameters")
-    _require(isinstance(parameters, list), f"{name}: parameters must be a list")
-    raw_parameters = cast("list[object]", parameters)
+        arity = _validate_arity(entry["arity"], f"{name}: arity must be a non-negative integer or null")
+    raw_parameters = _require_list(entry.get("parameters"), f"{name}: parameters must be a list")
     validated_parameters = [_validate_parameter(name, parameter) for parameter in raw_parameters]
     optional_seen = False
     for parameter in validated_parameters:
@@ -144,92 +191,89 @@ def _validate_function(name: str, raw: object) -> dict[str, object]:
             optional_seen = True
         elif optional_seen:
             _require(False, f"{name}: required parameter {parameter['name']!r} follows an optional parameter")
-    validated: dict[str, object] = {
+    validated: JsonObject = {
         "kind": kind,
         "return_type": return_type,
         "precision_scangroup": precision_scangroup,
         "typed": typed,
     }
     if not typed:
-        validated["arity"] = entry["arity"]
-    validated["parameters"] = validated_parameters
+        validated["arity"] = arity
+    validated["parameters"] = list(validated_parameters)
     return validated
 
 
-def build(source: dict[str, object]) -> dict[str, object]:
+def build(source: JsonObject) -> JsonObject:
     """Build the shipped catalogue document from a validated source table."""
-    primary_source = source.get("primary_source")
-    _require(isinstance(primary_source, dict), "primary_source is missing")
-    additional_sources = source.get("additional_sources", [])
-    _require(isinstance(additional_sources, list), "additional_sources must be a list")
-    not_located = source.get("not_located", [])
-    _require(isinstance(not_located, list), "not_located must be a list")
-    internal = source.get("internal", [])
-    _require(isinstance(internal, list), "internal must be a list")
-    aliases = source.get("aliases", {})
-    _require(isinstance(aliases, dict), "aliases must be an object")
-    functions = source.get("functions")
-    _require(isinstance(functions, dict), "functions must be an object")
+    primary_source = _require_object(source.get("primary_source"), "primary_source is missing")
+    additional_sources = _require_list(source.get("additional_sources", []), "additional_sources must be a list")
+    not_located = _require_list(source.get("not_located", []), "not_located must be a list")
+    internal = _require_list(source.get("internal", []), "internal must be a list")
+    aliases = _require_object(source.get("aliases", {}), "aliases must be an object")
+    functions = _require_object(source.get("functions"), "functions must be an object")
 
-    function_table = cast("dict[str, object]", functions)
-    catalogue_functions: dict[str, object] = {}
-    for name in sorted(function_table):
+    catalogue_functions: JsonObject = {}
+    typed_entries = 0
+    for name in sorted(functions):
         _require(name == name.casefold(), f"{name}: catalogue keys must be casefolded")
-        catalogue_functions[name] = _validate_function(name, function_table[name])
+        validated_function = _validate_function(name, functions[name])
+        if validated_function["typed"] is True:
+            typed_entries += 1
+        catalogue_functions[name] = validated_function
 
-    not_located_names = sorted(cast("list[str]", not_located))
+    not_located_names = sorted(_require_strings(not_located, "not_located must contain only strings"))
     for name in not_located_names:
         _require(name in catalogue_functions, f"{name}: listed as not_located but absent from functions")
 
-    internal_names = sorted(cast("list[str]", internal))
+    internal_names = sorted(_require_strings(internal, "internal must contain only strings"))
     for name in internal_names:
         _require(name == name.casefold(), f"{name}: internal names must be casefolded")
         _require(name in catalogue_functions, f"{name}: listed as internal but absent from functions")
         _require(name not in not_located_names, f"{name}: listed as both internal and not_located")
 
-    alias_table = cast("dict[str, str]", aliases)
-    for alias, target in alias_table.items():
-        _require(target in catalogue_functions, f"{alias}: alias target {target!r} is absent")
+    alias_table: JsonObject = {}
+    for alias, raw_target in aliases.items():
+        if not isinstance(raw_target, str):
+            _fail(f"{alias}: alias target {raw_target!r} is absent")
+        _require(raw_target in catalogue_functions, f"{alias}: alias target {raw_target!r} is absent")
+        alias_table[alias] = raw_target
 
     undocumented = len(not_located_names) + len(internal_names)
     documented_total = len(catalogue_functions) - undocumented
-    typed_entries = sum(1 for entry in catalogue_functions.values() if cast("dict[str, object]", entry)["typed"])
     untyped_entries = len(catalogue_functions) - typed_entries
 
-    return {
-        "meta": {
-            "generated_by": "scripts/gen_builtin_catalogue.py",
-            "documented_total": documented_total,
-            "carried_total": len(catalogue_functions),
-            "typed_entries": typed_entries,
-            "untyped_entries": untyped_entries,
-            "omissions": [],
-            "primary_source": primary_source,
-            "additional_sources": additional_sources,
-            "not_located": {
-                "count": len(not_located_names),
-                "names": not_located_names,
-                "reason": (
-                    "Carried from the transcribed table so arity checks keep working for them; "
-                    "no public manual in the reference set documents these names."
-                ),
-            },
-            "internal": {
-                "count": len(internal_names),
-                "names": internal_names,
-                "reason": (
-                    "Registrations the system binds for compiled programs but does not publish as "
-                    "language built-ins. Carried so arity and argument checks keep working for "
-                    "sources that call them; they are not part of the documented total."
-                ),
-            },
-            "aliases": alias_table,
+    meta: JsonObject = {
+        "generated_by": "scripts/gen_builtin_catalogue.py",
+        "documented_total": documented_total,
+        "carried_total": len(catalogue_functions),
+        "typed_entries": typed_entries,
+        "untyped_entries": untyped_entries,
+        "omissions": [],
+        "primary_source": primary_source,
+        "additional_sources": additional_sources,
+        "not_located": {
+            "count": len(not_located_names),
+            "names": list(not_located_names),
+            "reason": (
+                "Carried from the transcribed table so arity checks keep working for them; "
+                "no public manual in the reference set documents these names."
+            ),
         },
-        "functions": catalogue_functions,
+        "internal": {
+            "count": len(internal_names),
+            "names": list(internal_names),
+            "reason": (
+                "Registrations the system binds for compiled programs but does not publish as "
+                "language built-ins. Carried so arity and argument checks keep working for "
+                "sources that call them; they are not part of the documented total."
+            ),
+        },
+        "aliases": alias_table,
     }
+    return {"meta": meta, "functions": catalogue_functions}
 
 
-def _render(document: dict[str, object]) -> str:
+def _render(document: JsonObject) -> str:
     return json.dumps(document, indent=2, ensure_ascii=False, sort_keys=False) + "\n"
 
 
@@ -238,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", action="store_true", help="fail if the committed catalogue is out of date")
     args = parser.parse_args(argv)
 
-    source = cast("dict[str, object]", json.loads(_SOURCE_PATH.read_text(encoding="utf-8")))
+    source = load_json_object(_SOURCE_PATH.read_text(encoding="utf-8"), path="builtin_catalogue_source")
     document = build(source)
     rendered = _render(document)
 
@@ -251,8 +295,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     _OUT_PATH.write_text(rendered, encoding="utf-8")
-    meta = cast("dict[str, object]", document["meta"])
-    not_located = cast("dict[str, object]", meta["not_located"])
+    meta = _require_object(document.get("meta"), "meta is missing")
+    not_located = _require_object(meta.get("not_located"), "not_located is missing")
     print(
         f"wrote {_OUT_PATH} ({meta['carried_total']} entries, "
         f"{meta['documented_total']} documented, {not_located['count']} not located)"

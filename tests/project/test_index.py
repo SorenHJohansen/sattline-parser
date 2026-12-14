@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from dataclasses import FrozenInstanceError
 from pathlib import Path
-from typing import cast
+from typing import TypeGuard
 
 import pytest
 
@@ -16,6 +16,7 @@ from sattline_parser.models.walk import WalkEvent
 from sattline_parser.project import LoadMode, ProjectIndex, SattLineProgram, SattLineProject, SymbolKind
 from sattline_parser.project import index as index_module
 
+from .._typing_support import invalid_value
 from ._support import write_file
 
 _SOURCE = """\
@@ -59,6 +60,10 @@ ENDDEF (*BasePicture*);
 def _project() -> SattLineProject:
     program = SattLineProgram(name="SimpleModuleTypeInv", code=parse_source_text(_SOURCE))
     return SattLineProject.from_programs({"SimpleModuleTypeInv": program})
+
+
+def _is_str_object_mapping(value: object) -> TypeGuard[Mapping[str, object]]:
+    return isinstance(value, Mapping)
 
 
 _ALIAS_MAIN_SOURCE = """\
@@ -248,11 +253,12 @@ def test_attached_ast_is_frozen() -> None:
 
 
 def test_freeze_ast_converts_containers() -> None:
-    frozen = cast("Mapping[str, object]", freeze_ast({"items": [1, 2]}))
+    frozen = freeze_ast({"items": [1, 2]})
+    assert _is_str_object_mapping(frozen)
 
     assert frozen["items"] == (1, 2)
     with pytest.raises(TypeError):
-        cast("dict[str, object]", frozen)["other"] = 3
+        invalid_value(frozen)["other"] = 3
 
 
 def test_an_unfrozen_node_still_allows_attribute_deletion() -> None:
@@ -260,7 +266,8 @@ def test_an_unfrozen_node_still_allows_attribute_deletion() -> None:
 
     del variable.name
 
-    assert not hasattr(variable, "name")
+    with pytest.raises(AttributeError):
+        _ = variable.name
 
 
 def test_index_cannot_go_stale_after_a_rejected_mutation() -> None:

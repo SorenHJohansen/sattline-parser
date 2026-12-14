@@ -12,11 +12,24 @@ the public lookups and leave validation on the old table.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Literal, cast
+from typing import Final, Literal
 
+from sattline_parser._json_types import (
+    json_bool_field,
+    json_choice_field,
+    json_field,
+    json_list_field,
+    json_object_field,
+    json_optional_bool_field,
+    json_optional_int_field,
+    json_string_field,
+    load_json_object,
+    require_json_object,
+    require_json_optional_string,
+    require_json_string,
+)
 from sattline_parser.models.freeze import FrozenMapping
 from sattline_parser.names import fold_identifier
 
@@ -24,6 +37,11 @@ BuiltinKind = Literal["function", "procedure"]
 BuiltinDirection = Literal["in", "in var", "out", "inout"]
 BuiltinSorting = Literal["RS", "WS", "RS/WS", "NoS"]
 BuiltinOwnership = Literal["RO", "WO", "RO/WO", "NoO"]
+
+_BUILTIN_KINDS: tuple[BuiltinKind, ...] = ("function", "procedure")
+_BUILTIN_DIRECTIONS: tuple[BuiltinDirection, ...] = ("in", "in var", "out", "inout")
+_BUILTIN_SORTINGS: tuple[BuiltinSorting, ...] = ("RS", "WS", "RS/WS", "NoS")
+_BUILTIN_OWNERSHIPS: tuple[BuiltinOwnership, ...] = ("RO", "WO", "RO/WO", "NoO")
 
 _CATALOGUE_PATH: Final[Path] = Path(__file__).with_name("catalogue.json")
 
@@ -78,40 +96,50 @@ class BuiltinFunction:
         )
 
 
-def _parse_parameter(raw: object) -> BuiltinParameter:
-    entry = cast("dict[str, object]", raw)
+def _parse_parameter(raw: object, *, path: str = "parameter") -> BuiltinParameter:
+    entry = require_json_object(raw, path=path)
     return BuiltinParameter(
-        name=cast("str", entry["name"]),
-        datatype=cast("str", entry["datatype"]),
-        direction=cast("BuiltinDirection", entry["direction"]),
-        sorting=cast("BuiltinSorting", entry["sorting"]),
-        ownership=cast("BuiltinOwnership", entry["ownership"]),
-        optional=cast("bool", entry.get("optional", False)),
-        accepts_const_string=cast("bool", entry.get("accepts_const_string", False)),
+        name=json_string_field(entry, "name", path=path),
+        datatype=json_string_field(entry, "datatype", path=path),
+        direction=json_choice_field(entry, "direction", _BUILTIN_DIRECTIONS, path=path),
+        sorting=json_choice_field(entry, "sorting", _BUILTIN_SORTINGS, path=path),
+        ownership=json_choice_field(entry, "ownership", _BUILTIN_OWNERSHIPS, path=path),
+        optional=json_optional_bool_field(entry, "optional", path=path),
+        accepts_const_string=json_optional_bool_field(entry, "accepts_const_string", path=path),
     )
 
 
 def _parse_function(name: str, raw: object) -> BuiltinFunction:
-    entry = cast("dict[str, object]", raw)
-    parameters = cast("list[object]", entry["parameters"])
+    path = f"function {name}"
+    entry = require_json_object(raw, path=path)
+    parameters = json_list_field(entry, "parameters", path=path)
+    return_type = require_json_optional_string(json_field(entry, "return_type", path=path), path=f"{path}.return_type")
     return BuiltinFunction(
         name=name,
-        kind=cast("BuiltinKind", entry["kind"]),
-        return_type=cast("str | None", entry["return_type"]),
-        precision_scangroup=cast("bool", entry["precision_scangroup"]),
-        typed=cast("bool", entry["typed"]),
-        parameters=tuple(_parse_parameter(parameter) for parameter in parameters),
-        documented_arity=cast("int | None", entry.get("arity")),
+        kind=json_choice_field(entry, "kind", _BUILTIN_KINDS, path=path),
+        return_type=return_type,
+        precision_scangroup=json_bool_field(entry, "precision_scangroup", path=path),
+        typed=json_bool_field(entry, "typed", path=path),
+        parameters=tuple(
+            _parse_parameter(parameter, path=f"{path}.parameters[{index}]")
+            for index, parameter in enumerate(parameters)
+        ),
+        documented_arity=json_optional_int_field(entry, "arity", path=path),
     )
 
 
 def _load_catalogue() -> tuple[dict[str, BuiltinFunction], dict[str, str], dict[str, object]]:
-    document = cast("dict[str, object]", json.loads(_CATALOGUE_PATH.read_text(encoding="utf-8")))
-    functions = cast("dict[str, object]", document["functions"])
-    meta = cast("dict[str, object]", document["meta"])
-    aliases = cast("dict[str, str]", meta.get("aliases", {}))
+    document = load_json_object(_CATALOGUE_PATH.read_text(encoding="utf-8"), path="catalogue")
+    functions = json_object_field(document, "functions", path="catalogue")
+    meta = json_object_field(document, "meta", path="catalogue")
+    aliases_object = require_json_object(meta.get("aliases", {}), path="catalogue.meta.aliases")
+    aliases = {
+        name: require_json_string(target, path=f"catalogue.meta.aliases.{name}")
+        for name, target in aliases_object.items()
+    }
     parsed = {name: _parse_function(name, raw) for name, raw in functions.items()}
-    return parsed, dict(aliases), meta
+    meta_object = dict[str, object](meta)
+    return parsed, aliases, meta_object
 
 
 #: Canonical (casefolded) name -> signature, aliases, and catalogue metadata.

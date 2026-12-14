@@ -4,17 +4,20 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from typing import Any, Final, Literal, ParamSpec, TypeVar, cast
+from typing import Final, Literal, ParamSpec, TypeGuard, TypeVar, cast
 
-from lark import Tree
+from lark import Token, Tree
+from lark.tree import Meta
 from lark.visitors import v_args as _lark_v_args  # pyright: ignore[reportUnknownVariableType]
 
+from sattline_parser._json_types import JsonShapeError, require_json_object
 from sattline_parser.grammar import constants as const
 from sattline_parser.models.ast_model import CodeItem, FrameModule, ModuleTypeInstance, SingleModule, SourceSpan, VarRef
 from sattline_parser.models.clauses import CoordBox, CoordPair, NestedClipping
-from sattline_parser.models.tails import Tail
+from sattline_parser.models.expressions import SLExpression
+from sattline_parser.models.tails import LitStringTail, Tail, VarTail, is_expression_tail
 
-TransformerTree = Tree[Any]
+TransformerTree = Tree[object]
 TransformerItem = object
 ModuleInvocation = SingleModule | FrameModule | ModuleTypeInstance
 
@@ -124,17 +127,39 @@ def v_args(*args: object, **kwargs: object) -> Callable[[Callable[_P, _R]], Call
     return factory(*args, **kwargs)
 
 
+def is_tree(node: object) -> TypeGuard[TransformerTree]:
+    """Return True when *node* is a Lark Tree."""
+    return isinstance(node, Tree)
+
+
+def is_token(node: object) -> TypeGuard[Token]:
+    """Return True when *node* is a Lark Token."""
+    return isinstance(node, Token)
+
+
+def is_item_list(node: object) -> TypeGuard[list[TransformerItem]]:
+    """Return True when *node* is a nested item list produced by a rule."""
+    return isinstance(node, list)
+
+
+def is_object_tuple(node: object) -> TypeGuard[tuple[object, ...]]:
+    """Return True when *node* is a tuple of arbitrary items."""
+    return isinstance(node, tuple)
+
+
 def tree_children(tree: TransformerTree) -> list[TransformerItem]:
-    return cast(list[TransformerItem], tree.children)
+    """Return the children of *tree* as a flat item list."""
+    children: list[TransformerItem] = []
+    children.extend(tree.children)
+    return children
 
 
 def submodule_children(children: Iterable[TransformerItem]) -> list[ModuleInvocation]:
     submodules: list[ModuleInvocation] = []
     for child in children:
-        if isinstance(child, list):
-            nested = cast(list[TransformerItem], child)
+        if is_item_list(child):
             submodules.extend(
-                [item for item in nested if isinstance(item, (SingleModule, FrameModule, ModuleTypeInstance))]
+                [item for item in child if isinstance(item, (SingleModule, FrameModule, ModuleTypeInstance))]
             )
         elif isinstance(child, (SingleModule, FrameModule, ModuleTypeInstance)):
             submodules.append(child)
@@ -142,15 +167,16 @@ def submodule_children(children: Iterable[TransformerItem]) -> list[ModuleInvoca
 
 
 def float_tuple(raw: object, size: Literal[2, 5]) -> tuple[float, ...] | None:
-    if not isinstance(raw, tuple):
+    if not is_object_tuple(raw):
         return None
-    raw_values = cast(tuple[object, ...], raw)
-    if len(raw_values) < size:
+    if len(raw) < size:
         return None
-    values = raw_values[:size]
-    if not all(isinstance(value, (int, float)) for value in values):
-        return None
-    return tuple(float(cast(int | float, value)) for value in values)
+    values: list[float] = []
+    for value in raw[:size]:
+        if not isinstance(value, (int, float)):
+            return None
+        values.append(float(value))
+    return tuple(values)
 
 
 def groupconn_value(info: GroupConnInfo | None) -> VarRef | None:
@@ -163,21 +189,75 @@ def coord_pair(raw: object) -> tuple[float, float] | None:
     values = float_tuple(raw, 2)
     if values is None:
         return None
-    return cast(tuple[float, float], values)
+    return (values[0], values[1])
 
 
-def meta_span(meta: Any) -> SourceSpan | None:
+def is_coord_pair(value: object) -> TypeGuard[CoordPair]:
+    """True when *value* is a numeric ``(x, y)`` pair."""
+    if not is_object_tuple(value):
+        return False
+    return len(value) == 2 and all(isinstance(item, (int, float)) and not isinstance(item, bool) for item in value)
+
+
+def is_coord_box(value: object) -> TypeGuard[CoordBox]:
+    """True when *value* is a ``((x, y), (w, h))`` coordinate box."""
+    if not is_object_tuple(value):
+        return False
+    return len(value) == 2 and all(is_coord_pair(item) for item in value)
+
+
+def is_tail(value: object) -> TypeGuard[Tail]:
+    """True when *value* is an expression, bound tail, or literal string tail."""
+    return isinstance(value, (VarTail, LitStringTail)) or is_expression_tail(value)
+
+
+def require_expression(value: TransformerItem, context: str) -> SLExpression:
+    """Return *value* as an expression or fail with a typed boundary error."""
+    if not is_expression_tail(value):
+        raise ValueError(f"{context} expected an expression; got {type(value).__name__}: {value!r}")
+    return value
+
+
+def require_tail(value: TransformerItem, context: str) -> Tail:
+    """Return *value* as a tail or fail with a typed boundary error."""
+    if not is_tail(value):
+        raise ValueError(f"{context} expected a tail; got {type(value).__name__}: {value!r}")
+    return value
+
+
+def is_time_value_mapping(value: object) -> TypeGuard[dict[str, str | None]]:
+    """True when *value* is one ``time_value`` mapping with text or ``None``."""
+    try:
+        mapping = require_json_object(value)
+    except JsonShapeError:
+        return False
+    if const.GRAMMAR_VALUE_TIME_VALUE not in mapping:
+        return False
+    if len(mapping) != 1:
+        return False
+    raw_time = mapping[const.GRAMMAR_VALUE_TIME_VALUE]
+    return raw_time is None or isinstance(raw_time, str)
+
+
+def _meta_field(meta: Meta, name: str) -> object:
+    """Read one dynamically populated Lark ``Meta`` field, or ``None`` when absent."""
+    return getattr(meta, name, None)
+
+
+def meta_span(meta: Meta | None) -> SourceSpan | None:
     """Extract source span from Lark meta.
 
     Returns a span carrying character offsets (``start``/``end``) plus the
     one-based line/column of the span start. Requires ``start_pos``/``end_pos``,
     which Lark populates when ``propagate_positions`` is enabled; returns
-    ``None`` when the meta lacks them.
+    ``None`` when the meta is absent or lacks them.
     """
-    line = getattr(meta, "line", None)
-    column = getattr(meta, "column", None)
-    start_pos = getattr(meta, "start_pos", None)
-    end_pos = getattr(meta, "end_pos", None)
+    if meta is None:
+        return None
+    line = _meta_field(meta, "line")
+    column = _meta_field(meta, "column")
+    start_pos = _meta_field(meta, "start_pos")
+    end_pos = _meta_field(meta, "end_pos")
     if not isinstance(line, int) or not isinstance(column, int):
         return None
     if not isinstance(start_pos, int) or not isinstance(end_pos, int):
@@ -188,14 +268,13 @@ def meta_span(meta: Any) -> SourceSpan | None:
 def flatten_items(items: Iterable[TransformerItem]) -> Iterator[TransformerItem]:
     """Yield flat stream of items from possibly nested lists and Trees."""
     for it in items:
-        if isinstance(it, list):
-            yield from flatten_items(cast(list[TransformerItem], it))
-        elif isinstance(it, Tree) and it.data in (
+        if is_item_list(it):
+            yield from flatten_items(it)
+        elif is_tree(it) and it.data in (
             const.TREE_TAG_BASE_MODULE_BODY,
             const.TREE_TAG_MODULE_BODY,
         ):
-            tree = cast(TransformerTree, it)
-            yield from flatten_items(cast(list[TransformerItem], tree.children))
+            yield from flatten_items(tree_children(it))
         else:
             yield it
 
@@ -216,7 +295,17 @@ __all__ = [
     "flatten_items",
     "float_tuple",
     "groupconn_value",
+    "is_coord_box",
+    "is_coord_pair",
+    "is_item_list",
+    "is_object_tuple",
+    "is_tail",
+    "is_time_value_mapping",
+    "is_token",
+    "is_tree",
     "meta_span",
+    "require_expression",
+    "require_tail",
     "submodule_children",
     "tree_children",
     "v_args",

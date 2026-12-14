@@ -1,6 +1,4 @@
-# pyright: reportUnknownLambdaType=false
 from pathlib import Path
-from types import SimpleNamespace
 
 from sattline_parser import parse_source_file, parse_source_text
 from sattline_parser.formatting import formatter
@@ -22,6 +20,14 @@ from sattline_parser.models.expressions import (
 )
 
 _CORPUS = Path(__file__).resolve().parents[1] / "fixtures" / "corpus" / "valid"
+
+
+class _FallbackNode:
+    """A node the formatter has no typed branch for."""
+
+    def __str__(self) -> str:
+        return "FallbackNode"
+
 
 _PROGRAM_TEMPLATE = """\"SyntaxVersion\"
 \"OriginalFileDate\"
@@ -47,14 +53,14 @@ def _round_trip(code: list[object]) -> list[object]:
     return list(equationblocks[0].code)
 
 
-def test_format_list_handles_empty_and_inline_rendering():
+def test_format_list_handles_empty_and_inline_rendering() -> None:
     assert formatter.format_list([]) == "[]"
 
     rendered = formatter.format_list(["A", "B"], inline_if_singleline=True)
     assert rendered == "[A, B]"
 
 
-def test_format_list_aligns_variable_like_rows():
+def test_format_list_aligns_variable_like_rows() -> None:
     vars_like = [
         ast_model.Variable(name="A", datatype="integer", global_var=True),
         ast_model.Variable(name="Longer", datatype="string", const=True, state=True),
@@ -68,7 +74,7 @@ def test_format_list_aligns_variable_like_rows():
     assert "Global:" in rendered
 
 
-def test_format_optional_and_literal_expression_rendering():
+def test_format_optional_and_literal_expression_rendering() -> None:
     assert formatter.format_optional(None) == "None"
     assert formatter.format_optional(5) == "5"
 
@@ -77,7 +83,7 @@ def test_format_optional_and_literal_expression_rendering():
     assert formatter.format_expr(True) == "True"
 
 
-def test_format_expr_handles_statements_and_operators():
+def test_format_expr_handles_statements_and_operators() -> None:
     statement = Assignment(VarRef("A"), IntLiteral(4))
     if_stmt = IfStmt(
         branches=(
@@ -114,7 +120,7 @@ def test_format_expr_handles_statements_and_operators():
     assert rendered_fallback.startswith("('unknown-op', 1)")
 
 
-def test_format_seq_nodes_renders_all_node_types():
+def test_format_seq_nodes_renders_all_node_types() -> None:
     assign_stmt = Assignment(VarRef("A"), IntLiteral(1))
     step = ast_model.SFCStep(
         kind="init",
@@ -151,7 +157,7 @@ def test_format_seq_nodes_renders_all_node_types():
         ),
         ast_model.SFCTransitionSub(name="TS", body=[ast_model.SFCTransition(name="TSub", condition=None)]),
         forked_step,
-        SimpleNamespace(__str__=lambda self: "FallbackNode"),
+        _FallbackNode(),
     ]
 
     rendered = formatter.format_seq_nodes(nodes)
@@ -172,7 +178,7 @@ def test_format_seq_nodes_renders_all_node_types():
     assert "EndSubstep" in rendered
 
 
-def test_format_expr_handles_new_typed_expression_nodes():
+def test_format_expr_handles_new_typed_expression_nodes() -> None:
     assert formatter.format_expr(VarRef("Pump.State")) == "Pump.State"
     assert formatter.format_expr(VarRef("X", state="old")) == "X:Old"
     assert formatter.format_expr(VarRef("X", state="new")) == "X:New"

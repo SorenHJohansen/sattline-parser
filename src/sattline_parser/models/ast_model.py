@@ -6,7 +6,7 @@ import dataclasses
 import textwrap
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
-from typing import Any, Literal
+from typing import Literal, Self
 
 from ..names import fold_identifier
 from ._ast_model_support import (
@@ -123,7 +123,7 @@ class SourceSpan:
     line: int
     column: int
 
-    def __reduce__(self):
+    def __reduce__(self) -> tuple[type[Self], tuple[int, int, int, int]]:
         return (type(self), (self.start, self.end, self.line, self.column))
 
 
@@ -160,7 +160,7 @@ class IntLiteral(int):
         span: SourceSpan | None = None,
         clamped: bool = False,
         written: str | None = None,
-    ):
+    ) -> Self:
         obj = int.__new__(cls, value)
         object.__setattr__(obj, "span", span)
         object.__setattr__(obj, "clamped", clamped)
@@ -173,7 +173,7 @@ class IntLiteral(int):
     def __delattr__(self, name: str) -> None:
         raise dataclasses.FrozenInstanceError(f"cannot delete field {name!r} on a literal")
 
-    def __reduce__(self):
+    def __reduce__(self) -> tuple[type[Self], tuple[int, SourceSpan | None, bool, str | None]]:
         return (type(self), (int(self), self.span, self.clamped, self.written))
 
 
@@ -197,7 +197,7 @@ class FloatLiteral(float):
         span: SourceSpan | None = None,
         clamped: bool = False,
         written: str | None = None,
-    ):
+    ) -> Self:
         obj = float.__new__(cls, value)
         object.__setattr__(obj, "span", span)
         object.__setattr__(obj, "clamped", clamped)
@@ -210,7 +210,7 @@ class FloatLiteral(float):
     def __delattr__(self, name: str) -> None:
         raise dataclasses.FrozenInstanceError(f"cannot delete field {name!r} on a literal")
 
-    def __reduce__(self):
+    def __reduce__(self) -> tuple[type[Self], tuple[float, SourceSpan | None, bool, str | None]]:
         return (type(self), (float(self), self.span, self.clamped, self.written))
 
 
@@ -277,7 +277,7 @@ class Variable(FrozenNode):
         # Always return a string representation
         return self.datatype.value if isinstance(self.datatype, ScalarDatatype) else str(self.datatype)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         # Accept DataType or any-case string
         try:
             self.datatype = ScalarDatatype.from_any(self.datatype)
@@ -384,7 +384,7 @@ class InteractObject(FrozenNode):
 class GraphicsBinding(FrozenNode):
     kind: str
     raw_text: str
-    value: Any | None = None
+    value: object | None = None
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 

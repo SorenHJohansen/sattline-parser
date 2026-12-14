@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import TypedDict
 
 from sattline_parser.api import parse_and_validate
 from sattline_parser.ast import BasePicture, FrameModule, ModuleTypeDef, SingleModule
@@ -12,9 +12,31 @@ from sattline_parser.errors import PARSE_FAILURES
 from ._findings import Finding, finding_from_diagnostic, finding_from_parse_error
 from ._io import encoding_name
 
-__all__ = ["Analysis", "analyse", "summarise"]
+__all__ = ["Analysis", "Summary", "SummaryCounts", "analyse", "summarise"]
 
 _ModuleNode = BasePicture | SingleModule | FrameModule | ModuleTypeDef
+
+
+class SummaryCounts(TypedDict):
+    """Structural counts across the whole module tree of one unit."""
+
+    module_types: int
+    submodules: int
+    local_variables: int
+    sequences: int
+    equationblocks: int
+    graph_objects: int
+    interact_objects: int
+
+
+class Summary(TypedDict):
+    """The structural summary of one unit emitted by ``parse`` and ``diff``."""
+
+    file: str
+    program: str | None
+    name: str
+    encoding: str
+    counts: SummaryCounts
 
 
 def _module_nodes(root: BasePicture) -> list[_ModuleNode]:
@@ -40,7 +62,7 @@ class Analysis:
     """What one source produced: its findings and, when it parsed, its summary."""
 
     findings: tuple[Finding, ...]
-    summary: dict[str, Any] | None
+    summary: Summary | None
 
 
 def analyse(name: str, text: str, *, absolute: bool) -> Analysis:
@@ -59,7 +81,7 @@ def analyse(name: str, text: str, *, absolute: bool) -> Analysis:
     return Analysis(findings=findings, summary=summarise(name, text, picture))
 
 
-def summarise(name: str, text: str, picture: BasePicture, *, coded: bool = False) -> dict[str, Any]:
+def summarise(name: str, text: str, picture: BasePicture, *, coded: bool = False) -> Summary:
     """A structural summary of one unit (used by ``parse`` and ``diff``).
 
     The counts cover the whole module tree: nested submodules and module-type

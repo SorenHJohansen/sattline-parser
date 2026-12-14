@@ -19,7 +19,9 @@ from sattline_parser.models.ast_model import (
     BasePicture,
     DataType,
     Equation,
+    FloatLiteral,
     FrameModule,
+    IntLiteral,
     ModuleCode,
     ModuleTypeInstance,
     Sequence,
@@ -578,7 +580,12 @@ def _check_condition(condition: SLExpression, context: ValidationContext, *, con
 
 def _expression_span(expr: SLExpression) -> SourceSpan | None:
     """Span of a parsed expression node; primitives carry none."""
-    span = getattr(expr, "span", None)
+    if isinstance(
+        expr, (VarRef, BoolOp, NotOp, Compare, BinOp, UnaryOp, FuncCall, TernaryOp, IntLiteral, FloatLiteral)
+    ):
+        span = expr.span
+    else:
+        return None
     return span if isinstance(span, SourceSpan) else None
 
 

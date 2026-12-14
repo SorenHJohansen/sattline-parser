@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from sattline_parser import parse_source_text, walk
+from sattline_parser.models._reflection import dataclass_field_value
 from sattline_parser.models.ast_model import InteractObject, SourceSpan
 from sattline_parser.models.clauses import (
     Alignment,
@@ -96,7 +97,7 @@ def test_every_modelled_payload_carries_a_source_span() -> None:
     for node_type in checked:
         nodes = _nodes(picture, node_type)
         assert nodes, node_type.__name__
-        assert all(getattr(node, "span", None) is not None for node in nodes), node_type.__name__
+        assert all(dataclass_field_value(node, "span") is not None for node in nodes), node_type.__name__
 
     buttons = [node for node in _nodes(picture, PickButton) if isinstance(node, PickButton)]
     assert buttons

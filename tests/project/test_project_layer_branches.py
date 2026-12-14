@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """Branch coverage for conditional arcs the project layer tests do not reach.
 
 Every test here targets one existing decision in the project layer, not a new
@@ -29,6 +28,7 @@ from sattline_parser.project import (
     graphics_parsing,
 )
 from sattline_parser.project import executor as executor_module
+from sattline_parser.project import scope as scope_module
 from sattline_parser.project._atomic import PrivateDirectory
 from sattline_parser.project.ast_cache import source_snapshot
 from sattline_parser.project.executor import parse_code_file
@@ -260,6 +260,14 @@ def test_cycle_search_skips_a_clean_visible_set_before_the_recursive_one() -> No
         validator.assert_no_moduletype_cycles()
 
     assert excinfo.value.cycle == ("LoopType", "LoopType")
+
+
+def test_closure_cycle_search_returns_none_when_no_visible_closure_has_a_cycle() -> None:
+    clean_edges = {"clean": (("alpha", "beta"),)}
+    loop_edges = {"loopy": (("alpha", "alpha"),)}
+
+    assert scope_module._first_closure_cycle({"clean": frozenset({"clean"})}, clean_edges) is None
+    assert scope_module._first_closure_cycle({"loopy": frozenset({"loopy"})}, loop_edges) == ("alpha", "alpha")
 
 
 def test_datecode_conflicts_skip_a_moduletype_without_a_datecode() -> None:

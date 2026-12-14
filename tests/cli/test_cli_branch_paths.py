@@ -1,9 +1,10 @@
-# pyright: reportPrivateUsage=false, reportMissingParameterType=false, reportUnknownArgumentType=false, reportUnknownMemberType=false, reportUnknownParameterType=false, reportUnknownVariableType=false
 """Branch coverage for CLI helpers whose rare sides normal commands do not reach."""
 
 from __future__ import annotations
 
 import argparse
+
+import pytest
 
 from sattline_parser.ast import FrameModule, ModuleCode, ModuleHeader, Sequence, SFCTransition, Variable
 from sattline_parser.cli._ast_walk import _QueryVisitor
@@ -67,7 +68,7 @@ def test_a_finding_with_a_line_below_one_has_no_sarif_region() -> None:
     assert "region" not in physical
 
 
-def test_a_finding_with_a_source_line_but_no_column_prints_no_caret(capsys) -> None:
+def test_a_finding_with_a_source_line_but_no_column_prints_no_caret(capsys: pytest.CaptureFixture[str]) -> None:
     finding = Finding(
         severity="error",
         message="bad value",
@@ -92,7 +93,7 @@ def test_a_scan_detail_that_is_not_parser_text_keeps_the_whole_message() -> None
     assert _normalize_scan_message(message) == message
 
 
-def test_a_rule_without_details_prints_no_details_line(capsys) -> None:
+def test_a_rule_without_details_prints_no_details_line(capsys: pytest.CaptureFixture[str]) -> None:
     rule = Rule(
         code=DiagnosticCode.UNDEFINED_VARIABLE,
         summary="A used variable must be declared.",
@@ -116,7 +117,7 @@ def test_a_tree_walk_keeps_an_already_visited_neighbour_as_an_edge() -> None:
     assert walked == [{"from": "Alpha", "to": "Beta"}, {"from": "Alpha", "to": "Beta"}]
 
 
-def test_project_text_without_diagnostics_and_a_row_without_a_line(capsys) -> None:
+def test_project_text_without_diagnostics_and_a_row_without_a_line(capsys: pytest.CaptureFixture[str]) -> None:
     programs: dict[str, SattLineProgram] = {}
     validation: list[dict[str, object]] = [
         {"program": "Unit", "code": "SL-V019", "message": "Missing name", "line": None, "column": None}
@@ -132,7 +133,7 @@ def test_project_text_without_diagnostics_and_a_row_without_a_line(capsys) -> No
     assert "  SL-V019 Unit: Missing name" in out
 
 
-def test_graph_text_prints_a_row_without_a_line(capsys) -> None:
+def test_graph_text_prints_a_row_without_a_line(capsys: pytest.CaptureFixture[str]) -> None:
     validation: list[dict[str, object]] = [
         {"program": "Unit", "code": "SL-V019", "message": "Missing name", "line": None, "column": None}
     ]

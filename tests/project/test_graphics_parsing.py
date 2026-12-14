@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, cast
 
 import pytest
 from lark import Tree
 
-from sattline_parser.models.ast_model import GraphicsBinding, IntLiteral, SourceSpan
+from sattline_parser.models.ast_model import FloatLiteral, GraphicsBinding, IntLiteral, SourceSpan
+from sattline_parser.models.expressions import Compare, NotOp
 from sattline_parser.project import (
     MAX_GRAPHICS_COMPANION_BYTES,
     GraphicsParseError,
@@ -23,6 +23,8 @@ from sattline_parser.project import (
 from sattline_parser.project import graphics_bindings as bindings
 from sattline_parser.project.graphics_bindings import _rebase_expression_spans
 from sattline_parser.project.graphics_parsing import GraphicsParseError as ModuleGraphicsParseError
+
+from .._typing_support import assert_isinstance
 
 
 def test_the_graphics_size_limit_and_error_are_on_the_project_surface() -> None:
@@ -231,8 +233,8 @@ def test_rebase_expression_spans_rebuilds_nested_dataclasses_and_containers() ->
 
     assert binding is not None
     assert binding.span == SourceSpan(start=17, end=32, line=3, column=18)
-    assert binding.value is not None
-    assert binding.value.span == binding.span
+    value = assert_isinstance(binding.value, NotOp)
+    assert value.span == binding.span
 
 
 def test_rebase_expression_spans_walks_dicts_lists_tuples_and_trees() -> None:
@@ -244,15 +246,15 @@ def test_rebase_expression_spans_walks_dicts_lists_tuples_and_trees() -> None:
         "plain": 3,
     }
 
-    rebased = cast("dict[str, Any]", bindings._rebase_expression_spans(payload, line=2, column=3, start=10))
+    rebased = bindings._rebase_expression_spans(payload, line=2, column=3, start=10)
 
     expected = SourceSpan(start=10, end=11, line=2, column=3)
-    assert rebased["span"] == expected
-    items = cast("list[Any]", rebased["items"])
-    assert items[0] == expected
-    assert cast("tuple[Any, ...]", items[1])[0] == expected
-    assert cast("Tree[Any]", rebased["tree"]).children[0] == expected
-    assert rebased["plain"] == 3
+    assert rebased == {
+        "span": expected,
+        "items": [expected, (expected,)],
+        "tree": Tree("expression", [expected]),
+        "plain": 3,
+    }
 
 
 def test_parse_graphics_text_binding_spans_are_offsets_into_the_companion_text() -> None:
@@ -282,8 +284,8 @@ def test_parse_graphics_text_binding_spans_are_offsets_into_the_companion_text()
         line=4,
         column=18,
     )
-    assert expr_binding.value is not None
-    value_span = expr_binding.value.span
+    expr_value = assert_isinstance(expr_binding.value, NotOp)
+    value_span = expr_value.span
     assert isinstance(value_span, SourceSpan)
     assert value_span == expr_binding.span
 
@@ -358,7 +360,8 @@ def test_parse_graphics_text_reports_an_over_deep_expression_as_a_warning() -> N
 def test_expression_float_literals_carry_companion_spans() -> None:
     model = parse_graphics_text("pad\r\n Expr True 11 Level > 5.5\r\n")
 
-    literal = model.bindings[0].value.right  # type: ignore[attr-defined]
+    compare = assert_isinstance(model.bindings[0].value, Compare)
+    literal = assert_isinstance(compare.right, FloatLiteral)
     assert literal.span is not None
     assert (literal.span.line, literal.span.column) == (2, 23)
     assert (literal.span.start, literal.span.end) == (27, 30)
@@ -367,8 +370,8 @@ def test_expression_float_literals_carry_companion_spans() -> None:
 def test_expression_numeric_literals_carry_companion_spans() -> None:
     model = parse_graphics_text("pad\r\n Expr True 9 Level > 5\r\n")
 
-    compare = model.bindings[0].value
-    literal = compare.right  # type: ignore[attr-defined]
+    compare = assert_isinstance(model.bindings[0].value, Compare)
+    literal = assert_isinstance(compare.right, IntLiteral)
     assert literal.span is not None
     assert (literal.span.line, literal.span.column) == (2, 22)
     assert (literal.span.start, literal.span.end) == (26, 27)
@@ -406,11 +409,14 @@ def test_parse_graphics_text_turns_transformer_failures_into_warnings(
     """A transformer defect on one binding is a message, not an escaped traceback."""
 
     class FailingTransformer:
-        def transform(self, tree: Tree[Any]) -> object:
+        def transform(self: FailingTransformer, tree: Tree[object]) -> object:
             del tree
             raise error
 
-    monkeypatch.setattr(bindings, "SLTransformer", lambda: FailingTransformer())
+    def failing_transformer() -> FailingTransformer:
+        return FailingTransformer()
+
+    monkeypatch.setattr(bindings, "SLTransformer", failing_transformer)
 
     model = parse_graphics_text(" Expr  True  15 not ZoomableVar\r\n")
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import sattline_parser.formatting as formatting
 from sattline_parser.formatting import formatter, source
 
@@ -26,9 +28,11 @@ def test_export_set_matches_the_documented_surface() -> None:
 
 
 def test_every_export_resolves_to_the_implementation() -> None:
+    formatting_exports: Mapping[str, object] = vars(formatting)
     for name in formatting.__all__:
         module = _IMPLEMENTATIONS.get(name, formatter)
-        assert getattr(formatting, name) is getattr(module, name), name
+        module_exports: Mapping[str, object] = vars(module)
+        assert formatting_exports[name] is module_exports[name], name
 
 
 def test_all_names_are_unique_and_sorted() -> None:

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Any, Literal, cast
+from typing import Literal, cast
 
 from lark import Token, Tree
+from lark.tree import Meta
 
 from sattline_parser.grammar import constants as const
 from sattline_parser.models._ast_model_support import InitValue
@@ -36,6 +37,10 @@ from ._module_shared import (
     TransformerItem,
     TransformerTree,
     flatten_items,
+    is_item_list,
+    is_object_tuple,
+    is_time_value_mapping,
+    is_tree,
     meta_span,
     submodule_children,
     tree_children,
@@ -90,17 +95,17 @@ def _scan_variable_modifiers(items: list[TransformerItem], idx: int) -> tuple[di
 class ModuleAssemblyMixin:
     """Mixin providing module body normalization and AST assembly methods."""
 
-    def PRIVATE_KW(self, _: object) -> PrivateMarker:  # noqa: N802
+    def PRIVATE_KW(self, _: object) -> PrivateMarker:
         """Grammar PRIVATE_KW terminal -> private marker."""
         return PrivateMarker()
 
     def module_body(self, items: list[TransformerItem]) -> TransformerTree:
         """Grammar module_body -> Tree (keep structure for collectors)."""
-        return Tree(const.TREE_TAG_MODULE_BODY, cast(list[Any], items))
+        return Tree[object](const.TREE_TAG_MODULE_BODY, items)
 
     def base_module_body(self, items: list[TransformerItem]) -> TransformerTree:
         """Grammar base_module_body -> Tree (keep structure for collectors)."""
-        return Tree(const.TREE_TAG_BASE_MODULE_BODY, cast(list[Any], items))
+        return Tree[object](const.TREE_TAG_BASE_MODULE_BODY, items)
 
     def base_picture_module(self, items: list[TransformerItem]) -> BasePicture:
         """Grammar base_picture_module -> BasePicture (root module with header + definitions)."""
@@ -142,8 +147,8 @@ class ModuleAssemblyMixin:
                 is_frame_module = True
             elif isinstance(it, int) and not isinstance(it, bool) and datecode is None:
                 datecode = it
-            elif isinstance(it, Tree):
-                tree = cast(TransformerTree, it)
+            elif is_tree(it):
+                tree = it
                 if tree.data == const.TREE_TAG_DATATYPE_LIST:
                     datatype_defs.extend([x for x in tree_children(tree) if isinstance(x, DataType)])
                 elif tree.data == const.TREE_TAG_MODULETYPE_LIST:
@@ -202,8 +207,8 @@ class ModuleAssemblyMixin:
                 modulecode = _only_one_block(modulecode, item, "ModuleCode")
             elif isinstance(item, GroupConnInfo):
                 scan_group_info = item
-            elif isinstance(item, Tree):
-                tree = cast(TransformerTree, item)
+            elif is_tree(item):
+                tree = item
                 if tree.data == const.GRAMMAR_VALUE_MODULEPARAMETERS:
                     moduleparameters.extend([x for x in tree_children(tree) if isinstance(x, Variable)])
                 elif tree.data == const.GRAMMAR_VALUE_LOCALVARIABLES:
@@ -263,9 +268,8 @@ class ModuleAssemblyMixin:
                 header = item
             elif isinstance(item, str) and moduletype_name is None:
                 moduletype_name = item
-            elif isinstance(item, Tree) and item.data == const.TREE_TAG_MODULETYPE_PAR_LIST:
-                tree = cast(TransformerTree, item)
-                param_mappings.extend([x for x in tree_children(tree) if isinstance(x, ParameterMapping)])
+            elif is_tree(item) and item.data == const.TREE_TAG_MODULETYPE_PAR_LIST:
+                param_mappings.extend([x for x in tree_children(item) if isinstance(x, ParameterMapping)])
 
         if not header:
             raise ValueError("Missing module header")
@@ -279,7 +283,7 @@ class ModuleAssemblyMixin:
         )
 
     @v_args(meta=True)
-    def variable_name(self, meta: Any, children: list[TransformerItem]) -> VarRef:
+    def variable_name(self, meta: Meta, children: list[TransformerItem]) -> VarRef:
         """Grammar variable_name -> VarRef with full dotted path and optional state suffix."""
         parts: list[str] = []
         state: str | None = None
@@ -298,7 +302,7 @@ class ModuleAssemblyMixin:
         return VarRef(name="".join(parts), state=state, span=meta_span(meta))
 
     @v_args(meta=True)
-    def moduletype_definition(self, meta: Any, items: list[TransformerItem]) -> ModuleTypeDef:
+    def moduletype_definition(self, meta: Meta, items: list[TransformerItem]) -> ModuleTypeDef:
         """Grammar moduletype_definition -> ModuleTypeDef (named module type with datecode)."""
         datecode: int | None = None
         moduleparameters: list[Variable] = []
@@ -337,17 +341,13 @@ class ModuleAssemblyMixin:
                 modulecode = _only_one_block(modulecode, it, "ModuleCode")
             elif isinstance(it, GroupConnInfo):
                 scan_group_info = it
-            elif isinstance(it, Tree):
+            elif is_tree(it):
                 if it.data == const.GRAMMAR_VALUE_MODULEPARAMETERS:
-                    moduleparameters.extend(
-                        [x for x in tree_children(cast(TransformerTree, it)) if isinstance(x, Variable)]
-                    )
+                    moduleparameters.extend([x for x in tree_children(it) if isinstance(x, Variable)])
                 elif it.data == const.GRAMMAR_VALUE_LOCALVARIABLES:
-                    localvariables.extend(
-                        [x for x in tree_children(cast(TransformerTree, it)) if isinstance(x, Variable)]
-                    )
+                    localvariables.extend([x for x in tree_children(it) if isinstance(x, Variable)])
                 elif it.data == const.TREE_TAG_SUBMODULES:
-                    submodules.extend(submodule_children(tree_children(cast(TransformerTree, it))))
+                    submodules.extend(submodule_children(tree_children(it)))
 
         if name is None:
             raise ValueError("module type definition has no name; the source cannot be transformed")
@@ -372,19 +372,18 @@ class ModuleAssemblyMixin:
 
     def moduletype_definitions(self, items: list[TransformerItem]) -> TransformerTree:
         """Grammar moduletype_definitions -> Tree of ModuleTypeDefs."""
-        out: list[Any] = []
+        out: list[TransformerItem] = []
         for it in items:
             if isinstance(it, ModuleTypeDef):
                 out.append(it)
-            elif isinstance(it, Tree) and it.data == const.TREE_TAG_MODULETYPE_DEFINITION:
-                tree = cast(TransformerTree, it)
-                for child in tree_children(tree):
+            elif is_tree(it) and it.data == const.TREE_TAG_MODULETYPE_DEFINITION:
+                for child in tree_children(it):
                     if isinstance(child, ModuleTypeDef):
                         out.append(child)
-        return Tree(const.TREE_TAG_MODULETYPE_LIST, out)
+        return Tree[object](const.TREE_TAG_MODULETYPE_LIST, out)
 
     @v_args(meta=True)
-    def moduletype_par_transfer(self, meta: Any, items: list[TransformerItem]) -> ParameterMapping:
+    def moduletype_par_transfer(self, meta: Meta, items: list[TransformerItem]) -> ParameterMapping:
         """Grammar moduletype_par_transfer -> ParameterMapping (variable => value)."""
         if not items:
             raise ValueError("moduletype_par_transfer received empty items")
@@ -413,7 +412,7 @@ class ModuleAssemblyMixin:
             is_duration = True
             idx += 1
 
-        source_literal: Any | None = None
+        source_literal: InitValue | None = None
         source_var: VarRef | None = None
         source_type: MappingSource = MappingSource.VALUE
 
@@ -422,11 +421,8 @@ class ModuleAssemblyMixin:
             if isinstance(source, VarRef):
                 source_var = source
                 source_type = MappingSource.VARIABLE
-            elif isinstance(source, (int, float, str, bool)):
+            elif isinstance(source, (int, float, str, bool)) or is_time_value_mapping(source):
                 source_literal = source
-                source_type = MappingSource.VALUE
-            elif isinstance(source, dict) and const.GRAMMAR_VALUE_TIME_VALUE in source:
-                source_literal = cast(dict[str, object], source)
                 source_type = MappingSource.VALUE
             else:
                 raise ValueError(f"moduletype_par_transfer unexpected source: {source!r}")
@@ -443,16 +439,16 @@ class ModuleAssemblyMixin:
 
     def moduletype_par_list(self, items: list[TransformerItem]) -> TransformerTree:
         """Grammar moduletype_par_list -> Tree of ParameterMappings."""
-        return Tree(
+        return Tree[object](
             const.TREE_TAG_MODULETYPE_PAR_LIST,
-            cast(list[Any], [x for x in items if isinstance(x, ParameterMapping)]),
+            [x for x in items if isinstance(x, ParameterMapping)],
         )
 
     def invocation_tail(self, items: list[TransformerItem]) -> TransformerTree | None:
         """Grammar invocation_tail -> optional parameter list Tree."""
         for it in items:
-            if isinstance(it, Tree) and it.data == const.TREE_TAG_MODULETYPE_PAR_LIST:
-                return cast(TransformerTree, it)
+            if is_tree(it) and it.data == const.TREE_TAG_MODULETYPE_PAR_LIST:
+                return it
         return None
 
     def scan_group(self, items: list[TransformerItem]) -> GroupConnInfo:
@@ -465,7 +461,7 @@ class ModuleAssemblyMixin:
         return GroupConnInfo(var, is_global)
 
     @v_args(meta=True)
-    def variable_item(self, meta: Any, items: list[TransformerItem]) -> tuple[str, str | None, SourceSpan | None]:
+    def variable_item(self, meta: Meta, items: list[TransformerItem]) -> tuple[str, str | None, SourceSpan | None]:
         """Grammar variable_item -> (name, description, span) tuple."""
         if not items or not isinstance(items[0], str):
             raise ValueError("variable_item missing variable name")
@@ -478,18 +474,16 @@ class ModuleAssemblyMixin:
     def duration_value(self, items: list[TransformerItem]) -> tuple[TransformerItem, bool]:
         """Grammar duration_value -> (value, is_duration=True) tuple."""
         value = items[1] if len(items) > 1 else None
-        return cast(tuple[TransformerItem, bool], (value, True))
+        return (value, True)
 
     def opt_var_init(self, items: list[TransformerItem]) -> tuple[TransformerItem, bool] | None:
         """Grammar opt_var_init -> (value, is_duration) tuple or None."""
         if not items:
             return None
         init_value = items[1] if len(items) > 1 else None
-        if isinstance(init_value, tuple):
-            pair = cast(tuple[TransformerItem, TransformerItem], init_value)
-            if len(pair) == 2:
-                return cast(tuple[TransformerItem, bool], pair)
-        return cast(tuple[TransformerItem, bool], (init_value, False))
+        if is_object_tuple(init_value) and len(init_value) == 2 and isinstance(init_value[1], bool):
+            return (init_value[0], init_value[1])
+        return (init_value, False)
 
     def time_value(self, items: list[TransformerItem]) -> dict[str, str | None]:
         """Grammar time_value -> dict with the written time string.
@@ -513,8 +507,18 @@ class ModuleAssemblyMixin:
 
         var_items: list[tuple[str, str | None, SourceSpan | None]] = []
         idx = 0
-        while idx < len(items) and isinstance(items[idx], tuple):
-            var_items.append(cast(tuple[str, str | None, SourceSpan | None], items[idx]))
+        while idx < len(items):
+            current = items[idx]
+            if not is_object_tuple(current) or len(current) != 3:
+                break
+            name_raw, desc_raw, span_raw = current
+            if not (
+                isinstance(name_raw, str)
+                and (desc_raw is None or isinstance(desc_raw, str))
+                and (span_raw is None or isinstance(span_raw, SourceSpan))
+            ):
+                break
+            var_items.append((name_raw, desc_raw, span_raw))
             idx += 1
         if not var_items:
             return []
@@ -524,9 +528,12 @@ class ModuleAssemblyMixin:
             global_flag = True
             idx += 1
 
-        if idx >= len(items) or not isinstance(items[idx], str):
+        if idx >= len(items):
             raise ValueError("Expected datatype NAME in variable_group")
-        datatype = cast(str, items[idx])
+        datatype_raw = items[idx]
+        if not isinstance(datatype_raw, str):
+            raise ValueError("Expected datatype NAME in variable_group")
+        datatype = datatype_raw
         idx += 1
 
         modifier_flags, attribute_order, idx = _scan_variable_modifiers(items, idx)
@@ -535,13 +542,12 @@ class ModuleAssemblyMixin:
         init_is_duration = False
         if idx < len(items):
             init_raw = items[idx]
-            if isinstance(init_raw, tuple):
-                init_tuple = cast(tuple[object, ...], init_raw)
-                if len(init_tuple) == 2:
-                    init_value = init_tuple[0]
-                    init_is_duration = isinstance(init_tuple[1], bool) and init_tuple[1]
+            if is_object_tuple(init_raw):
+                if len(init_raw) == 2:
+                    init_value = init_raw[0]
+                    init_is_duration = isinstance(init_raw[1], bool) and init_raw[1]
                 else:
-                    init_value = cast(object, init_raw)
+                    init_value = init_raw
             else:
                 init_value = init_raw
 
@@ -581,40 +587,38 @@ class ModuleAssemblyMixin:
 
     def variable_list(self, items: list[TransformerItem]) -> TransformerTree:
         """Grammar variable_list -> Tree of all Variables in group."""
-        out: list[Any] = []
+        out: list[TransformerItem] = []
         for group in items:
-            if isinstance(group, list):
-                out.extend(cast(list[Any], group))
-        return Tree(const.TREE_TAG_VAR_LIST, out)
+            if is_item_list(group):
+                out.extend(group)
+        return Tree[object](const.TREE_TAG_VAR_LIST, out)
 
     def moduleparameters(self, items: list[TransformerItem]) -> TransformerTree:
         """Grammar moduleparameters -> Tree of module parameter Variables."""
-        parameters: list[Any] = []
+        parameters: list[TransformerItem] = []
         for it in items:
-            if isinstance(it, Tree) and it.data == const.TREE_TAG_VAR_LIST:
-                tree = cast(TransformerTree, it)
-                parameters = cast(list[Any], tree_children(tree))
-        return Tree(const.GRAMMAR_VALUE_MODULEPARAMETERS, parameters)
+            if is_tree(it) and it.data == const.TREE_TAG_VAR_LIST:
+                parameters = tree_children(it)
+        return Tree[object](const.GRAMMAR_VALUE_MODULEPARAMETERS, parameters)
 
     def localvariables(self, items: list[TransformerItem]) -> TransformerTree:
         """Grammar localvariables -> Tree of local Variables."""
-        variables: list[Any] = []
+        variables: list[TransformerItem] = []
         for it in items:
-            if isinstance(it, Tree) and it.data == const.TREE_TAG_VAR_LIST:
-                tree = cast(TransformerTree, it)
-                variables = cast(list[Any], tree_children(tree))
-        return Tree(const.GRAMMAR_VALUE_LOCALVARIABLES, variables)
+            if is_tree(it) and it.data == const.TREE_TAG_VAR_LIST:
+                variables = tree_children(it)
+        return Tree[object](const.GRAMMAR_VALUE_LOCALVARIABLES, variables)
 
     def submodules(self, items: list[TransformerItem]) -> TransformerTree:
         """Grammar submodules -> Tree of module invocation nodes."""
-        submodule_items: list[ModuleInvocation] = []
+        submodule_items: list[TransformerItem] = []
         for item in flatten_items(items):
             if isinstance(item, (SingleModule, FrameModule, ModuleTypeInstance)):
                 submodule_items.append(item)
-        return Tree(const.TREE_TAG_SUBMODULES, cast(list[Any], submodule_items))
+        return Tree[object](const.TREE_TAG_SUBMODULES, submodule_items)
 
     @v_args(meta=True)
-    def record(self, meta: Any, items: list[TransformerItem]) -> DataType:
+    def record(self, meta: Meta, items: list[TransformerItem]) -> DataType:
         """Grammar record -> DataType definition with optional description and fields."""
         name: str | None = None
         description: str | None = None
@@ -636,8 +640,8 @@ class ModuleAssemblyMixin:
                     description = item
             elif isinstance(item, int) and not isinstance(item, bool) and datecode is None:
                 datecode = item
-            elif isinstance(item, Tree) and item.data == const.TREE_TAG_VAR_LIST:
-                fields = [child for child in tree_children(cast(TransformerTree, item)) if isinstance(child, Variable)]
+            elif is_tree(item) and item.data == const.TREE_TAG_VAR_LIST:
+                fields = [child for child in tree_children(item) if isinstance(child, Variable)]
 
         if name is None:
             raise ValueError("record is missing datatype name")
@@ -653,15 +657,13 @@ class ModuleAssemblyMixin:
 
     def datatype_typedefinitions(self, items: list[TransformerItem]) -> TransformerTree:
         """Grammar datatype_typedefinitions -> Tree of DataType records."""
-        records: list[DataType] = []
+        records: list[TransformerItem] = []
         for item in items:
             if isinstance(item, DataType):
                 records.append(item)
-            elif isinstance(item, Tree):
-                records.extend(
-                    [child for child in tree_children(cast(TransformerTree, item)) if isinstance(child, DataType)]
-                )
-        return Tree(const.TREE_TAG_DATATYPE_LIST, cast(list[Any], records))
+            elif is_tree(item):
+                records.extend([child for child in tree_children(item) if isinstance(child, DataType)])
+        return Tree[object](const.TREE_TAG_DATATYPE_LIST, records)
 
 
 __all__ = ["ModuleAssemblyMixin"]

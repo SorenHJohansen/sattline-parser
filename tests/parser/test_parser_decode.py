@@ -7,10 +7,11 @@ import re
 import pytest
 from lark.exceptions import UnexpectedInput
 
+from sattline_parser.api import parse_source_file
 from sattline_parser.api import parse_source_text as parser_core_parse_source_text
 from sattline_parser.ast import ModuleHeader, walk
 from sattline_parser.preprocessing.compressed import (
-    _MARKER_RE,  # pyright: ignore[reportPrivateUsage]
+    _MARKER_RE,
     SCANNER_TOKENS,
     PreprocessError,
     decode_compressed,
@@ -138,8 +139,6 @@ def test_undefined_byte_inside_an_unterminated_comment_still_fails(tmp_path: pat
     An undefined CP1252 byte inside an unterminated comment cannot be repaired,
     so the strict decode error survives instead of the file being guessed at.
     """
-    from sattline_parser.api import parse_source_file  # noqa: PLC0415
-
     source = tmp_path / "Broken.s"
     source.write_bytes(b'"Syntax version 2.23, date: 2026-10-26-12:00:00.000 N"\n(* \x81')
     with pytest.raises(UnicodeDecodeError):

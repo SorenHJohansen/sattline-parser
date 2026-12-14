@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """Branch paths in source provenance, decoding, and AST traversal helpers.
 
 Every test here exercises a branch that the ordinary corpus does not reach. The
@@ -8,14 +7,14 @@ assertions pin the observable contract of the branch, not just that the line ran
 from __future__ import annotations
 
 import logging
-from typing import cast
 
 import pytest
-from lark import Lark, Token, Tree
+from lark import Token, Tree
 from lark.exceptions import UnexpectedCharacters
 
 from sattline_parser import SourceTooDeepError, parse_source_text
 from sattline_parser import source_io as parser_api
+from sattline_parser._lark_errors import set_parse_error_position
 from sattline_parser.models import ast_model as m
 from sattline_parser.models.clauses import Alignment, FlagClause
 from sattline_parser.models.expressions import VarRef
@@ -24,6 +23,8 @@ from sattline_parser.models.walk import iter_child_nodes, iter_literal_leaves
 from sattline_parser.preprocessing import MAX_IDE_LINE_LENGTH, render_ide_text
 from sattline_parser.preprocessing.compressed import PreprocessError
 from sattline_parser.source_document import SourceDocument, is_remapped, remap_parse_error
+
+from .._typing_support import invalid_value
 
 _PLAIN_PROGRAM = (
     '"Syntax version 2.23, date: 2026-04-23-12:00:00.000 N"\n'
@@ -74,7 +75,7 @@ def test_render_ide_text_scans_a_comment_region_as_opaque() -> None:
 def test_remap_parse_error_leaves_an_error_without_an_integer_position_alone() -> None:
     document = SourceDocument.identity("abc\n")
     error = UnexpectedCharacters("abc\n", 1, 1, 2)
-    error.pos_in_stream = None  # pyright: ignore[reportAttributeAccessIssue]
+    set_parse_error_position(error, line=1, column=2, pos_in_stream=None)
 
     remap_parse_error(error, document)
 
@@ -130,6 +131,6 @@ def test_recursion_error_in_the_parser_is_silent_when_logging_is_disabled(
     caplog.clear()
 
     with pytest.raises(SourceTooDeepError):
-        parse_source_text(_PLAIN_PROGRAM, parser=cast(Lark, _RecursiveParser()), log_failures=False)
+        parse_source_text(_PLAIN_PROGRAM, parser=invalid_value(_RecursiveParser()), log_failures=False)
 
     assert _parser_log_records(caplog) == []

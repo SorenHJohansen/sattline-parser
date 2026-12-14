@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from itertools import count
 from pathlib import Path
-from typing import Any
+from typing import Protocol
 
 import pytest
 
 from sattline_parser.project import LoadMode, SattLineProject
 
 _ROOT_KEYWORD = '"Syntax version 2.23, date: 2026-04-23-12:00:00.000 N"\n'
+
+
+class _Benchmark(Protocol):
+    def __call__[T](self, function: Callable[..., T], *args: object, **kwargs: object) -> T: ...
 
 
 def _body(name: str) -> str:
@@ -114,31 +119,33 @@ def moduletype_project(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, 
     return root, ("Main",)
 
 
-def test_bench_project_load_deep_chain(benchmark: Any, deep_project: tuple[Path, tuple[str, ...]]) -> None:
+def test_bench_project_load_deep_chain(benchmark: _Benchmark, deep_project: tuple[Path, tuple[str, ...]]) -> None:
     root, targets = deep_project
     project = benchmark(lambda: _load(root, targets))
     assert len(project.programs()) == 12
 
 
-def test_bench_project_load_wide_graph(benchmark: Any, wide_project: tuple[Path, tuple[str, ...]]) -> None:
+def test_bench_project_load_wide_graph(benchmark: _Benchmark, wide_project: tuple[Path, tuple[str, ...]]) -> None:
     root, targets = wide_project
     project = benchmark(lambda: _load(root, targets))
     assert len(project.programs()) == 41
 
 
-def test_bench_project_load_diamond(benchmark: Any, diamond_project: tuple[Path, tuple[str, ...]]) -> None:
+def test_bench_project_load_diamond(benchmark: _Benchmark, diamond_project: tuple[Path, tuple[str, ...]]) -> None:
     root, targets = diamond_project
     project = benchmark(lambda: _load(root, targets))
     assert len(project.programs()) == 4
 
 
-def test_bench_project_load_moduletype_graph(benchmark: Any, moduletype_project: tuple[Path, tuple[str, ...]]) -> None:
+def test_bench_project_load_moduletype_graph(
+    benchmark: _Benchmark, moduletype_project: tuple[Path, tuple[str, ...]]
+) -> None:
     root, targets = moduletype_project
     project = benchmark(lambda: _load(root, targets))
     assert len(project.programs()) == 1
 
 
-def test_bench_project_load_uncached(benchmark: Any, diamond_project: tuple[Path, tuple[str, ...]]) -> None:
+def test_bench_project_load_uncached(benchmark: _Benchmark, diamond_project: tuple[Path, tuple[str, ...]]) -> None:
     """The baseline: no cache directory, so no source is hashed."""
     root, targets = diamond_project
     project = benchmark(lambda: _load(root, targets, cache_dir=None))
@@ -146,7 +153,7 @@ def test_bench_project_load_uncached(benchmark: Any, diamond_project: tuple[Path
 
 
 def test_bench_project_load_cold_ast_cache(
-    benchmark: Any, tmp_path: Path, diamond_project: tuple[Path, tuple[str, ...]]
+    benchmark: _Benchmark, tmp_path: Path, diamond_project: tuple[Path, tuple[str, ...]]
 ) -> None:
     """Each round starts with an empty AST cache, so it parses and stores."""
     root, targets = diamond_project
@@ -160,7 +167,7 @@ def test_bench_project_load_cold_ast_cache(
 
 
 def test_bench_project_load_warm_ast_cache(
-    benchmark: Any, tmp_path: Path, diamond_project: tuple[Path, tuple[str, ...]]
+    benchmark: _Benchmark, tmp_path: Path, diamond_project: tuple[Path, tuple[str, ...]]
 ) -> None:
     """A primed cache still reads each source to verify the digest."""
     root, targets = diamond_project

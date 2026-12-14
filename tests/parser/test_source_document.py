@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """The public ``SourceDocument`` contract: a valid map, and the line rule."""
 
 from __future__ import annotations

@@ -17,12 +17,28 @@ from __future__ import annotations
 import ctypes
 import os
 import stat
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Protocol
 
 __all__ = ["AccessControlEntry", "acl_is_private", "is_reparse_point", "windows_directory_is_private"]
+
+
+class _Win32Function(Protocol):
+    """One Win32 entry point loaded through ctypes."""
+
+    argtypes: Sequence[object]
+    restype: object
+    __call__: Callable[..., object]
+
+
+class _Win32Library(Protocol):
+    """A Win32 DLL exposing entry points by name."""
+
+    __getattr__: Callable[[str], _Win32Function]
+
 
 #: ``ACCESS_ALLOWED_ACE_TYPE`` and ``ACCESS_DENIED_ACE_TYPE`` from ``winnt.h``.
 _ACCESS_ALLOWED_ACE_TYPE = 0
@@ -79,6 +95,11 @@ class AccessControlEntry:
     ace_type: int = _ACCESS_ALLOWED_ACE_TYPE
 
 
+def _stat_file_attributes(info: os.stat_result) -> int:
+    """The Windows file-attribute bits, absent on POSIX ``stat_result``."""
+    return int(getattr(info, "st_file_attributes", 0))
+
+
 def is_reparse_point(info: os.stat_result) -> bool:
     """Whether a directory entry is a symlink or another reparse point.
 
@@ -88,7 +109,7 @@ def is_reparse_point(info: os.stat_result) -> bool:
     """
     if stat.S_ISLNK(info.st_mode):
         return True
-    return bool(getattr(info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT)
+    return bool(_stat_file_attributes(info) & _FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 def acl_is_private(
@@ -149,7 +170,7 @@ def _windows_security_descriptor_is_private(path: Path) -> bool:  # pragma: no c
     return acl_is_private(owner_sid, entries, user_sid)
 
 
-def _windows_privacy_report(  # pyright: ignore[reportUnusedFunction]
+def _windows_privacy_report(
     path: Path,
 ) -> str:  # pragma: no cover - needs Windows
     """A one-line explanation of the Windows verdict, for diagnostics and tests.
@@ -207,7 +228,7 @@ def _windows_privacy_state(  # pragma: no cover - needs Windows
         kernel32.LocalFree(descriptor)
 
 
-def _bind_win32(advapi32: Any, kernel32: Any) -> None:  # pragma: no cover - needs Windows
+def _bind_win32(advapi32: _Win32Library, kernel32: _Win32Library) -> None:  # pragma: no cover - needs Windows
     """Declare the prototypes every Win32 call in this module relies on.
 
     Without ``restype``, ctypes truncates a 64-bit ``HANDLE`` or pointer to a C
@@ -250,15 +271,16 @@ def _bind_win32(advapi32: Any, kernel32: Any) -> None:  # pragma: no cover - nee
     kernel32.LocalFree.restype = ctypes.c_void_p
 
 
-def _system_dll(name: str) -> Any:  # pragma: no cover - needs Windows
+def _system_dll(name: str) -> _Win32Library:  # pragma: no cover - needs Windows
     """Load one Win32 system library with last-error reporting."""
     # ``WinDLL`` exists only in the Windows typeshed, and this module is
     # imported on every platform.
-    win_dll = cast(Callable[..., Any], ctypes.WinDLL)  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
-    return win_dll(name, use_last_error=True)
+    if sys.platform == "win32":
+        return ctypes.WinDLL(name, use_last_error=True)
+    raise OSError("Win32 system libraries are unavailable on this platform")
 
 
-def _current_user_sid(advapi32: Any, kernel32: Any) -> str | None:  # pragma: no cover - needs Windows
+def _current_user_sid(advapi32: _Win32Library, kernel32: _Win32Library) -> str | None:  # pragma: no cover
     """The string SID of the user this process runs as, or ``None``."""
     token = ctypes.c_void_p()
     if advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)) == 0:
@@ -282,7 +304,9 @@ def _current_user_sid(advapi32: Any, kernel32: Any) -> str | None:  # pragma: no
         kernel32.CloseHandle(token)
 
 
-def _sid_to_string(advapi32: Any, kernel32: Any, sid: ctypes.c_void_p) -> str | None:  # pragma: no cover
+def _sid_to_string(
+    advapi32: _Win32Library, kernel32: _Win32Library, sid: ctypes.c_void_p
+) -> str | None:  # pragma: no cover
     """Convert a binary SID to its ``S-1-...`` form, or ``None``."""
     if not sid:
         return None
@@ -296,7 +320,7 @@ def _sid_to_string(advapi32: Any, kernel32: Any, sid: ctypes.c_void_p) -> str | 
 
 
 def _access_control_entries(  # pragma: no cover - needs Windows
-    advapi32: Any, kernel32: Any, dacl: ctypes.c_void_p
+    advapi32: _Win32Library, kernel32: _Win32Library, dacl: ctypes.c_void_p
 ) -> tuple[AccessControlEntry, ...] | None:
     """Read every ACE of *dacl*, or ``None`` when one cannot be read."""
     acl = ctypes.cast(dacl, ctypes.POINTER(_Acl))
@@ -369,3 +393,8 @@ class _TokenUser(ctypes.Structure):  # pragma: no cover - needs Windows
     """The ``TOKEN_USER`` payload of a token query."""
 
     _fields_ = [("user", _SidAndAttributes)]
+
+
+#: Windows diagnostic hook used by tests; referencing it here keeps the helper
+#: visible to static analysis without exporting it as public API.
+_DIAGNOSTIC_HOOKS = (_windows_privacy_report,)

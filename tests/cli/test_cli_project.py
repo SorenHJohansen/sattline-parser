@@ -1,4 +1,3 @@
-# pyright: reportMissingParameterType=false, reportPrivateUsage=false, reportUnknownArgumentType=false, reportUnknownMemberType=false, reportUnknownParameterType=false, reportUnknownVariableType=false
 """``sattline project``: programs, artifacts, dependency graph and cycles."""
 
 from __future__ import annotations
@@ -25,14 +24,14 @@ def _cycles(edges: list[tuple[str, str]]) -> list[list[str]]:
 _LIB_SOURCE = VALID_SOURCE.replace("name: Sample", "name: {name}")
 
 
-def _program(directory, name: str, dependencies: str | None = None) -> None:
+def _program(directory: Path, name: str, dependencies: str | None = None) -> None:
     """Write a code unit, plus a .l sidecar when dependencies are declared."""
     write_source(directory, f"{name}.s", _LIB_SOURCE.replace("{name}", name))
     if dependencies is not None:
         (directory / f"{name}.l").write_bytes(dependencies.encode("cp1252"))
 
 
-def test_programs_artifacts_and_edges(tmp_path, capsys) -> None:
+def test_programs_artifacts_and_edges(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _program(tmp_path, "Base")
     _program(tmp_path, "Child", "Base")
     _program(tmp_path, "Leaf", "Child")
@@ -46,7 +45,9 @@ def test_programs_artifacts_and_edges(tmp_path, capsys) -> None:
     assert "edges: 2" in out
 
 
-def test_a_later_library_with_the_same_name_is_not_discovered(tmp_path, capsys) -> None:
+def test_a_later_library_with_the_same_name_is_not_discovered(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """The loading path holds one library per name; a shadowed root adds no targets."""
     first = tmp_path / "one" / "libs"
     second = tmp_path / "two" / "libs"
@@ -63,7 +64,7 @@ def test_a_later_library_with_the_same_name_is_not_discovered(tmp_path, capsys) 
     assert "Beta" not in out
 
 
-def test_graph_only_and_traversal(tmp_path, capsys) -> None:
+def test_graph_only_and_traversal(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _program(tmp_path, "Base")
     _program(tmp_path, "Child", "Base")
     _program(tmp_path, "Leaf", "Child")
@@ -78,7 +79,7 @@ def test_graph_only_and_traversal(tmp_path, capsys) -> None:
     assert "child -> base" in capsys.readouterr().out
 
 
-def test_json_payload(tmp_path, capsys) -> None:
+def test_json_payload(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _program(tmp_path, "Base")
     _program(tmp_path, "Child", "Base")
 
@@ -111,7 +112,7 @@ _DISTRIBUTION_EMPTY = (
 )
 
 
-def test_json_payload_reports_executing_system(tmp_path, capsys) -> None:
+def test_json_payload_reports_executing_system(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _program(tmp_path, "Running")
     _program(tmp_path, "Idle")
     _program(tmp_path, "Unknown")
@@ -133,7 +134,7 @@ def test_json_payload_reports_executing_system(tmp_path, capsys) -> None:
     assert rows["Unknown"]["distribution"] is None
 
 
-def test_text_output_reports_executing_system(tmp_path, capsys) -> None:
+def test_text_output_reports_executing_system(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _program(tmp_path, "Running")
     _program(tmp_path, "Idle")
     _program(tmp_path, "Unknown")
@@ -148,7 +149,7 @@ def test_text_output_reports_executing_system(tmp_path, capsys) -> None:
     assert "distribution=- exec=-" in out
 
 
-def test_malformed_distribution_companion_is_a_finding(tmp_path, capsys) -> None:
+def test_malformed_distribution_companion_is_a_finding(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _program(tmp_path, "Main")
     write_source(tmp_path, "Main.p", "not a distribution companion\n")
 
@@ -156,27 +157,30 @@ def test_malformed_distribution_companion_is_a_finding(tmp_path, capsys) -> None
     assert "distribution companion" in capsys.readouterr().out
 
 
-def test_default_cache_dir_ignores_a_relative_xdg_cache_home(tmp_path, monkeypatch) -> None:
+def test_default_cache_dir_ignores_a_relative_xdg_cache_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A relative cache root would put the cache inside the tree being read."""
     monkeypatch.setenv("XDG_CACHE_HOME", "relative-cache")
 
     assert project_cmd._default_cache_dir() is None
 
 
-def test_default_cache_dir_survives_an_unknown_home(tmp_path, monkeypatch) -> None:
+def test_default_cache_dir_survives_an_unknown_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing_home(_cls: type[Path]) -> Path:
+        raise RuntimeError("no home directory")
+
     monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
-    monkeypatch.setattr(project_cmd.Path, "home", classmethod(lambda cls: (_ for _ in ()).throw(RuntimeError())))
+    monkeypatch.setattr(project_cmd.Path, "home", classmethod(missing_home))
 
     assert project_cmd._default_cache_dir() is None
 
 
-def test_default_cache_dir_honours_an_absolute_xdg_cache_home(tmp_path, monkeypatch) -> None:
+def test_default_cache_dir_honours_an_absolute_xdg_cache_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
 
     assert project_cmd._default_cache_dir() == tmp_path / "sattline-parser" / "project"
 
 
-def test_search_path_notation_uses_the_written_order(tmp_path, capsys) -> None:
+def test_search_path_notation_uses_the_written_order(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     gc = tmp_path / "LibA" / "UnitLib"
     ha = tmp_path / "LibB" / "UnitLib"
     gc.mkdir(parents=True)
@@ -204,7 +208,7 @@ def test_search_path_notation_uses_the_written_order(tmp_path, capsys) -> None:
     assert [row["resolved_base"] for row in payload["programs"]] == [str(gc.resolve())]
 
 
-def test_positional_roots_use_the_written_order(tmp_path, capsys) -> None:
+def test_positional_roots_use_the_written_order(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     gc = tmp_path / "LibA" / "UnitLib"
     ha = tmp_path / "LibB" / "UnitLib"
     gc.mkdir(parents=True)
@@ -221,31 +225,33 @@ def test_positional_roots_use_the_written_order(tmp_path, capsys) -> None:
     assert [row["resolved_base"] for row in payload["programs"]] == [str(gc.resolve())]
 
 
-def test_search_path_and_positional_roots_are_mutually_exclusive(tmp_path, capsys) -> None:
+def test_search_path_and_positional_roots_are_mutually_exclusive(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     _program(tmp_path, "Program1")
 
     assert main(["project", str(tmp_path), "--search-path", str(tmp_path)]) == ExitCode.USAGE
     assert "either ROOT... or --search-path" in capsys.readouterr().err
 
 
-def test_search_path_base_requires_search_path(tmp_path, capsys) -> None:
+def test_search_path_base_requires_search_path(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _program(tmp_path, "Program1")
 
     assert main(["project", str(tmp_path), "--search-path-base", str(tmp_path)]) == ExitCode.USAGE
     assert "--search-path-base requires --search-path" in capsys.readouterr().err
 
 
-def test_search_path_with_no_entries_is_a_usage_error(tmp_path, capsys) -> None:
+def test_search_path_with_no_entries_is_a_usage_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["project", "--search-path", " , ,, "]) == ExitCode.USAGE
     assert "no entries" in capsys.readouterr().err
 
 
-def test_project_without_a_root_is_a_usage_error(capsys) -> None:
+def test_project_without_a_root_is_a_usage_error(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["project"]) == ExitCode.USAGE
     assert "expected at least one root" in capsys.readouterr().err
 
 
-def test_missing_root_and_empty_tree_are_usage_errors(tmp_path, capsys) -> None:
+def test_missing_root_and_empty_tree_are_usage_errors(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["project", str(tmp_path / "Absent")]) == ExitCode.USAGE
     assert "cannot read" in capsys.readouterr().err
 
@@ -258,7 +264,7 @@ def test_missing_root_and_empty_tree_are_usage_errors(tmp_path, capsys) -> None:
     assert "no source files directly under" in capsys.readouterr().err
 
 
-def test_sources_nested_below_a_root_are_not_discovered(tmp_path, capsys) -> None:
+def test_sources_nested_below_a_root_are_not_discovered(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     library = tmp_path / "Library"
     library.mkdir()
     _program(library, "Base")
@@ -272,7 +278,7 @@ def test_sources_nested_below_a_root_are_not_discovered(tmp_path, capsys) -> Non
     assert "programs: 1" in capsys.readouterr().out
 
 
-def test_load_failure_is_a_finding(tmp_path, capsys) -> None:
+def test_load_failure_is_a_finding(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _program(tmp_path, "Child", "MissingLib")
 
     assert main(["project", str(tmp_path)]) == ExitCode.FINDINGS
@@ -286,7 +292,9 @@ def test_load_failure_is_a_finding(tmp_path, capsys) -> None:
     assert [row["rule"] for row in payload["findings"]] == ["PROJECT_LOAD_ERROR"]
 
 
-def test_a_load_failure_logs_no_parser_trace_without_debug(tmp_path, capsys, caplog) -> None:
+def test_a_load_failure_logs_no_parser_trace_without_debug(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
     """A failed parse is the structured finding, not a parser log on stderr."""
     write_source(tmp_path, "Broken.s", PARSE_ERROR_SOURCE)
 
@@ -298,7 +306,7 @@ def test_a_load_failure_logs_no_parser_trace_without_debug(tmp_path, capsys, cap
     assert caplog.records == []
 
 
-def test_a_parse_failure_in_the_tree_carries_its_position(tmp_path, capsys) -> None:
+def test_a_parse_failure_in_the_tree_carries_its_position(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """A load finding keeps the cause's parser sentence and location."""
     write_source(tmp_path, "Broken.s", PARSE_ERROR_SOURCE)
 
@@ -312,7 +320,9 @@ def test_a_parse_failure_in_the_tree_carries_its_position(tmp_path, capsys) -> N
 
 
 @pytest.mark.parametrize("workers", ["1", "2"])
-def test_a_load_failure_names_the_broken_file_and_its_failing_line(tmp_path, capsys, workers) -> None:
+def test_a_load_failure_names_the_broken_file_and_its_failing_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], workers: str
+) -> None:
     """The finding carries the artifact path and the excerpt, not just a number."""
     write_source(tmp_path, "Broken.s", PARSE_ERROR_SOURCE)
 
@@ -324,7 +334,9 @@ def test_a_load_failure_names_the_broken_file_and_its_failing_line(tmp_path, cap
     assert finding["source_line"] == "ENDDEF (*BasePicture*)"
 
 
-def test_debug_keeps_the_parser_trace_for_a_load_failure(tmp_path, caplog, capsys) -> None:
+def test_debug_keeps_the_parser_trace_for_a_load_failure(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
     write_source(tmp_path, "Broken.s", PARSE_ERROR_SOURCE)
 
     with caplog.at_level(logging.ERROR, logger="sattline_parser"):
@@ -335,7 +347,7 @@ def test_debug_keeps_the_parser_trace_for_a_load_failure(tmp_path, caplog, capsy
     assert capsys.readouterr().err.count("Parser parse failure") == 1
 
 
-def test_cli_an_unreadable_root_is_an_input_error(tmp_path, capsys) -> None:
+def test_cli_an_unreadable_root_is_an_input_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """A root the process may not list is exit 2, never an internal error."""
     if os.name != "posix" or os.geteuid() == 0:
         pytest.skip("mode bits deny reads on POSIX, and root bypasses them")
@@ -350,7 +362,9 @@ def test_cli_an_unreadable_root_is_an_input_error(tmp_path, capsys) -> None:
         root.chmod(0o755)
 
 
-def test_a_root_that_cannot_be_probed_is_an_input_error(tmp_path, capsys, monkeypatch) -> None:
+def test_a_root_that_cannot_be_probed_is_an_input_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     root = tmp_path / "probe"
     root.mkdir()
     real_exists = Path.exists
@@ -366,7 +380,7 @@ def test_a_root_that_cannot_be_probed_is_an_input_error(tmp_path, capsys, monkey
     assert "cannot read" in capsys.readouterr().err
 
 
-def test_targets_flag_limits_the_load(tmp_path, capsys) -> None:
+def test_targets_flag_limits_the_load(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _program(tmp_path, "Base")
     _program(tmp_path, "Child", "Base")
 
@@ -378,7 +392,9 @@ def test_targets_flag_limits_the_load(tmp_path, capsys) -> None:
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions as a non-root user")
-def test_an_unreadable_body_is_a_finding_not_an_internal_error(tmp_path, capsys) -> None:
+def test_an_unreadable_body_is_a_finding_not_an_internal_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     _program(tmp_path, "Broken")
     (tmp_path / "Broken.s").chmod(0)
 
@@ -387,14 +403,14 @@ def test_an_unreadable_body_is_a_finding_not_an_internal_error(tmp_path, capsys)
     assert payload["findings"][0]["rule"] == "PROJECT_LOAD_ERROR"
 
 
-def test_bad_target_is_a_finding(tmp_path, capsys) -> None:
+def test_bad_target_is_a_finding(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _program(tmp_path, "Base")
 
     assert main(["project", str(tmp_path), "--targets", "Nope"]) == ExitCode.FINDINGS
     assert "cannot load project" in capsys.readouterr().out
 
 
-def test_of_without_depth_walks_the_whole_tree(tmp_path, capsys) -> None:
+def test_of_without_depth_walks_the_whole_tree(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _program(tmp_path, "Base")
     _program(tmp_path, "Child", "Base")
     _program(tmp_path, "Leaf", "Child")
@@ -403,7 +419,7 @@ def test_of_without_depth_walks_the_whole_tree(tmp_path, capsys) -> None:
     assert capsys.readouterr().out.splitlines() == ["leaf -> child", "child -> base"]
 
 
-def test_graph_json_payload(tmp_path, capsys) -> None:
+def test_graph_json_payload(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _program(tmp_path, "Base")
     _program(tmp_path, "Child", "Base")
 
@@ -413,7 +429,7 @@ def test_graph_json_payload(tmp_path, capsys) -> None:
     assert payload["edges"] == [{"from": "child", "to": "base"}]
 
 
-def test_unknown_of_is_a_finding(tmp_path, capsys) -> None:
+def test_unknown_of_is_a_finding(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _program(tmp_path, "Base")
 
     assert main(["project", str(tmp_path), "--graph", "--of", "Nope"]) == ExitCode.FINDINGS
@@ -425,7 +441,7 @@ def test_unknown_of_is_a_finding(tmp_path, capsys) -> None:
     assert payload["findings"][0]["rule"] == "PROJECT_QUERY_ERROR"
 
 
-def test_graph_mode_prints_and_reports_validation_findings(tmp_path, capsys) -> None:
+def test_graph_mode_prints_and_reports_validation_findings(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     write_source(tmp_path, "Faulty.s", CONSECUTIVE_STEPS_SOURCE)
 
     assert main(["project", str(tmp_path), "--graph"]) == ExitCode.FINDINGS
@@ -438,7 +454,7 @@ def test_graph_mode_prints_and_reports_validation_findings(tmp_path, capsys) -> 
     assert payload["validation"][0]["code"] == "SL-V016"
 
 
-def test_dependency_cycle_is_a_load_error(tmp_path, capsys) -> None:
+def test_dependency_cycle_is_a_load_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _program(tmp_path, "Alpha", "Beta")
     _program(tmp_path, "Beta", "Alpha")
 
@@ -481,7 +497,7 @@ ENDDEF (*BasePicture*);
 """
 
 
-def test_moduletype_cycle_is_a_load_error(tmp_path, capsys) -> None:
+def test_moduletype_cycle_is_a_load_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (tmp_path / "Loop.s").write_text(_RECURSIVE_MODULE_TYPE_SOURCE, encoding="utf-8")
 
     assert main(["project", str(tmp_path)]) == ExitCode.FINDINGS
@@ -490,7 +506,7 @@ def test_moduletype_cycle_is_a_load_error(tmp_path, capsys) -> None:
     assert "module type instantiates itself recursively: LoopType -> LoopType" in out
 
 
-def test_bad_depth_is_a_usage_error(tmp_path, capsys) -> None:
+def test_bad_depth_is_a_usage_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _program(tmp_path, "Base")
 
     assert main(["project", str(tmp_path), "--depth", "zero"]) == ExitCode.USAGE
@@ -541,7 +557,7 @@ def test_cycles_keeps_opposite_orderings_with_the_same_members_apart() -> None:
     ]
 
 
-def test_cache_flags(tmp_path, capsys) -> None:
+def test_cache_flags(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _program(tmp_path, "Base")
     _program(tmp_path, "Child", "Base")
     explicit = tmp_path / "explicit-cache"
@@ -558,7 +574,9 @@ def test_cache_flags(tmp_path, capsys) -> None:
     assert any(explicit.rglob("*"))
 
 
-def test_default_cache_dir_is_the_xdg_cache(tmp_path, capsys, monkeypatch) -> None:
+def test_default_cache_dir_is_the_xdg_cache(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     _program(tmp_path, "Base")
     cache_home = tmp_path / "xdg"
     monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
@@ -571,23 +589,34 @@ def test_default_cache_dir_is_the_xdg_cache(tmp_path, capsys, monkeypatch) -> No
     assert any(default_cache.rglob("*"))
 
 
-def test_workers_flag_defaults_to_cpu_count_capped(monkeypatch) -> None:
-    monkeypatch.setattr(project_cmd.os, "cpu_count", lambda: 2)
+def test_workers_flag_defaults_to_cpu_count_capped(monkeypatch: pytest.MonkeyPatch) -> None:
+    def two_cpus() -> int | None:
+        return 2
+
+    def sixty_four_cpus() -> int | None:
+        return 64
+
+    def unknown_cpu_count() -> int | None:
+        return None
+
+    monkeypatch.setattr(project_cmd.os, "cpu_count", two_cpus)
     assert project_cmd._default_workers() == 2
-    monkeypatch.setattr(project_cmd.os, "cpu_count", lambda: 64)
+    monkeypatch.setattr(project_cmd.os, "cpu_count", sixty_four_cpus)
     assert project_cmd._default_workers() == project_cmd._MAX_DEFAULT_WORKERS
-    monkeypatch.setattr(project_cmd.os, "cpu_count", lambda: None)
+    monkeypatch.setattr(project_cmd.os, "cpu_count", unknown_cpu_count)
     assert project_cmd._default_workers() == 1
 
 
-def test_workers_flag_rejects_a_count_past_the_cap(tmp_path, capsys) -> None:
+def test_workers_flag_rejects_a_count_past_the_cap(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _program(tmp_path, "Base")
 
     assert main(["project", str(tmp_path), "--workers", "1000"]) == ExitCode.USAGE
     assert "or less" in capsys.readouterr().err
 
 
-def test_two_roots_with_a_shared_unit_name_use_the_first_root(tmp_path, capsys) -> None:
+def test_two_roots_with_a_shared_unit_name_use_the_first_root(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """The earlier root wins; the later body is not loaded and not reported."""
     first = tmp_path / "r1"
     second = tmp_path / "r2"

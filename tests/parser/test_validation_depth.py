@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 
 from sattline_parser import MAX_SOURCE_DEPTH, SourceTooDeepError, parse_source_text
-from sattline_parser.ast import Assignment, BinOp, VarRef
+from sattline_parser.ast import Assignment, BasePicture, BinOp, SLExpression, VarRef
 from sattline_parser.validation import validate_basepicture
 from sattline_parser.validation.validator import MAX_VALIDATED_DEPTH
 
@@ -32,12 +32,12 @@ _PROGRAM = (
 )
 
 
-def _picture_with_expression_depth(depth: int):
+def _picture_with_expression_depth(depth: int) -> BasePicture:
     picture = parse_source_text(_PROGRAM, log_failures=False)
     assert picture.modulecode is not None
     equations = picture.modulecode.equationblocks
     assert equations is not None
-    expression: object = VarRef("A")
+    expression: SLExpression = VarRef("A")
     for _ in range(depth):
         expression = BinOp(expression, "+", VarRef("A"))
     equations[0].code[0] = Assignment(VarRef("R"), expression)

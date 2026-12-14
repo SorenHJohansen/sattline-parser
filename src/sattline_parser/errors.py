@@ -21,10 +21,11 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from lark.exceptions import UnexpectedCharacters, UnexpectedEOF, UnexpectedInput, UnexpectedToken
 
+from sattline_parser._lark_errors import ParseErrorFields, parse_error_fields
 from sattline_parser.source_document import is_remapped, split_source_lines
 
 if TYPE_CHECKING:
@@ -93,9 +94,10 @@ class SourceTooDeepError(UnexpectedInput):
 
     def __reduce__(self) -> tuple[object, tuple[object, ...]]:
         """Preserve ``limit`` and the position fields across pickling."""
+        fields = parse_error_fields(self)
         return (
             _rebuild_source_too_deep,
-            (self.limit, getattr(self, "line", None), getattr(self, "column", None), self.pos_in_stream),
+            (self.limit, fields.line, fields.column, fields.pos_in_stream),
         )
 
 
@@ -226,9 +228,8 @@ def _label_order(label: str) -> tuple[bool, str]:
     return (label != "';'", label.casefold())
 
 
-def _expected_labels(expected: object) -> tuple[str, ...]:
-    candidates = cast("Collection[str]", expected) if isinstance(expected, Collection) else ()
-    names = [name for name in candidates if name not in _ALWAYS_ALLOWED]
+def _expected_labels(expected: Collection[str]) -> tuple[str, ...]:
+    names = [name for name in expected if name not in _ALWAYS_ALLOWED]
     if not names:
         return ()
     spellings = _terminal_spellings()
@@ -242,12 +243,10 @@ def _join_labels(labels: tuple[str, ...]) -> str:
     return ", ".join(labels[:-1]) + f" or {labels[-1]}"
 
 
-def _unexpected_found(exc: UnexpectedInput) -> str | None:
-    token = getattr(exc, "token", None)
-    if token is not None:
-        return None if getattr(token, "type", None) == "$END" else str(token)[:40]
-    char = getattr(exc, "char", None)
-    return char if isinstance(char, str) else None
+def _unexpected_found(fields: ParseErrorFields) -> str | None:
+    if fields.token is not None:
+        return None if fields.token_type == "$END" else str(fields.token)[:40]  # nosec B105 - token name, not a credential
+    return fields.char
 
 
 def _unexpected_hint(found: str | None, labels: tuple[str, ...], *, line: int | None) -> str | None:
@@ -267,8 +266,9 @@ def _unexpected_hint(found: str | None, labels: tuple[str, ...], *, line: int | 
 
 def _unexpected_description(exc: UnexpectedInput) -> tuple[str, str | None, tuple[str, ...], str | None]:
     """``(sentence, hint, expected labels, found)`` for a parse failure."""
-    found = _unexpected_found(exc)
-    labels = _expected_labels(getattr(exc, "expected", None))
+    fields = parse_error_fields(exc)
+    found = _unexpected_found(fields)
+    labels = _expected_labels(fields.expected)
     if found is None:
         sentence = "unexpected end of file" if isinstance(exc, (UnexpectedEOF, UnexpectedToken)) else "unexpected input"
     elif isinstance(exc, UnexpectedCharacters):
@@ -277,7 +277,7 @@ def _unexpected_description(exc: UnexpectedInput) -> tuple[str, str | None, tupl
         sentence = f"unexpected {found!r}"
     if labels:
         sentence = f"{sentence}; expected {_join_labels(labels)}"
-    return sentence, _unexpected_hint(found, labels, line=getattr(exc, "line", None)), labels, found
+    return sentence, _unexpected_hint(found, labels, line=fields.line), labels, found
 
 
 def _mapped_error_position(exc: UnexpectedInput, source_document: SourceDocument) -> int | None:
@@ -290,8 +290,8 @@ def _mapped_error_position(exc: UnexpectedInput, source_document: SourceDocument
     """
     if is_remapped(exc):
         return None
-    pos = getattr(exc, "pos_in_stream", None)
-    if not isinstance(pos, int):
+    pos = parse_error_fields(exc).pos_in_stream
+    if pos is None:
         return None
     return source_document.map_position(pos)
 
@@ -329,10 +329,11 @@ def describe_parse_error(
     normalized (decoded) coordinates, the reported line/column are mapped back
     to the original source and the excerpt is taken from the original text.
     """
-    line = getattr(exc, "line", None)
-    column = getattr(exc, "column", None)
+    fields = parse_error_fields(exc)
+    line = fields.line
+    column = fields.column
     if isinstance(exc, UnexpectedInput):
-        position = getattr(exc, "pos_in_stream", None)
+        position = fields.pos_in_stream
         mapped: int | None = None
         if source_document is not None:
             mapped = _mapped_error_position(exc, source_document)
@@ -441,3 +442,8 @@ def _log_parser_failure(
         },
         exc_info=(type(exc), exc, exc.__traceback__),
     )
+
+
+#: Internal alias for modules that call the failure logger. The leading
+#: underscore name stays in ``__all__`` for existing internal importers.
+log_parser_failure = _log_parser_failure

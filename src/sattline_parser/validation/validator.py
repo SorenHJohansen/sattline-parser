@@ -11,15 +11,15 @@ point in :mod:`sattline_parser.api`.
 
 from __future__ import annotations
 
-import dataclasses
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import cast
+from typing import TypeGuard
 
 from sattline_parser.builtins.records import BUILTIN_RECORD_SPECS
 from sattline_parser.errors import SourceTooDeepError
 from sattline_parser.models import walk
+from sattline_parser.models._reflection import dataclass_field_values, is_dataclass_instance
 from sattline_parser.models.ast_model import (
     BasePicture,
     DataType,
@@ -55,6 +55,15 @@ from sattline_parser.validation.transfers import check_parameter_transfers
 from sattline_parser.validation.type_graph import TypeGraph
 
 Submodule = SingleModule | FrameModule | ModuleTypeInstance
+
+
+def _is_object_mapping(value: object) -> TypeGuard[Mapping[object, object]]:
+    return isinstance(value, Mapping)
+
+
+def _is_list_or_tuple(value: object) -> TypeGuard[list[object] | tuple[object, ...]]:
+    return isinstance(value, (list, tuple))
+
 
 #: Deepest AST node nesting :func:`validate_basepicture` accepts.
 #:
@@ -167,18 +176,16 @@ def _check_numeric_literal_ranges(root: object, errors: list[Diagnostic]) -> Non
                 )
             )
             continue
-        if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        if is_dataclass_instance(value):
             identity = id(value)
             if identity in seen:
                 continue
             seen.add(identity)
-            stack.extend(getattr(value, field.name) for field in dataclasses.fields(value))
-        elif isinstance(value, Mapping):
-            mapping = cast("Mapping[object, object]", value)
-            stack.extend(mapping.values())
-        elif isinstance(value, (list, tuple)):
-            sequence = cast("Sequence[object]", value)
-            stack.extend(sequence)
+            stack.extend(dataclass_field_values(value))
+        elif _is_object_mapping(value):
+            stack.extend(value.values())
+        elif _is_list_or_tuple(value):
+            stack.extend(value)
 
 
 def _reject_over_deep_tree(bp: BasePicture) -> None:

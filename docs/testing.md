@@ -18,6 +18,7 @@ the focused test passes, then the wider gates pass.
 | `tests/fixtures/validation/expectations.json` | Golden expectations for validation findings |
 | `tests/fixtures/project/companions/` | One committed companion file per artifact kind, written from a synthetic example, plus a CP1252 sidecar |
 | `tests/conftest.py` | Shared pytest configuration |
+| `tests/_typing_support.py` | Central typed test helpers: `parse_picture`, `assert_isinstance`, `invalid_value` |
 | `tests/*/_support.py` | Helpers shared inside one test directory |
 
 `tests` and every test subdirectory are packages. That keeps module names
@@ -114,7 +115,11 @@ The coverage gates:
 `check_branch_coverage.py` is the authoritative branch gate because coverage's
 config cannot express separate line and branch fail thresholds. It also prints
 how many executable lines the exclusion rules keep outside the line gate, so
-100 percent is not mistaken for full-source coverage.
+100 percent is not mistaken for full-source coverage. The report configuration
+also excludes one-line signatures whose entire body is `...`, as used by
+protocol methods and overload stubs, so those stubs do not need a
+`pragma: no cover` comment. Write concrete functions with a real body so this
+narrow pattern cannot hide executable behavior.
 
 The gate runs on one matrix leg only (Python 3.13). Coverage totals depend on
 interpreter bytecode, so gating every leg triples the most expensive job and can
@@ -195,6 +200,7 @@ flowchart LR
     L --> L4["bandit"]
     L --> L5["pre-commit"]
     L --> L6["build_changelog.py --check"]
+    L --> L7["typing ratchet"]
     T --> T1["check_branch_coverage.py on 3.13"]
     T --> T2["plain pytest on 3.12 and 3.14"]
     T --> T3["coverage.xml exists on 3.13"]
@@ -255,23 +261,42 @@ fails the job.
 ruff check src tests scripts benchmarks fuzzing
 ruff format --check src tests scripts benchmarks fuzzing
 pyright src tests benchmarks fuzzing scripts
+python scripts/check_typing_ratchet.py
 bandit -q -r src fuzzing -x tests -c pyproject.toml
 pip-audit
 pre-commit run --all-files
 ```
 
 `pyproject.toml` sets Pyright to `strict` for `src`, `tests`, `benchmarks`,
-`fuzzing`, and `scripts`. `src` carries two narrow file-scope suppressions
-(`reportUnusedClass` on the SFC and token mixins) and no blanket one. A test file
-may open with a `# pyright: reportX=false` header, but the header must list only
-the rules that file actually needs; the set is recomputed by deleting the header
-and reading the rules Pyright reports. Eight test files that carried a header no
-longer need one. Where a blanket header is still the practical choice (deeply
-dynamic AST assertions), the header is the documented policy rather than a
-hidden exception. Ruff enables `E`, `F`, `W`, `I`, `N`, `UP`, `B`, `BLE`, `C4`,
-`PLC0415`, `PLR0915`, `S101`, `SIM`, and `RUF`, with a 120-character line length.
-`S101` is disabled for tests and benchmarks because `assert` is the test
-mechanism.
+`fuzzing`, and `scripts`. There are no file-level pyright suppressions. The
+`tests/` execution environment disables only `reportPrivateUsage`; every
+unknown-type and missing-annotation rule stays enabled for tests. Bare
+`# type: ignore` comments are disabled with `enableTypeIgnoreComments = false`,
+and `reportUnnecessaryTypeIgnoreComment` rejects stale inline directives. An
+inline `pyright: ignore` is allowed only at a narrow boundary that the typing
+ratchet lists.
+
+Every test function, fixture, parameterized argument, fake, and helper is fully
+annotated. Shared helpers live in `tests/_typing_support.py`: `parse_picture`
+returns a typed `BasePicture`, `assert_isinstance` narrows and returns a runtime
+checked value, and `invalid_value` is the single escape hatch for tests that
+deliberately pass an invalid runtime value. Directory-specific helpers stay in
+`tests/*/_support.py`, not in a star-import hub.
+
+Ruff enables annotation rules through the `ANN` family, alongside `E`, `F`, `W`,
+`I`, `N`, `UP`, `B`, `BLE`, `C4`, `PLC0415`, `PLR0915`, `S101`, `SIM`, and `RUF`,
+with a 120-character line length. `S101` is disabled for tests and benchmarks
+because `assert` is the test mechanism. `ANN401` is disabled only for the
+central negative-input helper, and `N802` is allowed for files whose methods
+mirror grammar terminal names.
+
+`scripts/check_typing_ratchet.py` scans `src/`, `tests/`, `benchmarks/`,
+`fuzzing/`, and `scripts/` for new `Any`, `cast`, `getattr`, `hasattr`, or
+builtin `setattr` uses, inline ignores, file-level pyright headers, `noqa`
+comments, and `pragma: no cover` comments. Its explicit per-file allowlist
+documents each remaining boundary; counts below an allowed maximum pass, while
+a new category, new file, or higher count fails. CI and the pre-commit hook run
+it.
 
 ## Helper scripts
 
@@ -280,6 +305,7 @@ mechanism.
 | `scripts/build_changelog.py` | Validate fragments, preview `[Unreleased]`, or cut a dated release |
 | `scripts/check_branch_coverage.py` | Run the full suite and enforce both coverage gates |
 | `scripts/check_docs.py` | Check docs links, anchors, and prose, extract Mermaid blocks |
+| `scripts/check_typing_ratchet.py` | Fail on new typing escapes, ignores, or coverage pragmas |
 | `scripts/gen_builtin_catalogue.py` | Generate or check `builtins/catalogue.json` |
 | `scripts/gen_rule_table.py` | Generate or check the validation rule table |
 | `scripts/export_validation_expectations.py` | Export validation expectations |

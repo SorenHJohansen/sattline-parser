@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from lark.exceptions import UnexpectedInput
 
 from sattline_parser.api import parse_source_text
+from sattline_parser.ast import BasePicture
 from sattline_parser.preprocessing import PreprocessError
 
 from .._ast_walk import QUERY_KINDS, QueryRow, iter_rows
@@ -15,7 +16,15 @@ from .._exit import ExitCode
 from .._findings import finding_from_parse_error
 from .._io import display_path, read_source
 from .._json import SCHEMA_PREFIX, dumps
-from ._common import add_output_flags, add_source_flags, emit_findings, finding_fields, positive_int, reject_companion
+from ._common import (
+    SubparserRegistry,
+    add_output_flags,
+    add_source_flags,
+    emit_findings,
+    finding_fields,
+    positive_int,
+    reject_companion,
+)
 
 __all__ = ["KINDS", "register", "run"]
 
@@ -23,7 +32,7 @@ __all__ = ["KINDS", "register", "run"]
 KINDS: tuple[str, ...] = QUERY_KINDS
 
 
-def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:  # pyright: ignore[reportPrivateUsage]
+def register(subparsers: SubparserRegistry) -> None:
     parser: argparse.ArgumentParser = subparsers.add_parser("query", help="answer one structural question about a unit")
     parser.add_argument("path", metavar="PATH", help="source file, or '-' for stdin")
     add_source_flags(parser)
@@ -61,9 +70,9 @@ def run(args: argparse.Namespace) -> int:
     return int(ExitCode.OK if rows else ExitCode.FINDINGS)
 
 
-def _collect(picture: object, args: argparse.Namespace, *, name: str) -> list[QueryRow]:
+def _collect(picture: BasePicture, args: argparse.Namespace, *, name: str) -> list[QueryRow]:
     rows: list[QueryRow] = []
-    for row in iter_rows(picture, kinds=(args.what,), name=args.subject, module=args.module):  # pyright: ignore[reportArgumentType]
+    for row in iter_rows(picture, kinds=(args.what,), name=args.subject, module=args.module):
         rows.append(row)
         if args.limit is not None and len(rows) >= args.limit:
             break

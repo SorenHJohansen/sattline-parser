@@ -5,17 +5,50 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
-from typing import Any, cast
+from typing import Protocol, runtime_checkable
 
 import pytest
 
+from ._typing_support import assert_isinstance
+
 _SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "build_changelog.py"
+
+
+class _Fragment(Protocol):
+    path: Path
+    kind: str
+    body: str
+
+
+class _FragmentFactory(Protocol):
+    def __call__(self, path: Path, kind: str, body: str) -> _Fragment: ...
+
+
+@runtime_checkable
+class _ChangelogModule(Protocol):
+    Fragment: _FragmentFactory
+    ChangelogError: type[Exception]
+
+    def render_section(self, fragments: list[_Fragment]) -> str: ...
+
+    def load_fragments(self, fragment_dir: Path) -> list[_Fragment]: ...
+
+    def replace_unreleased(self, text: str, section: str) -> str: ...
+
+    def release_unreleased(self, text: str, version: str, date: str, section: str) -> str: ...
+
+    def unreleased_body(self, text: str) -> str: ...
+
+    def main(self, argv: list[str] | None = None) -> int: ...
+
+
 _SPEC = importlib.util.spec_from_file_location("build_changelog", _SCRIPT_PATH)
 if _SPEC is None or _SPEC.loader is None:
     raise RuntimeError(f"cannot load {_SCRIPT_PATH}")
-changelog = cast(Any, importlib.util.module_from_spec(_SPEC))
-sys.modules[_SPEC.name] = changelog
-_SPEC.loader.exec_module(changelog)
+_LOADED = importlib.util.module_from_spec(_SPEC)
+sys.modules[_SPEC.name] = _LOADED
+_SPEC.loader.exec_module(_LOADED)
+changelog: _ChangelogModule = assert_isinstance(_LOADED, _ChangelogModule)
 
 _MINIMAL = "# Changelog\n\n## [Unreleased]\n\n## [2026.1.1] - 2026-01-01\n"
 

@@ -84,7 +84,7 @@ For each match it produces a `GraphicsBinding`:
 class GraphicsBinding:
     kind: str          # "var", "expr", or "lit"
     raw_text: str      # the source text of the binding
-    value: Any | None  # the coerced value when it could be produced
+    value: object | None  # the coerced value when it could be produced
     span: SourceSpan | None
 ```
 
@@ -171,7 +171,7 @@ classDiagram
     class GraphicsBinding {
         kind: str
         raw_text: str
-        value: Any | None
+        value: object | None
         span: SourceSpan | None
     }
     class GraphicsCompositeRecord {

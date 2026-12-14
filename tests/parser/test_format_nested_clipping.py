@@ -5,8 +5,6 @@ the coordinate run and a formatter that only wrote the coordinate tails dropped
 them. These tests assert the emitted text, not only tree equality.
 """
 
-# pyright: reportPrivateUsage=false
-
 from __future__ import annotations
 
 from pathlib import Path

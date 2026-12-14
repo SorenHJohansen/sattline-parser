@@ -65,7 +65,7 @@ dev = [
 [tool.pytest.ini_options]
 minversion = "7.0"
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = [".", "src"]
 python_files = ["test_*.py", "*_test.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
@@ -93,6 +93,11 @@ exclude_lines = [
     "#\\s*(pragma|PRAGMA)[:\\s]?\\s*(no|NO)\\s*(cover|COVER)",
     "if TYPE_CHECKING:",
 ]
+# Protocol and overload stubs whose entire body is `...` on the signature line.
+# Keep this pattern narrow and write concrete functions with a real body.
+exclude_also = [
+    '^\s*(?:async\s+)?def\b.*:\s*\.\.\.\s*(?:#.*)?$',
+]
 fail_under = 100
 
 [tool.ruff]
@@ -110,6 +115,7 @@ select = [
     "I",     # isort
     "N",     # pep8-naming
     "UP",    # pyupgrade
+    "ANN",   # flake8-annotations
     "B",     # flake8-bugbear
     "BLE",   # blind except Exception handlers
     "C4",    # flake8-comprehensions
@@ -127,9 +133,15 @@ ignore = [
 "src/sattline_parser/cli/_ast_walk.py" = ["N802"]
 "src/sattline_parser/transformer/sl_transformer.py" = ["N802"]
 "src/sattline_parser/transformer/_tokens_mixin.py" = ["N802"]
+# Grammar-rule methods mirror the grammar terminal names in upper case.
+"src/sattline_parser/transformer/_module_assembly_mixin.py" = ["N802"]
+"src/sattline_parser/transformer/_module_header_mixin.py" = ["N802"]
+"src/sattline_parser/transformer/_module_layout_mixin.py" = ["N802"]
 "tests/parser/test_models_walk.py" = ["N802"]
 "tests/*.py" = ["S101"]
 "tests/**/*.py" = ["S101"]
+# The negative-input helper is the one central `Any` escape hatch in the tests.
+"tests/_typing_support.py" = ["ANN401"]
 "benchmarks/*.py" = ["S101"]
 
 [tool.ruff.lint.pylint]
@@ -143,6 +155,15 @@ venvPath = "."
 venv = ".venv"
 extraPaths = ["src"]
 reportMissingTypeStubs = false
+# Typing escapes must use typed helpers or an allowlisted inline pyright
+# comment; bare `# type: ignore` comments do not suppress diagnostics.
+enableTypeIgnoreComments = false
+reportUnnecessaryTypeIgnoreComment = true
+
+[[tool.pyright.executionEnvironments]]
+root = "tests"
+extraPaths = [".", "src"]
+reportPrivateUsage = false
 
 [tool.bandit]
 exclude_dirs = ["tests"]

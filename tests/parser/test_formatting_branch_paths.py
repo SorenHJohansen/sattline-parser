@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """Branch coverage for formatter paths that rendered sources do not reach."""
 
 from __future__ import annotations

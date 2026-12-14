@@ -1,7 +1,8 @@
-# pyright: reportPrivateUsage=false, reportUnknownArgumentType=false, reportUnknownMemberType=false, reportUnknownVariableType=false
 """Branch coverage for the whole-file formatter's less common shapes."""
 
 from __future__ import annotations
+
+from collections.abc import Mapping
 
 import pytest
 
@@ -269,11 +270,13 @@ def test_value_and_expression_text_cover_every_leaf() -> None:
     assert fmt._value_text(object()) != ""
 
 
-def _variable(*, init_value: object = None, init_is_duration: bool = False):
+def _variable(
+    *, init_value: int | str | Mapping[str, str | None] | None = None, init_is_duration: bool = False
+) -> Variable:
     return Variable(
         name="V",
         datatype="integer",
-        init_value=init_value,  # pyright: ignore[reportArgumentType]
+        init_value=init_value,
         init_is_duration=init_is_duration,
     )
 

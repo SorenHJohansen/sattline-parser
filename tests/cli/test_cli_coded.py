@@ -1,21 +1,20 @@
-# pyright: reportMissingParameterType=false, reportUnknownArgumentType=false, reportUnknownMemberType=false, reportUnknownParameterType=false, reportUnknownVariableType=false
 """``sattline`` on byte-coded sources: the binary ``.x`` framing the editor writes."""
 
 from __future__ import annotations
 
-import io
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
 from sattline_parser.cli import main
 from sattline_parser.cli._exit import ExitCode
 
-from ._cli_support import VALID_SOURCE, encode_coded, write_coded, write_source
+from ._cli_support import VALID_SOURCE, FakeStdin, encode_coded, write_coded, write_source
 
 
-def test_check_reads_a_coded_source(tmp_path, capsys) -> None:
+def test_check_reads_a_coded_source(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_coded(tmp_path, "Coded.x", VALID_SOURCE)
 
     assert main(["check", str(source)]) == ExitCode.OK
@@ -23,7 +22,7 @@ def test_check_reads_a_coded_source(tmp_path, capsys) -> None:
     assert capsys.readouterr().out == ""
 
 
-def test_parse_reports_the_coded_flavor(tmp_path, capsys) -> None:
+def test_parse_reports_the_coded_flavor(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_coded(tmp_path, "Coded.x", VALID_SOURCE)
 
     assert main(["parse", str(source), "--json"]) == ExitCode.OK
@@ -34,7 +33,9 @@ def test_parse_reports_the_coded_flavor(tmp_path, capsys) -> None:
     assert payload["counts"]["sequences"] == 1
 
 
-def test_a_coded_source_behind_a_byte_order_mark_is_still_coded(tmp_path, capsys) -> None:
+def test_a_coded_source_behind_a_byte_order_mark_is_still_coded(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """The decoder strips the mark before classifying, so the CLI must too."""
     source = tmp_path / "Marked.x"
     source.write_bytes(b"\xef\xbb\xbf" + encode_coded(VALID_SOURCE))
@@ -48,7 +49,7 @@ def test_a_coded_source_behind_a_byte_order_mark_is_still_coded(tmp_path, capsys
     assert report["original_length"] == len(source.read_bytes())
 
 
-def test_query_walks_a_coded_source(tmp_path, capsys) -> None:
+def test_query_walks_a_coded_source(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_coded(tmp_path, "Coded.x", VALID_SOURCE)
 
     assert main(["query", str(source), "--what", "symbols", "--limit", "1"]) == ExitCode.OK
@@ -56,7 +57,7 @@ def test_query_walks_a_coded_source(tmp_path, capsys) -> None:
     assert "variable Flag" in capsys.readouterr().out
 
 
-def test_decode_prints_and_reports_coded_input(tmp_path, capsys) -> None:
+def test_decode_prints_and_reports_coded_input(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_coded(tmp_path, "Coded.x", VALID_SOURCE)
 
     assert main(["decode", str(source)]) == ExitCode.OK
@@ -69,7 +70,7 @@ def test_decode_prints_and_reports_coded_input(tmp_path, capsys) -> None:
     assert report["decoded_length"] == len(VALID_SOURCE)
 
 
-def test_corpus_reads_coded_files_without_read_errors(tmp_path, capsys) -> None:
+def test_corpus_reads_coded_files_without_read_errors(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     write_coded(tmp_path, "Coded.x", VALID_SOURCE)
     write_source(tmp_path, "Plain.s", VALID_SOURCE)
 
@@ -81,18 +82,18 @@ def test_corpus_reads_coded_files_without_read_errors(tmp_path, capsys) -> None:
     assert all("READ_ERROR" not in row["rules"] for row in payload["results"])
 
 
-def test_stdin_accepts_a_coded_stream(monkeypatch, capsys) -> None:
-    monkeypatch.setattr(sys, "stdin", type("_Stdin", (), {"buffer": io.BytesIO(encode_coded(VALID_SOURCE))})())
+def test_stdin_accepts_a_coded_stream(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(sys, "stdin", FakeStdin(encode_coded(VALID_SOURCE)))
 
     assert main(["check", "-", "--stdin-name", "Piped.x"]) == ExitCode.OK
     assert capsys.readouterr().out == ""
 
-    monkeypatch.setattr(sys, "stdin", type("_Stdin", (), {"buffer": io.BytesIO(encode_coded(VALID_SOURCE))})())
+    monkeypatch.setattr(sys, "stdin", FakeStdin(encode_coded(VALID_SOURCE)))
     assert main(["parse", "-", "--stdin-name", "Piped.x", "--json"]) == ExitCode.OK
     assert json.loads(capsys.readouterr().out)["encoding"] == "coded"
 
 
-def test_malformed_coded_stream_is_a_usage_error(tmp_path, capsys) -> None:
+def test_malformed_coded_stream_is_a_usage_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     broken = tmp_path / "Broken.x"
     broken.write_bytes(b"\x80 3.1\r\n" + b"\x80" * 3)
 
@@ -101,7 +102,9 @@ def test_malformed_coded_stream_is_a_usage_error(tmp_path, capsys) -> None:
     assert "cannot decode" in capsys.readouterr().err
 
 
-def test_a_coded_source_that_does_not_parse_reports_a_finding(tmp_path, capsys) -> None:
+def test_a_coded_source_that_does_not_parse_reports_a_finding(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     source = write_coded(tmp_path, "Broken.x", '"only one header line"\n')
 
     assert main(["check", str(source)]) == ExitCode.FINDINGS
@@ -109,7 +112,9 @@ def test_a_coded_source_that_does_not_parse_reports_a_finding(tmp_path, capsys) 
     assert "unexpected end of file" in capsys.readouterr().out
 
 
-def test_an_undefined_byte_outside_a_comment_is_still_refused(tmp_path, capsys) -> None:
+def test_an_undefined_byte_outside_a_comment_is_still_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     plain = tmp_path / "HighByte.s"
     plain.write_bytes(b'"Syntax version 2.23"\nA \x81 B\n')
 
@@ -118,7 +123,7 @@ def test_an_undefined_byte_outside_a_comment_is_still_refused(tmp_path, capsys) 
     assert "not valid Windows-1252" in capsys.readouterr().err
 
 
-def test_an_undefined_byte_inside_a_comment_is_tolerated(tmp_path, capsys) -> None:
+def test_an_undefined_byte_inside_a_comment_is_tolerated(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     plain = tmp_path / "CommentByte.s"
     plain.write_bytes(
         VALID_SOURCE.encode("cp1252").replace(
@@ -132,7 +137,7 @@ def test_an_undefined_byte_inside_a_comment_is_tolerated(tmp_path, capsys) -> No
 
 
 @pytest.mark.parametrize("command", ["parse", "query", "decode"])
-def test_commands_share_the_coded_reader(tmp_path, capsys, command: str) -> None:
+def test_commands_share_the_coded_reader(tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str) -> None:
     source = write_coded(tmp_path, "Coded.x", VALID_SOURCE)
 
     assert main([command, str(source)]) == ExitCode.OK

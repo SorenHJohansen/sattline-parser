@@ -20,7 +20,7 @@ import re
 from collections.abc import Collection, Mapping
 from collections.abc import Sequence as AbcSequence
 from enum import StrEnum
-from typing import Protocol, cast
+from typing import Protocol, TypeGuard
 
 from sattline_parser.builtins.functions import BuiltinDirection, get_function_signature
 from sattline_parser.grammar import constants as const
@@ -177,16 +177,16 @@ class FieldSpec(Protocol):
     """Structural view of one record field, for graph implementations."""
 
     @property
-    def datatype(self) -> ScalarDatatype | str: ...  # pragma: no cover - protocol signature only
+    def datatype(self) -> ScalarDatatype | str: ...
 
     @property
-    def state(self) -> bool | None: ...  # pragma: no cover - protocol signature only
+    def state(self) -> bool | None: ...
 
 
 class FieldGraph(Protocol):
     """Structural view of a record field graph."""
 
-    def field(self, record_type: str, field_name: str) -> FieldSpec | None: ...  # pragma: no cover - protocol
+    def field(self, record_type: str, field_name: str) -> FieldSpec | None: ...
 
 
 def resolve_variable_field_datatype(
@@ -337,15 +337,18 @@ def is_valid_duration_literal(value: object) -> bool:
     return matched_component and position == len(text)
 
 
+def _is_object_dict(value: object) -> TypeGuard[dict[object, object]]:
+    return isinstance(value, dict)
+
+
 def has_time_literal_marker(value: object) -> bool:
-    return isinstance(value, dict) and const.GRAMMAR_VALUE_TIME_VALUE in value
+    return _is_object_dict(value) and const.GRAMMAR_VALUE_TIME_VALUE in value
 
 
 def extract_time_literal(value: object) -> str | None:
-    if not isinstance(value, dict) or const.GRAMMAR_VALUE_TIME_VALUE not in value:
+    if not _is_object_dict(value) or const.GRAMMAR_VALUE_TIME_VALUE not in value:
         return None
-    mapping = cast("dict[str, object]", value)
-    literal = mapping.get(const.GRAMMAR_VALUE_TIME_VALUE)
+    literal = value.get(const.GRAMMAR_VALUE_TIME_VALUE)
     return literal if isinstance(literal, str) else None
 
 

@@ -1,8 +1,7 @@
-# pyright: reportOptionalMemberAccess=false, reportOptionalSubscript=false, reportPrivateUsage=false, reportTypedDictNotRequiredAccess=false, reportUnknownMemberType=false, reportUnknownVariableType=false
-from typing import Any, cast
+from typing import Protocol, runtime_checkable
 
 import pytest
-from lark import Token
+from lark import Token, Tree
 from lark.exceptions import UnexpectedInput
 
 from sattline_parser import parse_and_validate
@@ -11,7 +10,9 @@ from sattline_parser import source_io as parser_api
 from sattline_parser.api import create_parser
 from sattline_parser.errors import describe_parse_error
 from sattline_parser.grammar import constants as const
+from sattline_parser.grammar import resolved as resolved_module
 from sattline_parser.grammar.keywords import make_keywords_case_insensitive
+from sattline_parser.grammar.sattline_lexer import _retype_raw_keyword, compact_provenance
 from sattline_parser.models.ast_model import BasePicture, FloatLiteral, IntLiteral, ModuleTypeInstance
 from sattline_parser.models.clauses import (
     Alignment,
@@ -23,7 +24,23 @@ from sattline_parser.models.expressions import Assignment, BinOp, TernaryOp, Var
 from sattline_parser.models.tails import VarTail
 from sattline_parser.validation import DiagnosticCode
 
+from .._typing_support import assert_isinstance
 from ._parser_core_test_support import _parse_to_basepicture, _repo_path
+
+
+@runtime_checkable
+class _TreeParser(Protocol):
+    """The slice of Lark that returns a typed parse tree."""
+
+    def parse(self, text: str) -> Tree[Token]: ...
+
+
+def _always_compact(_start: int, _end: int) -> bool:
+    return True
+
+
+def _never_compact(_start: int, _end: int) -> bool:
+    return False
 
 
 def test_datecode_prefix_is_the_only_keyword_that_admits_a_digit_boundary() -> None:
@@ -35,7 +52,7 @@ def test_datecode_prefix_is_the_only_keyword_that_admits_a_digit_boundary() -> N
     assert "ENABLE_PREFIX.10: /(?i:Enable_\\b)/" in rewritten
 
 
-def test_ternary_if_has_lowest_precedence():
+def test_ternary_if_has_lowest_precedence() -> None:
     code = """
 "SyntaxVersion"
 "OriginalFileDate"
@@ -55,7 +72,11 @@ ModuleCode
 ENDDEF (*BasePicture*);
 """
     bp = _parse_to_basepicture(code)
-    stmt = bp.modulecode.equationblocks[0].code[0]
+    module_code = bp.modulecode
+    assert module_code is not None
+    equation_blocks = module_code.equationblocks
+    assert equation_blocks is not None
+    stmt = equation_blocks[0].code[0]
     assert isinstance(stmt, Assignment)
 
     expr = stmt.value
@@ -70,7 +91,7 @@ ENDDEF (*BasePicture*);
     assert else_expr.right.name.casefold() == "d"
 
 
-def test_quoted_identifier_longer_than_20_chars_is_a_validation_finding():
+def test_quoted_identifier_longer_than_20_chars_is_a_validation_finding() -> None:
     long_name = "'QuotedIdentifierLength21'"  # 25 chars without quotes
     code = f"""
 "SyntaxVersion"
@@ -93,7 +114,7 @@ ENDDEF (*BasePicture*);
     assert codes.count(DiagnosticCode.IDENTIFIER_TOO_LONG) == 1
 
 
-def test_unquoted_identifier_longer_than_20_chars_is_a_validation_finding():
+def test_unquoted_identifier_longer_than_20_chars_is_a_validation_finding() -> None:
     long_name = "A" * 21
     code = f"""
 "SyntaxVersion"
@@ -117,7 +138,7 @@ ENDDEF (*BasePicture*);
     assert finding.span.line == 7
 
 
-def test_parser_core_preserves_invocation_argument_flags():
+def test_parser_core_preserves_invocation_argument_flags() -> None:
     code = """
 "SyntaxVersion"
 "OriginalFileDate"
@@ -139,7 +160,7 @@ ENDDEF (*BasePicture*);
     assert child.header.invocation_arguments == ("LayerModule",)
 
 
-def test_parser_core_keeps_invocation_assignment_arguments():
+def test_parser_core_keeps_invocation_assignment_arguments() -> None:
     """`Param1 = 5` is a header argument, not a tail to fold into the coordinates."""
     code = """
 "SyntaxVersion"
@@ -157,7 +178,7 @@ ENDDEF (*BasePicture*);
     assert bp.header.invoke_coord_tails == []
 
 
-def test_parser_core_accepts_outline_colour_assignment_invar_tail():
+def test_parser_core_accepts_outline_colour_assignment_invar_tail() -> None:
     code = """
 "SyntaxVersion"
 "OriginalFileDate"
@@ -183,7 +204,7 @@ ENDDEF (*BasePicture*);
     assert bp.moduledef is not None
 
 
-def test_parser_core_accepts_clipping_bounds_and_interact_tail_sequences():
+def test_parser_core_accepts_clipping_bounds_and_interact_tail_sequences() -> None:
     code = (
         '"SyntaxVersion"\n'
         '"OriginalFileDate"\n'
@@ -214,7 +235,7 @@ def test_parser_core_accepts_clipping_bounds_and_interact_tail_sequences():
     assert len(bp.moduledef.interact_objects) == 1
 
 
-def test_a_datecode_prefixed_digit_is_a_name_outside_the_datecode_slot():
+def test_a_datecode_prefixed_digit_is_a_name_outside_the_datecode_slot() -> None:
     code = (
         '"SyntaxVersion"\n'
         '"OriginalFileDate"\n'
@@ -276,7 +297,10 @@ def test_a_digit_leading_token_is_a_number_in_an_expression() -> None:
     bp = parser_core_parse_source_text(code)
 
     assert bp.modulecode is not None
-    statement = bp.modulecode.equationblocks[0].code[0]
+    module_code = bp.modulecode
+    equation_blocks = module_code.equationblocks
+    assert equation_blocks is not None
+    statement = equation_blocks[0].code[0]
     assert isinstance(statement, Assignment)
     assert isinstance(statement.value, FloatLiteral)
     assert float(statement.value) == 100000.0
@@ -327,7 +351,7 @@ def test_a_rejected_comment_closer_is_reported_as_the_comment() -> None:
     assert details.sentence.startswith("unexpected '*)'")
 
 
-def test_parser_core_accepts_center_aligned_interactor_body():
+def test_parser_core_accepts_center_aligned_interactor_body() -> None:
     code = (
         '"SyntaxVersion"\n'
         '"OriginalFileDate"\n'
@@ -345,10 +369,10 @@ def test_parser_core_accepts_center_aligned_interactor_body():
 
     assert bp.moduledef is not None
     assert bp.moduledef.interact_objects is not None
-    assert bp.moduledef.interact_objects[0].properties["body"] == [Alignment("center")]
+    assert bp.moduledef.interact_objects[0].properties.get(const.KEY_BODY) == [Alignment("center")]
 
 
-def test_parser_core_preserves_interact_outvar_tails_for_output_bindings():
+def test_parser_core_preserves_interact_outvar_tails_for_output_bindings() -> None:
     code = (
         '"SyntaxVersion"\n'
         '"OriginalFileDate"\n'
@@ -369,16 +393,17 @@ def test_parser_core_preserves_interact_outvar_tails_for_output_bindings():
     assert bp.moduledef is not None
     assert bp.moduledef.interact_objects is not None
     interact = bp.moduledef.interact_objects[0]
-    body = interact.properties[const.KEY_BODY]
+    body = interact.properties.get(const.KEY_BODY)
+    assert body is not None
 
-    assign = cast(Any, body)[0]
+    assign = body[0]
     assert isinstance(assign, AssignClause)
     assert assign.name == "Value_Changed"
     assert assign.tail == VarTail("out", "Changed")
-    assert interact.properties[const.KEY_TAILS] == [VarTail("out", "Changed")]
+    assert interact.properties.get(const.KEY_TAILS) == [VarTail("out", "Changed")]
 
 
-def test_parser_core_accepts_interact_flag_plus_textobject_assignment():
+def test_parser_core_accepts_interact_flag_plus_textobject_assignment() -> None:
     code = (
         '"SyntaxVersion"\n'
         '"OriginalFileDate"\n'
@@ -400,7 +425,7 @@ def test_parser_core_accepts_interact_flag_plus_textobject_assignment():
     assert len(bp.moduledef.interact_objects) == 1
 
 
-def test_parser_core_accepts_combutproc_mixed_plain_and_tailed_args():
+def test_parser_core_accepts_combutproc_mixed_plain_and_tailed_args() -> None:
     code = (
         '"SyntaxVersion"\n'
         '"OriginalFileDate"\n'
@@ -427,7 +452,7 @@ def test_parser_core_accepts_combutproc_mixed_plain_and_tailed_args():
     assert len(bp.moduledef.interact_objects) == 1
 
 
-def test_parser_core_parse_source_text_accepts_valid_source():
+def test_parser_core_parse_source_text_accepts_valid_source() -> None:
     code = """
 "SyntaxVersion"
 "OriginalFileDate"
@@ -449,7 +474,7 @@ ENDDEF (*BasePicture*);
     assert bp.name == "BasePicture"
 
 
-def test_parser_core_accepts_combining_mark_identifier():
+def test_parser_core_accepts_combining_mark_identifier() -> None:
     identifier = "Cafe\u0301"
     code = f"""
 "SyntaxVersion"
@@ -471,7 +496,7 @@ ENDDEF (*BasePicture*);
     assert bp.localvariables[0].name == identifier
 
 
-def test_parser_core_accepts_replacement_character_in_identifier():
+def test_parser_core_accepts_replacement_character_in_identifier() -> None:
     identifier = "UdluftDr\ufffdnTime"
     code = f"""
 "SyntaxVersion"
@@ -493,7 +518,7 @@ ENDDEF (*BasePicture*);
     assert bp.localvariables[0].name == identifier
 
 
-def test_parser_core_sets_sequence_control_and_timer_flags():
+def test_parser_core_sets_sequence_control_and_timer_flags() -> None:
     code = """
 "SyntaxVersion"
 "OriginalFileDate"
@@ -518,7 +543,7 @@ ENDDEF (*BasePicture*);
     assert seq.seqtimer is True
 
 
-def test_parser_core_emits_declaration_and_reference_spans():
+def test_parser_core_emits_declaration_and_reference_spans() -> None:
     code = """
 "SyntaxVersion"
 "OriginalFileDate"
@@ -572,7 +597,7 @@ ENDDEF (*BasePicture*);
     assert assignment.value.right.span.column == 29
 
 
-def test_parser_core_preserves_invar_tails_in_invoke_coords_and_clipping_bounds():
+def test_parser_core_preserves_invar_tails_in_invoke_coords_and_clipping_bounds() -> None:
     code = """
 "SyntaxVersion"
 "OriginalFileDate"
@@ -593,7 +618,7 @@ ENDDEF (*BasePicture*);
     assert bp.moduledef.clipping_tails == (VarTail("in", "PanelResize"),)
 
 
-def test_parser_core_keeps_numeric_coordinate_tails_out_of_the_coordinate_value():
+def test_parser_core_keeps_numeric_coordinate_tails_out_of_the_coordinate_value() -> None:
     """Lark drops the commas, so a numeric tail must not become the next coordinate."""
     code = """
 "SyntaxVersion"
@@ -612,7 +637,7 @@ ENDDEF (*BasePicture*);
     assert bp.moduledef.clipping_tails == (2.5,)
 
 
-def test_parser_core_models_nested_clipping_bounds_values_and_tails():
+def test_parser_core_models_nested_clipping_bounds_values_and_tails() -> None:
     """A nested `ClippingBounds = <values>` annotation keeps every value.
 
     The annotation's own tails stay in the coordinate's flat tail view, so a
@@ -651,7 +676,7 @@ ENDDEF (*BasePicture*);
     assert bp.header.coordinate_clippings[1:] == ((), (), (), ())
 
 
-def test_parser_core_preserves_outvar_tails_in_module_invocation_arguments():
+def test_parser_core_preserves_outvar_tails_in_module_invocation_arguments() -> None:
     code = """
 "SyntaxVersion"
 "OriginalFileDate"
@@ -676,7 +701,7 @@ ENDDEF (*BasePicture*);
     assert child.header.arguments.module_in_view.tail == VarTail("out", "Allow.RecpSupParameters")
 
 
-def test_parser_core_parses_nested_submodule_fixture_through_split_module_mixins():
+def test_parser_core_parses_nested_submodule_fixture_through_split_module_mixins() -> None:
     fixture_path = _repo_path("tests", "fixtures", "corpus", "valid", "NestedSubmodules.s")
 
     bp = parser_core_parse_source_text(fixture_path.read_text(encoding="utf-8"))
@@ -692,7 +717,7 @@ def test_parser_core_parses_nested_submodule_fixture_through_split_module_mixins
     assert middle_type.modulecode is not None
 
 
-def test_parser_builds_the_single_authoritative_grammar():
+def test_parser_builds_the_single_authoritative_grammar() -> None:
     # There is exactly one parser: comments are legal where sattline.lark places
     # them, and the API exposes no strict/comment-free mode.
     code = (
@@ -710,13 +735,13 @@ def test_parser_builds_the_single_authoritative_grammar():
         "ENDDEF (*BasePicture*);\n"
     )
     parser = create_parser()
-    assert parser.parse(code).data == "start"
+    assert assert_isinstance(parser, _TreeParser).parse(code).data == "start"
 
 
-def test_authoritative_grammar_is_sattline_lark_with_constants_resolved():
+def test_authoritative_grammar_is_sattline_lark_with_constants_resolved() -> None:
     # The resolved grammar is the single grammar file plus constant substitution;
     # no comment rules are stripped or rewritten at any point.
-    resolved = parser_api._resolved_grammar()  # pyright: ignore[reportPrivateUsage]
+    resolved = parser_api._resolved_grammar()
     for rule in (
         "comment:",
         "?comment_content:",
@@ -733,54 +758,40 @@ def test_authoritative_grammar_is_sattline_lark_with_constants_resolved():
     assert "COMMENT_TEXT:" in resolved
 
 
-def test_parser_resolves_grammar_constants_into_terminal_definitions():
-    resolved = parser_api._resolved_grammar()  # pyright: ignore[reportPrivateUsage]
+def test_parser_resolves_grammar_constants_into_terminal_definitions() -> None:
+    resolved = parser_api._resolved_grammar()
     assert "{GRAMMAR_VALUE_MODULEDEF}" not in resolved
     assert "{GRAMMAR_REGEX_NAME}" not in resolved
     assert "{GRAMMAR_" not in resolved, "every grammar placeholder must be substituted"
     assert resolved.count('COMMENT_START: "(*"') == 1
 
 
-def test_grammar_template_leaves_literal_braces_alone():
+def test_grammar_template_leaves_literal_braces_alone() -> None:
     # Braces are not template syntax unless their body names a constant, so a
     # regex quantifier needs no doubling and reaches Lark as written.
-    from sattline_parser.grammar import resolved as resolved_module  # noqa: PLC0415
-
     text = 'WORD: /\\w{2,3}/ "x"\nIF: "{GRAMMAR_VALUE_IF}"\n'
-    resolved = resolved_module._substitute_placeholders(text, {"GRAMMAR_VALUE_IF": "IF"})  # pyright: ignore[reportPrivateUsage]
+    resolved = resolved_module._substitute_placeholders(text, {"GRAMMAR_VALUE_IF": "IF"})
 
     assert resolved == 'WORD: /\\w{2,3}/ "x"\nIF: "IF"\n'
 
 
-def test_grammar_template_rejects_an_unknown_placeholder():
-    from sattline_parser.grammar import resolved as resolved_module  # noqa: PLC0415
-
+def test_grammar_template_rejects_an_unknown_placeholder() -> None:
     with pytest.raises(RuntimeError, match="Unknown grammar placeholder"):
-        resolved_module._substitute_placeholders("IF: {GRAMMAR_VALUE_TYPO}", {"GRAMMAR_VALUE_IF": "IF"})  # pyright: ignore[reportPrivateUsage]
+        resolved_module._substitute_placeholders("IF: {GRAMMAR_VALUE_TYPO}", {"GRAMMAR_VALUE_IF": "IF"})
 
 
-def test_retype_raw_keyword_keeps_a_token_without_positions():
-    from sattline_parser.grammar.sattline_lexer import (  # noqa: PLC0415
-        _retype_raw_keyword,  # pyright: ignore[reportPrivateUsage]
-        compact_provenance,
-    )
-
+def test_retype_raw_keyword_keeps_a_token_without_positions() -> None:
     token = Token("IF", "IF")
-    with compact_provenance(lambda _start, _end: True):
+    with compact_provenance(_always_compact):
         assert _retype_raw_keyword(token, "IF", "", 0) == "IF"
 
 
-def test_retype_raw_keyword_keeps_a_datecode_prefix_before_its_digit():
+def test_retype_raw_keyword_keeps_a_datecode_prefix_before_its_digit() -> None:
     # The datecode rule is `DATECODE_PREFIX SL_DATECODE`, so a raw prefix with a
     # digit after it is the keyword half of the pair, not an identifier. The
     # lookahead is a match at an offset in the source text, so no token is lexed
     # ahead and no state is guessed.
-    from sattline_parser.grammar.sattline_lexer import (  # noqa: PLC0415
-        _retype_raw_keyword,  # pyright: ignore[reportPrivateUsage]
-        compact_provenance,
-    )
-
-    with compact_provenance(lambda _start, _end: False):
+    with compact_provenance(_never_compact):
         for following in ("1", " 1", "\r\n 42"):
             token = Token("DATECODE_PREFIX", "DateCode_", 0, 1, 1)
             token.end_pos = len("DateCode_")

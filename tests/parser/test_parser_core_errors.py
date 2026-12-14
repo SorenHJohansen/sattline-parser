@@ -1,16 +1,16 @@
-# pyright: reportPrivateUsage=false
-from typing import Any, LiteralString, cast
+from typing import LiteralString
 
 import pytest
 from lark import Token
-from lark.exceptions import UnexpectedCharacters, UnexpectedEOF, UnexpectedInput, UnexpectedToken
+from lark.exceptions import UnexpectedCharacters, UnexpectedInput, UnexpectedToken
 
 from sattline_parser import errors as parser_errors
 from sattline_parser import parse_source_text as parser_core_parse_source_text
 from sattline_parser.errors import ParseErrorDetails, describe_parse_error
+from sattline_parser.source_document import SourceDocument, remap_parse_error
 
 
-def _parse_failure(expected: set[str], *, token: object, line: int = 4) -> Any:
+def _parse_failure(expected: set[str], *, token: object, line: int = 4) -> UnexpectedToken:
     """A minimal UnexpectedToken stand-in for message tests."""
 
     class _Failure(UnexpectedToken):
@@ -26,7 +26,7 @@ def _parse_failure(expected: set[str], *, token: object, line: int = 4) -> Any:
     return _Failure()
 
 
-def _character_failure(char: str) -> Any:
+def _character_failure(char: str) -> UnexpectedCharacters:
     class _Failure(UnexpectedCharacters):
         def __init__(self) -> None:
             object.__setattr__(self, "char", char)
@@ -40,7 +40,7 @@ def _character_failure(char: str) -> Any:
     return _Failure()
 
 
-def test_parse_failure_sentence_names_what_was_found_and_expected():
+def test_parse_failure_sentence_names_what_was_found_and_expected() -> None:
     eof = _parse_failure({"ENDDEF_KW", "LOCALVARIABLES"}, token=Token("$END", ""))
     token = _parse_failure({"ENDDEF_KW", "LOCALVARIABLES"}, token=Token("NAME", "BADTOKEN"))
     character = _character_failure("?")
@@ -54,7 +54,7 @@ def test_parse_failure_sentence_names_what_was_found_and_expected():
     assert parser_errors._unexpected_description(character)[0] == "unexpected character '?'"
 
 
-def test_parse_failure_sentence_renders_punctuation_and_phrases():
+def test_parse_failure_sentence_renders_punctuation_and_phrases() -> None:
     missing_semicolon = _parse_failure({"SEMICOLON", "ENDDEF_KW"}, token=Token("$END", ""))
     header = _parse_failure({"STRING", "NAME"}, token=Token("NAME", "x"), line=1)
 
@@ -64,14 +64,14 @@ def test_parse_failure_sentence_renders_punctuation_and_phrases():
     assert parser_errors._unexpected_description(header)[0] == "unexpected 'x'; expected a name or a string"
 
 
-def test_parse_failure_sentence_caps_the_expectation_list():
+def test_parse_failure_sentence_caps_the_expectation_list() -> None:
     expected = {"ENDDEF_KW", "LOCALVARIABLES", "MODULEDEF", "SUBMODULES", "TYPEDEFINITIONS", "MODULEPARAMETERS"}
     sentence = parser_errors._unexpected_description(_parse_failure(expected, token=Token("$END", "")))[0]
 
     assert sentence.count("'") == 2 * 5
 
 
-def test_parse_error_hints_are_actionable():
+def test_parse_error_hints_are_actionable() -> None:
     missing_semicolon = _parse_failure({"SEMICOLON"}, token=Token("$END", ""))
     header = _parse_failure({"STRING"}, token=Token("NAME", "BasePicture"), line=1)
     typo = _parse_failure({"ENDDEF_KW"}, token=Token("NAME", "ENDDE"))
@@ -85,7 +85,7 @@ def test_parse_error_hints_are_actionable():
     assert typo_hint == "did you mean 'ENDDEF'?"
 
 
-def test_describe_parse_error_reports_structured_parts():
+def test_describe_parse_error_reports_structured_parts() -> None:
     failure = _parse_failure({"SEMICOLON"}, token=Token("$END", ""), line=1)
     details = describe_parse_error(failure, "ENDDEF (*BasePicture*)")
 
@@ -98,14 +98,13 @@ def test_describe_parse_error_reports_structured_parts():
     assert details.message.splitlines()[1].startswith("help: ")
 
 
-def test_describe_parse_error_includes_context_for_unexpected_input():
-    class FakeUnexpectedInput(UnexpectedEOF):
+def test_describe_parse_error_includes_context_for_unexpected_input() -> None:
+    class FakeUnexpectedInput(UnexpectedToken):
         def __init__(self) -> None:
-            pass
+            self.expected = {"ENDIF"}
 
         line = 4
         column = 9
-        expected = cast(Any, {"ENDIF"})
 
         def __str__(self) -> LiteralString:
             return "Unexpected end of input"
@@ -133,7 +132,7 @@ def test_describe_parse_error_includes_context_for_unexpected_input():
     )
 
 
-def test_describe_parse_error_on_a_real_unit_names_the_missing_terminator():
+def test_describe_parse_error_on_a_real_unit_names_the_missing_terminator() -> None:
     source = (
         '"SyntaxVersion"\n'
         '"OriginalFileDate"\n'
@@ -156,7 +155,19 @@ def test_describe_parse_error_on_a_real_unit_names_the_missing_terminator():
     assert "ENDDEF (*BasePicture*)" in details.message
 
 
-def test_describe_parse_error_falls_back_to_plain_exception_message():
+def test_a_source_with_no_lexable_character_reports_the_original_lexer_error() -> None:
+    with pytest.raises(UnexpectedCharacters) as exc_info:
+        parser_core_parse_source_text("@", log_failures=False)
+
+    details = describe_parse_error(exc_info.value, "@")
+
+    assert exc_info.value.__cause__ is None
+    assert details.line == 1
+    assert details.column == 1
+    assert details.sentence == "unexpected character '@'"
+
+
+def test_describe_parse_error_falls_back_to_plain_exception_message() -> None:
     class PlainFailureError(Exception):
         def __init__(self) -> None:
             super().__init__("plain failure")
@@ -170,7 +181,7 @@ def test_describe_parse_error_falls_back_to_plain_exception_message():
     assert details.column == 11
 
 
-def test_describe_parse_error_locations_map_directly_to_original_source():
+def test_describe_parse_error_locations_map_directly_to_original_source() -> None:
     source = """\
 \"SyntaxVersion\"
 \"OriginalFileDate\"
@@ -187,14 +198,13 @@ ENDDEF (*BasePicture*);
     line_start = sum(len(line) + 1 for line in source.splitlines()[:8])
     stream_pos = line_start + original_column - 1
 
-    class FakeUnexpectedInput(UnexpectedEOF):
+    class FakeUnexpectedInput(UnexpectedToken):
         def __init__(self) -> None:
-            pass
+            self.expected = {"NAME"}
 
         line = 9
         column = original_column
         pos_in_stream = stream_pos
-        expected = cast(Any, {"NAME"})
 
         def __str__(self) -> LiteralString:
             return "Unexpected end of input"
@@ -207,14 +217,14 @@ ENDDEF (*BasePicture*);
     assert "^" in details.message
 
 
-def test_source_line_needs_a_usable_line_number():
+def test_source_line_needs_a_usable_line_number() -> None:
     assert parser_errors._source_line("text", None) is None
     assert parser_errors._source_line("text", 0) is None
     assert parser_errors._source_line("a\nb", 2) == "b"
     assert parser_errors._source_line("a", 9) is None
 
 
-def test_source_line_splits_on_every_line_terminator():
+def test_source_line_splits_on_every_line_terminator() -> None:
     # CRLF, LF, and a lone CR each end a line, the same rule the grammar's
     # string terminals and SourceDocument.line_col use.
     source = "a\rb\nsecond\r\nthird\n"
@@ -229,7 +239,7 @@ def test_source_line_splits_on_every_line_terminator():
     assert parser_errors._source_line("a\vb\fc", 1) == "a\vb\fc"
 
 
-def test_describe_parse_error_source_line_uses_the_same_splitting():
+def test_describe_parse_error_source_line_uses_the_same_splitting() -> None:
     source = '"a"\rsecond\rthird\r'
     failure = _parse_failure({"SEMICOLON"}, token=Token("$END", ""), line=2)
 
@@ -238,18 +248,16 @@ def test_describe_parse_error_source_line_uses_the_same_splitting():
     assert details.source_line == "second"
 
 
-def test_a_remapped_context_window_splits_lines_on_a_lone_cr():
+def test_a_remapped_context_window_splits_lines_on_a_lone_cr() -> None:
     """The excerpt and the caret follow the reported line, not an LF count.
 
     A CR-only document is three physical lines here. Lark's ``get_context``
     ends a line at LF only, so it would return the whole document as one window
     and put the caret at the wrong place.
     """
-    from sattline_parser.source_document import SourceDocument, remap_parse_error  # noqa: PLC0415
-
     source = "first\rsecond\rbad line\rfourth\r"
     position = source.index("line")
-    failure = UnexpectedCharacters(source, position, 3, 5, allowed=cast(Any, {"NAME"}))
+    failure = UnexpectedCharacters(source, position, 3, 5, allowed={"NAME"})
     remap_parse_error(failure, SourceDocument.identity(source))
 
     details = describe_parse_error(failure, source)
@@ -262,15 +270,13 @@ def test_a_remapped_context_window_splits_lines_on_a_lone_cr():
     assert details.message.splitlines()[-1] == "    ^"
 
 
-def test_a_mapped_context_window_splits_lines_on_a_lone_cr():
+def test_a_mapped_context_window_splits_lines_on_a_lone_cr() -> None:
     """Mapping an offset back keeps the window on the original physical line."""
-    from sattline_parser.source_document import SourceDocument  # noqa: PLC0415
-
     # One deleted character; the surviving text still has lone CR terminators.
     original = "a\rXb\rc"
     normalized = "a\rb\rc"
     document = SourceDocument(original, normalized, (0, 1, 3, 4, 5))
-    failure = UnexpectedCharacters(normalized, 2, 2, 1, allowed=cast(Any, {"NAME"}))
+    failure = UnexpectedCharacters(normalized, 2, 2, 1, allowed={"NAME"})
 
     details = describe_parse_error(failure, original, source_document=document)
 
@@ -281,7 +287,7 @@ def test_a_mapped_context_window_splits_lines_on_a_lone_cr():
     assert details.message.splitlines()[-1] == " ^"
 
 
-def test_sampled_pattern_terminals_have_friendly_display_names():
+def test_sampled_pattern_terminals_have_friendly_display_names() -> None:
     spellings = parser_errors._terminal_spellings()
     for name in (
         "REAL_NOTAIL",
@@ -303,7 +309,7 @@ def test_sampled_pattern_terminals_have_friendly_display_names():
     assert parser_errors._terminal_label("STATE_SUFFIX_NOTAIL", {}) == parser_errors._TERMINAL_DISPLAY["STATE_SUFFIX"]
 
 
-def test_a_real_failure_never_prints_a_lark_terminal_name():
+def test_a_real_failure_never_prints_a_lark_terminal_name() -> None:
     expected = {"REAL_NOTAIL", "SIGNED_INT_NOTAIL", "STRING_NOTAIL", "BOOL_NOTAIL", "BOOL"}
     sentence = parser_errors._unexpected_description(_parse_failure(expected, token=Token("$END", "")))[0]
 

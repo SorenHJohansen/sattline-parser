@@ -1,4 +1,3 @@
-# pyright: reportArgumentType=false, reportMissingParameterType=false, reportUnknownArgumentType=false, reportUnknownMemberType=false, reportUnknownParameterType=false
 """Shared CLI plumbing: AST serialisation, path display and finding mapping."""
 
 from __future__ import annotations
@@ -122,7 +121,7 @@ def test_summarise_counts_the_module_layout() -> None:
     }
 
 
-def test_display_path_respects_the_mode_and_keeps_stdin_names(tmp_path, monkeypatch) -> None:
+def test_display_path_respects_the_mode_and_keeps_stdin_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "A.s").write_text("", encoding="utf-8")
 
@@ -180,15 +179,10 @@ def test_parse_failures_is_the_invalid_source_contract() -> None:
 
 
 def test_finding_locations_degrade_gracefully() -> None:
-    base = {
-        "severity": "error",
-        "message": "m",
-        "rule": "R",
-    }
-    assert Finding(**base).location() == ""
-    assert Finding(**base, file="M.s").location() == "M.s: "
-    assert Finding(**base, file="M.s", line=3).location() == "M.s:3: "
-    assert Finding(**base, file="M.s", line=3, column=5).location() == "M.s:3:5: "
+    assert Finding(severity="error", message="m", rule="R").location() == ""
+    assert Finding(severity="error", message="m", rule="R", file="M.s").location() == "M.s: "
+    assert Finding(severity="error", message="m", rule="R", file="M.s", line=3).location() == "M.s:3: "
+    assert Finding(severity="error", message="m", rule="R", file="M.s", line=3, column=5).location() == "M.s:3:5: "
 
 
 def test_finding_from_diagnostic_without_source_line() -> None:

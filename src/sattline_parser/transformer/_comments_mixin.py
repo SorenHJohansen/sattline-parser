@@ -13,13 +13,11 @@ inheriting this mixin.
 
 from __future__ import annotations
 
-from typing import cast
-
-from lark import Token, Tree
+from lark import Token
 
 from sattline_parser.models.ast_model import CodeComment, SourceSpan
 
-from ._module_shared import TransformerItem, TransformerTree, tree_children
+from ._module_shared import TransformerItem, TransformerTree, is_tree, tree_children
 from ._tokens_mixin import token_span
 
 #: Tree data names of the generic (discard) comment rules. Role rules transform
@@ -33,7 +31,7 @@ def is_comment_tree(value: object) -> bool:
     Used to keep comments from corrupting position-sensitive transformer rules
     (e.g. ``seqtransition``) in contexts where they are discarded from the AST.
     """
-    return isinstance(value, Tree) and cast(TransformerTree, value).data in COMMENT_TREE_NAMES
+    return is_tree(value) and value.data in COMMENT_TREE_NAMES
 
 
 def comment_pieces(comment_tree: TransformerTree) -> list[Token]:
@@ -51,16 +49,16 @@ def comment_pieces(comment_tree: TransformerTree) -> list[Token]:
         child = stack.pop()
         if isinstance(child, Token):
             pieces.append(child)
-        elif isinstance(child, Tree):
-            stack.extend(reversed(tree_children(cast(TransformerTree, child))))
+        elif is_tree(child):
+            stack.extend(reversed(tree_children(child)))
     return pieces
 
 
 def build_code_comment(comment_tree: object) -> CodeComment:
     """Build a :class:`CodeComment` from one structural ``comment`` tree."""
-    if not isinstance(comment_tree, Tree):
+    if not is_tree(comment_tree):
         raise ValueError(f"comment rule expected a structural comment tree; got {type(comment_tree).__name__}")
-    pieces = comment_pieces(cast(TransformerTree, comment_tree))
+    pieces = comment_pieces(comment_tree)
     text = "".join(str(tok) for tok in pieces)
     span: SourceSpan | None = None
     if pieces:
@@ -79,12 +77,12 @@ def build_code_comment(comment_tree: object) -> CodeComment:
 def code_comments_from_run(value: object) -> list[CodeComment]:
     """Expand a ``comments`` or ``comment`` tree into ``CodeComment`` values.
 
-    Any other value yields an empty list, so a caller can offer a raw comment
+    Every other value yields an empty list, so a caller can offer a raw comment
     tree to this helper without deciding which comment rule produced it.
     """
-    if not isinstance(value, Tree):
+    if not is_tree(value):
         return []
-    tree = cast(TransformerTree, value)
+    tree = value
     if tree.data == "comments":
         return [build_code_comment(child) for child in tree_children(tree)]
     if tree.data == "comment":
