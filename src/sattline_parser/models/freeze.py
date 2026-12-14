@@ -20,10 +20,36 @@ single frame per level and stays inside the limit.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from typing import Any, cast
+from collections.abc import Iterator, Mapping
+from typing import TYPE_CHECKING, Protocol, TypeGuard, runtime_checkable
+
+from ._reflection import dataclass_field_items, dataclass_field_values, is_dataclass_instance
+
+if TYPE_CHECKING:
+    from .ast_model import FloatLiteral, IntLiteral
 
 __all__ = ["FrozenMapping", "FrozenNode", "copy_frozen_ast", "freeze_ast"]
+
+
+@runtime_checkable
+class _SourceLiteralFields(Protocol):
+    """The source metadata carried by ``IntLiteral`` and ``FloatLiteral``."""
+
+    span: object
+    clamped: bool
+    written: str | None
+
+
+def _is_object_dict(value: object) -> TypeGuard[dict[object, object]]:
+    return isinstance(value, dict)
+
+
+def _is_object_list(value: object) -> TypeGuard[list[object]]:
+    return isinstance(value, list)
+
+
+def _is_object_tuple(value: object) -> TypeGuard[tuple[object, ...]]:
+    return isinstance(value, tuple)
 
 
 class FrozenMapping[Key, Value](Mapping[Key, Value]):
@@ -133,10 +159,10 @@ def _is_composite(value: object) -> bool:
         return True
     if isinstance(value, (list, tuple, dict)):
         return True
-    return dataclasses.is_dataclass(value) and not isinstance(value, type)
+    return is_dataclass_instance(value)
 
 
-def _is_literal(value: object) -> bool:
+def _is_literal(value: object) -> TypeGuard[IntLiteral | FloatLiteral]:
     """True for a numeric literal that carries mutable source metadata.
 
     ``IntLiteral`` and ``FloatLiteral`` subclass ``int`` and ``float`` but hold
@@ -144,32 +170,27 @@ def _is_literal(value: object) -> bool:
     as immutable scalars would share them with the caller across the project
     boundary, where those attributes could then be changed on both sides.
     """
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and hasattr(value, "written")
-        and hasattr(value, "clamped")
-    )
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and isinstance(value, _SourceLiteralFields)
 
 
-def _copy_literal(value: object) -> object:
+def _copy_literal(value: IntLiteral | FloatLiteral) -> object:
     """A detached copy of an ``IntLiteral`` or ``FloatLiteral``."""
-    literal = cast(Any, value)
-    number = float(literal) if isinstance(value, float) else int(literal)
-    factory = cast("Callable[..., object]", type(value))
-    return factory(number, literal.span, literal.clamped, literal.written)
+    if isinstance(value, float):
+        return type(value)(float(value), value.span, value.clamped, value.written)
+    return type(value)(int(value), value.span, value.clamped, value.written)
 
 
 def _composite_children(value: object) -> tuple[object, ...]:
     """The direct child values of a composite value."""
     if _is_literal(value):
         return ()
-    if isinstance(value, dict):
-        return tuple(cast("dict[object, object]", value).values())
-    if isinstance(value, (list, tuple)):
-        return tuple(cast("Sequence[object]", value))
-    node = cast(Any, value)
-    return tuple(getattr(node, field.name) for field in dataclasses.fields(node))
+    if _is_object_dict(value):
+        return tuple(value.values())
+    if _is_object_list(value):
+        return tuple(value)
+    if _is_object_tuple(value):
+        return tuple(value)
+    return dataclass_field_values(value)
 
 
 def _resolve(value: object, memo: dict[int, object]) -> object:
@@ -181,16 +202,14 @@ def _rebuild(value: object, memo: dict[int, object]) -> object:
     """Build one composite from its already-copied children."""
     if _is_literal(value):
         return _copy_literal(value)
-    if isinstance(value, list):
-        return tuple(_resolve(item, memo) for item in cast("list[object]", value))
-    if isinstance(value, tuple):
-        return tuple(_resolve(item, memo) for item in cast("tuple[object, ...]", value))
-    if isinstance(value, dict):
-        mapping = cast("dict[object, object]", value)
-        return FrozenMapping({key: _resolve(item, memo) for key, item in mapping.items()})
-    node = cast(Any, value)
-    fields = {field.name: _resolve(getattr(node, field.name), memo) for field in dataclasses.fields(node)}
-    copy: object = type(node)(**fields)
+    if _is_object_list(value):
+        return tuple(_resolve(item, memo) for item in value)
+    if _is_object_tuple(value):
+        return tuple(_resolve(item, memo) for item in value)
+    if _is_object_dict(value):
+        return FrozenMapping({key: _resolve(item, memo) for key, item in value.items()})
+    fields = {name: _resolve(item, memo) for name, item in dataclass_field_items(value)}
+    copy: object = type(value)(**fields)
     if isinstance(copy, FrozenNode):
         object.__setattr__(copy, "_frozen", True)
     return copy
@@ -200,25 +219,20 @@ def _freeze(value: object) -> object:
     if _is_literal(value):
         return _copy_literal(value)
     if isinstance(value, FrozenNode):
-        node = cast(Any, value)
-        for field in dataclasses.fields(node):
-            object.__setattr__(node, field.name, _freeze(getattr(node, field.name)))
-        object.__setattr__(node, "_frozen", True)
-        return node
-    if isinstance(value, list):
-        items = cast("list[object]", value)
-        return tuple(_freeze(item) for item in items)
-    if isinstance(value, tuple):
-        items = cast("tuple[object, ...]", value)
-        return tuple(_freeze(item) for item in items)
-    if isinstance(value, dict):
-        mapping = cast("dict[object, object]", value)
-        return FrozenMapping({key: _freeze(item) for key, item in mapping.items()})
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        for name, item in dataclass_field_items(value):
+            object.__setattr__(value, name, _freeze(item))
+        object.__setattr__(value, "_frozen", True)
+        return value
+    if _is_object_list(value):
+        return tuple(_freeze(item) for item in value)
+    if _is_object_tuple(value):
+        return tuple(_freeze(item) for item in value)
+    if _is_object_dict(value):
+        return FrozenMapping({key: _freeze(item) for key, item in value.items()})
+    if is_dataclass_instance(value):
         # Frozen dataclasses from the model layer still contain containers that
         # need the same treatment, but they cannot be locked again.
-        node = cast(Any, value)
-        for field in dataclasses.fields(node):
-            object.__setattr__(node, field.name, _freeze(getattr(node, field.name)))
-        return node
+        for name, item in dataclass_field_items(value):
+            object.__setattr__(value, name, _freeze(item))
+        return value
     return value

@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """Unit tests for the parser-owned per-file AST cache (``project/ast_cache.py``)."""
 
 from __future__ import annotations
@@ -49,6 +48,14 @@ from sattline_parser.project.ast_cache import (
 )
 
 _AC_PATH = "sattline_parser.project.ast_cache"
+
+
+def _no_uid() -> int:
+    return -1
+
+
+def _old_interpreter_version() -> str:
+    return "0.0.1"
 
 
 def _handle(directory: Path) -> PrivateDirectory | None:
@@ -362,9 +369,22 @@ def test_load_or_create_hmac_key_publishes_complete_bytes(tmp_path: Path) -> Non
     seen: list[bytes] = []
     real_link = os.link
 
-    def _link(source: object, target: object, **kwargs: object) -> None:
+    def _link(
+        source: str | os.PathLike[str],
+        target: str | os.PathLike[str],
+        *,
+        src_dir_fd: int | None = None,
+        dst_dir_fd: int | None = None,
+        follow_symlinks: bool = True,
+    ) -> None:
         seen.append((tmp_path / str(source)).read_bytes())
-        real_link(source, target, **kwargs)  # type: ignore[arg-type]
+        real_link(
+            source,
+            target,
+            src_dir_fd=src_dir_fd,
+            dst_dir_fd=dst_dir_fd,
+            follow_symlinks=follow_symlinks,
+        )
 
     with patch(f"{_AC_PATH}.os.link", side_effect=_link):
         key = _load_or_create_pickle_hmac_key(tmp_path)
@@ -578,7 +598,7 @@ def test_cache_is_disabled_when_the_root_is_not_owned_by_this_user(
 ) -> None:
     code_path = _write_code(tmp_path)
     monkeypatch.setattr("sattline_parser.source_io._IS_WINDOWS", False)
-    monkeypatch.setattr("sattline_parser.source_io._getuid", lambda: -1)
+    monkeypatch.setattr("sattline_parser.source_io._getuid", _no_uid)
 
     cache = FileASTCache(tmp_path / "cache")
 
@@ -596,7 +616,7 @@ def test_cache_is_disabled_when_the_owned_root_cannot_be_made_private(
 ) -> None:
     code_path = _write_code(tmp_path)
     monkeypatch.setattr("sattline_parser.source_io._IS_WINDOWS", False)
-    monkeypatch.setattr("sattline_parser.source_io._getuid", lambda: -1)
+    monkeypatch.setattr("sattline_parser.source_io._getuid", _no_uid)
     (tmp_path / "cache").mkdir()
 
     cache = FileASTCache(tmp_path / "cache")
@@ -742,7 +762,7 @@ def test_cache_key_includes_package_version_grammar_and_code(tmp_path: Path) -> 
     [
         (f"{_AC_PATH}.lark_version", "0.0.1"),
         (f"{_AC_PATH}._REGEX_VERSION", "0.0.1"),
-        (f"{_AC_PATH}._interpreter_version", lambda: "0.0.1"),
+        (f"{_AC_PATH}._interpreter_version", _old_interpreter_version),
     ],
 )
 def test_a_parser_stack_change_changes_the_identity_and_the_key(
@@ -1341,7 +1361,7 @@ def test_a_read_only_handle_still_requires_a_private_directory(monkeypatch: pyte
     cache_dir = tmp_path / "cache"
     (cache_dir / "file_ast").mkdir(parents=True)
     monkeypatch.setattr("sattline_parser.source_io._IS_WINDOWS", False)
-    monkeypatch.setattr("sattline_parser.source_io._getuid", lambda: -1)
+    monkeypatch.setattr("sattline_parser.source_io._getuid", _no_uid)
 
     assert not FileASTCache(cache_dir, read_only=True).enabled
 

@@ -7,9 +7,6 @@ a corpus fixture.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-from typing import Any, cast
-
 import pytest
 from lark import Token, Tree
 from lark.tree import Meta
@@ -26,12 +23,13 @@ from sattline_parser.transformer._module_shared import (
 )
 from sattline_parser.transformer._payloads import ClipValue, CoordinateClipping
 
-from ._parser_core_test_support import _ExpressionsHarness, _module_header, _ModulesHarness
+from .._typing_support import invalid_value
+from ._parser_core_test_support import _ExpressionsHarness, _meta, _module_header, _ModulesHarness
 
 
 def _interim_coords(raw: object) -> InterimCoords:
     """Build an ``InterimCoords`` whose coordinate payload is deliberately misshapen."""
-    return InterimCoords(coords=cast(Any, raw))
+    return InterimCoords(coords=invalid_value(raw))
 
 
 def test_base_picture_module_ignores_an_unknown_tree_tag() -> None:
@@ -59,7 +57,7 @@ def test_invocation_new_module_ignores_an_unknown_tree_tag() -> None:
 
 def test_variable_name_skips_unknown_tokens_and_non_text_children() -> None:
     mixin = _ModulesHarness()
-    meta = SimpleNamespace(line=2, column=3, start_pos=4, end_pos=9)
+    meta = _meta(line=2, column=3, start_pos=4, end_pos=9)
 
     ref = mixin.variable_name(
         meta,

@@ -50,10 +50,11 @@ import ast as pyast
 import contextlib
 import dataclasses
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
-from typing import Any, cast
+from typing import Protocol, runtime_checkable
 
 import pytest
 from lark import Lark, Token, Tree
@@ -68,6 +69,8 @@ from sattline_parser.grammar.sattline_lexer import SattLineLexer
 from sattline_parser.models.properties import GraphProperties, InteractProperties
 from sattline_parser.names import fold_identifier
 from sattline_parser.preprocessing import preprocess_source
+
+from .._typing_support import assert_isinstance
 
 _CORPUS = Path(__file__).resolve().parents[1] / "fixtures" / "corpus"
 _FORMATTING = Path(__file__).resolve().parents[2] / "src" / "sattline_parser" / "formatting"
@@ -185,9 +188,16 @@ def _token_parser() -> Lark:
     )
 
 
+@runtime_checkable
+class _TreeParser(Protocol):
+    """The slice of Lark that returns a typed parse tree."""
+
+    def parse(self, text: str) -> Tree[Token]: ...
+
+
 def _leaf_tokens(text: str) -> list[Token]:
     """Every terminal in *text*, in source order."""
-    tree: Tree[Token] = _token_parser().parse(text)  # pyright: ignore[reportUnknownMemberType]
+    tree: Tree[Token] = assert_isinstance(_token_parser(), _TreeParser).parse(text)
     leaves: list[Token] = []
     stack: list[Tree[Token] | Token] = [tree]
     while stack:
@@ -392,8 +402,9 @@ _DOCS = Path(__file__).resolve().parents[2] / "docs" / "ast.md"
 def _model_classes() -> list[type[object]]:
     """Every AST dataclass on the supported surface, in name order."""
     classes: list[type[object]] = []
+    surface_exports: Mapping[str, object] = vars(ast_surface)
     for name in sorted(ast_surface.__all__):
-        value = getattr(ast_surface, name)
+        value = surface_exports[name]
         if isinstance(value, type) and dataclasses.is_dataclass(value) and name not in _NOT_SOURCE:
             classes.append(value)
     return classes
@@ -408,7 +419,8 @@ def _source_fields() -> set[tuple[str, str]]:
     """
     fields: set[tuple[str, str]] = set()
     for cls in _model_classes():
-        for field in dataclasses.fields(cast("Any", cls)):
+        assert dataclasses.is_dataclass(cls)
+        for field in dataclasses.fields(cls):
             if field.metadata.get("layout"):
                 continue
             fields.add((cls.__name__, field.name))
@@ -429,13 +441,14 @@ def _formatter_mentions() -> set[str]:
     :func:`_formatter_field_reads`.
     """
     names: set[str] = set()
+    constant_exports: Mapping[str, object] = vars(const)
     for path in sorted(_FORMATTING.glob("*.py")):
         module = pyast.parse(path.read_text(encoding="utf-8"))
         for node in pyast.walk(module):
             if isinstance(node, pyast.Attribute):
                 names.add(node.attr)
                 if isinstance(node.value, pyast.Name) and node.value.id == "const":
-                    value = getattr(const, node.attr, None)
+                    value = constant_exports.get(node.attr)
                     if isinstance(value, str):
                         names.add(value)
     return names
@@ -487,7 +500,8 @@ def _field_annotations() -> dict[tuple[str, str], tuple[frozenset[str], frozense
     """
     annotations: dict[tuple[str, str], tuple[frozenset[str], frozenset[str]]] = {}
     for cls in _model_classes():
-        for field in dataclasses.fields(cast("Any", cls)):
+        assert dataclasses.is_dataclass(cls)
+        for field in dataclasses.fields(cls):
             annotation: pyast.expr | None = None
             if isinstance(field.type, str):
                 with contextlib.suppress(SyntaxError):
@@ -683,8 +697,9 @@ class _FieldReadScanner:
         narrowed = dict(scalars)
         for name, classes in self._guarded_checks(test):
             current = scalars.get(name, frozenset())
-            # An untyped value (an ``object`` parameter, a loop over ``Any``)
-            # takes the guard's classes; a typed one is intersected with them.
+            # An untyped value (an ``object`` parameter, a loop over an untyped
+            # collection) takes the guard's classes; a typed one is intersected
+            # with them.
             narrowed[name] = current & classes if current else classes
         return narrowed
 

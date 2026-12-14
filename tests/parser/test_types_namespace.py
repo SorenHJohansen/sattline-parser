@@ -57,12 +57,12 @@ def test_export_set_matches_the_documented_surface() -> None:
 
 def test_every_export_resolves_to_the_implementation() -> None:
     for name in sl_types.__all__:
-        assert getattr(sl_types, name) is getattr(typing, name), name
+        assert vars(sl_types)[name] is vars(typing)[name], name
 
 
 def test_the_old_scalar_enum_name_is_not_an_alias() -> None:
-    assert not hasattr(sl_types, "Simple_DataType")
-    assert not hasattr(sl_ast, "Simple_DataType")
+    assert "Simple_DataType" not in vars(sl_types)
+    assert "Simple_DataType" not in vars(sl_ast)
 
 
 def test_all_names_are_unique_and_sorted() -> None:

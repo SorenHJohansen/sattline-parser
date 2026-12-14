@@ -141,9 +141,7 @@ def test_a_header_coordinate_tail_is_written_after_its_coordinate() -> None:
     picture = parse_source_file(_CORPUS / "valid" / "UnCompressedFullGrammar.s", log_failures=False)
 
     formatted = format_source(picture)
-    submodule = next(
-        submodule for submodule in picture.submodules if any(getattr(submodule.header, "coordinate_tails", ()))
-    )
+    submodule = next(submodule for submodule in picture.submodules if any(submodule.header.coordinate_tails))
     groups = submodule.header.coordinate_tails
     index = next(position for position, group in enumerate(groups) if group)
     value = str(float(submodule.header.invoke_coord[index]))

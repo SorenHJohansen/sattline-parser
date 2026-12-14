@@ -1,18 +1,16 @@
-# pyright: reportArgumentType=false, reportPrivateUsage=false, reportTypedDictNotRequiredAccess=false, reportUnknownArgumentType=false, reportUnknownLambdaType=false, reportUnknownMemberType=false
 """Edge-case behaviour tests for parser-core internals and error paths."""
 
 import importlib
 import pickle
 import runpy
 import sys
-import types
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
 
 import pytest
 from lark import Token, Tree
-from lark.exceptions import UnexpectedInput
+from lark.exceptions import UnexpectedCharacters, UnexpectedInput, UnexpectedToken
 from lark.tree import Meta
 
 from fuzzing import fuzz_harness as fuzzharness
@@ -23,7 +21,6 @@ from sattline_parser.grammar import constants as const
 from sattline_parser.models.ast_model import (
     BasePicture,
     CodeComment,
-    CodeItem,
     MappingSource,
     ModuleHeader,
     ParameterMapping,
@@ -36,11 +33,23 @@ from sattline_parser.models.ast_model import (
 from sattline_parser.models.clauses import ClippingClause, ModuleMarker
 from sattline_parser.models.expressions import IfStmt, VarRef
 from sattline_parser.models.tails import VarTail
-from sattline_parser.source_document import SourceDocument
+from sattline_parser.preprocessing.compressed import (
+    SCANNER_TOKENS,
+    PreprocessError,
+    _decode_with_map,
+    decode_compressed,
+)
+from sattline_parser.source_document import (
+    SourceDocument,
+    is_remapped,
+    remap_parse_error,
+    remap_tree_to_original,
+)
 from sattline_parser.transformer._comments_mixin import CommentsMixin
 from sattline_parser.transformer._expressions_mixin import _ExpressionsMixin
 from sattline_parser.transformer._graphics_interact_mixin import _as_float, _is_coord_box, _is_coord_pair
 from sattline_parser.transformer._module_assembly_mixin import ModuleAssemblyMixin
+from sattline_parser.transformer._module_header_mixin import ModuleHeaderMixin
 from sattline_parser.transformer._module_layout_mixin import ModuleLayoutMixin
 from sattline_parser.transformer._module_shared import (  # used below
     CodeBlockPayload,
@@ -53,8 +62,35 @@ from sattline_parser.transformer._module_shared import (  # used below
 from sattline_parser.transformer._payloads import Grid, ModuleOptions
 from sattline_parser.transformer._sfc_mixin import SFCMixin
 from sattline_parser.transformer._tokens_mixin import TokensMixin
+from sattline_parser.transformer.sl_transformer import SLTransformer
 
-from ._parser_core_test_support import _GraphicsHarness, _repo_path, _SFCHarness
+from .._typing_support import invalid_value
+from ._parser_core_test_support import _GraphicsHarness, _meta, _repo_path, _SFCHarness
+from .test_parser_core_provenance import _COMPRESSED
+
+
+class _LineError(ValueError):
+    """A failure that carries the line field the parser logger reads."""
+
+    line: int = 1
+
+
+class _FakeAtheris:
+    """Records the calls the Atheris fuzz targets make at import time."""
+
+    def __init__(self, calls: list[str]) -> None:
+        self._calls = calls
+
+    def instrument_all(self) -> None:
+        self._calls.append("instrument_all")
+
+    def setup(self, argv: list[str], fn: Callable[[bytes], None]) -> None:
+        del argv, fn
+        self._calls.append("setup")
+
+    def fuzz(self) -> None:
+        self._calls.append("fuzz")
+
 
 # ---- Package __getattr__ / __dir__ ----
 
@@ -70,8 +106,7 @@ def test_failure_details_without_source() -> None:
 
 
 def test_log_parser_failure_line_without_column(caplog: pytest.LogCaptureFixture) -> None:
-    error = ValueError("ow")
-    error.line = 1  # type: ignore[attr-defined]
+    error = _LineError("ow")
     parser_api._log_parser_failure(stage="parse", exc=error)
     assert any("(line 1)" in record.message for record in caplog.records)
 
@@ -89,7 +124,10 @@ def test_load_source_text_decode_failure(monkeypatch: pytest.MonkeyPatch, tmp_pa
     def _bad_preprocess(_text: str) -> SourceDocument:
         raise ValueError("bad decode")
 
-    monkeypatch.setattr(parser_api, "is_compressed", lambda _text: True)
+    def _always_compressed(_text: str) -> bool:
+        return True
+
+    monkeypatch.setattr(parser_api, "is_compressed", _always_compressed)
     monkeypatch.setattr(parser_api, "preprocess_source", _bad_preprocess)
     with pytest.raises(ValueError, match="bad decode"):
         parser_api.load_source_text(source_file)
@@ -113,8 +151,8 @@ def test_module_direct_mixin_branches() -> None:
     with pytest.raises(ValueError, match="missing ModuleHeader"):
         m.base_picture_module([object()])
     with pytest.raises(ValueError, match="missing variable name"):
-        m.variable_item(None, [])
-    assert m.variable_item(None, ["name", "desc"]) == ("name", "desc", None)
+        m.variable_item(invalid_value(None), [])
+    assert m.variable_item(invalid_value(None), ["name", "desc"]) == ("name", "desc", None)
     variables = m.variable_group([("x", None, None), "INT", (1, 2, 3)])
     assert variables[0].init_value == (1, 2, 3)
 
@@ -149,17 +187,16 @@ def test_module_shared_float_tuple_and_groupconn() -> None:
 
 def test_sfc_mixin_branch_branches() -> None:
     sfc = SFCMixin()
-    blocks = sfc.code_blocks(
-        [
-            CodeBlockPayload(kind="enter", items=(("stmt",),)),
-            CodeBlockPayload(kind="active", items=(1,)),
-            CodeBlockPayload(kind="exit", items=(2,)),
-        ]
-    )
+    payloads: list[object] = [
+        CodeBlockPayload(kind="enter", items=invalid_value((("stmt",),))),
+        CodeBlockPayload(kind="active", items=invalid_value((1,))),
+        CodeBlockPayload(kind="exit", items=invalid_value((2,))),
+    ]
+    blocks = sfc.code_blocks(payloads)
     assert len(blocks.enter) == 1
     with pytest.raises(ValueError, match="code_blocks expected CodeBlockPayload items"):
         sfc.code_blocks([Token("A", "x")])
-    assert Sequence(name="Headless", type=None, position=(0.0, 0.0), size=(1.0, 1.0)).code == []
+    assert Sequence(name="Headless", type=invalid_value(None), position=(0.0, 0.0), size=(1.0, 1.0)).code == []
 
 
 def test_comment_build_raises_on_empty_items() -> None:
@@ -169,7 +206,7 @@ def test_comment_build_raises_on_empty_items() -> None:
 
 def test_expressions_if_statement_flattens_nested_list_statements() -> None:
     mixin = _ExpressionsMixin()
-    meta = SimpleNamespace(line=1, column=1, start_pos=1, end_pos=2)
+    meta = _meta(line=1, column=1, start_pos=1, end_pos=2)
     span = SourceSpan(start=1, end=2, line=1, column=1)
     if_items = [
         Token(const.GRAMMAR_VALUE_IF, "IF"),
@@ -179,7 +216,7 @@ def test_expressions_if_statement_flattens_nested_list_statements() -> None:
         Token(const.GRAMMAR_VALUE_ENDIF, "ENDIF"),
     ]
     assert mixin.if_statement(meta, if_items) == IfStmt(
-        branches=(("cond", ("stmt1", "stmt2")),),
+        branches=invalid_value((("cond", ("stmt1", "stmt2")),)),
         else_block=None,
         span=span,
     )
@@ -193,8 +230,8 @@ def test_expressions_if_statement_flattens_nested_list_statements() -> None:
         Token(const.GRAMMAR_VALUE_ENDIF, "ENDIF"),
     ]
     assert mixin.if_statement(meta, if_else_items) == IfStmt(
-        branches=(("cond", ("stmt",)),),
-        else_block=("else1", "else2"),
+        branches=invalid_value((("cond", ("stmt",)),)),
+        else_block=invalid_value(("else1", "else2")),
         span=span,
     )
 
@@ -208,7 +245,7 @@ def test_text_object_skips_comment_trees_when_linking_text_vars() -> None:
             Token(const.TOKEN_VARNAME, "TextVar"),
         ]
     )
-    assert go.properties["text_vars"] == [VarRef("Caption")]
+    assert go.properties.get("text_vars") == [VarRef("Caption")]
 
 
 def test_sfc_flatten_code_body_extends_nested_lists() -> None:
@@ -323,7 +360,10 @@ def test_repo_root_raises_at_filesystem_root() -> None:
 
 
 def test_optional_repo_root_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(fuzzharness, "_repo_root_from", lambda _anchor: (_ for _ in ()).throw(RuntimeError("no")))
+    def _no_repo_root(_anchor: Path) -> Path:
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(fuzzharness, "_repo_root_from", _no_repo_root)
     assert fuzzharness._optional_repo_root_from(Path(".")) is None
 
 
@@ -333,8 +373,6 @@ def test_collect_corpus_without_corpus_dir(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_is_expected_parse_error_public_wrapper() -> None:
-    from lark.exceptions import UnexpectedToken  # noqa: PLC0415
-
     assert fuzzharness.is_expected_parse_error(UnexpectedToken("TOK", "value")) is True
     # Broad built-ins are NOT expected: an internal transformer ValueError is a crash.
     assert fuzzharness.is_expected_parse_error(ValueError("x")) is False
@@ -348,20 +386,24 @@ def test_is_expected_parse_error_public_wrapper() -> None:
 def test_fuzzer_entry_modules(monkeypatch: pytest.MonkeyPatch, module_name: str) -> None:
     calls: list[str] = []
 
-    fake_atheris = types.SimpleNamespace(
-        instrument_all=lambda: calls.append("instrument_all"),
-        Setup=lambda _argv, _fn: calls.append("setup"),
-        Fuzz=lambda: calls.append("fuzz"),
+    recorder = _FakeAtheris(calls)
+    fake_atheris = SimpleNamespace(
+        instrument_all=recorder.instrument_all,
+        Setup=recorder.setup,
+        Fuzz=recorder.fuzz,
     )
     monkeypatch.setitem(sys.modules, "atheris", fake_atheris)
 
     module = importlib.import_module(f"fuzzing.{module_name}")
     module.test_one_input(b"data")
-    runpy.run_path(Path(module.__file__).resolve(), run_name="__main__")
+    module_file = module.__file__
+    assert module_file is not None
+    runpy.run_path(str(Path(module_file).resolve()), run_name="__main__")
     assert "setup" in calls and "fuzz" in calls
 
 
 def test_decode_fuzzer_absorbs_only_expected_preprocess_errors() -> None:
+    # Lazy import: the target module imports optional atheris at module scope.
     from fuzzing import decode_fuzzer  # noqa: PLC0415
 
     # Unknown marker -> PreprocessError -> absorbed, no crash.
@@ -371,6 +413,7 @@ def test_decode_fuzzer_absorbs_only_expected_preprocess_errors() -> None:
 
 
 def test_parser_fuzzer_propagates_internal_exceptions(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Lazy import: the target module imports optional atheris at module scope.
     from fuzzing import parser_fuzzer  # noqa: PLC0415
 
     class InternalTransformerError(ValueError):
@@ -501,30 +544,23 @@ def test_source_document_map_position_maps_eof_to_original_boundary() -> None:
 
 
 def test_remap_parse_error_updates_unexpected_characters_context() -> None:
-    from lark.exceptions import UnexpectedCharacters  # noqa: PLC0415
-
-    from sattline_parser.source_document import remap_parse_error  # noqa: PLC0415
-
     # Normalized "ab", original "aXYb": X and Y were deleted, so the surviving
     # character at normalized offset 1 is original offset 3. A no-op remap
     # would leave the offset and the character unchanged.
     doc = SourceDocument("aXYb", "ab", (0, 3))
-    exc = UnexpectedCharacters("ab", 1, 1, 2, allowed=cast(Any, {"NAME"}))
+    exc = UnexpectedCharacters("ab", 1, 1, 2, allowed={"NAME"})
     remap_parse_error(exc, doc)
     assert exc.pos_in_stream == 3
     assert (exc.line, exc.column) == (1, 4)
-    assert exc.char == "b"
+    char: object = exc.__dict__.get("char")
+    assert char == "b"
     assert exc._context is not None
     assert exc._context.startswith("aXYb\n   ^")
 
 
 def test_remap_parse_error_does_not_shift_an_already_remapped_error() -> None:
-    from lark.exceptions import UnexpectedCharacters  # noqa: PLC0415
-
-    from sattline_parser.source_document import remap_parse_error  # noqa: PLC0415
-
     doc = SourceDocument("aXYb", "ab", (0, 3))
-    exc = UnexpectedCharacters("ab", 1, 1, 2, allowed=cast(Any, {"NAME"}))
+    exc = UnexpectedCharacters("ab", 1, 1, 2, allowed={"NAME"})
     remap_parse_error(exc, doc)
     first = exc.pos_in_stream
     assert first == 3
@@ -533,8 +569,6 @@ def test_remap_parse_error_does_not_shift_an_already_remapped_error() -> None:
 
 
 def test_remap_parse_error_ignores_non_unexpected_input() -> None:
-    from sattline_parser.source_document import is_remapped, remap_parse_error  # noqa: PLC0415
-
     exc = ValueError("plain failure")
     remap_parse_error(exc, SourceDocument.identity("abc"))
     assert str(exc) == "plain failure"
@@ -542,13 +576,6 @@ def test_remap_parse_error_ignores_non_unexpected_input() -> None:
 
 
 def test_remap_parse_error_remaps_token_end_fields() -> None:
-    from typing import Any, cast  # noqa: PLC0415
-
-    from lark import Token  # noqa: PLC0415
-    from lark.exceptions import UnexpectedToken  # noqa: PLC0415
-
-    from sattline_parser.source_document import SourceDocument, remap_parse_error  # noqa: PLC0415
-
     # Original "A0_X" (indices: A=0, 0=1, _=2, X=3), normalized "A_X" (A=0, _=1, X=2).
     # map = (0, 2, 3): normalized[0]->orig[0], normalized[1]->orig[2], normalized[2]->orig[3].
     doc = SourceDocument("A0_X", "A_X", (0, 2, 3))
@@ -559,7 +586,7 @@ def test_remap_parse_error_remaps_token_end_fields() -> None:
     tok.column = 2
     tok.end_line = 1
     tok.end_column = 4
-    exc = UnexpectedToken(tok, cast(Any, {"END"}))
+    exc = UnexpectedToken(tok, {"END"})
     exc.line = 1
     exc.column = 2
     exc.pos_in_stream = 1
@@ -570,29 +597,27 @@ def test_remap_parse_error_remaps_token_end_fields() -> None:
 
 
 def test_remap_tree_handles_negative_token_positions() -> None:
-    from sattline_parser.source_document import remap_tree_to_original  # noqa: PLC0415
-
     # A token with a negative start_pos cannot be mapped; the walk must not crash.
     doc = SourceDocument("abcdef", "Xbcdef!", (0, 1, 2, 3, 4, 5, -1))
-    tree = cast(Any, Tree("wrapper", [Token("NAME", "x", start_pos=-5, end_pos=-4)]))
+    tree: Tree[Token] = Tree("wrapper", [Token("NAME", "x", start_pos=-5, end_pos=-4)])
     remap_tree_to_original(tree, doc)
-    assert tree.children[0].start_pos == -5
+    token = tree.children[0]
+    assert isinstance(token, Token)
+    assert token.start_pos == -5
 
 
 def test_remap_tree_skips_tokens_without_positions() -> None:
-    from sattline_parser.source_document import remap_tree_to_original  # noqa: PLC0415
-
     doc = SourceDocument("abcdef", "Xbcdef!", (0, 1, 2, 3, 4, 5, -1))
-    tree = cast(Any, Tree("wrapper", [Token("NAME", "x")]))
+    tree: Tree[Token] = Tree("wrapper", [Token("NAME", "x")])
     remap_tree_to_original(tree, doc)
-    assert tree.children[0].line is None
+    token = tree.children[0]
+    assert isinstance(token, Token)
+    assert token.line is None
 
 
 def test_remap_tree_handles_negative_meta_positions() -> None:
-    from sattline_parser.source_document import remap_tree_to_original  # noqa: PLC0415
-
     doc = SourceDocument("abcdef", "Xbcdef!", (0, 1, 2, 3, 4, 5, -1))
-    tree = cast(Any, Tree("wrapper", [Token("NAME", "x", start_pos=0, end_pos=1)]))
+    tree: Tree[Token] = Tree("wrapper", [Token("NAME", "x", start_pos=0, end_pos=1)])
     tree.meta.start_pos = -3
     tree.meta.end_pos = -2
     tree.meta.line = 1
@@ -609,8 +634,6 @@ def test_load_source_text_returns_plain_text_unchanged(tmp_path: Path) -> None:
 
 def test_parse_source_text_emits_debug_for_compressed_input() -> None:
     events: list[str] = []
-
-    from .test_parser_core_provenance import _COMPRESSED  # noqa: PLC0415
 
     parser_api.parse_source_text(_COMPRESSED, debug=events.append)
     assert "Compressed format detected; decoding before parsing" in events
@@ -647,8 +670,9 @@ def test_parse_source_text_log_failures_disabled_paths() -> None:
         parser_api.parse_source_text("#00", log_failures=False)
 
     # Transform-error path with logging disabled.
-    class _BrokenTransformer:
-        def transform(self, _tree: object) -> object:
+    class _BrokenTransformer(SLTransformer):
+        def transform(self, tree: Tree[Token]) -> BasePicture:
+            del tree
             raise RuntimeError("transform boom")
 
     with pytest.raises(RuntimeError, match="transform boom"):
@@ -666,11 +690,6 @@ def test_parse_source_text_log_failures_disabled_paths() -> None:
 def test_decode_reports_an_unknown_marker_at_its_original_offset() -> None:
     # The reported offset is the character offset in the decoded caller text,
     # even when an opaque region earlier in the source was skipped.
-    from sattline_parser.preprocessing.compressed import (  # noqa: PLC0415
-        PreprocessError,
-        _decode_with_map,
-    )
-
     text = '"a string" #00'
 
     with pytest.raises(PreprocessError, match="Unknown compressed marker '#00' at character offset 11"):
@@ -681,8 +700,6 @@ def test_decode_keeps_a_literal_nul_sequence_as_text() -> None:
     # A NUL is valid cp1252 source text. The decoder carries opaque positions
     # out of band, so a sequence that resembles an internal marker is ordinary
     # text and is neither restored nor rejected.
-    from sattline_parser.preprocessing.compressed import _decode_with_map  # noqa: PLC0415
-
     decoded, char_map = _decode_with_map("\x00S9\x00 leftover", {})
 
     assert decoded == "\x00S9\x00 leftover"
@@ -694,8 +711,6 @@ def test_decode_keeps_a_literal_nul_sequence_as_text() -> None:
 
 def test_compressed_golden_file_decodes() -> None:
     """The compressed golden file decodes all markers without error."""
-    from sattline_parser.preprocessing.compressed import SCANNER_TOKENS, decode_compressed  # noqa: PLC0415
-
     golden = _repo_path("tests", "fixtures", "CompressedFullGrammar.s")
     text = golden.read_text(encoding="latin-1")
     decoded = decode_compressed(text, SCANNER_TOKENS)
@@ -739,7 +754,7 @@ def test_polygon_object_with_polygon_type() -> None:
     poly_type = mixin.polygon_type([Token("POLYLINE", "Polyline")])
     go = mixin.polygon_object([poly_type, InterimCoords(coords=((0.0, 0.0), (1.0, 1.0)))])
     assert go.type == const.GRAMMAR_VALUE_POLYGONOBJECT
-    assert go.properties[const.KEY_POLYGON_TYPE] == ["Polyline"]
+    assert go.properties.get(const.KEY_POLYGON_TYPE) == ["Polyline"]
 
 
 # ---- _graphics_interact_mixin.py:253-257 segment_object with coord pair ----
@@ -754,7 +769,7 @@ def test_segment_object_with_coord_pair() -> None:
         ]
     )
     assert go.type == const.GRAMMAR_VALUE_SEGMENTOBJECT
-    assert go.properties[const.KEY_SEGMENT_POINT] == (5.0, 6.0)
+    assert go.properties.get(const.KEY_SEGMENT_POINT) == (5.0, 6.0)
 
 
 # ---- _module_assembly_mixin.py:422-425 duration_value ----
@@ -773,8 +788,6 @@ def test_duration_value_handler() -> None:
 
 
 def test_symbolmodule_and_non_zoomable_terminal_handlers() -> None:
-    from sattline_parser.transformer._module_header_mixin import ModuleHeaderMixin  # noqa: PLC0415
-
     mixin = ModuleHeaderMixin()
     assert mixin.SYMBOLMODULE(Token("SYMBOLMODULE", "SymbolModule")) == ModuleMarker("SymbolModule")
     assert mixin.NON_ZOOMABLE(Token("NON_ZOOMABLE", "Non_Zoomable")) == ModuleMarker("Non_Zoomable")
@@ -816,7 +829,7 @@ def test_seqsubstep_handler() -> None:
     mixin = _SFCHarness()
     code_blocks = mixin.code_blocks(
         [
-            CodeBlockPayload(kind="enter", items=cast(tuple[CodeItem, ...], ("enter1",))),
+            CodeBlockPayload(kind="enter", items=invalid_value(("enter1",))),
         ]
     )
     init_step = mixin.seqinitstep([Token("SEQINITSTEP", "SEQINITSTEP"), "Init", code_blocks])

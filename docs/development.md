@@ -31,7 +31,7 @@ pip install -e ".[dev,fuzz]"
 | `src/sattline_parser/` | The package |
 | `docs/` | This documentation |
 | `tests/` | Parser, project, CLI, builtins, packaging suites |
-| `scripts/` | Coverage gate, catalogue generator, docs checks, probes, profiling |
+| `scripts/` | Coverage gate, typing ratchet, catalogue generator, docs checks, probes, profiling |
 | `.github/workflows/` | CI, fuzz, docs, publish |
 | `.clusterfuzzlite/` | Continuous fuzzing configuration |
 | `.opencode/skills/` | Repo-local skill with map, recipes, and verification ladder |
@@ -111,6 +111,77 @@ Two shapes stay deliberately long:
 The recursive helpers that used to carry a branch pile were split along their
 real boundary instead: `_rebase_expression_spans` now separates span arithmetic,
 literal rebuilding, container traversal, and dataclass rebuilding.
+
+## Typing conventions
+
+The package and its tests are strict-typed. Pyright runs in `strict` mode over
+`src`, `tests`, `benchmarks`, `fuzzing`, and `scripts`, with no file-level
+pyright suppressions. The `tests/` execution environment disables only
+`reportPrivateUsage`, so test code keeps every unknown-type and
+missing-annotation rule.
+
+- Annotate every function, fixture, parameterized argument, fake, and helper,
+  including a `-> None` on every test. Ruff's `ANN` rules enforce this.
+- Prefer `object`, protocols, `TypeGuard`, `isinstance` narrowing, and the
+  checked helpers in `tests/_typing_support.py` over `Any`, `cast`, and
+  `getattr`.
+- Use `invalid_value` from `tests/_typing_support.py` for tests that
+  deliberately pass an invalid runtime value, and `assert_isinstance` to
+  narrow a value after a runtime assertion.
+- Do not add `# type: ignore`; Pyright disables those comments in this
+  repository. Inline `pyright: ignore` is limited to a narrow external boundary
+  that the ratchet allowlist lists.
+- Do not add file-level pyright headers. If a rule fires, fix the code or add a
+  shared typed helper.
+- Keep local imports only for genuine lazy imports or cycle boundaries, with
+  the existing `noqa: PLC0415` form.
+
+### Boundary allowlist policy
+
+Remaining dynamic operations must fit one of these categories:
+
+| Boundary | Where it lives |
+| --- | --- |
+| Lark's dynamic rule contract | `transformer/` mixins and `_module_shared.py` typed guards |
+| Dataclass and runtime reflection | `models/_reflection.py` |
+| JSON decoding and validation | `_json_types.py` |
+| Lark parse-error field extraction | `_lark_errors.py` |
+| Dynamic module loading or lazy exports | package and model render lazy imports |
+| Platform ctypes or `os` attributes | `_cache_security.py` and the Windows coverage pragmas |
+| Intentionally invalid test inputs | `tests/_typing_support.py` `invalid_value` |
+| External third-party typing gaps | documented inline ignores and per-file Ruff ignores |
+
+Every entry needs the smallest possible scope and a reason. Prefer a shared
+typed helper over repeated casts, and never add a file-level pyright
+suppression.
+
+### Typing ratchet
+
+`scripts/check_typing_ratchet.py` uses only the standard library. It walks
+`src/`, `tests/`, `benchmarks/`, `fuzzing/`, and `scripts/` Python files and
+reports:
+
+- AST counts of `Any`, `cast` calls (including `ctypes.cast`), `getattr`,
+  `hasattr`, and builtin `setattr` calls;
+- text counts of inline `pyright: ignore` and `type: ignore` comments,
+  file-level pyright headers, `noqa` comments, and `pragma: no cover` comments.
+
+The explicit per-file allowlist in the script records the maximum allowed count
+for each category and documents why the boundary exists. Counts below the
+maximum pass, so deleting an escape hatch needs no allowlist edit. A new file,
+new category, or count above the maximum fails with the exact path and count.
+Update the allowlist only with a justified boundary and keep [testing.md](testing.md)
+and the changelog in step. CI and the pre-commit hook both run the check:
+
+```bash
+python scripts/check_typing_ratchet.py
+```
+
+The coverage report also excludes one-line signatures whose entire body is
+`...`, as used by protocol methods and overload stubs, so those stubs need no
+`pragma: no cover` comment. Concrete functions must have a real body so the
+narrow pattern cannot hide executable behavior.
+See [testing.md](testing.md#running-tests) for the coverage gates.
 
 ## AI-first documentation
 
@@ -214,6 +285,7 @@ standard library, then an existing dependency, then a new one.
 - [ ] `ruff check src tests scripts benchmarks fuzzing` passes.
 - [ ] `ruff format --check src tests scripts benchmarks fuzzing` passes.
 - [ ] `pyright src tests benchmarks fuzzing scripts` passes.
+- [ ] `python scripts/check_typing_ratchet.py` passes.
 - [ ] `bandit -q -r src fuzzing -x tests -c pyproject.toml` passes.
 - [ ] `python scripts/check_docs.py` passes when Markdown changed.
 - [ ] New syntax or rules have fixtures.

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import io
+from collections.abc import Iterable
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 #: A valid unit: one sequence, one equation, one local variable.
 VALID_SOURCE = (
@@ -41,6 +44,25 @@ PARSE_ERROR_SOURCE = (
 
 #: A compact source with an unknown marker: the decoder refuses it.
 DECODE_ERROR_SOURCE = '"Syntax version 2.23, date: 2026-10-28-00:00:00.000 C"\n#00\n'
+
+
+class FakeStdin:
+    """A minimal ``sys.stdin`` double exposing a bytes buffer."""
+
+    def __init__(self, data: bytes) -> None:
+        self.buffer = io.BytesIO(data)
+
+
+@runtime_checkable
+class _StringKeyMapping(Protocol):
+    def keys(self) -> Iterable[str]: ...
+
+
+def mapping_keys(value: object) -> list[str]:
+    """Return the string keys of a mapping, asserting its runtime shape."""
+    if not isinstance(value, _StringKeyMapping):
+        raise AssertionError(f"expected a mapping, got {type(value).__name__}")
+    return list(value.keys())
 
 
 def write_source(directory: Path, name: str, text: str) -> Path:

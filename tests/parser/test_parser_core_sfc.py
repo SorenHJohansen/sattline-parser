@@ -1,7 +1,3 @@
-# pyright: reportOptionalMemberAccess=false, reportOptionalSubscript=false, reportPrivateUsage=false, reportUnknownMemberType=false, reportUnknownVariableType=false
-from types import SimpleNamespace
-from typing import cast
-
 import pytest
 from lark import Token, Tree
 from lark.exceptions import UnexpectedInput
@@ -10,7 +6,6 @@ from lark.tree import Meta
 from sattline_parser.errors import describe_parse_error
 from sattline_parser.grammar import constants as parser_const
 from sattline_parser.models.ast_model import (
-    CodeItem,
     Equation,
     IntLiteral,
     Sequence,
@@ -27,18 +22,18 @@ from sattline_parser.models.ast_model import (
 from sattline_parser.models.expressions import Assignment, FuncCall, FuncCallStmt, VarRef
 from sattline_parser.transformer._module_shared import CodeBlockPayload
 
-from ._parser_core_test_support import _parse_to_basepicture, _SFCHarness
+from .._typing_support import invalid_value
+from ._parser_core_test_support import _meta, _parse_to_basepicture, _SFCHarness
 
 
-def test_sfc_mixin_builds_modulecode_sequences_and_equations():
+def test_sfc_mixin_builds_modulecode_sequences_and_equations() -> None:
     mixin = _SFCHarness()
-    code_blocks = mixin.code_blocks(
-        [
-            CodeBlockPayload(kind="enter", items=cast(tuple[CodeItem, ...], ("enter1",))),
-            CodeBlockPayload(kind="active", items=cast(tuple[CodeItem, ...], ("active1",))),
-            CodeBlockPayload(kind="exit", items=cast(tuple[CodeItem, ...], ("exit1",))),
-        ]
-    )
+    payloads: list[object] = [
+        CodeBlockPayload(kind="enter", items=invalid_value(("enter1",))),
+        CodeBlockPayload(kind="active", items=invalid_value(("active1",))),
+        CodeBlockPayload(kind="exit", items=invalid_value(("exit1",))),
+    ]
+    code_blocks = mixin.code_blocks(payloads)
     init_step = mixin.seqinitstep([Token("SEQINITSTEP", "SEQINITSTEP"), "Init", code_blocks])
     anonymous_init_step = mixin.seqinitstep([Token("SEQINITSTEP", "SEQINITSTEP"), code_blocks])
     step = mixin.seqstep([Token("SEQSTEP", "SEQSTEP"), "Run", code_blocks])
@@ -52,9 +47,9 @@ def test_sfc_mixin_builds_modulecode_sequences_and_equations():
     body_tree = mixin.sequence_body([init_step, transition])
 
     assert code_blocks == SFCCodeBlocks(
-        enter=cast(list[CodeItem], ["enter1"]),
-        active=cast(list[CodeItem], ["active1"]),
-        exit=cast(list[CodeItem], ["exit1"]),
+        enter=invalid_value(["enter1"]),
+        active=invalid_value(["active1"]),
+        exit=invalid_value(["exit1"]),
     )
     assert init_step == SFCStep(kind="init", name="Init", code=code_blocks)
     assert anonymous_init_step == SFCStep(kind="init", name=None, code=code_blocks)
@@ -85,9 +80,7 @@ def test_sfc_mixin_builds_modulecode_sequences_and_equations():
     )
     assert mixin.seq_element(Meta(), [step]) is step
     assert step.span is None
-    spanned = mixin.seq_element(
-        SimpleNamespace(line=3, column=4, start_pos=10, end_pos=20, end_line=3, end_column=14), [step]
-    )
+    spanned = mixin.seq_element(_meta(line=3, column=4, start_pos=10, end_pos=20, end_line=3, end_column=14), [step])
     assert spanned is step
     assert step.span == SourceSpan(start=10, end=20, line=3, column=4)
     with pytest.raises(ValueError, match="seq_element expected"):
@@ -167,7 +160,7 @@ def test_sfc_mixin_builds_modulecode_sequences_and_equations():
     assert modulecode.equationblocks == [equation, nested_equation]
 
 
-def test_sfc_mixin_normalizes_enter_active_exit_code_blocks():
+def test_sfc_mixin_normalizes_enter_active_exit_code_blocks() -> None:
     mixin = _SFCHarness()
 
     enter_item = FuncCallStmt(call=FuncCall(name="enter_fn", args=()))
@@ -190,7 +183,7 @@ def test_sfc_mixin_normalizes_enter_active_exit_code_blocks():
     )
 
 
-def test_parse_source_text_preserves_sfc_step_code_blocks():
+def test_parse_source_text_preserves_sfc_step_code_blocks() -> None:
     bp = _parse_to_basepicture(
         '"SyntaxVersion"\n'
         '"OriginalFileDate"\n'
@@ -217,7 +210,11 @@ def test_parse_source_text_preserves_sfc_step_code_blocks():
         "ENDDEF (*BasePicture*);\n"
     )
 
-    sequence = bp.modulecode.sequences[0]
+    module_code = bp.modulecode
+    assert module_code is not None
+    sequences = module_code.sequences
+    assert sequences is not None
+    sequence = sequences[0]
     run_step = next(node for node in sequence.code if isinstance(node, SFCStep) and node.name == "Run")
 
     assert len(run_step.code.enter) == 1
@@ -241,7 +238,7 @@ def test_parse_source_text_preserves_sfc_step_code_blocks():
     assert exit_stmt.span == SourceSpan(start=491, end=502, line=20, column=10)
 
 
-def test_equationblock_records_which_keyword_was_written():
+def test_equationblock_records_which_keyword_was_written() -> None:
     """EQUATIONBLOCK and EQUATIONS are both accepted, with different flags."""
     for keyword, expected in (("EQUATIONBLOCK", "equationblock"), ("EQUATIONS", "equations")):
         bp = _parse_to_basepicture(
@@ -258,10 +255,12 @@ def test_equationblock_records_which_keyword_was_written():
         )
 
         assert bp.modulecode is not None
-        assert bp.modulecode.equationblocks[0].kind == expected
+        equation_blocks = bp.modulecode.equationblocks
+        assert equation_blocks is not None
+        assert equation_blocks[0].kind == expected
 
 
-def test_parse_source_text_accepts_unnamed_ordinary_step():
+def test_parse_source_text_accepts_unnamed_ordinary_step() -> None:
     # Regression: real SattLine accepts ordinary SEQSTEP blocks without a name
     # (verified against the actual parser); the grammar previously required a
     # NAME after SEQSTEP, so this input failed to lex/parse.
@@ -286,7 +285,11 @@ def test_parse_source_text_accepts_unnamed_ordinary_step():
         "ENDDEF (*BasePicture*);\n"
     )
 
-    sequence = bp.modulecode.sequences[0]
+    module_code = bp.modulecode
+    assert module_code is not None
+    sequences = module_code.sequences
+    assert sequences is not None
+    sequence = sequences[0]
     steps = [node for node in sequence.code if isinstance(node, SFCStep) and node.kind == "step"]
     assert len(steps) == 2
     assert all(step.name is None for step in steps)
@@ -294,7 +297,7 @@ def test_parse_source_text_accepts_unnamed_ordinary_step():
     assert steps[1].code.enter == []
 
 
-def test_sequence_layer_info_is_modelled_like_equation_layer_info():
+def test_sequence_layer_info_is_modelled_like_equation_layer_info() -> None:
     # Layer_ directives after the SEQUENCE/OPENSEQUENCE head and the
     # EQUATIONBLOCK head are legal SattLine; both are preserved on the node.
     bp = _parse_to_basepicture(
@@ -314,19 +317,22 @@ def test_sequence_layer_info_is_modelled_like_equation_layer_info():
         "ENDDEF (*BasePicture*);\n"
     )
     assert bp.modulecode is not None
-    assert bp.modulecode.sequences is not None
-    sequence = bp.modulecode.sequences[0]
+    module_code = bp.modulecode
+    sequences = module_code.sequences
+    assert sequences is not None
+    sequence = sequences[0]
     assert sequence.layer_info == 2
     assert [type(node).__name__ for node in sequence.code] == ["SFCStep", "SFCTransition"]
-    assert bp.modulecode.equationblocks is not None
-    equation = bp.modulecode.equationblocks[0]
+    equation_blocks = module_code.equationblocks
+    assert equation_blocks is not None
+    equation = equation_blocks[0]
     assert equation.name == "Calc"
     assert equation.layer_info == 2
     assert len(equation.code) == 1
     assert isinstance(equation.code[0], Assignment)
 
 
-def test_sfc_mixin_rejects_malformed_shapes_and_missing_required_fields():
+def test_sfc_mixin_rejects_malformed_shapes_and_missing_required_fields() -> None:
     mixin = _SFCHarness()
 
     with pytest.raises(ValueError, match="seqinitstep expected code_blocks"):
@@ -376,7 +382,7 @@ def test_sfc_mixin_rejects_malformed_shapes_and_missing_required_fields():
     assert name_only.size is None
 
 
-def test_sfc_mixin_fails_loudly_on_unexpected_modulecode_and_branch_structures():
+def test_sfc_mixin_fails_loudly_on_unexpected_modulecode_and_branch_structures() -> None:
     mixin = _SFCHarness()
 
     with pytest.raises(ValueError, match="modulecode expected Sequence/Equation"):
@@ -394,7 +400,7 @@ def test_sfc_mixin_fails_loudly_on_unexpected_modulecode_and_branch_structures()
     assert eq.name == "EqA"
 
 
-def test_seqtransitionsub_rejects_invalid_item_shapes():
+def test_seqtransitionsub_rejects_invalid_item_shapes() -> None:
     mixin = _SFCHarness()
 
     with pytest.raises(ValueError, match="seqtransitionsub expected"):

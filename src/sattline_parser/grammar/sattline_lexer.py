@@ -34,10 +34,12 @@ from collections.abc import Callable, Collection, Generator, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import copy
-from typing import Any, cast
+from typing import Protocol, cast
 
+from lark.common import LexerConf
 from lark.exceptions import UnexpectedCharacters, UnexpectedToken
 from lark.lexer import BasicLexer, ContextualLexer, LexerState, Token
+from lark.parsers.lalr_parser_state import ParserState
 from lark.utils import TextSlice
 
 from sattline_parser.grammar.constants import (
@@ -89,14 +91,20 @@ def compact_provenance(predicate: _Provenance | None) -> Generator[None]:
 _COMMENT_BODY_TERMINALS = frozenset({TOKEN_COMMENT_END, TOKEN_COMMENT_TEXT})
 
 
+class _TextLexerState(Protocol):
+    """The text-bearing shape of a ``LexerState`` built from a string grammar."""
+
+    text: TextSlice[str]
+
+
 def _lexer_source_text(lexer_state: LexerState) -> str:
     """Return the text the lexer is scanning.
 
     Lark types ``LexerState.text`` as ``TextSlice[Unknown]``; the contextual
     lexer is only ever built from a ``str`` grammar, so the slice is a str one.
     """
-    text_slice = cast("TextSlice[str]", lexer_state.text)  # pyright: ignore[reportUnknownMemberType]
-    return text_slice.text
+    state = cast(_TextLexerState, lexer_state)
+    return state.text.text
 
 
 def _retype_raw_keyword(token: Token, token_type: str, text: str, position: int) -> str:
@@ -140,7 +148,7 @@ class SattLineLexer(ContextualLexer):
 
     def __init__(
         self,
-        conf: Any,
+        conf: LexerConf,
         states: dict[int, Collection[str]],
         always_accept: Collection[str] = (),
     ) -> None:
@@ -171,7 +179,7 @@ class SattLineLexer(ContextualLexer):
         comment_conf.ignore = ()
         self._comment_lexer = BasicLexer(comment_conf)
 
-    def lex(self, lexer_state: LexerState, parser_state: Any) -> Iterator[Token]:
+    def lex(self, lexer_state: LexerState, parser_state: ParserState[int]) -> Iterator[Token]:
         # Per-run depth: this generator runs once per parse, and the lexer
         # instance is shared by the cached parser, so instance state would leak
         # between concurrent parses.
@@ -216,5 +224,5 @@ class SattLineLexer(ContextualLexer):
                     token_history=[last_token],
                     terminals_by_name=self.root_lexer.terminals_by_name,
                 ) from exc
-            except UnexpectedCharacters:  # pragma: no cover - the root lexer failing too
+            except UnexpectedCharacters:
                 raise exc from None

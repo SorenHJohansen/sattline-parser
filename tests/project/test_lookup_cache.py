@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """Unit tests for the parser-owned ``project/lookup_cache.py``."""
 
 from __future__ import annotations

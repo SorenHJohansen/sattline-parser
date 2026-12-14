@@ -8,7 +8,7 @@ from sattline_parser import __version__
 
 from .._exit import ExitCode
 from .._json import SCHEMA_PREFIX
-from ._common import emit_payload
+from ._common import SubparserRegistry, emit_payload
 
 __all__ = ["COMMANDS", "register", "run"]
 
@@ -28,7 +28,7 @@ SCHEMAS = {
 }
 
 
-def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:  # pyright: ignore[reportPrivateUsage]
+def register(subparsers: SubparserRegistry) -> None:
     parser: argparse.ArgumentParser = subparsers.add_parser("version", help="print the tool and JSON schema versions")
     parser.add_argument("--json", action="store_true", help="emit a JSON document")
     parser.set_defaults(handler=run)

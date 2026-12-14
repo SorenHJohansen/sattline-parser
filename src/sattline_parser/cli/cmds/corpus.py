@@ -19,7 +19,7 @@ from .._findings import READ_RULE
 from .._io import read_source_path
 from .._json import SCHEMA_PREFIX, dumps
 from .._validate import Analysis, analyse
-from ._common import add_fail_on, add_output_flags, bounded_positive_int, fails_on
+from ._common import SubparserRegistry, add_fail_on, add_output_flags, bounded_positive_int, fails_on
 
 __all__ = ["CorpusRow", "register", "run"]
 
@@ -48,7 +48,7 @@ class CorpusRow:
         }
 
 
-def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:  # pyright: ignore[reportPrivateUsage]
+def register(subparsers: SubparserRegistry) -> None:
     parser: argparse.ArgumentParser = subparsers.add_parser("corpus", help="parse and validate a whole tree")
     parser.add_argument("root", metavar="ROOT", help="directory to scan for .s/.x sources")
     add_output_flags(parser)

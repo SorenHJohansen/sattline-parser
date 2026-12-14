@@ -11,11 +11,9 @@ unused-name reports do not apply to it.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Protocol, cast
 
-from lark import Token, Tree
+from lark.tree import Meta
 
-from sattline_parser.api import create_parser
 from sattline_parser.models.ast_model import BasePicture, ModuleHeader
 from sattline_parser.transformer._expressions_mixin import ExpressionsMixin
 from sattline_parser.transformer._graphics_interact_mixin import GraphicsInteractMixin
@@ -24,24 +22,38 @@ from sattline_parser.transformer._module_header_mixin import ModuleHeaderMixin
 from sattline_parser.transformer._module_layout_mixin import ModuleLayoutMixin
 from sattline_parser.transformer._sfc_mixin import SFCMixin
 from sattline_parser.transformer._tokens_mixin import TokensMixin
-from sattline_parser.transformer.sl_transformer import SLTransformer
 
-
-class _TextParser(Protocol):
-    """The slice of ``Lark`` these helpers use.
-
-    Lark's ``LarkInput`` alias leaves its text type parameter unresolved, so
-    strict mode sees ``Lark.parse`` as partially unknown. This protocol pins the
-    call shape the tests actually use.
-    """
-
-    def parse(self, text: str) -> Tree[Token]: ...
+from .._typing_support import parse_picture
 
 
 def _parse_to_basepicture(text: str) -> BasePicture:
-    parser = cast(_TextParser, create_parser())
-    tree = parser.parse(text)
-    return cast(BasePicture, SLTransformer().transform(tree))
+    return parse_picture(text)
+
+
+def _meta(
+    *,
+    line: int | None = None,
+    column: int | None = None,
+    start_pos: int | None = None,
+    end_pos: int | None = None,
+    end_line: int | None = None,
+    end_column: int | None = None,
+) -> Meta:
+    """Build a Lark ``Meta`` with the requested position fields."""
+    meta = Meta()
+    if line is not None:
+        meta.line = line
+    if column is not None:
+        meta.column = column
+    if start_pos is not None:
+        meta.start_pos = start_pos
+    if end_pos is not None:
+        meta.end_pos = end_pos
+    if end_line is not None:
+        meta.end_line = end_line
+    if end_column is not None:
+        meta.end_column = end_column
+    return meta
 
 
 def _repo_path(*parts: str) -> Path:
@@ -78,6 +90,7 @@ __all__ = [
     "_ModulesHarness",
     "_SFCHarness",
     "_TokensHarness",
+    "_meta",
     "_module_header",
     "_parse_to_basepicture",
     "_repo_path",

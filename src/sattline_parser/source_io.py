@@ -8,7 +8,6 @@ loads files through it, and the public ``api`` façade re-exports it.
 
 from __future__ import annotations
 
-import dataclasses
 import getpass
 import os
 import stat
@@ -19,12 +18,13 @@ from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 from tempfile import gettempdir
-from typing import NoReturn, Protocol, cast
+from typing import BinaryIO, NoReturn, Protocol, cast
 
 from lark import Lark, Token, Tree
 from lark import __version__ as lark_version
 from lark.exceptions import UnexpectedInput, VisitError
 
+from sattline_parser.models._reflection import dataclass_field_names, dataclass_field_value, is_dataclass_instance
 from sattline_parser.models.ast_model import BasePicture
 from sattline_parser.source_document import (
     SourceDocument,
@@ -37,7 +37,9 @@ from sattline_parser.transformer.sl_transformer import SLTransformer
 from ._cache_security import windows_directory_is_private
 from .errors import (
     SourceTooDeepError,
-    _log_parser_failure,  # pyright: ignore[reportPrivateUsage]  # imported for internal use
+)
+from .errors import (
+    log_parser_failure as _log_parser_failure,
 )
 from .grammar.resolved import grammar_fingerprint
 from .grammar.resolved import resolved_grammar as _resolved_grammar
@@ -64,25 +66,6 @@ MAX_SOURCE_DEPTH = 256
 #: Values that a recursive consumer never descends into.
 _ATOMIC_TYPES = (bool, int, float, str, bytes)
 
-#: Types whose field names this module has already resolved.
-_STRUCTURE_FIELDS: dict[type, tuple[str, ...]] = {}
-
-
-def _structure_fields(cls: type) -> tuple[str, ...]:
-    """The dataclass fields a recursive consumer would descend into, or ``()``.
-
-    Resolving the field list per type once keeps ``dataclasses.fields`` out of a
-    traversal that visits every node of every parse. A dataclass *class* is not
-    a dataclass instance and yields no fields, exactly as before.
-    """
-    names = _STRUCTURE_FIELDS.get(cls)
-    if names is None:
-        names = ()
-        if dataclasses.is_dataclass(cls) and not issubclass(cls, Tree):
-            names = tuple(structure_field.name for structure_field in dataclasses.fields(cls))
-        _STRUCTURE_FIELDS[cls] = names
-    return names
-
 
 def _first_too_deep_structure(root: object, limit: int) -> object | None:
     """Return the first value deeper than *limit*, or ``None``.
@@ -106,23 +89,19 @@ def _first_too_deep_structure(root: object, limit: int) -> object | None:
             continue
         seen[identity] = depth
 
-        cls = type(current)
-        names = _structure_fields(cls)
-        if names:
-            for name in reversed(names):
-                child = getattr(current, name)
+        if is_dataclass_instance(current) and not isinstance(current, Tree):
+            for name in reversed(dataclass_field_names(current)):
+                child = dataclass_field_value(current, name)
                 if child is not None and not isinstance(child, atomic):
                     stack.append((child, depth + 1))
             continue
 
-        if issubclass(cls, Tree):
-            children: list[object] = cast(Tree[object], current).children
-        elif issubclass(cls, dict):
-            children = list(cast(dict[object, object], current).values())
-        elif issubclass(cls, list):
-            children = cast(list[object], current)
-        elif issubclass(cls, (tuple, set, frozenset)):
-            children = list(cast(Collection[object], current))
+        if isinstance(current, Tree):
+            children: list[object] = list(cast("Tree[object]", current).children)
+        elif isinstance(current, dict):
+            children = list(cast("dict[object, object]", current).values())
+        elif isinstance(current, (list, tuple, set, frozenset)):
+            children = list(cast("Collection[object]", current))
         else:
             continue
 
@@ -132,16 +111,26 @@ def _first_too_deep_structure(root: object, limit: int) -> object | None:
     return None
 
 
+def _dataclass_field(value: object, name: str) -> object | None:
+    """One named dataclass field as ``object``, or ``None`` when absent."""
+    if not is_dataclass_instance(value):
+        return None
+    try:
+        return dataclass_field_value(value, name)
+    except AttributeError:
+        return None
+
+
 def _source_too_deep_error(node: object | None = None) -> SourceTooDeepError:
     """Build the clean parse failure for an over-deep structure."""
     line: int | None = None
     column: int | None = None
     pos_in_stream: int | None = None
     if node is not None:
-        span = getattr(node, "span", None)
-        line_value = getattr(span, "line", None)
-        column_value = getattr(span, "column", None)
-        start_value = getattr(span, "start", None)
+        span = _dataclass_field(node, "span")
+        line_value = _dataclass_field(span, "line")
+        column_value = _dataclass_field(span, "column")
+        start_value = _dataclass_field(span, "start")
         if isinstance(line_value, int):
             line = line_value
         if isinstance(column_value, int):
@@ -165,7 +154,7 @@ def _source_too_deep_error(node: object | None = None) -> SourceTooDeepError:
 # the hot path and lets the tests drive both cases on any platform. Windows has
 # no POSIX owner check at all, so it is dispatched to the security-descriptor
 # reader instead; the flag is resolved once for the same reason.
-_getuid: Callable[[], int] | None = getattr(os, "getuid", None)
+_getuid: Callable[[], int] | None = vars(os).get("getuid")
 _IS_WINDOWS = os.name == "nt"
 
 
@@ -332,7 +321,19 @@ def _parser_cache_dir() -> Path | None:
 class _ParserProtocol(Protocol):
     """The slice of Lark's parser interface the pipeline calls."""
 
-    def parse(self, text: str) -> Tree[Token]: ...  # pragma: no cover - protocol signature only
+    def parse(self, text: str) -> Tree[Token]: ...
+
+
+class _LarkCacheWriter(Protocol):
+    """The Lark ``save`` method with a typed stream argument."""
+
+    save: Callable[[BinaryIO], None]
+
+
+class _LarkCacheLoader(Protocol):
+    """The Lark ``load`` entry point with a typed stream argument."""
+
+    load: Callable[[BinaryIO], Lark]
 
 
 def _parser_cache_path(
@@ -405,7 +406,8 @@ def _load_cached_lark_parser(
                 return None
             # ``Lark.load`` restores the parser and the options the writer
             # saved, including the contextual-lexer plugin.
-            return Lark.load(handle)  # pyright: ignore[reportUnknownMemberType]
+            loader = cast(_LarkCacheLoader, Lark)
+            return loader.load(handle)
     except Exception:  # noqa: BLE001 - any unusable cache file is a miss
         return None
 
@@ -423,7 +425,8 @@ def _publish_lark_parser(cache_path: Path, parser: Lark, *, start: str, propagat
     try:
         with staging.open("wb") as handle:
             handle.write(_lark_cache_header(start=start, propagate_positions=propagate_positions))
-            parser.save(handle)  # pyright: ignore[reportUnknownMemberType]
+            writer = cast(_LarkCacheWriter, parser)
+            writer.save(handle)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(staging, cache_path)
@@ -625,7 +628,7 @@ def _decode_bytes_for_parse(raw: bytes) -> str:
         return _decode_cp1252_comments_tolerant(raw)
 
 
-def _decode_source_bytes_for_parse(path: Path) -> str:  # pyright: ignore[reportUnusedFunction]
+def _decode_source_bytes_for_parse(path: Path) -> str:
     """Read one source file and decode it for the parse path.
 
     The parse pipeline itself reads the bytes once and calls
@@ -634,6 +637,11 @@ def _decode_source_bytes_for_parse(path: Path) -> str:  # pyright: ignore[report
     a path; it is not part of the parse path.
     """
     return _decode_bytes_for_parse(path.read_bytes())
+
+
+#: Direct test entry point for byte decoding, referenced so it stays visible to
+#: static analysis while remaining outside the parse path.
+_TEST_HOOKS = (_decode_source_bytes_for_parse,)
 
 
 def decode_source_bytes(

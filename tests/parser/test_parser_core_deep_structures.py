@@ -1,14 +1,14 @@
-# pyright: reportArgumentType=false, reportPrivateUsage=false, reportUnknownArgumentType=false, reportUnknownMemberType=false, reportUnknownVariableType=false
 """Deep-structure limits: clean nesting errors, iterative parse-tree handling, and the iterative walker."""
 
 from __future__ import annotations
 
 import pickle
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import cast
+from typing import Protocol, runtime_checkable
 
 import pytest
-from lark import Token, Tree
+from lark import Lark, Token, Tree
 from lark.exceptions import UnexpectedInput, VisitError
 from lark.tree import Meta
 
@@ -19,10 +19,23 @@ from sattline_parser import source_io as parser_api
 from sattline_parser.api import create_parser, parse_and_validate
 from sattline_parser.errors import describe_parse_error
 from sattline_parser.formatting.formatter import format_expr
-from sattline_parser.models.ast_model import CodeComment
+from sattline_parser.models.ast_model import BasePicture, CodeComment
 from sattline_parser.models.expressions import BinOp, SLExpression, VarRef
 from sattline_parser.models.walk import WalkEvent, walk
 from sattline_parser.source_document import SourceDocument, remap_tree_to_original
+from sattline_parser.transformer._module_shared import is_tree, tree_children
+from sattline_parser.transformer.sl_transformer import SLTransformer
+
+from .._typing_support import assert_isinstance
+
+
+@runtime_checkable
+class _TextParser(Protocol):
+    def parse(self, text: str) -> Tree[Token]: ...
+
+
+def _lark_tree(data: str, *children: Token | Tree[Token]) -> Tree[Token]:
+    return Tree(data, list(children))
 
 
 def _program(expression: str) -> str:
@@ -85,15 +98,15 @@ def _interact_program(expression: str) -> str:
 
 
 def _tree_depth(root: object) -> int:
-    if not isinstance(root, Tree):
+    if not is_tree(root):
         return 1
     best = 0
     stack: list[tuple[object, int]] = [(root, 1)]
     while stack:
         node, depth = stack.pop()
         best = max(best, depth)
-        if isinstance(node, Tree):
-            for child in node.children:
+        if is_tree(node):
+            for child in tree_children(node):
                 stack.append((child, depth + 1))
     return best
 
@@ -109,8 +122,8 @@ def _largest_accepted_chain() -> int:
     return accepted
 
 
-def test_depth_check_measures_a_grammar_tree_left_in_the_result():
-    tree = Tree("start", [Tree("level", [Tree("leaf", [])])])
+def test_depth_check_measures_a_grammar_tree_left_in_the_result() -> None:
+    tree = _lark_tree("start", _lark_tree("level", _lark_tree("leaf")))
 
     assert parser_api._first_too_deep_structure(tree, 2) is not None
     assert parser_api._first_too_deep_structure(tree, 10) is None
@@ -128,7 +141,7 @@ def test_deep_left_associative_chain_is_a_clean_parse_error() -> None:
 
 def test_deep_parentheses_parse_without_recursion() -> None:
     bp = parser_core_parse_source_text(_program(_parens(1000)), log_failures=False)
-    tree = create_parser().parse(_program(_parens(1000)))
+    tree = assert_isinstance(create_parser(), _TextParser).parse(_program(_parens(1000)))
 
     assert _tree_depth(tree) > 1000
     references = [event.node for event in walk(bp) if isinstance(event.node, VarRef)]
@@ -240,8 +253,8 @@ def test_walk_event_parents_behaves_like_a_tuple() -> None:
 
 
 def test_recursion_error_in_the_transformer_becomes_a_clean_parse_error() -> None:
-    class _RecursiveTransformer:
-        def transform(self, _tree: object) -> object:
+    class _RecursiveTransformer(SLTransformer):
+        def transform(self, tree: Tree[Token]) -> BasePicture:
             raise RecursionError("boom")
 
     with pytest.raises(SourceTooDeepError):
@@ -249,17 +262,25 @@ def test_recursion_error_in_the_transformer_becomes_a_clean_parse_error() -> Non
 
 
 def test_lark_wrapped_recursion_error_becomes_a_clean_parse_error() -> None:
-    class _WrappedRecursiveTransformer:
-        def transform(self, _tree: object) -> object:
-            raise VisitError("boom", Tree("rule", []), RecursionError("boom"))
+    class _WrappedRecursiveTransformer(SLTransformer):
+        def transform(self, tree: Tree[Token]) -> BasePicture:
+            raise VisitError("boom", _lark_tree("rule"), RecursionError("boom"))
 
     with pytest.raises(SourceTooDeepError):
         parser_core_parse_source_text(_program("A"), transformer=_WrappedRecursiveTransformer())
 
 
 def test_recursion_error_in_the_parser_becomes_a_clean_parse_error() -> None:
-    class _RecursiveParser:
-        def parse(self, _text: str) -> Tree[Token]:
+    class _RecursiveParser(Lark):
+        def __init__(self) -> None:
+            pass
+
+        def parse(
+            self,
+            text: object,
+            start: str | None = None,
+            on_error: Callable[[UnexpectedInput], bool] | None = None,
+        ) -> Tree[Token]:
             raise RecursionError("boom")
 
     with pytest.raises(SourceTooDeepError):
@@ -303,7 +324,7 @@ def test_remap_tree_handles_a_deep_synthetic_tree() -> None:
     normalized = "y" * 2000
     document = SourceDocument(original, normalized, tuple(range(2000)))
 
-    node: object = Token("NAME", "y", start_pos=1999, end_pos=2000, line=1, column=2000)
+    node: Token | Tree[Token] = Token("NAME", "y", start_pos=1999, end_pos=2000, line=1, column=2000)
     for index in range(1999, -1, -1):
         meta = Meta()
         meta.start_pos = index
@@ -312,9 +333,10 @@ def test_remap_tree_handles_a_deep_synthetic_tree() -> None:
         meta.column = index + 1
         node = Tree("wrapper", [node], meta)
 
-    remap_tree_to_original(cast(Tree[Token], node), document)
+    assert isinstance(node, Tree)
+    remap_tree_to_original(node, document)
 
-    current = node
+    current: Token | Tree[Token] = node
     while isinstance(current, Tree):
         current = current.children[0]
     assert isinstance(current, Token)
@@ -342,4 +364,5 @@ def test_depth_check_walks_dataclasses_and_containers() -> None:
 
     # The value reported is the first offending one in source order.
     offending = parser_api._first_too_deep_structure([Leaf("first"), Leaf("second")], 1)
-    assert getattr(offending, "value", None) == "first"
+    assert isinstance(offending, Leaf)
+    assert offending.value == "first"

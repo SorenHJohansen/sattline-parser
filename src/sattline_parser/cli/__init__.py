@@ -37,8 +37,8 @@ import logging
 import os
 import sys
 import traceback
-from collections.abc import Sequence
-from typing import NoReturn
+from collections.abc import Callable, Sequence
+from typing import NoReturn, Protocol, runtime_checkable
 
 from ._errors import CliError
 from ._exit import ExitCode
@@ -50,6 +50,16 @@ _PROGRAM = "sattline"
 _DESCRIPTION = "Parse, validate and inspect SattLine sources (JSON-first)."
 _LIBRARY_LOGGER = "sattline_parser"
 _DEBUG_LOG_FORMAT = "debug: %(message)s"
+
+#: ``EDQUOT`` is absent from some platforms; fall back to the disk-full code.
+_DISK_FULL_ERRNO = int(vars(errno).get("EDQUOT", errno.ENOSPC))
+
+
+@runtime_checkable
+class _ReconfigurableStream(Protocol):
+    """A text stream that can switch its encoding error handler."""
+
+    reconfigure: Callable[..., None]
 
 
 class _UsageError(Exception):
@@ -105,7 +115,7 @@ def _is_output_stream_error(exc: BaseException) -> bool:
         errno.EPIPE,
         errno.EINVAL,
         errno.ENOSPC,
-        getattr(errno, "EDQUOT", errno.ENOSPC),
+        _DISK_FULL_ERRNO,
     }
 
 
@@ -118,12 +128,11 @@ def _make_output_encoding_safe() -> None:
     the same character, and for text it stays readable instead of raising.
     """
     for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is None:
+        if not isinstance(stream, _ReconfigurableStream) or not callable(stream.reconfigure):
             # A caller that embeds the CLI may pass a stream without a codec.
             continue
         with contextlib.suppress(OSError, ValueError):
-            reconfigure(errors="backslashreplace")
+            stream.reconfigure(errors="backslashreplace")
 
 
 def _install_parser_log_handler() -> logging.Handler:
@@ -178,7 +187,7 @@ def _discard_stdout() -> None:
     """Point the process stdout at the null device, ignoring a stream without a descriptor."""
     try:
         devnull = os.open(os.devnull, os.O_WRONLY)
-    except OSError:  # pragma: no cover - the null device is always available
+    except OSError:
         return
     try:
         os.dup2(devnull, sys.stdout.fileno())

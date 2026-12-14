@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """Unit tests for :class:`sattline_parser.project._atomic.PrivateDirectory`.
 
 The POSIX form holds a directory descriptor; the Windows form performs the same
@@ -456,7 +455,7 @@ def test_a_fifo_entry_is_refused_without_blocking(tmp_path: Path, monkeypatch: p
     load before the regular-file check ran. Both forms must answer ``None``
     immediately.
     """
-    if not hasattr(os, "mkfifo"):
+    if "mkfifo" not in dir(os):
         pytest.skip("this platform has no FIFOs")
     os.mkfifo(tmp_path / "entry.pickle")
 

@@ -1,4 +1,3 @@
-# pyright: reportArgumentType=false, reportPrivateUsage=false, reportUnknownArgumentType=false
 """Tests for the strict single-source validation pass.
 
 Wires the ``tests/fixtures/corpus/invalid`` fixtures that parse successfully to
@@ -6,6 +5,8 @@ their expected diagnostic codes, asserts the consumer-layer boundary for
 cross-module contract mismatches, gates the whole valid/edge corpus against
 false positives, and covers every branch of the validators with hand-built ASTs.
 """
+
+from __future__ import annotations
 
 import pathlib
 
@@ -18,10 +19,12 @@ from sattline_parser.grammar import constants as const
 from sattline_parser.models.ast_model import (
     BasePicture,
     CodeComment,
+    CodeItem,
     DataType,
     Equation,
     FrameModule,
     GraphObject,
+    InitValue,
     InteractObject,
     MappingSource,
     ModuleCode,
@@ -33,6 +36,7 @@ from sattline_parser.models.ast_model import (
     ScalarDatatype,
     Sequence,
     SFCAlternative,
+    SFCBodyItem,
     SFCCodeBlocks,
     SFCFork,
     SFCParallel,
@@ -68,7 +72,7 @@ from sattline_parser.models.expressions import (
     VarRef,
 )
 from sattline_parser.models.tails import LitStringTail, VarTail
-from sattline_parser.names import fold_identifier
+from sattline_parser.names import fold_identifier, identifiers_equal
 from sattline_parser.preprocessing.compressed import PreprocessError
 from sattline_parser.validation import validate_basepicture
 from sattline_parser.validation.builtins import (
@@ -82,6 +86,7 @@ from sattline_parser.validation.diagnostics import (
 )
 from sattline_parser.validation.rules import RETIRED_CODES
 from sattline_parser.validation.symbols import build_scope, lookup_datatype, resolve_var
+from sattline_parser.validation.type_graph import TypeGraph
 from sattline_parser.validation.typing import (
     TypeFamily,
     datatype_family,
@@ -92,6 +97,7 @@ from sattline_parser.validation.typing import (
     operand_types,
 )
 
+from .._typing_support import invalid_value
 from ._parser_core_test_support import _module_header, _repo_path
 
 #: Fixtures for rules the real parser ENFORCES.
@@ -189,10 +195,10 @@ def _raw(p: pathlib.Path) -> str:
 
 def _var(
     name: str,
-    datatype: object,
+    datatype: ScalarDatatype | str,
     const: bool | None = False,
     state: bool | None = False,
-    init_value: object | None = None,
+    init_value: InitValue | None = None,
     init_is_duration: bool = False,
 ) -> Variable:
     return Variable(
@@ -200,11 +206,11 @@ def _var(
     )
 
 
-def _equation(*items: object, name: str = "Main") -> Equation:
+def _equation(*items: CodeItem | None, name: str = "Main") -> Equation:
     return Equation(name=name, position=(0.0, 0.0), size=(1.0, 1.0), code=[i for i in items if i is not None])
 
 
-def _sequence(*items: object, name: str = "Seq", type: str = "SEQUENCE") -> Sequence:
+def _sequence(*items: SFCBodyItem | None, name: str = "Seq", type: str = "SEQUENCE") -> Sequence:
     return Sequence(
         name=name, type=type, position=(0.0, 0.0), size=(1.0, 1.0), code=[i for i in items if i is not None]
     )
@@ -214,7 +220,7 @@ def _base_picture() -> BasePicture:
     return BasePicture(header=_module_header())
 
 
-def test_invalid_validation_fixtures_report_expected_codes():
+def test_invalid_validation_fixtures_report_expected_codes() -> None:
     for stem, expected_code in _INVALID_VALIDATION_FIXTURES.items():
         bp, diagnostics = parse_and_validate(_raw(_corpus(f"invalid/{stem}.s")))
         codes = {d.code.value for d in diagnostics}
@@ -222,7 +228,7 @@ def test_invalid_validation_fixtures_report_expected_codes():
         assert bp is not None
 
 
-def test_retired_validation_fixtures_report_nothing():
+def test_retired_validation_fixtures_report_nothing() -> None:
     """The real parser accepts these, so we must not reject them either.
 
     Each was implemented because the editor's UI refuses to CREATE the
@@ -236,7 +242,7 @@ def test_retired_validation_fixtures_report_nothing():
         assert bp is not None
 
 
-def test_every_retired_code_is_documented_and_actually_unemitted():
+def test_every_retired_code_is_documented_and_actually_unemitted() -> None:
     """No retired code may be emitted anywhere in the corpus.
 
     Guards against a retirement that only removed the fixture mapping while the
@@ -257,19 +263,19 @@ def test_every_retired_code_is_documented_and_actually_unemitted():
             assert not leaked, f"{subdir}/{path.name} still emits {sorted(leaked)}"
 
 
-def test_cross_module_contract_mismatch_flagged():
+def test_cross_module_contract_mismatch_flagged() -> None:
     _bp, diagnostics = parse_and_validate(_raw(_corpus("invalid/CrossModuleContractMismatch.s")))
     assert "SL-V027" in {d.code.value for d in diagnostics}
     assert any("EnableFlag" in d.message and "CounterValue" in d.message for d in diagnostics)
 
 
-def test_parse_rejected_fixtures_still_raise_parse_errors():
+def test_parse_rejected_fixtures_still_raise_parse_errors() -> None:
     for stem in _PARSE_REJECTED_FIXTURES:
         with pytest.raises(UnexpectedInput):
             parser_core_parse_source_text(_raw(_corpus(f"invalid/{stem}.s")))
 
 
-def test_valid_and_edge_corpus_have_no_validation_diagnostics():
+def test_valid_and_edge_corpus_have_no_validation_diagnostics() -> None:
     for subdir in ("valid", "edge_cases"):
         for path in sorted(_corpus(subdir).glob("*.s")):
             bp, diagnostics = parse_and_validate(_raw(path))
@@ -288,7 +294,7 @@ def _codes(subdir: str, stem: str) -> set[str]:
     return {d.code.value for d in parse_and_validate(_raw(_corpus(f"{subdir}/{stem}.s")))[1]}
 
 
-def test_temporal_comparison_keeps_both_sides():
+def test_temporal_comparison_keeps_both_sides() -> None:
     """A duration or time against a numeric literal is clean; two temporal
     operands are rejected by the same operand rule.
 
@@ -299,7 +305,7 @@ def test_temporal_comparison_keeps_both_sides():
     assert _codes("invalid", "TemporalVsTemporalCompare") == {"SL-V028"}
 
 
-def test_opsave_modifier_order_keeps_both_sides():
+def test_opsave_modifier_order_keeps_both_sides() -> None:
     """``State OpSave`` is accepted; ``OpSave State`` and ``OpSave Const`` are
     illegal attribute mixes. The valid fixture ``VariableModifiers.s`` and the
     invalid fixtures ``OpSaveAndStateCombined.s`` and ``OpSaveConstCombined.s``
@@ -310,7 +316,7 @@ def test_opsave_modifier_order_keeps_both_sides():
     assert _codes("invalid", "OpSaveConstCombined") == {"SL-V031"}
 
 
-def test_enable_paren_tail_is_accepted_on_graph_and_interact_objects():
+def test_enable_paren_tail_is_accepted_on_graph_and_interact_objects() -> None:
     """Graph objects and interactors take ``Enable_`` bare or with a paren tail.
 
     The valid fixtures ``GraphObjectEnableVariants.s`` and
@@ -320,7 +326,7 @@ def test_enable_paren_tail_is_accepted_on_graph_and_interact_objects():
     assert _codes("valid", "InteractEnableParenTail") == set()
 
 
-def test_internal_registrations_are_checked_like_documented_builtins():
+def test_internal_registrations_are_checked_like_documented_builtins() -> None:
     """Names bound for compiled programs get arity checks, not silence.
 
     ``Login`` is not a documented language built-in, but shipped library
@@ -358,7 +364,7 @@ def test_internal_registrations_are_checked_like_documented_builtins():
     assert signature is not None and signature.kind == "procedure"
 
 
-def test_builtin_table_and_typo_helpers():
+def test_builtin_table_and_typo_helpers() -> None:
     assert builtin_function_signature("EqualStrings") is not None
     assert builtin_function_signature("NoSuchBuiltin") is None
     equal_strings = builtin_function_signature("EqualStrings")
@@ -376,19 +382,19 @@ def test_builtin_table_and_typo_helpers():
         assert builtin_function_signature(name) is None
 
 
-def test_scope_and_resolution_helpers():
+def test_scope_and_resolution_helpers() -> None:
     outer = build_scope(None, [_var("Timer", "integer")])
     inner = build_scope(outer, [_var("Local", "boolean")])
     assert inner.lookup("Timer") is not None
     assert inner.lookup("LOCAL") is not None
     assert inner.lookup("Missing") is None
     assert outer.lookup("Local") is None
-    records = {}
+    records: dict[str, DataType] = {}
     assert resolve_var(VarRef(name="Nothing"), inner, records) is None
     assert resolve_var(VarRef(name="Local"), inner, records) is not None
 
 
-def test_qualification_resolves_record_fields():
+def test_qualification_resolves_record_fields() -> None:
     record = DataType(name="Point", description=None, datecode=1, var_list=[_var("X", "real")])
     records = {fold_identifier("Point"): record}
     bp = _base_picture()
@@ -402,7 +408,7 @@ def test_qualification_resolves_record_fields():
     assert diagnostics == ()
 
 
-def test_write_to_const_variable_flagged():
+def test_write_to_const_variable_flagged() -> None:
     bp = _base_picture()
     bp.localvariables = [_var("MaxLimit", "integer", const=True)]
     bp.modulecode = ModuleCode(equationblocks=[_equation(Assignment(VarRef("MaxLimit"), 1))])
@@ -410,7 +416,7 @@ def test_write_to_const_variable_flagged():
     assert "SL-V007" in codes
 
 
-def test_undefined_variable_references_flagged():
+def test_undefined_variable_references_flagged() -> None:
     bp = _base_picture()
     bp.localvariables = [_var("Input", "integer"), _var("Mystery", "integer")]
     bp.modulecode = ModuleCode(
@@ -426,7 +432,7 @@ def test_undefined_variable_references_flagged():
     assert codes.count("SL-V019") == 2
 
 
-def test_old_new_on_non_state_variable_and_field_flagged():
+def test_old_new_on_non_state_variable_and_field_flagged() -> None:
     record_type = DataType(
         name="CmdType",
         description=None,
@@ -457,7 +463,7 @@ def test_old_new_on_non_state_variable_and_field_flagged():
     assert "SL-V006" in codes
 
 
-def test_old_new_on_state_symbols_not_flagged():
+def test_old_new_on_state_symbols_not_flagged() -> None:
     record_type = DataType(name="CmdType", description=None, datecode=1, var_list=[_var("Flag", "boolean", state=True)])
     bp = _base_picture()
     bp.datatype_defs = [record_type]
@@ -465,14 +471,14 @@ def test_old_new_on_state_symbols_not_flagged():
     bp.modulecode = ModuleCode(
         equationblocks=[
             _equation(
-                BoolOp("AND", (VarRef("Counter", state="old"), VarRef("CMD.Flag", state="new"))),
+                invalid_value(BoolOp("AND", (VarRef("Counter", state="old"), VarRef("CMD.Flag", state="new")))),
             )
         ]
     )
     assert validate_basepicture(bp) == ()
 
 
-def test_scalar_init_types_accepted():
+def test_scalar_init_types_accepted() -> None:
     bp = _base_picture()
     bp.datatype_defs = [DataType(name="Point", description=None, datecode=1, var_list=[_var("X", "real")])]
     bp.localvariables = [
@@ -482,12 +488,12 @@ def test_scalar_init_types_accepted():
         _var("B", "boolean", init_value=True),
         _var("S", "string", init_value="x"),
         _var("Rec", "Point", init_value={"Time_Value": "2026-01-01-00:00:00.000"}),
-        _var("Weird", "integer", init_value=[1, 2]),
+        _var("Weird", "integer", init_value=invalid_value([1, 2])),
     ]
     assert validate_basepicture(bp) == ()
 
 
-def test_retired_rules_stay_silent_on_hand_built_asts():
+def test_retired_rules_stay_silent_on_hand_built_asts() -> None:
     """Direct AST coverage for the retired rules, independent of the fixtures.
 
     Mirrors the deleted per-rule tests: every shape that used to be reported is
@@ -556,7 +562,7 @@ def test_retired_rules_stay_silent_on_hand_built_asts():
     assert validate_basepicture(repeated_init) == ()
 
 
-def test_datatype_typo_flagged_and_declared_records_exempt():
+def test_datatype_typo_flagged_and_declared_records_exempt() -> None:
     bp = _base_picture()
     record = DataType(name="SensorType", description=None, datecode=1, var_list=[_var("Raw", "real")])
     bp.datatype_defs = [record]
@@ -565,7 +571,7 @@ def test_datatype_typo_flagged_and_declared_records_exempt():
     assert "SL-V018" in codes
 
 
-def test_duplicate_sibling_submodules_flagged():
+def test_duplicate_sibling_submodules_flagged() -> None:
     bp = _base_picture()
     bp.submodules = [
         ModuleTypeInstance(header=_module_header("A"), moduletype_name="T"),
@@ -575,7 +581,7 @@ def test_duplicate_sibling_submodules_flagged():
     assert "SL-V004" in codes
 
 
-def test_one_label_per_sibling_module_kind_is_allowed():
+def test_one_label_per_sibling_module_kind_is_allowed() -> None:
     """A module-type instance, a single module, and a frame module are separate namespaces."""
     bp = _base_picture()
     bp.submodules = [
@@ -587,7 +593,7 @@ def test_one_label_per_sibling_module_kind_is_allowed():
     assert "SL-V004" not in codes
 
 
-def test_two_moduletype_instances_of_different_types_may_share_a_label():
+def test_two_moduletype_instances_of_different_types_may_share_a_label() -> None:
     bp = _base_picture()
     bp.submodules = [
         ModuleTypeInstance(header=_module_header("Shared"), moduletype_name="A"),
@@ -597,14 +603,14 @@ def test_two_moduletype_instances_of_different_types_may_share_a_label():
     assert "SL-V004" not in codes
 
 
-def test_two_single_modules_with_one_label_are_still_flagged():
+def test_two_single_modules_with_one_label_are_still_flagged() -> None:
     bp = _base_picture()
     bp.submodules = [_single_module("Shared", []), _single_module("shared", [])]
     codes = {d.code.value for d in validate_basepicture(bp)}
     assert "SL-V004" in codes
 
 
-def test_string_literal_call_argument_flagged_for_any_call():
+def test_string_literal_call_argument_flagged_for_any_call() -> None:
     bp = _base_picture()
     bp.localvariables = [_var("Input", "string", init_value="")]
     unknown = FuncCall(name="UserProc", args=("text",))
@@ -613,7 +619,7 @@ def test_string_literal_call_argument_flagged_for_any_call():
     assert "SL-V015" in codes
 
 
-def test_builtin_arity_and_out_arg_checks():
+def test_builtin_arity_and_out_arg_checks() -> None:
     bp = _base_picture()
     bp.localvariables = [_var("A", "string", init_value=""), _var("B", "string", init_value="")]
     fn_call = FuncCallStmt(FuncCall(name="EqualStrings", args=(VarRef("A"),)))
@@ -627,7 +633,7 @@ def test_builtin_arity_and_out_arg_checks():
     assert codes == {"SL-V013", "SL-V014", "SL-V043", "SL-V047"}
 
 
-def test_builtin_optional_trailing_arguments_are_accepted():
+def test_builtin_optional_trailing_arguments_are_accepted() -> None:
     bp = _base_picture()
     bp.localvariables = [
         _var("File1", "textfile"),
@@ -639,7 +645,7 @@ def test_builtin_optional_trailing_arguments_are_accepted():
     assert validate_basepicture(bp, allow_unresolved_external_datatypes=True) == ()
 
 
-def test_builtin_missing_required_argument_is_still_flagged():
+def test_builtin_missing_required_argument_is_still_flagged() -> None:
     bp = _base_picture()
     bp.localvariables = [_var("File1", "textfile")]
     call = FuncCallStmt(FuncCall(name="writeline", args=(VarRef("File1"),)))
@@ -648,7 +654,7 @@ def test_builtin_missing_required_argument_is_still_flagged():
     assert "SL-V013" in codes
 
 
-def test_string_cursor_parameter_accepts_a_const_string_but_checks_the_rest():
+def test_string_cursor_parameter_accepts_a_const_string_but_checks_the_rest() -> None:
     """``accepts_const_string`` exempts the Const write, not the argument rules."""
     bp = _base_picture()
     bp.localvariables = [
@@ -665,7 +671,7 @@ def test_string_cursor_parameter_accepts_a_const_string_but_checks_the_rest():
     assert diagnostics == ["SL-V047", "SL-V014"]
 
 
-def test_builtin_output_argument_is_checked_against_its_declaration():
+def test_builtin_output_argument_is_checked_against_its_declaration() -> None:
     """An ``out`` argument is a declaration check, not a value check."""
     bp = _base_picture()
     bp.localvariables = [
@@ -681,7 +687,7 @@ def test_builtin_output_argument_is_checked_against_its_declaration():
     assert "SL-V047" in codes
 
 
-def test_transition_guard_must_be_boolean():
+def test_transition_guard_must_be_boolean() -> None:
     """A ``WAIT_FOR`` guard follows the same boolean rule as an IF condition."""
     transition = SFCTransition(name="TrCount", condition=VarRef("Count"))
     bp = _base_picture()
@@ -694,7 +700,7 @@ def test_transition_guard_must_be_boolean():
     assert "transition guard" in diagnostics[0].message
 
 
-def test_transition_guard_accepts_a_boolean():
+def test_transition_guard_accepts_a_boolean() -> None:
     transition = SFCTransition(name="TrDone", condition=VarRef("Done"))
     bp = _base_picture()
     bp.localvariables = [_var("Done", "boolean", init_value=False)]
@@ -703,7 +709,7 @@ def test_transition_guard_accepts_a_boolean():
     assert [d for d in validate_basepicture(bp) if d.code is DiagnosticCode.CONDITION_NOT_BOOLEAN] == []
 
 
-def test_builtin_record_field_access_carries_the_declared_field_type():
+def test_builtin_record_field_access_carries_the_declared_field_type() -> None:
     """A builtin record field resolves to its declared type, not just to silence.
 
     ``AsyncOperation.Status`` is an integer field, so assigning it to an integer
@@ -717,7 +723,7 @@ def test_builtin_record_field_access_carries_the_declared_field_type():
     assert [d.code.value for d in validate_basepicture(bp)] == ["SL-V029"]
 
 
-def test_unresolved_field_on_opaque_or_builtin_record_stays_silent():
+def test_unresolved_field_on_opaque_or_builtin_record_stays_silent() -> None:
     bp = _base_picture()
     bp.localvariables = [
         _var("Group", "GroupData"),
@@ -731,7 +737,7 @@ def test_unresolved_field_on_opaque_or_builtin_record_stays_silent():
     assert "SL-V019" not in codes
 
 
-def test_temporal_component_accessors_are_not_undefined():
+def test_temporal_component_accessors_are_not_undefined() -> None:
     bp = _base_picture()
     bp.localvariables = [
         _var("Stamp", "time"),
@@ -745,7 +751,7 @@ def test_temporal_component_accessors_are_not_undefined():
     assert "SL-V019" not in codes
 
 
-def test_assignment_to_sequence_runtime_accessor_is_not_undefined():
+def test_assignment_to_sequence_runtime_accessor_is_not_undefined() -> None:
     bp = _base_picture()
     step = SFCStep(kind="init", name="Init", code=SFCCodeBlocks(active=[Assignment(VarRef("Seq.Reset"), True)]))
     sequence = _sequence(step, name="Seq")
@@ -754,7 +760,7 @@ def test_assignment_to_sequence_runtime_accessor_is_not_undefined():
     assert "SL-V019" not in codes
 
 
-def test_expression_walk_covers_all_node_kinds():
+def test_expression_walk_covers_all_node_kinds() -> None:
     fn = FuncCallStmt(FuncCall(name="Equal", args=(VarRef("A"), VarRef("B"))))
     expression_nodes = FuncCall(
         name="Mix",
@@ -780,7 +786,7 @@ def test_expression_walk_covers_all_node_kinds():
     assert diagnostics == ()
 
 
-def test_sfc_structural_rules_flagged():
+def test_sfc_structural_rules_flagged() -> None:
     bp = _base_picture()
     bp.localvariables = [_var("In", "integer", init_value=0)]
     step = SFCStep(kind="init", name="Init", code=SFCCodeBlocks(active=[Assignment(VarRef("In"), 0)]))
@@ -790,7 +796,7 @@ def test_sfc_structural_rules_flagged():
     assert "SL-V016" in codes
 
 
-def test_sfc_fork_target_checks():
+def test_sfc_fork_target_checks() -> None:
     # SEQFORK is a suffix of its host step/transition, never a body element.
     bad_step = SFCStep(kind="init", name="Init", code=SFCCodeBlocks(), fork=SFCFork(targets=("Nope",)))
     bad = _base_picture()
@@ -805,7 +811,7 @@ def test_sfc_fork_target_checks():
     assert validate_basepicture(good) == ()
 
 
-def test_sfc_walk_covers_all_body_item_kinds():
+def test_sfc_walk_covers_all_body_item_kinds() -> None:
     bp = _base_picture()
     bp.localvariables = [_var("V", "integer", init_value=0)]
     step = SFCStep(kind="init", name="Init", code=SFCCodeBlocks(enter=[Assignment(VarRef("V"), 1)], exit=[]))
@@ -881,7 +887,7 @@ def test_sfc_walk_covers_all_body_item_kinds():
     assert validate_basepicture(bp) == ()
 
 
-def test_sfc_step_and_transition_names_collected_for_fork():
+def test_sfc_step_and_transition_names_collected_for_fork() -> None:
     bp = _base_picture()
     init_step = SFCStep(kind="init", name="Init", code=SFCCodeBlocks())
     run_step = SFCStep(kind="step", name="Run", code=SFCCodeBlocks())
@@ -929,7 +935,7 @@ def test_sfc_step_and_transition_names_collected_for_fork():
     assert validate_basepicture(bp) == ()
 
 
-def test_duplicate_sfc_element_names_flagged():
+def test_duplicate_sfc_element_names_flagged() -> None:
     bp = _base_picture()
     step_a = SFCStep(kind="step", name="Work", code=SFCCodeBlocks())
     step_b = SFCStep(kind="step", name="work", code=SFCCodeBlocks())
@@ -948,7 +954,7 @@ def test_duplicate_sfc_element_names_flagged():
     assert "SL-V021" in codes
 
 
-def test_sfc_branch_start_checks_skip_leading_comments():
+def test_sfc_branch_start_checks_skip_leading_comments() -> None:
     alt = _base_picture()
     alt.modulecode = ModuleCode(
         sequences=[
@@ -974,7 +980,7 @@ def test_sfc_branch_start_checks_skip_leading_comments():
     assert "SL-V024" in {d.code.value for d in validate_basepicture(par)}
 
 
-def test_builtin_out_arg_beyond_call_args_not_flagged():
+def test_builtin_out_arg_beyond_call_args_not_flagged() -> None:
     bp = _base_picture()
     bp.localvariables = [_var("A", "time")]
     bp.modulecode = ModuleCode(equationblocks=[_equation(FuncCallStmt(FuncCall(name="CopyTime", args=(VarRef("A"),))))])
@@ -982,7 +988,7 @@ def test_builtin_out_arg_beyond_call_args_not_flagged():
     assert codes == {"SL-V013"}
 
 
-def test_unknown_datatype_name_flagged_and_groupdata_exempt():
+def test_unknown_datatype_name_flagged_and_groupdata_exempt() -> None:
     bp = _base_picture()
     bp.localvariables = [_var("Part", "Zzzyx"), _var("Conn", "GroupData")]
     codes = {d.code.value for d in validate_basepicture(bp)}
@@ -990,7 +996,7 @@ def test_unknown_datatype_name_flagged_and_groupdata_exempt():
     assert "SL-V018" not in codes
 
 
-def test_modulecode_without_sequences_or_equations_is_clean():
+def test_modulecode_without_sequences_or_equations_is_clean() -> None:
     bp = _base_picture()
     bp.modulecode = ModuleCode(sequences=None, equationblocks=None)
     assert validate_basepicture(bp) == ()
@@ -998,14 +1004,14 @@ def test_modulecode_without_sequences_or_equations_is_clean():
     assert validate_basepicture(empty) == ()
 
 
-def test_identifier_checks_cover_every_equation():
+def test_identifier_checks_cover_every_equation() -> None:
     bp = _base_picture()
     bp.modulecode = ModuleCode(equationblocks=[_equation(name="First"), _equation(name="X" * 21)])
     codes = [diagnostic.code for diagnostic in validate_basepicture(bp)]
     assert codes.count(DiagnosticCode.IDENTIFIER_TOO_LONG) == 1
 
 
-def test_moduletype_and_nested_module_walks():
+def test_moduletype_and_nested_module_walks() -> None:
     child_type = SingleModule(
         header=_module_header("Child"),
         localvariables=[_var("Local", "integer")],
@@ -1054,7 +1060,7 @@ def _mapping_with_state(target: str, source: str, state: str) -> ParameterMappin
     )
 
 
-def test_param_transfer_type_mismatch_flagged():
+def test_param_transfer_type_mismatch_flagged() -> None:
     moduletype = ModuleTypeDef(
         name="ChildType",
         moduleparameters=[_var("EnableFlag", "boolean")],
@@ -1075,7 +1081,7 @@ def test_param_transfer_type_mismatch_flagged():
     assert "EnableFlag" in diagnostics[0].message and "CounterValue" in diagnostics[0].message
 
 
-def test_param_transfer_record_vs_builtin_mismatch_flagged():
+def test_param_transfer_record_vs_builtin_mismatch_flagged() -> None:
     moduletype = ModuleTypeDef(name="RecType", moduleparameters=[_var("Payload", "Rec")])
     bp = _base_picture()
     bp.datatype_defs = [DataType(name="Rec", description=None, datecode=None)]
@@ -1092,7 +1098,7 @@ def test_param_transfer_record_vs_builtin_mismatch_flagged():
     assert [d.code.value for d in diagnostics] == ["SL-V027"]
 
 
-def test_param_transfer_same_record_and_anytype_clean():
+def test_param_transfer_same_record_and_anytype_clean() -> None:
     moduletype = ModuleTypeDef(
         name="MixedType",
         moduleparameters=[_var("Payload", "Rec"), _var("Any", "AnyType")],
@@ -1118,7 +1124,7 @@ def test_param_transfer_same_record_and_anytype_clean():
     assert diagnostics == ()
 
 
-def test_param_transfer_undefined_source_is_reported():
+def test_param_transfer_undefined_source_is_reported() -> None:
     """A live mapping with an undeclared source is one finding at the mapping span."""
     moduletype = ModuleTypeDef(name="T", moduleparameters=[_var("EnableFlag", "boolean")])
     bp = _base_picture()
@@ -1137,7 +1143,7 @@ def test_param_transfer_undefined_source_is_reported():
     assert "NoSuchVariable" in diagnostics[0].message
 
 
-def test_an_undefined_source_of_a_stale_mapping_is_silent():
+def test_an_undefined_source_of_a_stale_mapping_is_silent() -> None:
     """A mapping to a deleted formal stays behind; neither side is a finding."""
     moduletype = ModuleTypeDef(name="T", moduleparameters=[_var("EnableFlag", "boolean")])
     bp = _base_picture()
@@ -1153,7 +1159,7 @@ def test_an_undefined_source_of_a_stale_mapping_is_silent():
     assert validate_basepicture(bp) == ()
 
 
-def test_single_module_undefined_mapping_source_is_reported():
+def test_single_module_undefined_mapping_source_is_reported() -> None:
     child = _single_module("Child", [_var("EnableFlag", "boolean")], [_transfer("EnableFlag", "NoSuchVariable")])
     bp = _base_picture()
     bp.submodules = [child]
@@ -1161,7 +1167,7 @@ def test_single_module_undefined_mapping_source_is_reported():
     assert [d.code.value for d in validate_basepicture(bp)] == ["SL-V019"]
 
 
-def test_an_unknown_target_type_hides_only_the_target_side():
+def test_an_unknown_target_type_hides_only_the_target_side() -> None:
     """The formals are unknown, so the target stays silent but the source is checked."""
     bp = _base_picture()
     bp.submodules = [
@@ -1175,7 +1181,7 @@ def test_an_unknown_target_type_hides_only_the_target_side():
     assert [d.code.value for d in validate_basepicture(bp)] == ["SL-V058", "SL-V019"]
 
 
-def test_dotted_mapping_target_compares_the_field_datatype():
+def test_dotted_mapping_target_compares_the_field_datatype() -> None:
     """``Settings.Flag => CounterValue`` is a boolean field mapped from an integer."""
     record = DataType(
         name="Settings",
@@ -1202,7 +1208,7 @@ def test_dotted_mapping_target_compares_the_field_datatype():
     assert "boolean" in diagnostics[0].message
 
 
-def test_param_transfer_compatibilities_clean():
+def test_param_transfer_compatibilities_clean() -> None:
     moduletype = ModuleTypeDef(
         name="MixType",
         moduleparameters=[
@@ -1238,7 +1244,7 @@ def test_param_transfer_compatibilities_clean():
     assert diagnostics == ()
 
 
-def test_param_transfer_skips_a_dotted_target_the_type_graph_cannot_resolve():
+def test_param_transfer_skips_a_dotted_target_the_type_graph_cannot_resolve() -> None:
     """An unknown field is the mapping-target rule's finding, not a transfer one."""
     record = DataType(name="Settings", description=None, datecode=None, var_list=[_var("Flag", "boolean")])
     moduletype = ModuleTypeDef(name="T", moduleparameters=[_var("Settings", "Settings")])
@@ -1257,7 +1263,7 @@ def test_param_transfer_skips_a_dotted_target_the_type_graph_cannot_resolve():
     assert [d.code.value for d in validate_basepicture(bp)] == ["SL-V048"]
 
 
-def test_mapping_source_is_checked_even_when_the_target_field_is_opaque():
+def test_mapping_source_is_checked_even_when_the_target_field_is_opaque() -> None:
     """A live source is independent of an unmodelled target shape."""
     moduletype = ModuleTypeDef(name="T", moduleparameters=[_var("Settings", "ComliMessage")])
     bp = _base_picture()
@@ -1273,7 +1279,7 @@ def test_mapping_source_is_checked_even_when_the_target_field_is_opaque():
     assert [d.code.value for d in validate_basepicture(bp)] == ["SL-V019"]
 
 
-def test_param_mapping_absent_target_is_silent_on_a_moduletype_instance():
+def test_param_mapping_absent_target_is_silent_on_a_moduletype_instance() -> None:
     """A formal deleted from the definition leaves an inert mapping behind."""
     moduletype = ModuleTypeDef(name="T", moduleparameters=[_var("Gain", "real")])
     bp = _base_picture()
@@ -1301,7 +1307,7 @@ def _single_module(
     )
 
 
-def test_single_module_parameter_mappings_are_checked():
+def test_single_module_parameter_mappings_are_checked() -> None:
     """A plain submodule declaration carries the same mapping contract as a type."""
     child = _single_module("Child", [_var("EnableFlag", "boolean")], [_transfer("EnableFlag", "Counter")])
     bp = _base_picture()
@@ -1314,7 +1320,7 @@ def test_single_module_parameter_mappings_are_checked():
     assert "Child" in diagnostics[0].message
 
 
-def test_single_module_repeated_mapping_target_is_accepted():
+def test_single_module_repeated_mapping_target_is_accepted() -> None:
     child = _single_module(
         "Child",
         [_var("Gain", "real")],
@@ -1327,7 +1333,7 @@ def test_single_module_repeated_mapping_target_is_accepted():
     assert validate_basepicture(bp) == ()
 
 
-def test_single_module_unknown_mapping_target_is_silent():
+def test_single_module_unknown_mapping_target_is_silent() -> None:
     child = _single_module("Child", [_var("Gain", "real")], [_transfer("Absent", "SpeedRef")])
     bp = _base_picture()
     bp.localvariables = [_var("SpeedRef", "real")]
@@ -1336,7 +1342,7 @@ def test_single_module_unknown_mapping_target_is_silent():
     assert validate_basepicture(bp) == ()
 
 
-def test_unknown_moduletype_reports_only_the_unknown_name():
+def test_unknown_moduletype_reports_only_the_unknown_name() -> None:
     """An unknown type hides the formals; a repeated target is still accepted."""
     bp = _base_picture()
     bp.localvariables = [_var("SpeedRef", "real")]
@@ -1351,7 +1357,7 @@ def test_unknown_moduletype_reports_only_the_unknown_name():
     assert [d.code.value for d in validate_basepicture(bp)] == ["SL-V058"]
 
 
-def test_unknown_moduletype_name_reports_a_span_and_can_be_suppressed():
+def test_unknown_moduletype_name_reports_a_span_and_can_be_suppressed() -> None:
     header = ModuleHeader(name="Inst", invoke_coord=(0.0, 0.0, 0.0, 1.0, 1.0), declaration_span=SourceSpan(3, 7, 1, 4))
     bp = _base_picture()
     bp.submodules = [ModuleTypeInstance(header=header, moduletype_name="NotLoaded")]
@@ -1364,7 +1370,7 @@ def test_unknown_moduletype_name_reports_a_span_and_can_be_suppressed():
     assert validate_basepicture(bp, allow_unresolved_external_datatypes=True) == ()
 
 
-def test_frame_module_identifiers_are_checked_like_a_single_module():
+def test_frame_module_identifiers_are_checked_like_a_single_module() -> None:
     frame = FrameModule(
         header=_module_header("Frame"),
         moduleparameters=[_var("ModuleDef", "integer")],
@@ -1380,7 +1386,7 @@ def test_frame_module_identifiers_are_checked_like_a_single_module():
     assert codes.count("SL-V039") == 1
 
 
-def test_local_datatype_wins_over_an_external_definition_of_the_same_name():
+def test_local_datatype_wins_over_an_external_definition_of_the_same_name() -> None:
     """A file's own definition decides its own types, as docs/validation.md says."""
     local_integer = DataType(name="Reading", description=None, datecode=1, var_list=[_var("Field", "integer")])
     external_boolean = DataType(name="Reading", description=None, datecode=2, var_list=[_var("Field", "boolean")])
@@ -1402,7 +1408,7 @@ def test_local_datatype_wins_over_an_external_definition_of_the_same_name():
     assert [d.code.value for d in validate_basepicture(file_boolean, external_datatypes=[local_integer])] == ["SL-V029"]
 
 
-def test_declared_record_wins_over_builtin_and_external_datatypes():
+def test_declared_record_wins_over_builtin_and_external_datatypes() -> None:
     local = DataType(name="BooleanSignal", description=None, datecode=1, var_list=[_var("Value", "integer")])
     external = DataType(name="BooleanSignal", description=None, datecode=2, var_list=[_var("Value", "real")])
     bp = _typed_bp(
@@ -1416,7 +1422,7 @@ def test_declared_record_wins_over_builtin_and_external_datatypes():
     assert [d.code.value for d in validate_basepicture(bp, external_datatypes=[external])] == ["SL-V029"]
 
 
-def test_parse_and_validate_accepts_external_definitions():
+def test_parse_and_validate_accepts_external_definitions() -> None:
     """A consumer with loaded dependency definitions resolves them in one call."""
     source = """"SyntaxVersion"
 "OriginalFileDate"
@@ -1440,7 +1446,7 @@ ENDDEF (*BasePicture*);
     assert without and with_external == ()
 
 
-def test_parse_and_validate_can_allow_unresolved_external_datatypes():
+def test_parse_and_validate_can_allow_unresolved_external_datatypes() -> None:
     """The single-file escape hatch is reachable without calling the validator."""
     source = """"SyntaxVersion"
 "OriginalFileDate"
@@ -1461,7 +1467,7 @@ ENDDEF (*BasePicture*);
     assert DiagnosticCode.UNKNOWN_DATATYPE_NAME not in {diagnostic.code for diagnostic in diagnostics}
 
 
-def test_const_propagates_through_a_dotted_write_target():
+def test_const_propagates_through_a_dotted_write_target() -> None:
     record = DataType(name="Rec", description=None, datecode=1, var_list=[_var("Field", "integer")])
     bp = _typed_bp(
         [_var("Rec", "Rec", const=True), _var("Mirror", "integer"), _var("Status", "integer")],
@@ -1476,7 +1482,7 @@ def test_const_propagates_through_a_dotted_write_target():
     assert all("Rec.Field" in d.message for d in diagnostics)
 
 
-def test_every_definition_of_a_duplicated_datatype_name_is_validated():
+def test_every_definition_of_a_duplicated_datatype_name_is_validated() -> None:
     bp = _base_picture()
     bp.datatype_defs = [
         DataType(name="Rec", description=None, datecode=1, var_list=[_var("Bad", "NoSuchType")]),
@@ -1489,7 +1495,7 @@ def test_every_definition_of_a_duplicated_datatype_name_is_validated():
     assert "NoSuchType" in diagnostics[0].message
 
 
-def test_subseqtransition_starting_with_a_step_reports_its_own_code():
+def test_subseqtransition_starting_with_a_step_reports_its_own_code() -> None:
     """A leading step in a SUBSEQTRANSITION is SL-V054, not the branch code."""
     step = SFCStep(kind="init", name="Init", code=SFCCodeBlocks())
     sub = SFCTransitionSub(
@@ -1509,7 +1515,7 @@ def test_subseqtransition_starting_with_a_step_reports_its_own_code():
     assert "ALTERNATIVESEQ" not in diagnostics[0].message
 
 
-def test_alternative_branch_starting_with_a_step_keeps_the_branch_code():
+def test_alternative_branch_starting_with_a_step_keeps_the_branch_code() -> None:
     bp = _base_picture()
     bp.modulecode = ModuleCode(
         sequences=[
@@ -1528,7 +1534,7 @@ def test_alternative_branch_starting_with_a_step_keeps_the_branch_code():
     assert "ALTERNATIVESEQ" in diagnostics[0].message
 
 
-def test_datatype_lookup_has_no_unicode_casefold_fallback():
+def test_datatype_lookup_has_no_unicode_casefold_fallback() -> None:
     record = DataType(name="strasse", description=None, datecode=1, var_list=[])
     records = {fold_identifier("strasse"): record}
 
@@ -1537,7 +1543,7 @@ def test_datatype_lookup_has_no_unicode_casefold_fallback():
     assert lookup_datatype(records, "Straße") is None
 
 
-def test_signature_only_system_records_declare_and_type_their_builtin_arguments():
+def test_signature_only_system_records_declare_and_type_their_builtin_arguments() -> None:
     """The COMLI and PID parameter types resolve instead of reporting SL-V020."""
     bp = _base_picture()
     bp.localvariables = [
@@ -1559,7 +1565,7 @@ def test_signature_only_system_records_declare_and_type_their_builtin_arguments(
     assert validate_basepicture(bp) == ()
 
 
-def test_anytype_is_exempt_from_the_condition_and_ternary_rules():
+def test_anytype_is_exempt_from_the_condition_and_ternary_rules() -> None:
     bp = _typed_bp(
         [_var("AnyVar", "AnyType"), _var("Count", "integer"), _var("Flag", "boolean")],
         IfStmt(branches=((VarRef("AnyVar"), (Assignment(VarRef("Flag"), True),)),), else_block=None),
@@ -1572,7 +1578,7 @@ def test_anytype_is_exempt_from_the_condition_and_ternary_rules():
     assert "SL-V044" not in codes
 
 
-def test_anytype_is_exempt_from_the_enable_tail_rule():
+def test_anytype_is_exempt_from_the_enable_tail_rule() -> None:
     bp = _base_picture()
     bp.localvariables = [_var("AnyVar", "AnyType")]
     bp.moduledef = ModuleDef(
@@ -1584,7 +1590,7 @@ def test_anytype_is_exempt_from_the_enable_tail_rule():
     assert [d.code.value for d in validate_basepicture(bp) if d.code is DiagnosticCode.CONDITION_NOT_BOOLEAN] == []
 
 
-def test_validator_signature_view_is_cached_and_has_no_write_position_copy():
+def test_validator_signature_view_is_cached_and_has_no_write_position_copy() -> None:
     first = builtin_function_signature("CopyTime")
     second = builtin_function_signature("copytime")
 
@@ -1592,14 +1598,16 @@ def test_validator_signature_view_is_cached_and_has_no_write_position_copy():
     assert [(p.name, p.direction) for p in first.parameters] == [("Source", "in var"), ("Destination", "out")]
 
 
-def test_diagnostic_model_defaults():
+def test_diagnostic_model_defaults() -> None:
     diag = Diagnostic(code=DiagnosticCode.CONSECUTIVE_SEQUENCE_STEPS, message="m")
     assert diag.span is None
     assert diag.code.value == "SL-V016"
     assert isinstance(DiagnosticCode.DUPLICATE_VARIABLE_NAME, DiagnosticCode)
 
 
-def _typed_bp(variables: list[Variable], *items: object, datatypes: list[DataType] | None = None) -> BasePicture:
+def _typed_bp(
+    variables: list[Variable], *items: CodeItem | None, datatypes: list[DataType] | None = None
+) -> BasePicture:
     """A base picture whose single equation holds ``items``, for typing tests."""
     bp = _base_picture()
     bp.localvariables = variables
@@ -1609,17 +1617,17 @@ def _typed_bp(variables: list[Variable], *items: object, datatypes: list[DataTyp
     return bp
 
 
-def test_operand_rule_skips_call_results_and_record_fields():
+def test_operand_rule_skips_call_results_and_record_fields() -> None:
     """Unproven operand types must stay silent: builtin returns and record fields."""
     bp = _typed_bp(
         [_var("Rate", "real"), _var("Running", "boolean"), _var("Rec", "Rec")],
-        Assignment(VarRef("Running"), Compare(FuncCall("Test", []), "==", VarRef("Rate"))),
+        Assignment(VarRef("Running"), Compare(FuncCall("Test", ()), "==", VarRef("Rate"))),
         datatypes=[DataType(name="Rec", description=None, datecode=None, var_list=[_var("Speed", "real")])],
     )
     assert [d.code.value for d in validate_basepicture(bp) if d.code.value.startswith("SL-V02")] == []
 
 
-def test_operand_rule_allows_temporal_against_numeric_literal_only():
+def test_operand_rule_allows_temporal_against_numeric_literal_only() -> None:
     """The rule is narrower than "temporal is always fine".
 
     A duration or time compared against an integer or real literal is accepted:
@@ -1648,7 +1656,7 @@ def test_operand_rule_allows_temporal_against_numeric_literal_only():
     assert [d.code.value for d in validate_basepicture(temporal_side)] == ["SL-V028"] * 4
 
 
-def test_operand_diagnostics_point_at_each_operand_not_the_whole_comparison():
+def test_operand_diagnostics_point_at_each_operand_not_the_whole_comparison() -> None:
     """Each operand finding carries its own span and names its operand."""
     _bp, diagnostics = parse_and_validate(_raw(_corpus("invalid/TemporalVsTemporalCompare.s")))
     operand_findings = [d for d in diagnostics if d.code is DiagnosticCode.OPERAND_NOT_NUMERIC]
@@ -1663,7 +1671,7 @@ def test_operand_diagnostics_point_at_each_operand_not_the_whole_comparison():
     assert "ZeroFull" in first_comparison[1].message
 
 
-def test_operand_rule_allows_boolean_equality():
+def test_operand_rule_allows_boolean_equality() -> None:
     boolean = _typed_bp(
         [_var("Run", "boolean"), _var("Sink", "boolean")],
         Assignment(VarRef("Sink"), Compare(VarRef("Run"), "==", VarRef("Run"))),
@@ -1671,7 +1679,7 @@ def test_operand_rule_allows_boolean_equality():
     assert [d.code.value for d in validate_basepicture(boolean)] == []
 
 
-def test_operand_rule_flags_incompatible_equality():
+def test_operand_rule_flags_incompatible_equality() -> None:
     mixed = _typed_bp(
         [_var("Run", "boolean"), _var("Count", "integer"), _var("Sink", "boolean")],
         Assignment(VarRef("Sink"), Compare(VarRef("Run"), "==", VarRef("Count"))),
@@ -1679,7 +1687,7 @@ def test_operand_rule_flags_incompatible_equality():
     assert [d.code.value for d in validate_basepicture(mixed)] == ["SL-V041"]
 
 
-def test_assignment_rule_allows_numeric_widening_and_same_family():
+def test_assignment_rule_allows_numeric_widening_and_same_family() -> None:
     """Integer into real and same-family assignment are accepted, so silent."""
     bp = _typed_bp(
         [
@@ -1696,7 +1704,7 @@ def test_assignment_rule_allows_numeric_widening_and_same_family():
     assert [d.code.value for d in validate_basepicture(bp)] == []
 
 
-def test_string_assignment_rule_covers_every_string_family():
+def test_string_assignment_rule_covers_every_string_family() -> None:
     """Every native string family is copied, never assigned directly.
 
     The five families share the copy-only rule, so the destination datatype
@@ -1715,17 +1723,17 @@ def test_string_assignment_rule_covers_every_string_family():
     assert "Dest0" in messages[0]
 
 
-def test_assignment_rule_skips_unresolved_target_and_unknown_source():
+def test_assignment_rule_skips_unresolved_target_and_unknown_source() -> None:
     """Neither a missing variable nor an unprovable source type is a mismatch."""
     bp = _typed_bp(
         [_var("Count", "integer")],
         Assignment(VarRef("Ghost"), VarRef("Count")),
-        Assignment(VarRef("Count"), FuncCall("Untyped", [])),
+        Assignment(VarRef("Count"), FuncCall("Untyped", ())),
     )
     assert [d.code.value for d in validate_basepicture(bp)] == ["SL-V019"]
 
 
-def test_condition_rule_flags_non_boolean_and_allows_boolean():
+def test_condition_rule_flags_non_boolean_and_allows_boolean() -> None:
     bp = _typed_bp(
         [_var("Count", "integer"), _var("Rate", "real"), _var("Flag1", "boolean"), _var("Flag2", "boolean")],
         IfStmt(
@@ -1739,15 +1747,15 @@ def test_condition_rule_flags_non_boolean_and_allows_boolean():
     assert [d.code.value for d in validate_basepicture(bp)] == ["SL-V030"]
 
 
-def test_condition_rule_skips_call_result_condition():
+def test_condition_rule_skips_call_result_condition() -> None:
     bp = _typed_bp(
         [_var("Rate", "real"), _var("Flag1", "boolean")],
-        IfStmt(branches=((FuncCall("Untyped", []), (Assignment(VarRef("Flag1"), True),)),), else_block=None),
+        IfStmt(branches=((FuncCall("Untyped", ()), (Assignment(VarRef("Flag1"), True),)),), else_block=None),
     )
     assert [d.code.value for d in validate_basepicture(bp)] == []
 
 
-def test_ternary_condition_is_checked_and_branch_types_merge():
+def test_ternary_condition_is_checked_and_branch_types_merge() -> None:
     """An inline IF expression is condition-checked; numeric branches merge to real."""
     bp = _typed_bp(
         [_var("Count", "integer"), _var("Rate", "real"), _var("Flag1", "boolean")],
@@ -1758,12 +1766,12 @@ def test_ternary_condition_is_checked_and_branch_types_merge():
     assert [d.code.value for d in validate_basepicture(bp)] == ["SL-V029", "SL-V030"]
 
 
-def test_ternary_with_agreeing_branches_infers_type():
+def test_ternary_with_agreeing_branches_infers_type() -> None:
     ternary = TernaryOp(branches=((True, VarRef("Count")),), else_expr=VarRef("Count"))
     assert infer_expr_type(ternary, build_scope(None, [_var("Count", "integer")]), {}) == "integer"
 
 
-def test_datatype_family_helpers():
+def test_datatype_family_helpers() -> None:
     assert datatype_family("integer") is TypeFamily.NUMERIC
     assert datatype_family("real") is TypeFamily.NUMERIC
     assert datatype_family("boolean") is TypeFamily.BOOLEAN
@@ -1777,17 +1785,17 @@ def test_datatype_family_helpers():
     assert operand_types(Compare(True, "==", 1), build_scope(None, []), {}) == ("boolean", "integer")
 
 
-def test_string_literal_expression_infers_string():
+def test_string_literal_expression_infers_string() -> None:
     assert infer_expr_type("text", build_scope(None, []), {}) == "string"
 
 
-def test_ternary_with_unknown_branch_type_is_unproven():
+def test_ternary_with_unknown_branch_type_is_unproven() -> None:
     """A branch whose type cannot be proved makes the whole ternary unknown."""
     ternary = TernaryOp(branches=((True, VarRef("Count")),), else_expr=VarRef("Rec"))
     assert infer_expr_type(ternary, build_scope(None, [_var("Count", "integer"), _var("Rec", "Rec")]), {}) is None
 
 
-def test_attribute_combination_rejects_opsave_followed_by_state_or_const():
+def test_attribute_combination_rejects_opsave_followed_by_state_or_const() -> None:
     """The attribute order is significant.
 
     ``OpSave State`` is rejected, ``State OpSave`` is accepted, and
@@ -1806,7 +1814,7 @@ def test_attribute_combination_rejects_opsave_followed_by_state_or_const():
         assert "SL-V031" in codes, f"{variable.name}: {codes}"
 
 
-def test_attribute_combination_allows_state_before_opsave():
+def test_attribute_combination_allows_state_before_opsave() -> None:
     """``State OpSave`` is accepted, so the reversed order must stay clean."""
     reversed_order = Variable(
         name="Mixed", datatype="integer", state=True, opsave=True, attribute_order=("state", "opsave")
@@ -1814,13 +1822,13 @@ def test_attribute_combination_allows_state_before_opsave():
     assert [d.code.value for d in validate_basepicture(_typed_bp([reversed_order]))] == []
 
 
-def test_attribute_combination_is_silent_without_declared_order():
+def test_attribute_combination_is_silent_without_declared_order() -> None:
     """No recorded order means no evidence of sequence, so stay silent."""
     unknown_order = Variable(name="SavedStateVar", datatype="integer", opsave=True, state=True)
     assert [d.code.value for d in validate_basepicture(_typed_bp([unknown_order]))] == []
 
 
-def test_attribute_combination_leaves_single_modifiers_clean():
+def test_attribute_combination_leaves_single_modifiers_clean() -> None:
     """Opsave alone and State alone are both editor-accepted controls."""
     saved = Variable(name="SavedOnly", datatype="integer", opsave=True, attribute_order=("opsave",))
     live = Variable(name="LiveOnly", datatype="integer", state=True, attribute_order=("state",))
@@ -1829,7 +1837,7 @@ def test_attribute_combination_leaves_single_modifiers_clean():
     assert codes == []
 
 
-def test_coordinate_tail_type_rule_scopes_to_computed_expressions():
+def test_coordinate_tail_type_rule_scopes_to_computed_expressions() -> None:
     """A real-typed tail passes and an integer-typed tail is reported (SL-V032)."""
     integer_tail = BinOp(left=VarRef("Source"), op="+", right=1)
     real_tail = BinOp(left=VarRef("Source"), op="+", right=1.0)
@@ -1844,7 +1852,7 @@ def test_coordinate_tail_type_rule_scopes_to_computed_expressions():
     assert [d.code.value for d in validate_basepicture(bp)] == []
 
 
-def test_coordinate_tail_rule_covers_bare_variable_tails():
+def test_coordinate_tail_rule_covers_bare_variable_tails() -> None:
     """A coordinate position is never an integer, computed or bare."""
     module_def = ModuleDef(clipping=ClippingClause(((-1.0, -1.0), (1.0, 1.0)), (VarRef("Source"),)))
     bp = _base_picture()
@@ -1856,7 +1864,7 @@ def test_coordinate_tail_rule_covers_bare_variable_tails():
     assert [d.code.value for d in validate_basepicture(bp)] == []
 
 
-def test_coordinate_tail_rule_skips_reference_names():
+def test_coordinate_tail_rule_skips_reference_names() -> None:
     """An InVar_ "Name" tail is a reference, not a value, so it stays silent."""
     module_def = ModuleDef(
         clipping=ClippingClause(((-1.0, -1.0), (1.0, 1.0)), (VarTail("in", "ClipX"),)),
@@ -1866,7 +1874,7 @@ def test_coordinate_tail_rule_skips_reference_names():
     assert [d.code.value for d in validate_basepicture(bp)] == []
 
 
-def test_coordinate_tail_rule_exempts_anytype():
+def test_coordinate_tail_rule_exempts_anytype() -> None:
     """``AnyType`` proves nothing about a coordinate value, so the rule is silent.
 
     Whether the language accepts such a tail is an open question, so the rule
@@ -1879,7 +1887,7 @@ def test_coordinate_tail_rule_exempts_anytype():
     assert [d.code.value for d in validate_basepicture(bp)] == []
 
 
-def test_graph_enable_tail_reports_undefined_variable():
+def test_graph_enable_tail_reports_undefined_variable() -> None:
     """A parenthesised Enable_ tail is a real expression use (SL-V019)."""
     bp = _base_picture()
     bp.moduledef = ModuleDef(
@@ -1894,7 +1902,7 @@ def test_graph_enable_tail_reports_undefined_variable():
     assert "MissingEnable" in diagnostics[0].message
 
 
-def test_graph_enable_tail_must_be_boolean():
+def test_graph_enable_tail_must_be_boolean() -> None:
     """An Enable_ expression tail uses the boolean-condition rule (SL-V030)."""
     bp = _base_picture()
     bp.localvariables = [_var("Count", "integer")]
@@ -1910,7 +1918,7 @@ def test_graph_enable_tail_must_be_boolean():
     assert "Enable_ tail condition" in diagnostics[0].message
 
 
-def test_graph_colour_tail_reports_undefined_variable_once():
+def test_graph_colour_tail_reports_undefined_variable_once() -> None:
     """A colour tail is checked, and the flat tails view does not duplicate it."""
     missing = VarRef("MissingColour")
     colour = ColourSpec(
@@ -1930,7 +1938,7 @@ def test_graph_colour_tail_reports_undefined_variable_once():
     assert "MissingColour" in diagnostics[0].message
 
 
-def test_interact_enable_and_assign_tails_report_undefined_variables():
+def test_interact_enable_and_assign_tails_report_undefined_variables() -> None:
     """Interact clauses carry expression tails that must resolve in scope."""
     bp = _base_picture()
     bp.moduledef = ModuleDef(
@@ -1956,7 +1964,7 @@ def test_interact_enable_and_assign_tails_report_undefined_variables():
     assert any("MissingFlat" in message for message in messages)
 
 
-def test_module_in_view_tail_is_walked():
+def test_module_in_view_tail_is_walked() -> None:
     """A ``Module_In_View`` tail is an annotation, so unresolved names are reported."""
     bp = _base_picture()
     bp.header = ModuleHeader(
@@ -1971,7 +1979,7 @@ def test_module_in_view_tail_is_walked():
     assert "MissingView" in diagnostics[0].message
 
 
-def test_header_enable_tail_reports_undefined_and_non_boolean():
+def test_header_enable_tail_reports_undefined_and_non_boolean() -> None:
     """The unit header is checked in the base scope, not skipped."""
     missing = _base_picture()
     missing.header = ModuleHeader(
@@ -1993,7 +2001,7 @@ def test_header_enable_tail_reports_undefined_and_non_boolean():
     assert [d.code.value for d in not_boolean] == ["SL-V030"]
 
 
-def test_header_coordinate_tail_reports_undefined_variable():
+def test_header_coordinate_tail_reports_undefined_variable() -> None:
     bp = _base_picture()
     bp.header = ModuleHeader(
         name="Base",
@@ -2007,7 +2015,7 @@ def test_header_coordinate_tail_reports_undefined_variable():
     assert "MissingCoord" in diagnostics[0].message
 
 
-def test_submodule_header_tail_uses_parent_scope():
+def test_submodule_header_tail_uses_parent_scope() -> None:
     """A submodule header is evaluated in the invoking module's scope."""
     header = ModuleHeader(
         name="Child",
@@ -2027,7 +2035,7 @@ def test_submodule_header_tail_uses_parent_scope():
     ]
 
 
-def test_moduletype_layout_coordinate_tail_is_checked():
+def test_moduletype_layout_coordinate_tail_is_checked() -> None:
     """Module-type layout blocks use the module-type scope."""
     moduletype = ModuleTypeDef(
         name="Type",
@@ -2047,7 +2055,7 @@ def test_moduletype_layout_coordinate_tail_is_checked():
     assert [d.code.value for d in diagnostics] == ["SL-V032"]
 
 
-def test_bound_tail_names_are_not_diagnosed_in_annotations():
+def test_bound_tail_names_are_not_diagnosed_in_annotations() -> None:
     """InVar_/OutVar_ names stay silent; query reports them as unresolved uses."""
     bp = _base_picture()
     bp.header = ModuleHeader(
@@ -2066,7 +2074,7 @@ def test_bound_tail_names_are_not_diagnosed_in_annotations():
     assert [d.code.value for d in validate_basepicture(bp)] == []
 
 
-def test_a_polygon_point_expression_tail_is_walked():
+def test_a_polygon_point_expression_tail_is_walked() -> None:
     """A point tail is an ordinary expression, so an undefined name is reported."""
     point = PolygonPoint(1.0, 2.0, x_tails=(NotOp(VarRef("MissingPointTail")),))
     bp = _base_picture()
@@ -2079,7 +2087,7 @@ def test_a_polygon_point_expression_tail_is_walked():
     assert "SL-V019" in [diagnostic.code.value for diagnostic in validate_basepicture(bp)]
 
 
-def test_clipping_tail_is_checked_once():
+def test_clipping_tail_is_checked_once() -> None:
     """The clipping clause owns its tails, so each tail is checked once."""
     tail = BinOp(VarRef("Source"), "+", 1)
     module_def = ModuleDef(
@@ -2094,7 +2102,7 @@ def test_clipping_tail_is_checked_once():
     assert [d.code.value for d in diagnostics] == ["SL-V032"]
 
 
-def test_an_untyped_builtin_with_unknown_arity_is_not_rejected():
+def test_an_untyped_builtin_with_unknown_arity_is_not_rejected() -> None:
     """``GetPrivilegeFlag`` has no transcribed parameter list, so a call is not judged."""
     bp = _base_picture()
     bp.localvariables = [_var("Flag", "boolean")]
@@ -2110,14 +2118,14 @@ def test_an_untyped_builtin_with_unknown_arity_is_not_rejected():
     assert validate_basepicture(bp) == ()
 
 
-def test_a_typed_builtin_still_reports_arity():
+def test_a_typed_builtin_still_reports_arity() -> None:
     bp = _base_picture()
     bp.modulecode = ModuleCode(equationblocks=[_equation(FuncCallStmt(FuncCall("Abs", ())))])
 
     assert [d.code.value for d in validate_basepicture(bp)] == ["SL-V013"]
 
 
-def test_a_temporal_field_accessor_is_not_an_undefined_field():
+def test_a_temporal_field_accessor_is_not_an_undefined_field() -> None:
     """A temporal value reached through a record still exposes its accessors."""
     measured = DataType(name="Measured", description=None, datecode=None, var_list=[_var("Stamp", "time")])
     readings = DataType(name="Readings", description=None, datecode=None, var_list=[_var("Entry", "Measured")])
@@ -2131,7 +2139,7 @@ def test_a_temporal_field_accessor_is_not_an_undefined_field():
     assert validate_basepicture(bp) == ()
 
 
-def test_a_field_of_a_duplicated_record_name_stays_silent():
+def test_a_field_of_a_duplicated_record_name_stays_silent() -> None:
     """A duplicated name has more than one valid shape, so absence is unproven."""
     first = DataType(name="SensorType", description=None, datecode=None, var_list=[_var("Value", "integer")])
     second = DataType(name="SensorType", description=None, datecode=None, var_list=[_var("Level", "real")])
@@ -2143,7 +2151,7 @@ def test_a_field_of_a_duplicated_record_name_stays_silent():
     assert validate_basepicture(bp) == ()
 
 
-def test_known_record_bad_field_is_undefined_on_write_and_read():
+def test_known_record_bad_field_is_undefined_on_write_and_read() -> None:
     """A field absent from a record declared in this file is a typo, not opacity."""
     record = DataType(name="Reading", description=None, datecode=None, var_list=[_var("Count", "integer")])
     bp = _base_picture()
@@ -2164,7 +2172,7 @@ def test_known_record_bad_field_is_undefined_on_write_and_read():
     assert all("Reading.Missing" in diagnostic.message for diagnostic in diagnostics)
 
 
-def test_known_nested_record_bad_field_is_undefined():
+def test_known_nested_record_bad_field_is_undefined() -> None:
     inner = DataType(name="Inner", description=None, datecode=None, var_list=[_var("Value", "integer")])
     outer = DataType(name="Outer", description=None, datecode=None, var_list=[_var("Nested", "Inner")])
     bp = _base_picture()
@@ -2178,7 +2186,7 @@ def test_known_nested_record_bad_field_is_undefined():
     assert "Outer.Nested.Missing" in diagnostics[0].message
 
 
-def test_a_field_on_an_unloaded_nested_record_stays_silent():
+def test_a_field_on_an_unloaded_nested_record_stays_silent() -> None:
     """The middle record is not loaded, so the leaf field is unproven."""
     outer = DataType(name="Outer", description=None, datecode=None, var_list=[_var("Nested", "NotLoaded")])
     bp = _base_picture()
@@ -2189,7 +2197,7 @@ def test_a_field_on_an_unloaded_nested_record_stays_silent():
     assert validate_basepicture(bp, allow_unresolved_external_datatypes=True) == ()
 
 
-def test_a_field_on_an_opaque_builtin_record_stays_silent():
+def test_a_field_on_an_opaque_builtin_record_stays_silent() -> None:
     bp = _base_picture()
     bp.localvariables = [_var("Message", "ComliMessage"), _var("Sink", "integer")]
     bp.modulecode = ModuleCode(equationblocks=[_equation(Assignment(VarRef("Sink"), VarRef("Message.NoSuchField")))])
@@ -2197,7 +2205,7 @@ def test_a_field_on_an_opaque_builtin_record_stays_silent():
     assert validate_basepicture(bp) == ()
 
 
-def test_sequence_ends_with_step_skips_open_sequences():
+def test_sequence_ends_with_step_skips_open_sequences() -> None:
     """A closed SEQUENCE must close on a transition; OPENSEQUENCE may end on a step."""
     for seq_type, expected in (
         (const.GRAMMAR_VALUE_SEQUENCE, ["SL-V033"]),
@@ -2221,7 +2229,7 @@ def test_sequence_ends_with_step_skips_open_sequences():
         assert [d.code.value for d in validate_basepicture(picture)] == expected, seq_type
 
 
-def test_trailing_enddef_requires_a_semicolon():
+def test_trailing_enddef_requires_a_semicolon() -> None:
     """A trailing module-level ENDDEF is optional, but its `;` is mandatory.
 
     The real tool rejects `... ModuleDef ... ENDDEF` (no `;`) with
@@ -2251,7 +2259,7 @@ def test_trailing_enddef_requires_a_semicolon():
         parser_core_parse_source_text(good + "ENDDEF\n")
 
 
-def test_on_off_are_treated_exactly_like_true_false():
+def test_on_off_are_treated_exactly_like_true_false() -> None:
     """`On`/`Off` are boolean literals and reserved words, like `True`/`False`.
 
     A declaration is a parse error, and a constructed AST reports the same
@@ -2306,15 +2314,13 @@ def test_on_off_are_treated_exactly_like_true_false():
     assert "SL-V019" not in [d.code.value for d in diagnostics]
 
 
-def test_system_datatype_declarations_resolve_to_declared_fields():
+def test_system_datatype_declarations_resolve_to_declared_fields() -> None:
     """System/configuration datatypes are real records, not opaque names.
 
     A variable may be declared with any of them without a local ``DATATYPE``
     definition, and a field path through it carries the declared field type
     rather than staying unknown.
     """
-    from sattline_parser.validation.type_graph import TypeGraph  # noqa: PLC0415
-
     header = (
         '"Syntax version 2.23, date: 2026-11-02-12:00:00.000 N"\n'
         '"Original file date: ---"\n'
@@ -2354,7 +2360,7 @@ def test_system_datatype_declarations_resolve_to_declared_fields():
     assert group_object is not None and group_object.datatype is ScalarDatatype.STRING
 
 
-def test_frame_modules_inherit_the_enclosing_scope():
+def test_frame_modules_inherit_the_enclosing_scope() -> None:
     """A frame module is display-only: it adds no scope of its own.
 
     Parameters and locals declared by the enclosing module stay visible inside
@@ -2414,7 +2420,7 @@ def test_frame_modules_inherit_the_enclosing_scope():
     assert sum("ParentParam" in diagnostic.message for diagnostic in ordinary_diagnostics) == 2
 
 
-def test_ordinary_modules_bound_variable_scope_and_frames_are_transparent():
+def test_ordinary_modules_bound_variable_scope_and_frames_are_transparent() -> None:
     parent_assignment = Assignment(VarRef("ParentOutput"), VarRef("ParentInput"))
     frame = FrameModule(
         header=_module_header("Frame"),
@@ -2442,7 +2448,7 @@ def test_ordinary_modules_bound_variable_scope_and_frames_are_transparent():
     assert all("ParentInput" in d.message for d in diagnostics[1:])
 
 
-def test_sfc_element_names_resolve_across_module_bounds():
+def test_sfc_element_names_resolve_across_module_bounds() -> None:
     """A dotted SFC accessor may name an element from another module block.
 
     Shipped library code assigns ``Seq.Reset`` from an equation block while the
@@ -2485,9 +2491,7 @@ def test_sfc_element_names_resolve_across_module_bounds():
     assert "Unknown" in diagnostics[0].message
 
 
-def test_identifier_folding_uses_the_cp1252_byte_table():
-    from sattline_parser.names import fold_identifier, identifiers_equal  # noqa: PLC0415
-
+def test_identifier_folding_uses_the_cp1252_byte_table() -> None:
     # ASCII folds to upper case
     assert fold_identifier("count") == "COUNT"
     assert identifiers_equal("Count", "COUNT")
@@ -2502,7 +2506,7 @@ def test_identifier_folding_uses_the_cp1252_byte_table():
     assert not identifiers_equal("µ", "\u039c")  # micro sign vs Greek mu
 
 
-def test_identifier_identity_rejects_a_unicode_casefold_match():
+def test_identifier_identity_rejects_a_unicode_casefold_match() -> None:
     header = (
         '"Syntax version 2.23, date: 2026-10-26-12:00:00.000 N"\n'
         '"Original file date: ---"\n'
@@ -2530,7 +2534,7 @@ def test_identifier_identity_rejects_a_unicode_casefold_match():
     assert "SL-V019" in codes("STRASSE")
 
 
-def test_old_state_is_not_a_write_target():
+def test_old_state_is_not_a_write_target() -> None:
     header = (
         '"Syntax version 2.23, date: 2026-10-26-12:00:00.000 N"\n'
         '"Original file date: ---"\n'
@@ -2561,7 +2565,7 @@ def test_old_state_is_not_a_write_target():
     assert codes("Mirror:Old = 1;") == {"SL-V005"}
 
 
-def test_on_off_runtime_constants_are_boolean_expressions():
+def test_on_off_runtime_constants_are_boolean_expressions() -> None:
     header = (
         '"Syntax version 2.23, date: 2026-10-26-12:00:00.000 N"\n'
         '"Original file date: ---"\n'
@@ -2643,13 +2647,13 @@ def test_out_of_range_numeric_literals_are_reported() -> None:
     assert all("outside the supported" in d.message for d in diagnostics)
 
 
-def test_procedure_call_in_a_value_position_is_reported():
+def test_procedure_call_in_a_value_position_is_reported() -> None:
     """A known procedure returns no value; an unknown callee stays unproven."""
     bp = _typed_bp(
         [_var("Text", "string"), _var("Sink", "integer")],
-        Assignment(VarRef("Sink"), FuncCall("ClearString", [VarRef("Text")])),
-        Assignment(VarRef("Sink"), FuncCall("StringLength", [VarRef("Text")])),
-        Assignment(VarRef("Sink"), FuncCall("UserProcedure", [VarRef("Text")])),
+        Assignment(VarRef("Sink"), FuncCall("ClearString", (VarRef("Text"),))),
+        Assignment(VarRef("Sink"), FuncCall("StringLength", (VarRef("Text"),))),
+        Assignment(VarRef("Sink"), FuncCall("UserProcedure", (VarRef("Text"),))),
     )
 
     diagnostics = [d for d in validate_basepicture(bp) if d.code is DiagnosticCode.PROCEDURE_IN_VALUE_POSITION]
@@ -2659,37 +2663,37 @@ def test_procedure_call_in_a_value_position_is_reported():
     assert diagnostics[0].span is None
 
 
-def test_a_procedure_statement_call_is_not_a_value_position():
+def test_a_procedure_statement_call_is_not_a_value_position() -> None:
     """The statement form is the legal way to call a procedure."""
     bp = _typed_bp(
         [_var("Text", "string")],
-        FuncCallStmt(FuncCall("ClearString", [VarRef("Text")])),
+        FuncCallStmt(FuncCall("ClearString", (VarRef("Text"),))),
     )
 
     assert validate_basepicture(bp) == ()
 
 
-def test_setioattribute_const_argument_is_exempt_from_the_caller_write_rule():
+def test_setioattribute_const_argument_is_exempt_from_the_caller_write_rule() -> None:
     """The argument is the value written into the addressed I/O object."""
     bp = _typed_bp(
         [_var("Fixed", "integer", const=True)],
-        FuncCallStmt(FuncCall("SetIoAttribute", [4, 0, 0, 0, 1120, VarRef("Fixed")])),
+        FuncCallStmt(FuncCall("SetIoAttribute", (4, 0, 0, 0, 1120, VarRef("Fixed")))),
     )
 
     assert DiagnosticCode.WRITE_TO_CONST_VARIABLE not in {d.code for d in validate_basepicture(bp)}
 
 
-def test_another_builtin_output_argument_keeps_the_const_write_rule():
+def test_another_builtin_output_argument_keeps_the_const_write_rule() -> None:
     """The exemption is per builtin parameter, not a blanket ``inout`` rule."""
     bp = _typed_bp(
         [_var("Source", "string"), _var("Limit", "integer", const=True)],
-        FuncCallStmt(FuncCall("CopyString", [VarRef("Source"), VarRef("Source"), VarRef("Limit")])),
+        FuncCallStmt(FuncCall("CopyString", (VarRef("Source"), VarRef("Source"), VarRef("Limit")))),
     )
 
     assert DiagnosticCode.WRITE_TO_CONST_VARIABLE in {d.code for d in validate_basepicture(bp)}
 
 
-def test_mapping_source_with_old_on_a_non_state_variable_is_reported():
+def test_mapping_source_with_old_on_a_non_state_variable_is_reported() -> None:
     """The mapping source resolves in the invoking scope, so :Old applies there."""
     child = SingleModule(
         header=_module_header("Child"),
@@ -2706,7 +2710,7 @@ def test_mapping_source_with_old_on_a_non_state_variable_is_reported():
     assert "Plain" in diagnostics[0].message
 
 
-def test_mapping_source_old_on_a_non_state_field_is_reported():
+def test_mapping_source_old_on_a_non_state_field_is_reported() -> None:
     """A dotted mapping source follows the field rule, not the variable rule."""
     child = SingleModule(
         header=_module_header("Child"),
@@ -2725,7 +2729,7 @@ def test_mapping_source_old_on_a_non_state_field_is_reported():
     assert [d.code.value for d in diagnostics] == ["SL-V006"]
 
 
-def test_external_datatype_does_not_mark_the_file_record_duplicated():
+def test_external_datatype_does_not_mark_the_file_record_duplicated() -> None:
     """The file wins over a same-named dependency, so its field typo is judged."""
     external = DataType(name="Rec", description=None, datecode=None, var_list=[_var("Value", "integer")])
     own = DataType(name="Rec", description=None, datecode=None, var_list=[_var("Count", "integer")])

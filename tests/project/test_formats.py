@@ -212,8 +212,11 @@ def test_find_companion_beside_chooses_a_case_variant_by_sorted_name(
 
     original = Path.iterdir
 
+    def by_name(entry: Path) -> str:
+        return entry.name
+
     def reversed_entries(self: Path) -> list[Path]:
-        return sorted(original(self), key=lambda entry: entry.name, reverse=True)
+        return sorted(original(self), key=by_name, reverse=True)
 
     monkeypatch.setattr(Path, "iterdir", reversed_entries)
 
@@ -229,7 +232,11 @@ def test_a_companion_collision_is_reported_once_with_the_winner(tmp_path: Path, 
     loser = tmp_path / "Main.p"
     loser.write_text("", encoding="utf-8")
     reported: list[tuple[LoadDiagnosticKind, str, str, Path | None]] = []
-    index = CompanionIndex(lambda kind, program, detail, path: reported.append((kind, program, detail, path)))
+
+    def report(kind: LoadDiagnosticKind, program: str, detail: str, path: Path | None) -> None:
+        reported.append((kind, program, detail, path))
+
+    index = CompanionIndex(report)
 
     assert index.find(body, (".p",)) == winner
     assert index.find(body, (".p",)) == winner

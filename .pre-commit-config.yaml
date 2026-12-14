@@ -18,3 +18,12 @@ repos:
         args: [--fix=lf]
       - id: check-added-large-files
         args: ['--maxkb=500']
+
+  - repo: local
+    hooks:
+      - id: typing-ratchet
+        name: typing ratchet
+        entry: python scripts/check_typing_ratchet.py
+        language: system
+        pass_filenames: false
+        files: ^(src|tests|benchmarks|fuzzing|scripts)/.*\.py$|^pyproject\.toml$

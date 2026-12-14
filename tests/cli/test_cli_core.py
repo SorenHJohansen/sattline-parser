@@ -1,4 +1,3 @@
-# pyright: reportMissingParameterType=false, reportUnknownArgumentType=false, reportUnknownMemberType=false, reportUnknownParameterType=false, reportUnknownVariableType=false
 """Entry point, exit codes, dispatch and ``version``."""
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ from sattline_parser.cli import build_parser, main
 from sattline_parser.cli._exit import ExitCode
 from sattline_parser.cli.cmds import check as check_command
 
-from ._cli_support import VALID_SOURCE
+from ._cli_support import VALID_SOURCE, mapping_keys
 
 _SRC = Path(__file__).resolve().parents[2] / "src"
 
@@ -56,7 +55,7 @@ def test_missing_command_is_a_usage_error(capsys: pytest.CaptureFixture[str]) ->
     assert "required" in capsys.readouterr().err
 
 
-def test_mutually_exclusive_output_flags(capsys: pytest.CaptureFixture[str], tmp_path) -> None:
+def test_mutually_exclusive_output_flags(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     source = tmp_path / "A.s"
     source.write_text("", encoding="utf-8")
     assert main(["check", str(source), "--json", "--jsonl"]) == ExitCode.USAGE
@@ -119,9 +118,40 @@ def test_a_broken_pipe_is_a_usage_exit_not_an_internal_error(
     assert capsys.readouterr().err == ""
 
 
+def test_a_broken_pipe_without_a_null_device_is_still_a_usage_exit(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def broken(_args: object) -> int:
+        raise BrokenPipeError
+
+    def failing_open(_path: str, _flags: int, _mode: int = 0o777) -> int:
+        raise OSError("null device is unavailable")
+
+    monkeypatch.setattr(check_command, "run", broken)
+    monkeypatch.setattr("sattline_parser.cli.os.open", failing_open)
+
+    assert main(["check", "nowhere.s"]) == ExitCode.USAGE
+    assert capsys.readouterr().err == ""
+
+
 def test_a_stream_without_a_codec_is_supported(monkeypatch: pytest.MonkeyPatch) -> None:
     """An embedded caller may hand the CLI a plain ``StringIO``."""
     embedded = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", embedded)
+
+    assert main(["version"]) == ExitCode.OK
+    assert embedded.getvalue().startswith("sattline ")
+
+
+def test_a_stream_with_a_none_reconfigure_attribute_is_supported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A non-callable ``reconfigure`` attribute must not be treated as a codec hook."""
+
+    class _NoneReconfigureStream(io.StringIO):
+        reconfigure: None = None
+
+    embedded = _NoneReconfigureStream()
     monkeypatch.setattr(sys, "stdout", embedded)
 
     assert main(["version"]) == ExitCode.OK
@@ -182,7 +212,7 @@ def test_a_narrow_stdout_keeps_the_finding_and_the_content_exit(tmp_path: Path) 
     assert "\ufffd" in finding["source_line"]
 
 
-def test_a_closed_stdout_stops_the_report_in_a_subprocess(tmp_path) -> None:
+def test_a_closed_stdout_stops_the_report_in_a_subprocess(tmp_path: Path) -> None:
     source = tmp_path / "Many.s"
     source.write_bytes(_many_findings_source(2000).encode("cp1252"))
     process = subprocess.Popen(
@@ -211,8 +241,8 @@ def test_argv_defaults_to_the_process_arguments(
 def test_parser_declares_the_three_p0_commands() -> None:
     parser = build_parser()
     actions = [action for action in parser._actions if action.dest == "command"]
-    assert actions and isinstance(actions[0].choices, dict)
-    assert sorted(actions[0].choices) == [
+    assert actions
+    assert sorted(mapping_keys(actions[0].choices)) == [
         "check",
         "corpus",
         "decode",

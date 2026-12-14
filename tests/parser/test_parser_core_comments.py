@@ -1,4 +1,7 @@
-# pyright: reportArgumentType=false, reportUnknownArgumentType=false, reportUnknownMemberType=false
+from __future__ import annotations
+
+from typing import Protocol, runtime_checkable
+
 import pytest
 from lark import Token, Tree
 from lark.exceptions import UnexpectedInput
@@ -9,30 +12,40 @@ from sattline_parser.models.ast_model import CodeComment, SingleModule, SourceSp
 from sattline_parser.models.expressions import Assignment
 from sattline_parser.transformer._comments_mixin import build_code_comment, code_comments_from_run
 
+from .._typing_support import assert_isinstance
 from ._parser_core_test_support import _repo_path
 
 
-def test_comment_run_helpers_build_code_comments():
-    inner = [Token("COMMENT_START", "(*"), Token("COMMENT_TEXT", " note "), Token("COMMENT_END", "*)")]
-    comment = Tree("comment", inner)
+@runtime_checkable
+class _TextParser(Protocol):
+    def parse(self, text: str) -> Tree[Token]: ...
 
-    assert [c.text for c in code_comments_from_run(Tree("comments", [comment]))] == ["(* note *)"]
+
+def _tree(data: str, *children: Token | Tree[Token]) -> Tree[Token]:
+    return Tree(data, list(children))
+
+
+def test_comment_run_helpers_build_code_comments() -> None:
+    inner = [Token("COMMENT_START", "(*"), Token("COMMENT_TEXT", " note "), Token("COMMENT_END", "*)")]
+    comment = _tree("comment", *inner)
+
+    assert [c.text for c in code_comments_from_run(_tree("comments", comment))] == ["(* note *)"]
     assert [c.text for c in code_comments_from_run(comment)] == ["(* note *)"]
     assert code_comments_from_run(["not a tree"]) == []
-    assert code_comments_from_run(Tree("other", [])) == []
+    assert code_comments_from_run(_tree("other")) == []
 
-    empty = build_code_comment(Tree("comment", []))
+    empty = build_code_comment(_tree("comment"))
     assert empty.text == ""
     assert empty.span is None
 
-    positioned = Tree("comment", [Token("COMMENT_TEXT", "x", start_pos=10, line=2, column=3, end_pos=11)])
+    positioned = _tree("comment", Token("COMMENT_TEXT", "x", start_pos=10, line=2, column=3, end_pos=11))
     assert build_code_comment(positioned).span == SourceSpan(start=10, end=11, line=2, column=3)
 
     with pytest.raises(ValueError, match="structural comment tree"):
         build_code_comment("nope")
 
 
-def test_code_comment_dataclass_exposes_full_text_and_inner_content():
+def test_code_comment_dataclass_exposes_full_text_and_inner_content() -> None:
     comment = CodeComment(text="(* outer (* nested *) text *)", span=SourceSpan(start=0, end=26, line=3, column=5))
 
     assert comment.content == " outer (* nested *) text "
@@ -41,7 +54,7 @@ def test_code_comment_dataclass_exposes_full_text_and_inner_content():
     assert CodeComment("plain").content == "plain"
 
 
-def test_module_header_captures_description_comments():
+def test_module_header_captures_description_comments() -> None:
     code = """
 "SyntaxVersion"
 "OriginalFileDate"
@@ -60,7 +73,7 @@ ENDDEF (*BasePicture*);
     assert bp.header.description_comments[0].content == " before invoke "
 
 
-def test_base_picture_and_modules_capture_end_comments():
+def test_base_picture_and_modules_capture_end_comments() -> None:
     code = """
 "SyntaxVersion"
 "OriginalFileDate"
@@ -83,7 +96,7 @@ def test_base_picture_and_modules_capture_end_comments():
     assert [c.text for c in child.trailing_comments] == ["(*child end*)"]
 
 
-def test_record_and_moduletype_definition_capture_role_comments():
+def test_record_and_moduletype_definition_capture_role_comments() -> None:
     code = """
 "SyntaxVersion"
 "OriginalFileDate"
@@ -112,7 +125,7 @@ ENDDEF (*BasePicture*);
     assert [c.text for c in moduletype.trailing_comments] == ["(*type end*)"]
 
 
-def test_modulecode_equation_block_preserves_code_comments():
+def test_modulecode_equation_block_preserves_code_comments() -> None:
     code = """
 "SyntaxVersion"
 "OriginalFileDate"
@@ -137,7 +150,7 @@ ENDDEF (*BasePicture*);
     assert [c.text for c in comment_items] == ["(* top comment *)", "(* inline equation comment *)"]
 
 
-def test_header_metadata_is_reachable_from_the_root():
+def test_header_metadata_is_reachable_from_the_root() -> None:
     """Every header line and the change description reach the AST."""
     source = _repo_path("tests", "fixtures", "corpus", "valid", "HeaderMetadata.s").read_text(encoding="utf-8")
     bp = parser_core_parse_source_text(source)
@@ -156,7 +169,7 @@ def test_header_metadata_is_reachable_from_the_root():
     assert description.text.startswith("(* A header with every field written:")
 
 
-def test_comments_at_discard_sites_do_not_corrupt_ast():
+def test_comments_at_discard_sites_do_not_corrupt_ast() -> None:
     code = """
 "SyntaxVersion"
 "OriginalFileDate"
@@ -176,7 +189,7 @@ ENDDEF (* end comment *);
     assert [c.text for c in bp.trailing_comments] == ["(* end comment *)"]
 
 
-def test_nested_comments_roundtrip_as_single_code_comment():
+def test_nested_comments_roundtrip_as_single_code_comment() -> None:
     code = """
 "SyntaxVersion"
 "OriginalFileDate"
@@ -200,7 +213,7 @@ ENDDEF (*BasePicture*);
     assert comment_items[0].content == " outer (* nested *) comment "
 
 
-def test_comment_stmt_in_equation_block_is_treated_as_null_statement():
+def test_comment_stmt_in_equation_block_is_treated_as_null_statement() -> None:
     code = """
 "SyntaxVersion"
 "OriginalFileDate"
@@ -225,7 +238,7 @@ ENDDEF (*BasePicture*);
     assert [c.text for c in comment_items] == ["(* comment as statement *)"]
 
 
-def test_comments_are_legal_between_statements_and_preserved_as_code_comment():
+def test_comments_are_legal_between_statements_and_preserved_as_code_comment() -> None:
     # Comments are explicit grammar elements at statement boundaries; they are
     # NOT whitespace that the lexer drops. A comment between two statements
     # must parse and be preserved as a CodeComment in the AST in order.
@@ -256,7 +269,7 @@ def test_comments_are_legal_between_statements_and_preserved_as_code_comment():
     assert isinstance(equation.code[2], Assignment)
 
 
-def test_comments_are_illegal_inside_an_expression():
+def test_comments_are_illegal_inside_an_expression() -> None:
     # A comment inside an expression is NOT legal: comments are not whitespace
     # and the grammar permits them only at explicit positions.
     code = (
@@ -277,10 +290,10 @@ def test_comments_are_illegal_inside_an_expression():
         parser_core_parse_source_text(code)
     # Same rejection through the raw parser: comments are not whitespace.
     with pytest.raises(UnexpectedInput):
-        create_parser().parse(code)
+        assert_isinstance(create_parser(), _TextParser).parse(code)
 
 
-def test_comments_are_illegal_between_operands_and_operator():
+def test_comments_are_illegal_between_operands_and_operator() -> None:
     code = (
         '"SyntaxVersion"\n'
         '"OriginalFileDate"\n'

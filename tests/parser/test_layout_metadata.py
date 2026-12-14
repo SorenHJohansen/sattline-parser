@@ -1,4 +1,3 @@
-# pyright: reportArgumentType=false
 """Layout metadata classification for spans and geometry fields."""
 
 from __future__ import annotations
@@ -6,6 +5,10 @@ from __future__ import annotations
 import dataclasses
 import types
 import typing
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from _typeshed import DataclassInstance
 
 from sattline_parser.models import ast_model, clauses, expressions, tails
 
@@ -25,11 +28,12 @@ _LAYOUT_GEOMETRY = {
 }
 
 
-def _model_dataclasses() -> list[type[object]]:
-    found: list[type[object]] = []
+def _model_dataclasses() -> list[type[DataclassInstance]]:
+    found: list[type[DataclassInstance]] = []
     for module in _MODEL_MODULES:
+        module_vars: dict[str, object] = vars(module)
         for name in module.__all__:
-            value = getattr(module, name)
+            value = module_vars[name]
             if isinstance(value, type) and dataclasses.is_dataclass(value):
                 found.append(value)
     return found

@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """Tests for the public ``sattline_parser.ast`` namespace."""
 
 from __future__ import annotations
@@ -26,16 +25,16 @@ def test_every_walker_node_type_is_exported() -> None:
     for node_type in _NODE_TYPES:
         name = node_type.__name__
         assert name in sl_ast.__all__, name
-        assert getattr(sl_ast, name) is node_type, name
+        assert vars(sl_ast)[name] is node_type, name
 
 
 def test_every_exported_model_dataclass_is_exported() -> None:
     for module in (ast_model, expressions, clauses, tails):
         for name in module.__all__:
-            value = getattr(module, name)
+            value = vars(module)[name]
             if isinstance(value, type) and dataclasses.is_dataclass(value):
                 assert name in sl_ast.__all__, name
-                assert getattr(sl_ast, name) is value, name
+                assert vars(sl_ast)[name] is value, name
 
 
 _INTERIM_PAYLOADS = (
@@ -51,7 +50,7 @@ _INTERIM_PAYLOADS = (
 
 def test_interim_payloads_are_not_on_the_model_surface() -> None:
     for name in _INTERIM_PAYLOADS:
-        assert not hasattr(sl_ast, name), name
+        assert name not in vars(sl_ast), name
         assert name not in clauses.__all__, name
         assert name not in tails.__all__, name
 
@@ -59,7 +58,7 @@ def test_interim_payloads_are_not_on_the_model_surface() -> None:
 def test_type_aliases_are_exported() -> None:
     for name in _TYPE_ALIASES:
         assert name in sl_ast.__all__, name
-        assert hasattr(sl_ast, name), name
+        assert name in vars(sl_ast), name
 
 
 def test_walker_surface_is_exported() -> None:
@@ -96,4 +95,4 @@ def test_ast_all_names_resolve_and_are_unique() -> None:
     assert len(sl_ast.__all__) == len(set(sl_ast.__all__))
     assert sl_ast.__all__ == sorted(sl_ast.__all__)
     for name in sl_ast.__all__:
-        assert hasattr(sl_ast, name), name
+        assert name in vars(sl_ast), name

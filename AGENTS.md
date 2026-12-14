@@ -35,6 +35,7 @@
 | `.opencode/agents/parser-reviewer.md` | Read-only review subagent |
 | `.github/pull_request_template.md` | PR checklist for boundary, tests, docs, generated files |
 | `scripts/check_docs.py` | Link, prose, and Mermaid checks for the docs set |
+| `scripts/check_typing_ratchet.py` | Allowlisted escape-hatch and suppression ratchet for `src` and `tests` |
 | `.github/workflows/docs.yml` | Docs CI: links, prose, and Mermaid rendering |
 | `src/sattline_parser/api.py` | Public façade: re-exports the parse pipeline from `source_io`, `render_ide_text` from `preprocessing`, and `validate_basepicture` |
 | `src/sattline_parser/ast.py` | Supported AST surface: every node, clause, tail, `SourceSpan`, and the walker |
@@ -43,7 +44,9 @@
 | `src/sattline_parser/serialization.py` | Public AST serializer (`to_jsonable`, `to_json`) |
 | `src/sattline_parser/formatting/source.py` | Whole-file formatter (`format_source`, `format_module`) |
 | `src/sattline_parser/grammar/` | Lark grammar (`sattline.lark`), `constants.py`, `sattline_lexer.py` |
-| `src/sattline_parser/models/` | AST models (`ast_model.py`) |
+| `src/sattline_parser/models/` | AST models (`ast_model.py`) and typed dataclass reflection (`_reflection.py`) |
+| `src/sattline_parser/_json_types.py` | Recursive JSON value types and validation helpers |
+| `src/sattline_parser/_lark_errors.py` | Typed extraction and position/context writes for Lark parse failures |
 | `src/sattline_parser/transformer/` | Transformer mixins, `SLTransformer`, and the interim `_payloads.py` |
 | `fuzzing/fuzz_harness.py` | Standalone fuzz harness |
 | `src/sattline_parser/cli/` | `sattline` command line (never edits a source tree): one module per subcommand in `cli/cmds/` |

@@ -1,6 +1,3 @@
-# pyright: reportUnknownLambdaType=false
-from types import SimpleNamespace
-
 from sattline_parser.formatting.formatter import format_expr, format_list, format_optional, format_seq_nodes
 from sattline_parser.models.ast_model import (
     IntLiteral,
@@ -27,7 +24,14 @@ from sattline_parser.models.expressions import (
 )
 
 
-def test_formatter_helpers_cover_variable_lists_optionals_and_expression_shapes():
+class _FallbackNode:
+    """An untyped node the formatter renders through ``str``."""
+
+    def __str__(self) -> str:
+        return "fallback"
+
+
+def test_formatter_helpers_cover_variable_lists_optionals_and_expression_shapes() -> None:
     variables = [
         Variable(name="Alpha", datatype="integer", global_var=True, const=False, state=False, init_value=1),
         Variable(name="Beta", datatype="real", global_var=False, const=True, state=True, init_value=None),
@@ -62,10 +66,10 @@ def test_formatter_helpers_cover_variable_lists_optionals_and_expression_shapes(
     assert format_expr(BinOp(2, "*", 3)) == "(2 * 3)"
     assert format_expr(FuncCall("CopyVariable", (VarRef("A"), IntLiteral(1)))) == "CopyVariable(A, 1)"
     assert "('mystery', 1, 2)" in format_expr(("mystery", 1, 2))
-    assert format_expr(SimpleNamespace(__str__=lambda self: "fallback")) != ""
+    assert format_expr(_FallbackNode()) != ""
 
 
-def test_format_seq_nodes_covers_sfc_rendering_variants():
+def test_format_seq_nodes_covers_sfc_rendering_variants() -> None:
     assign_stmt = Assignment(VarRef("Out"), IntLiteral(1))
     nodes = [
         SFCStep(

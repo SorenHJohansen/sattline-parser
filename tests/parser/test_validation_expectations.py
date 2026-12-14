@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from sattline_parser.api import parse_source_file
+from sattline_parser.api import PARSE_FAILURES, parse_source_file
 from sattline_parser.validation import validate_basepicture
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -54,7 +54,8 @@ def test_fixture_matches_the_manifest(fixture: str) -> None:
     expected = _manifest()[fixture]
     path = _CORPUS / fixture
     if expected and "parse_error" in expected[0]:
-        with pytest.raises(Exception):  # noqa: B017 - the manifest only records that parsing failed
+        # The manifest only records that parsing failed, not which parse error.
+        with pytest.raises(PARSE_FAILURES):
             parse_source_file(path, log_failures=False)
         return
     assert _actual(path) == expected

@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """Policy tests for the private-cache-directory security checks.
 
 The access decision is pure, so the whole Windows ACL policy is exercised on
@@ -16,7 +15,6 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
 
 import pytest
 
@@ -27,6 +25,8 @@ from sattline_parser._cache_security import (
     is_reparse_point,
     windows_directory_is_private,
 )
+
+from .._typing_support import invalid_value
 
 _USER = "S-1-5-21-1111111111-2222222222-3333333333-1001"
 _OTHER_USER = "S-1-5-21-1111111111-2222222222-3333333333-1002"
@@ -132,7 +132,7 @@ def test_a_symlink_is_a_reparse_point(tmp_path: Path) -> None:
 
 
 def test_a_windows_reparse_attribute_is_a_reparse_point() -> None:
-    info = cast(os.stat_result, SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0x400))
+    info = invalid_value(SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0x400))
 
     assert is_reparse_point(info)
 

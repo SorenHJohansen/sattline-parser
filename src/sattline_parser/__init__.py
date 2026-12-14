@@ -74,7 +74,7 @@ def __getattr__(name: str) -> object:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     from . import project  # noqa: PLC0415 - the import is the lazy boundary
 
-    value = getattr(project, name)
+    value = vars(project)[name]
     globals()[name] = value
     return value
 

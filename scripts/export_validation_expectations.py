@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 from typing import Final
 
-from sattline_parser.api import parse_source_file
+from sattline_parser.api import PARSE_FAILURES, parse_source_file
 from sattline_parser.validation import validate_basepicture
 
 _ROOT: Final[Path] = Path(__file__).resolve().parents[1]
@@ -30,7 +30,8 @@ _OUT: Final[Path] = _ROOT / "tests" / "fixtures" / "validation" / "expectations.
 def _diagnostics_parser(path: Path) -> list[dict[str, object]]:
     try:
         bp = parse_source_file(path, log_failures=False)
-    except Exception:  # noqa: BLE001 - a parse failure is a manifest entry, not a crash
+    except PARSE_FAILURES:
+        # A parse failure is a manifest entry, not a crash.
         # Lark's "expected token" list is unordered, so the exception text is not
         # stable across runs. The manifest only records that parsing failed.
         return [{"parse_error": True}]

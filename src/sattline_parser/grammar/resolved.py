@@ -58,11 +58,10 @@ def _substitute_placeholders(text: str, substitutions: dict[str, str]) -> str:
 def resolved_grammar() -> str:
     """Return the canonical grammar with constants and keyword casing applied."""
     grammar_text = GRAMMAR_PATH.read_text(encoding="utf-8")
-    grammar_substitutions = {
-        name: getattr(const, name)
-        for name in dir(const)
-        if name.startswith("GRAMMAR_VALUE_") or name.startswith("GRAMMAR_REGEX_")
-    }
+    grammar_substitutions: dict[str, str] = {}
+    for name, value in vars(const).items():
+        if (name.startswith("GRAMMAR_VALUE_") or name.startswith("GRAMMAR_REGEX_")) and isinstance(value, str):
+            grammar_substitutions[name] = value
     return make_keywords_case_insensitive(_substitute_placeholders(grammar_text, grammar_substitutions))
 
 

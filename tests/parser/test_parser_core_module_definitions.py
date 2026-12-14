@@ -1,6 +1,3 @@
-# pyright: reportAttributeAccessIssue=false, reportPrivateUsage=false, reportUnknownMemberType=false
-from types import SimpleNamespace
-
 import pytest
 from lark import Token, Tree
 from lark.tree import Meta
@@ -30,18 +27,20 @@ from sattline_parser.models.clauses import (
 )
 from sattline_parser.models.expressions import VarRef
 from sattline_parser.models.tails import VarTail
+from sattline_parser.transformer._module_assembly_mixin import _scan_variable_modifiers
 from sattline_parser.transformer._module_shared import GLOBAL_KEYWORD, CoordTail, GroupConnInfo, InterimCoords
 from sattline_parser.transformer._payloads import Grid, ModuleOptions, TwoLayers, Zoomable
 from sattline_parser.transformer._tokens_mixin import DURATION_VALUE_SENTINEL
 
-from ._parser_core_test_support import _module_header, _ModulesHarness
+from .._typing_support import assert_isinstance
+from ._parser_core_test_support import _meta, _module_header, _ModulesHarness
 
 
-def test_modules_mixin_definition_trees_keep_only_supported_children():
+def test_modules_mixin_definition_trees_keep_only_supported_children() -> None:
     mixin = _ModulesHarness()
     record_field = Variable(name="Field", datatype="integer")
     record = mixin.record(
-        SimpleNamespace(line=8, column=2, start_pos=80, end_pos=90),
+        _meta(line=8, column=2, start_pos=80, end_pos=90),
         [
             "Payload",
             "desc",
@@ -50,7 +49,7 @@ def test_modules_mixin_definition_trees_keep_only_supported_children():
         ],
     )
     moduletype = mixin.moduletype_definition(
-        SimpleNamespace(line=3, column=1, start_pos=30, end_pos=40),
+        _meta(line=3, column=1, start_pos=30, end_pos=40),
         [
             "PumpType",
             400,
@@ -86,7 +85,7 @@ def test_modules_mixin_definition_trees_keep_only_supported_children():
     assert invocation_tail.data == parser_const.TREE_TAG_MODULETYPE_PAR_LIST
 
     direct_nested = mixin.moduletype_definition(
-        SimpleNamespace(line=4, column=2),
+        _meta(line=4, column=2),
         [
             "MixerType",
             401,
@@ -97,13 +96,15 @@ def test_modules_mixin_definition_trees_keep_only_supported_children():
         ],
     )
 
-    assert [sub.moduletype_name for sub in direct_nested.submodules] == ["LeafType"]
+    assert [assert_isinstance(sub, ModuleTypeInstance).moduletype_name for sub in direct_nested.submodules] == [
+        "LeafType"
+    ]
 
     with pytest.raises(ValueError, match="has no name"):
-        mixin.moduletype_definition(SimpleNamespace(line=1, column=1), [100])
+        mixin.moduletype_definition(_meta(line=1, column=1), [100])
 
 
-def test_modules_mixin_reads_one_moduledef_and_modulecode():
+def test_modules_mixin_reads_one_moduledef_and_modulecode() -> None:
     mixin = _ModulesHarness()
     first_def = ModuleDef()
     first_code = ModuleCode()
@@ -114,14 +115,14 @@ def test_modules_mixin_reads_one_moduledef_and_modulecode():
     assert single.modulecode is first_code
 
     moduletype = mixin.moduletype_definition(
-        SimpleNamespace(line=1, column=1, start_pos=0, end_pos=1),
+        _meta(line=1, column=1, start_pos=0, end_pos=1),
         ["PumpType", 400, first_def],
     )
     assert moduletype.moduledef is first_def
     assert moduletype.modulecode is None
 
 
-def test_a_second_module_block_in_one_body_is_rejected():
+def test_a_second_module_block_in_one_body_is_rejected() -> None:
     """The grammar allows one block; a transformer regression must fail loudly."""
     mixin = _ModulesHarness()
     module_def = ModuleDef()
@@ -133,7 +134,7 @@ def test_a_second_module_block_in_one_body_is_rejected():
         mixin.invocation_new_module([True, _module_header("Frm"), module_code, ModuleCode()])
 
 
-def test_parse_source_text_reads_the_module_layout_and_code():
+def test_parse_source_text_reads_the_module_layout_and_code() -> None:
     bp = parser_core_parse_source_text(
         '"SyntaxVersion"\n'
         '"OriginalFileDate"\n'
@@ -155,7 +156,7 @@ def test_parse_source_text_reads_the_module_layout_and_code():
     assert [eq.name for eq in (bp.modulecode.equationblocks or [])] == ["First"]
 
 
-def test_modules_mixin_wrapper_rules_and_invocation_errors():
+def test_modules_mixin_wrapper_rules_and_invocation_errors() -> None:
     mixin = _ModulesHarness()
     header = _module_header("Pump")
     parameter_tree = Tree(
@@ -210,7 +211,7 @@ def test_modules_mixin_wrapper_rules_and_invocation_errors():
         mixin.invocation_module_type([header])
 
 
-def test_modules_mixin_transfer_and_variable_helpers_cover_fallback_branches():
+def test_modules_mixin_transfer_and_variable_helpers_cover_fallback_branches() -> None:
     mixin = _ModulesHarness()
 
     assert mixin.opt_var_init([]) is None
@@ -233,7 +234,7 @@ def test_modules_mixin_transfer_and_variable_helpers_cover_fallback_branches():
     assert mixin.submodules(["ignored", [_module_header("Nope")]]).children == []
 
     duration_transfer = mixin.moduletype_par_transfer(
-        SimpleNamespace(line=3, column=1, start_pos=30, end_pos=31),
+        _meta(line=3, column=1, start_pos=30, end_pos=31),
         [
             VarRef("Target"),
             GLOBAL_KEYWORD,
@@ -247,15 +248,15 @@ def test_modules_mixin_transfer_and_variable_helpers_cover_fallback_branches():
     assert duration_transfer.source_literal == {parser_const.GRAMMAR_VALUE_TIME_VALUE: "T#5S"}
     assert duration_transfer.span == SourceSpan(start=30, end=31, line=3, column=1)
     with pytest.raises(ValueError, match="unexpected source"):
-        mixin.moduletype_par_transfer(SimpleNamespace(line=4, column=1), [VarRef("Target"), object()])
+        mixin.moduletype_par_transfer(_meta(line=4, column=1), [VarRef("Target"), object()])
     with pytest.raises(ValueError, match="target must be a VarRef"):
-        mixin.moduletype_par_transfer(SimpleNamespace(line=5, column=1), ["TargetLiteral", "SourceLiteral"])
+        mixin.moduletype_par_transfer(_meta(line=5, column=1), ["TargetLiteral", "SourceLiteral"])
     with pytest.raises(ValueError, match="target must be a VarRef"):
-        mixin.moduletype_par_transfer(SimpleNamespace(line=6, column=1), [123, "SourceLiteral"])
+        mixin.moduletype_par_transfer(_meta(line=6, column=1), [123, "SourceLiteral"])
     assert mixin.moduletype_par_list([duration_transfer]).data == parser_const.TREE_TAG_MODULETYPE_PAR_LIST
 
     int_literal_transfer = mixin.moduletype_par_transfer(
-        SimpleNamespace(line=2, column=1, start_pos=20, end_pos=21),
+        _meta(line=2, column=1, start_pos=20, end_pos=21),
         [VarRef("Target"), 42],
     )
     assert int_literal_transfer.source_literal == 42
@@ -269,16 +270,16 @@ def test_modules_mixin_transfer_and_variable_helpers_cover_fallback_branches():
     assert literal_init_variables[0].init_is_duration is False
 
     with pytest.raises(ValueError, match="moduletype_par_transfer received empty items"):
-        mixin.moduletype_par_transfer(SimpleNamespace(line=1, column=1), [])
+        mixin.moduletype_par_transfer(_meta(line=1, column=1), [])
     with pytest.raises(ValueError, match="moduletype_par_transfer missing target variable_name"):
-        mixin.moduletype_par_transfer(SimpleNamespace(line=1, column=1), [None])
+        mixin.moduletype_par_transfer(_meta(line=1, column=1), [None])
     with pytest.raises(ValueError, match="Expected datatype NAME in variable_group"):
         mixin.variable_group([("Alpha", None, SourceSpan(start=1, end=2, line=1, column=1)), 123])
     with pytest.raises(ValueError, match="record is missing datatype name"):
-        mixin.record(SimpleNamespace(line=1, column=1), [100])
+        mixin.record(_meta(line=1, column=1), [100])
 
 
-def test_modules_mixin_layout_helpers_cover_moduledef_and_numeric_errors():
+def test_modules_mixin_layout_helpers_cover_moduledef_and_numeric_errors() -> None:
     mixin = _ModulesHarness()
     graph = GraphObject(type="TextObject", properties={})
     interact = InteractObject(type="Button_", properties={})
@@ -341,7 +342,7 @@ def test_modules_mixin_layout_helpers_cover_moduledef_and_numeric_errors():
         mixin.grid([Token("JUNK", ",")])
 
 
-def test_modules_mixin_layout_rejects_malformed_payloads():
+def test_modules_mixin_layout_rejects_malformed_payloads() -> None:
     mixin = _ModulesHarness()
     pair = mixin.origo_size_pair(["ignored", InterimCoords(coords=(1.0, 2.0)), InterimCoords(coords=(3.0, 4.0))])
     assert pair == InterimCoords(coords=((1.0, 2.0), (3.0, 4.0)))
@@ -363,9 +364,7 @@ def test_modules_mixin_layout_rejects_malformed_payloads():
         mixin.two_layers([])
 
 
-def test_variable_modifier_scan_stops_at_an_unknown_bare_string():
-    from sattline_parser.transformer._module_assembly_mixin import _scan_variable_modifiers  # noqa: PLC0415
-
+def test_variable_modifier_scan_stops_at_an_unknown_bare_string() -> None:
     flags, order, index = _scan_variable_modifiers(["NotAModifier"], 0)
 
     assert not any(flags.values())
@@ -399,7 +398,7 @@ def test_a_quoted_duration_value_literal_is_not_the_keyword() -> None:
     mixin = _ModulesHarness()
 
     mapping = mixin.moduletype_par_transfer(
-        SimpleNamespace(line=2, column=1, start_pos=10, end_pos=20),
+        _meta(line=2, column=1, start_pos=10, end_pos=20),
         [VarRef("Target"), "Duration_Value"],
     )
 
@@ -410,7 +409,7 @@ def test_a_quoted_duration_value_literal_is_not_the_keyword() -> None:
 
 def test_repeated_singular_header_arguments_are_rejected() -> None:
     mixin = _ModulesHarness()
-    meta = SimpleNamespace(line=2, column=1, start_pos=10, end_pos=20)
+    meta = _meta(line=2, column=1, start_pos=10, end_pos=20)
 
     cases = [
         (1, 2, "Layer_"),

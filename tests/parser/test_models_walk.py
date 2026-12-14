@@ -1,9 +1,9 @@
-# pyright: reportArgumentType=false, reportPrivateUsage=false
 """Tests for the public AST walker in ``sattline_parser.models``."""
 
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Mapping
 from pathlib import Path
 
 import sattline_parser.models as models_package
@@ -49,6 +49,11 @@ _CORPUS = Path(__file__).resolve().parents[1] / "fixtures" / "corpus" / "valid"
 
 def _picture() -> m.BasePicture:
     return parse_source_file(_CORPUS / "UnCompressedFullGrammar.s")
+
+
+def _field_names(node_type: object) -> list[str]:
+    assert dataclasses.is_dataclass(node_type)
+    return [field.name for field in dataclasses.fields(node_type)]
 
 
 def test_walk_starts_at_the_root_with_its_relation_and_ancestry() -> None:
@@ -363,8 +368,9 @@ def test_unowned_tails_ignores_a_non_sequence_value() -> None:
 def test_field_specs_cover_every_dataclass_field() -> None:
     for node_type in _NODE_TYPES:
         spec = _FIELD_SPECS[node_type]
-        assert list(spec) == [field.name for field in dataclasses.fields(node_type)], node_type.__name__
-        assert set(spec) == {field.name for field in dataclasses.fields(node_type)}, node_type.__name__
+        names = _field_names(node_type)
+        assert list(spec) == names, node_type.__name__
+        assert set(spec) == set(names), node_type.__name__
         assert set(spec.values()) <= {"leaf", "node", "value", "properties"}
         for kind in spec.values():
             assert kind != "properties" or node_type in {m.GraphObject, m.InteractObject}
@@ -379,7 +385,9 @@ def test_walk_event_field_is_a_declared_child() -> None:
             assert event.field is not None
             parent = event.parents[-1]
             spec = _FIELD_SPECS[type(parent)]
-            properties = getattr(parent, "properties", {})
+            properties: Mapping[str, object] = (
+                parent.properties if isinstance(parent, (m.GraphObject, m.InteractObject)) else {}
+            )
             if event.field in properties:
                 assert spec["properties"] == "properties", (type(parent).__name__, event.field)
             else:
@@ -518,7 +526,7 @@ def test_iter_literal_leaves_reads_mapping_payload_values() -> None:
     bare = m.Variable(name="U", datatype="time", init_value={"Time_Value": None})
     mapping = m.ParameterMapping(
         target=VarRef("P"),
-        source_type="value",
+        source_type=ast_model.MappingSource.VALUE,
         is_duration=False,
         is_source_global=False,
         source_literal={"Time_Value": "2h"},
@@ -650,12 +658,13 @@ def test_walk_emits_a_node_valued_clause() -> None:
 
 def test_walk_visits_typed_interact_body_entries() -> None:
     alignment = clauses.Alignment("right")
-    clause = EnableClause(True, VarRef("BodyEnable"))
+    tail = VarRef("BodyEnable")
+    clause = EnableClause(True, tail)
     interact = m.InteractObject(
         "TextBox_",
         properties={
             "body": [alignment, clause],
-            "tails": [clause.tail],
+            "tails": [tail],
         },
     )
 
@@ -663,7 +672,7 @@ def test_walk_visits_typed_interact_body_entries() -> None:
 
     assert [event.relation for event in events if event.node is alignment] == ["properties.body[0]"]
     assert [event.relation for event in events if event.node is clause] == ["properties.body[1]"]
-    assert [event.relation for event in events if event.node is clause.tail] == ["tail"]
+    assert [event.relation for event in events if event.node is tail] == ["tail"]
 
 
 def test_walk_handles_a_transition_without_a_condition() -> None:
@@ -702,8 +711,9 @@ _NOT_AST_NODE = {
 def test_every_exported_dataclass_node_is_in_the_walker_registry() -> None:
     exported: list[type[object]] = []
     for module in (ast_model, expressions, clauses, tails):
+        module_vars: dict[str, object] = vars(module)
         for name in module.__all__:
-            value = getattr(module, name)
+            value = module_vars[name]
             if isinstance(value, type) and dataclasses.is_dataclass(value):
                 exported.append(value)
 

@@ -11,6 +11,7 @@ from .._findings import CHECK_RULE_IDS, Finding
 from .._io import display_path, read_source
 from .._validate import analyse
 from ._common import (
+    SubparserRegistry,
     add_fail_on,
     add_finding_filters,
     add_output_flags,
@@ -28,7 +29,7 @@ from ._common import (
 __all__ = ["register", "run"]
 
 
-def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:  # pyright: ignore[reportPrivateUsage]
+def register(subparsers: SubparserRegistry) -> None:
     parser: argparse.ArgumentParser = subparsers.add_parser("check", help="decode, parse and validate sources")
     parser.add_argument("paths", nargs="+", metavar="PATH", help="source files, or '-' for stdin")
     add_source_flags(parser)

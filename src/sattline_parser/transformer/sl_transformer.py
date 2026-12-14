@@ -5,12 +5,12 @@ Split into responsibility-based mixins for maintainability.
 
 from __future__ import annotations
 
-from typing import Any, TypeGuard
+from typing import TypeGuard
 
-from lark import Tree
+from lark import Token, Tree
 from lark.visitors import Transformer_NonRecursive
 
-from sattline_parser.models.ast_model import BasePicture
+from sattline_parser.models.ast_model import BasePicture, CodeComment
 from sattline_parser.models.header import HeaderInfo
 
 from . import _module_shared as _module_shared
@@ -20,7 +20,7 @@ from ._graphics_interact_mixin import GraphicsInteractMixin
 from ._module_assembly_mixin import ModuleAssemblyMixin
 from ._module_header_mixin import ModuleHeaderMixin
 from ._module_layout_mixin import ModuleLayoutMixin
-from ._module_shared import TransformerItem, TransformerTree, tree_children
+from ._module_shared import TransformerItem, TransformerTree, is_tree, tree_children
 from ._sfc_mixin import SFCMixin
 from ._tokens_mixin import TokensMixin
 
@@ -36,7 +36,7 @@ meta_span = _module_shared.meta_span
 
 def _is_tree(node: object) -> TypeGuard[TransformerTree]:
     """Check if node is a Lark Tree."""
-    return isinstance(node, Tree)
+    return is_tree(node)
 
 
 def _iter_tree_children(node: object) -> tuple[TransformerItem, ...]:
@@ -58,7 +58,7 @@ def _header_line_text(tree: TransformerTree) -> str:
     return ""
 
 
-def _header_description(tree: TransformerTree) -> Any:
+def _header_description(tree: TransformerTree) -> CodeComment | None:
     """The ``CodeComment`` a ``change_description`` tree carries, when present."""
     for child in tree_children(tree):
         if _is_tree(child) and child.data == "comment":
@@ -75,7 +75,7 @@ class SLTransformer(
     ModuleAssemblyMixin,
     ModuleLayoutMixin,
     GraphicsInteractMixin,
-    Transformer_NonRecursive[Any, Any],
+    Transformer_NonRecursive[Token, BasePicture],
 ):
     """Lark transformer building SattLine AST from parsed grammar.
 
@@ -96,10 +96,14 @@ class SLTransformer(
     def __init__(self) -> None:
         super().__init__()
 
+    def transform(self, tree: Tree[Token]) -> BasePicture:
+        """Transform one parse tree into its ``BasePicture`` root."""
+        return super().transform(tree)
+
     def header_lines(self, items: list[TransformerItem]) -> HeaderInfo:
         """Grammar header_lines -> the three quoted lines and the description."""
         lines: dict[str, str] = {}
-        description: Any = None
+        description: CodeComment | None = None
         for item in items:
             if not _is_tree(item):
                 continue

@@ -58,12 +58,13 @@ import sys
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import cast
+from typing import TypeGuard
 
 import regex
 from lark import __version__ as lark_version
 
 from sattline_parser.__version__ import __version__
+from sattline_parser._json_types import JsonObject, require_json_object
 from sattline_parser.grammar.resolved import grammar_fingerprint
 from sattline_parser.models.ast_model import BasePicture
 
@@ -158,10 +159,12 @@ def _identity_digest(identity_text: str) -> str:
     return hashlib.sha256(identity_text.encode("utf-8")).hexdigest()
 
 
+def _is_object_dict(value: object) -> TypeGuard[dict[object, object]]:
+    return isinstance(value, dict)
+
+
 def _as_data_dict(value: object) -> dict[object, object] | None:
-    if not isinstance(value, dict):
-        return None
-    return cast(dict[object, object], value)
+    return value if _is_object_dict(value) else None
 
 
 def _matches_source_identity(path: Path, *, mtime_ns: object, size: object, digest: object) -> bool:
@@ -362,7 +365,7 @@ def _decode_entry(raw: bytes, key: bytes) -> _SignedEntry | None:
     return entry
 
 
-def _decode_header(raw: bytes, key: bytes) -> dict[str, object] | None:
+def _decode_header(raw: bytes, key: bytes) -> JsonObject | None:
     """Verify *raw*'s header signature and decode its JSON metadata.
 
     The header signature is independent of the payload, so pruning can trust
@@ -378,9 +381,9 @@ def _decode_header(raw: bytes, key: bytes) -> dict[str, object] | None:
         decoded = json.loads(header)
     except ValueError:
         return None
-    if not isinstance(decoded, dict):
+    if not _is_object_dict(decoded):
         return None
-    return cast(dict[str, object], decoded)
+    return require_json_object(decoded, path="header")
 
 
 def _read_key(directory: PrivateDirectory) -> bytes | None:
@@ -480,7 +483,7 @@ def _write_entry(directory: PrivateDirectory, name: str, payload: object) -> Non
     directory.write_atomic(name, _encode_entry(payload, key))
 
 
-def _read_entry_header(directory: PrivateDirectory, name: str) -> dict[str, object] | None:
+def _read_entry_header(directory: PrivateDirectory, name: str) -> JsonObject | None:
     """Read only an entry's signed metadata header, without unpickling anything."""
     key = _read_key(directory)
     if key is None:

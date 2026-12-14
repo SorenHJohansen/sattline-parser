@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """Regression probes for CLI output and input contracts found adversarially."""
 
 from __future__ import annotations
@@ -7,6 +6,7 @@ import errno
 import json
 import os
 import re
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -23,7 +23,7 @@ from sattline_parser.cli.cmds import corpus as corpus_module
 class _FailingStdout:
     """A stream whose buffered write fails only on the final flush."""
 
-    encoding = "utf-8"
+    encoding: str = "utf-8"
 
     def __init__(self, error: BaseException) -> None:
         self._error = error
@@ -54,9 +54,7 @@ def test_a_short_report_flushes_to_the_output_problem_exit_code(
     assert main(["version"]) == ExitCode.USAGE
 
 
-def test_a_non_output_flush_failure_is_not_swallowed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_non_output_flush_failure_is_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sys.stdout", _FailingStdout(ValueError("not an output error")))
 
     with pytest.raises(ValueError, match="not an output error"):
@@ -87,7 +85,9 @@ def test_sarif_uri_survives_a_non_utf8_filename(monkeypatch: pytest.MonkeyPatch,
 
 
 def test_an_unreadable_corpus_directory_is_an_input_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    def failing_walk(_root: Path, onerror: object) -> object:
+    def failing_walk(
+        _root: Path, onerror: Callable[[OSError], None] | None = None
+    ) -> Iterator[tuple[str, list[str], list[str]]]:
         assert callable(onerror)
         onerror(PermissionError(errno.EACCES, "Permission denied", str(tmp_path)))
         return iter(())
@@ -101,7 +101,9 @@ def test_an_unreadable_corpus_directory_is_an_input_error(monkeypatch: pytest.Mo
 def test_an_unreadable_corpus_directory_without_a_filename_names_the_root(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    def failing_walk(_root: Path, onerror: object) -> object:
+    def failing_walk(
+        _root: Path, onerror: Callable[[OSError], None] | None = None
+    ) -> Iterator[tuple[str, list[str], list[str]]]:
         assert callable(onerror)
         onerror(PermissionError(errno.EACCES, "Permission denied"))
         return iter(())

@@ -1,22 +1,23 @@
-# pyright: reportMissingParameterType=false, reportUnknownArgumentType=false, reportUnknownMemberType=false, reportUnknownParameterType=false, reportUnknownVariableType=false
 """``sattline parse``: summary, tree serialisation and parse failures."""
 
 from __future__ import annotations
 
-import io
 import json
 import sys
 from pathlib import Path
+
+import pytest
 
 from sattline_parser.api import parse_source_file
 from sattline_parser.ast import walk
 from sattline_parser.cli import main
 from sattline_parser.cli._exit import ExitCode
+from sattline_parser.models.ast_model import BasePicture
 
-from ._cli_support import PARSE_ERROR_SOURCE, VALID_SOURCE, write_source
+from ._cli_support import PARSE_ERROR_SOURCE, VALID_SOURCE, FakeStdin, write_source
 
 
-def test_summary_is_text_by_default(tmp_path, capsys) -> None:
+def test_summary_is_text_by_default(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Sample.s", VALID_SOURCE)
 
     assert main(["parse", str(source)]) == ExitCode.OK
@@ -29,7 +30,7 @@ def test_summary_is_text_by_default(tmp_path, capsys) -> None:
     assert "  local_variables: 1" in out
 
 
-def test_summary_json_and_jsonl(tmp_path, capsys) -> None:
+def test_summary_json_and_jsonl(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Sample.s", VALID_SOURCE)
 
     assert main(["parse", str(source), "--json"]) == ExitCode.OK
@@ -50,11 +51,11 @@ def test_summary_json_and_jsonl(tmp_path, capsys) -> None:
     assert json.loads(one_line)["counts"]["sequences"] == 1
 
 
-def _walk_count(picture, field: str) -> int:
+def _walk_count(picture: BasePicture, field: str) -> int:
     return sum(1 for event in walk(picture) if event.field == field)
 
 
-def test_summary_counts_the_whole_module_tree(tmp_path, capsys) -> None:
+def test_summary_counts_the_whole_module_tree(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Nested submodules and module-type bodies contribute to every count."""
     fixture = Path(__file__).resolve().parents[1] / "fixtures" / "corpus" / "valid" / "UnCompressedFullGrammar.s"
     picture = parse_source_file(fixture)
@@ -75,7 +76,7 @@ def test_summary_counts_the_whole_module_tree(tmp_path, capsys) -> None:
     assert counts["sequences"] == 2
 
 
-def test_tree_serialises_the_ast_with_a_depth_limit(tmp_path, capsys) -> None:
+def test_tree_serialises_the_ast_with_a_depth_limit(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Sample.s", VALID_SOURCE)
 
     assert main(["parse", str(source), "--tree", "--depth", "2", "--compact"]) == ExitCode.OK
@@ -96,7 +97,7 @@ def test_tree_serialises_the_ast_with_a_depth_limit(tmp_path, capsys) -> None:
     assert payload["tree"]["localvariables"] == ["<Variable>"]
 
 
-def test_depth_must_be_a_positive_integer(tmp_path, capsys) -> None:
+def test_depth_must_be_a_positive_integer(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Sample.s", VALID_SOURCE)
 
     assert main(["parse", str(source), "--depth", "zero"]) == ExitCode.USAGE
@@ -106,7 +107,7 @@ def test_depth_must_be_a_positive_integer(tmp_path, capsys) -> None:
     assert "must be 1 or greater" in capsys.readouterr().err
 
 
-def test_parse_failure_is_a_finding_not_a_crash(tmp_path, capsys) -> None:
+def test_parse_failure_is_a_finding_not_a_crash(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Broken.s", PARSE_ERROR_SOURCE)
 
     assert main(["parse", str(source)]) == ExitCode.FINDINGS
@@ -119,7 +120,9 @@ def test_parse_failure_is_a_finding_not_a_crash(tmp_path, capsys) -> None:
     assert finding["rule"] == "PARSE_ERROR"
 
 
-def test_parse_failure_jsonl_streams_the_finding_then_a_summary(tmp_path, capsys) -> None:
+def test_parse_failure_jsonl_streams_the_finding_then_a_summary(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     source = write_source(tmp_path, "Broken.s", PARSE_ERROR_SOURCE)
 
     assert main(["parse", str(source), "--jsonl"]) == ExitCode.FINDINGS
@@ -137,14 +140,16 @@ def test_parse_failure_jsonl_streams_the_finding_then_a_summary(tmp_path, capsys
     }
 
 
-def test_parse_reads_stdin_with_a_name(capsys, monkeypatch) -> None:
-    monkeypatch.setattr(sys, "stdin", type("_Stdin", (), {"buffer": io.BytesIO(VALID_SOURCE.encode("cp1252"))})())
+def test_parse_reads_stdin_with_a_name(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "stdin", FakeStdin(VALID_SOURCE.encode("cp1252")))
 
     assert main(["parse", "-", "--stdin-name", "Piped.s"]) == ExitCode.OK
     assert "file: Piped.s" in capsys.readouterr().out
 
 
-def test_paths_absolute_applies_to_the_document_file(tmp_path, capsys, monkeypatch) -> None:
+def test_paths_absolute_applies_to_the_document_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     write_source(tmp_path, "Sample.s", VALID_SOURCE)
     monkeypatch.chdir(tmp_path)
 
@@ -157,6 +162,6 @@ def test_paths_absolute_applies_to_the_document_file(tmp_path, capsys, monkeypat
     assert payload["file"] == str((tmp_path / "Sample.s").resolve())
 
 
-def test_parse_reports_a_missing_file(tmp_path, capsys) -> None:
+def test_parse_reports_a_missing_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["parse", str(tmp_path / "Absent.s")]) == ExitCode.USAGE
     assert "cannot read" in capsys.readouterr().err

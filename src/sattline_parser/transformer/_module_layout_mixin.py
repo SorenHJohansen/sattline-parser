@@ -1,17 +1,15 @@
 """Module layout and module-definition helpers for the SattLine transformer."""
 
-# ruff: noqa: N802
-
 from __future__ import annotations
 
-from typing import Any, Literal, cast
+from typing import Literal
 
 from lark import Token
+from lark.tree import Meta
 
 from sattline_parser.models.ast_model import GraphObject, InteractObject, ModuleDef
 from sattline_parser.models.clauses import (
     ClippingClause,
-    CoordBox,
     CoordPair,
     NestedClipping,
     NestedClippingValue,
@@ -26,7 +24,10 @@ from ._module_shared import (
     InterimCoords,
     TransformerItem,
     coord_pair,
+    is_coord_box,
+    is_item_list,
     meta_span,
+    require_tail,
     v_args,
 )
 from ._payloads import (
@@ -111,6 +112,15 @@ def _float_values(items: list[TransformerItem]) -> list[float]:
     return [float(item) for item in items if isinstance(item, (int, float))]
 
 
+def _require_all[T](items: list[TransformerItem], expected: type[T], context: str) -> list[T]:
+    values: list[T] = []
+    for item in items:
+        if not isinstance(item, expected):
+            raise ValueError(f"{context} expected {expected.__name__} items; got {type(item).__name__}")
+        values.append(item)
+    return values
+
+
 class ModuleLayoutMixin:
     """Mixin providing module layout and ModuleDef transformation methods."""
 
@@ -177,14 +187,14 @@ class ModuleLayoutMixin:
         if len(nums) < 5:
             raise ValueError(f"invoke_coord expected 5 REALs, found {len(nums)}")
         return InterimCoords(
-            cast(tuple[float, float, float, float, float], tuple(nums[:5])),
+            (nums[0], nums[1], nums[2], nums[3], nums[4]),
             tails or None,
             coord_tails=_coordinate_tail_groups(items),
             coord_clippings=_coordinate_clipping_groups(items),
         )
 
     @v_args(meta=True)
-    def coord_invar_tail(self, meta: Any, items: list[TransformerItem]) -> CoordTail:
+    def coord_invar_tail(self, meta: Meta, items: list[TransformerItem]) -> CoordTail:
         """Grammar coord_invar_tail -> one bound or computed coordinate tail."""
         saw_prefix = False
         direction: Literal["in", "out"] = "in"
@@ -201,7 +211,7 @@ class ModuleLayoutMixin:
         if value is None:
             raise ValueError("coord_invar_tail expected connected variable or value")
         if not saw_prefix:
-            return CoordTail(cast(Tail, value))
+            return CoordTail(require_tail(value, "coord_invar_tail"))
         if not isinstance(value, (str, bool, int, float, LitStringTail)):
             raise ValueError(f"coord_invar_tail expected a literal after InVar_/OutVar_; got: {value!r}")
         return CoordTail(VarTail(direction, value, meta_span(meta)))
@@ -240,12 +250,14 @@ class ModuleLayoutMixin:
         return CoordinateClipping(tuple(item for item in items if isinstance(item, ClipValue)))
 
     @v_args(meta=True)
-    def clippingbounds(self, meta: Any, items: list[TransformerItem]) -> ClippingClause:
+    def clippingbounds(self, meta: Meta, items: list[TransformerItem]) -> ClippingClause:
         """Grammar clippingbounds -> the resolved corners and their corner tails."""
         for item in items:
             if isinstance(item, InterimCoords):
+                if not is_coord_box(item.coords):
+                    raise ValueError("clippingbounds expected a coordinate box payload")
                 return ClippingClause(
-                    cast(CoordBox, item.coords),
+                    item.coords,
                     tuple(item.tails or ()),
                     meta_span(meta),
                     corner_tails=item.coord_tails or (),
@@ -254,7 +266,7 @@ class ModuleLayoutMixin:
         raise ValueError("clippingbounds expected a payload; got no items")
 
     @v_args(meta=True)
-    def zoomlimits(self, meta: Any, items: list[TransformerItem]) -> ZoomLimits:
+    def zoomlimits(self, meta: Meta, items: list[TransformerItem]) -> ZoomLimits:
         """Grammar zoomlimits -> min/max zoom values."""
         values = _float_values(items)
         if len(values) < 2:
@@ -327,7 +339,7 @@ class ModuleLayoutMixin:
             module_def.grid = options.grid
 
     @v_args(meta=True)
-    def moduledef(self, meta: Any, items: list[TransformerItem]) -> ModuleDef:
+    def moduledef(self, meta: Meta, items: list[TransformerItem]) -> ModuleDef:
         """Grammar moduledef -> ModuleDef with graphics, layout, and interact objects."""
         module_def = ModuleDef()
         module_def.span = meta_span(meta)
@@ -336,11 +348,11 @@ class ModuleLayoutMixin:
                 self._apply_clipping_bounds(module_def, it)
             elif isinstance(it, ModuleOptions):
                 self._apply_module_options(module_def, it)
-            elif isinstance(it, list) and it:
+            elif is_item_list(it) and it:
                 if isinstance(it[0], GraphObject):
-                    module_def.graph_objects = cast(list[GraphObject], it)
+                    module_def.graph_objects = _require_all(it, GraphObject, "moduledef graph objects")
                 elif isinstance(it[0], InteractObject):
-                    module_def.interact_objects = cast(list[InteractObject], it)
+                    module_def.interact_objects = _require_all(it, InteractObject, "moduledef interact objects")
         return module_def
 
 

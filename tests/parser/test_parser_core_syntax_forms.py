@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import pytest
 
-from sattline_parser.api import parse_source_text
+from sattline_parser.api import parse_and_validate, parse_source_text
 from sattline_parser.errors import UnexpectedInput
+from sattline_parser.grammar.keywords import make_keywords_case_insensitive
 from sattline_parser.models.ast_model import (
     Sequence,
     SFCAlternative,
@@ -18,7 +19,7 @@ from sattline_parser.models.ast_model import (
     SFCSubsequence,
     SFCTransition,
 )
-from sattline_parser.models.expressions import Assignment, BinOp, Compare, IfStmt, VarRef
+from sattline_parser.models.expressions import Assignment, BinOp, Compare, IfStmt, SLExpression, VarRef
 from sattline_parser.models.tails import VarTail
 
 _HEADER = (
@@ -435,8 +436,6 @@ def test_initial_step_accepts_a_fork_suffix() -> None:
 
 
 def _fork_codes(body: str) -> set[str]:
-    from sattline_parser.api import parse_and_validate  # noqa: PLC0415
-
     _picture, diagnostics = parse_and_validate(_module_code(_sequence(body)))
     return {diagnostic.code.value for diagnostic in diagnostics}
 
@@ -555,8 +554,6 @@ def test_equations_keyword_is_accepted_like_equationblock() -> None:
 
 
 def test_keyword_terminals_are_case_insensitive() -> None:
-    from sattline_parser.grammar.keywords import make_keywords_case_insensitive  # noqa: PLC0415
-
     text = 'FOO.10: "Foo"\nSEMI: ";"\nBAR: /Ba+r/\nBAZ: /(?i:Quux)/\n'
     assert make_keywords_case_insensitive(text) == (
         'FOO.10: /(?i:Foo\\b)/\nSEMI: ";"\nBAR: /(?i:Ba+r)/\nBAZ: /(?i:Quux)/\n'
@@ -662,7 +659,7 @@ def test_equation_block_without_name_or_metadata() -> None:
 # --- Numeric literals and their signs ---------------------------------------
 
 
-def _expression_value(expression: str):
+def _expression_value(expression: str) -> SLExpression:
     picture = parse_source_text(_module_code(f"   EQUATIONBLOCK Main :\n      Flag = {expression};\n"))
     module_code = picture.modulecode
     assert module_code is not None

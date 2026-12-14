@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """Privacy-boundary tests for the per-file AST cache.
 
 The cache directory is the security boundary: whoever can replace it can plant
@@ -33,6 +32,8 @@ from sattline_parser.project.ast_cache import (
     _is_regular_file,
     _read_entry_header,
 )
+
+from .._typing_support import assert_isinstance
 
 _AC_PATH = "sattline_parser.project.ast_cache"
 
@@ -292,7 +293,8 @@ def test_a_symlinked_entry_is_never_followed(tmp_path: Path, symlink_supported: 
     entry.symlink_to(outside)
 
     assert cache.load(code_path, "draft") is None
-    assert _read_entry_header(cache._directory, entry.name) is None  # type: ignore[arg-type]
+    directory = assert_isinstance(cache._directory, PrivateDirectory)
+    assert _read_entry_header(directory, entry.name) is None
 
 
 def _subuid_start() -> int | None:

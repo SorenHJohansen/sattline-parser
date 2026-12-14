@@ -158,7 +158,9 @@ class TypedInteractorProperty:
     @property
     def value(self) -> object:
         """The written value, or ``None`` for a bare flag."""
-        return getattr(self.clause, "value", None)
+        if isinstance(self.clause, AssignClause):
+            return self.clause.value
+        return None
 
 
 def typed_interactor_properties(obj: InteractObject) -> tuple[TypedInteractorProperty, ...]:

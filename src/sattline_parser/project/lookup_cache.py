@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import cast
+from typing import TypeGuard
 
 from sattline_parser.names import fold_identifier
 
@@ -54,10 +54,12 @@ def _read_json(path: Path) -> object:
         return json.load(f)
 
 
+def _is_object_dict(value: object) -> TypeGuard[dict[object, object]]:
+    return isinstance(value, dict)
+
+
 def _as_data_dict(value: object) -> dict[object, object] | None:
-    if not isinstance(value, dict):
-        return None
-    return cast(dict[object, object], value)
+    return value if _is_object_dict(value) else None
 
 
 def _as_file_lookup_entry(value: object) -> dict[str, str] | None:
@@ -245,10 +247,7 @@ class FileLookupCache:
         return f"{kind}:{mode}:{fold_identifier(name)}"
 
     def _entries_map(self) -> dict[object, object] | None:
-        entries = self._data.get("entries")
-        if not isinstance(entries, dict):
-            return None
-        return cast(dict[object, object], entries)
+        return _as_data_dict(self._data.get("entries"))
 
     def _enforce_entry_cap(self, entries: dict[object, object], keep: str) -> None:
         """Drop the surplus entries in key order, never the one just written.

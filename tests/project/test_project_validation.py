@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """Project load validation, provenance, datecodes, and cycles."""
 
 from __future__ import annotations
@@ -53,12 +52,17 @@ ENDDEF (*BasePicture*);
     )
 
 
-def _load(root: Path, target: str, **kwargs: object) -> SattLineProject:
+def _load(
+    root: Path,
+    target: str,
+    *,
+    validate: LoadValidation = LoadValidation.INVOKED,
+) -> SattLineProject:
     return SattLineProject.load(
         [root],
         mode=LoadMode.DRAFT,
         targets=(target,),
-        **kwargs,  # type: ignore[arg-type]
+        validate=validate,
     )
 
 

@@ -6,13 +6,14 @@ import argparse
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import cast
+
+from sattline_parser._json_types import validate_json
 
 from .._exit import ExitCode
 from .._io import display_path, read_source
 from .._json import SCHEMA_PREFIX, dumps
 from .._validate import Analysis, analyse
-from ._common import add_output_flags, add_source_flags, reject_companion
+from ._common import SubparserRegistry, add_output_flags, add_source_flags, reject_companion
 
 __all__ = ["DiffResult", "FindingDelta", "register", "run"]
 
@@ -62,7 +63,7 @@ class DiffResult:
         }
 
 
-def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:  # pyright: ignore[reportPrivateUsage]
+def register(subparsers: SubparserRegistry) -> None:
     parser: argparse.ArgumentParser = subparsers.add_parser(
         "diff", help="compare the official and draft code files of one unit"
     )
@@ -135,8 +136,16 @@ def _changed_counts(old: Analysis, new: Analysis) -> tuple[tuple[str, object, ob
 
 
 def _counts(summary: Mapping[str, object]) -> dict[str, object]:
-    counts = summary.get("counts")
-    return cast("dict[str, object]", counts) if isinstance(counts, dict) else {}
+    validated = validate_json(summary)
+    if not isinstance(validated, dict):
+        return {}
+    counts = validated.get("counts")
+    if not isinstance(counts, dict):
+        return {}
+    result: dict[str, object] = {}
+    for key, value in counts.items():
+        result[key] = value
+    return result
 
 
 def _print_text(result: DiffResult) -> None:

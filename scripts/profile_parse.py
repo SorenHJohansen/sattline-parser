@@ -25,9 +25,9 @@ import time
 import tracemalloc
 from collections.abc import Callable
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Protocol
 
-from lark import Lark, Token, Tree
+from lark import Token, Tree
 
 from sattline_parser import api
 from sattline_parser.preprocessing import decode_coded_stream, is_coded, preprocess_source
@@ -64,7 +64,7 @@ def _timed(fn: Callable[[], object]) -> float:
 
 def _profile_once(
     path: Path,
-    parser: Lark,
+    parser: _TextParser,
     *,
     transform_only: bool,
 ) -> dict[str, float]:
@@ -74,27 +74,29 @@ def _profile_once(
 
     results["read_decode"] = 0.0  # attributed once per file below
 
-    doc_holder: dict[str, object] = {}
+    doc: SourceDocument | None = None
+    tree: Tree[Token] | None = None
 
     def do_preprocess_holder() -> None:
-        doc_holder["doc"] = preprocess_source(text)
-
-    tree_holder: dict[str, object] = {}
+        nonlocal doc
+        doc = preprocess_source(text)
 
     def do_parse() -> None:
-        doc = cast(SourceDocument, doc_holder["doc"])
-        parse = cast(_TextParser, parser).parse
-        tree_holder["tree"] = parse(doc.normalized_text)
+        nonlocal tree
+        if doc is None:
+            raise RuntimeError("parse stage requires a preprocessed document")
+        tree = parser.parse(doc.normalized_text)
 
     def do_remap() -> None:
-        doc = cast(SourceDocument, doc_holder["doc"])
-        tree = cast("Tree[Token]", tree_holder["tree"])
+        if doc is None or tree is None:
+            raise RuntimeError("remap stage requires a preprocessed document and parsed tree")
         remap_tree_to_original(tree, doc)
 
     transformer = SLTransformer()
 
     def do_transform() -> None:
-        tree = cast("Tree[Token]", tree_holder["tree"])
+        if tree is None:
+            raise RuntimeError("transform stage requires a parsed tree")
         transformer.transform(tree)
 
     if transform_only:
@@ -121,7 +123,7 @@ def _profile_once(
 
 def _profile_file(
     path: Path,
-    parser: Lark,
+    parser: _TextParser,
     *,
     repeat: int,
     memory: bool,

@@ -1,5 +1,3 @@
-# pyright: reportPrivateUsage=false, reportTypedDictNotRequiredAccess=false
-
 """Branch coverage for transformer helpers outside the main happy paths.
 
 Each test calls one transformer method or module helper with synthetic
@@ -100,7 +98,7 @@ def test_combutproc_item_keeps_the_default_type_for_an_unrelated_token() -> None
     item = mixin.combutproc_item(Meta(), [Token("UNRELATED", "Something"), ProcedureCall("ToggleWindow")])
 
     assert item.type == const.GRAMMAR_VALUE_COMBUTPROC
-    assert item.properties[const.KEY_PROCEDURE] == ProcedureCall("ToggleWindow")
+    assert item.properties.get(const.KEY_PROCEDURE) == ProcedureCall("ToggleWindow")
 
 
 def test_combutproc_item_ignores_an_unrelated_item() -> None:
@@ -109,7 +107,7 @@ def test_combutproc_item_ignores_an_unrelated_item() -> None:
     item = mixin.combutproc_item(Meta(), [InterimCoords(coords=((0.0, 0.0), (1.0, 1.0))), "ignored"])
 
     assert item.type == const.GRAMMAR_VALUE_COMBUTPROC
-    assert item.properties[const.KEY_COORDS] == [((0.0, 0.0), (1.0, 1.0))]
+    assert item.properties.get(const.KEY_COORDS) == [((0.0, 0.0), (1.0, 1.0))]
 
 
 def test_interact_type_simple_skips_a_non_token() -> None:
@@ -130,8 +128,8 @@ def test_interact_simple_item_ignores_an_unhandled_item() -> None:
     item = mixin.interact_simple_item(Meta(), ["Button_", 5])
 
     assert item.type == "Button_"
-    assert item.properties[const.KEY_COORDS] is None
-    assert item.properties[const.KEY_BODY] is None
+    assert item.properties.get(const.KEY_COORDS) is None
+    assert item.properties.get(const.KEY_BODY) is None
 
 
 def test_interact_scale_selector_skips_a_non_token() -> None:
@@ -157,7 +155,7 @@ def test_interact_value_line_skips_a_token() -> None:
 
 
 def test_seq_control_flags_ignores_an_unknown_spelling() -> None:
-    tree = Tree(
+    tree: Tree[object] = Tree(
         const.KEY_SEQ_CONTROL_OPS,
         [Token("SEQ_CONTROL", "Unknown"), Token("SEQTIMER", const.GRAMMAR_VALUE_SEQTIMER)],
     )

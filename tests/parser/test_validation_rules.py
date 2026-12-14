@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """Tests for the expression, builtin, identifier, and SFC rules."""
 
 from __future__ import annotations

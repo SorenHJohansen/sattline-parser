@@ -46,16 +46,20 @@ TEMP_FILE_MAX_AGE_SECONDS = 3600.0
 #: can drive the path form on any platform.
 _USES_DIRECTORY_DESCRIPTOR = os.name == "posix"
 
+
+def _os_flag(name: str) -> int:
+    """One optional ``os`` flag, or ``0`` on a platform that lacks it."""
+    return int(vars(os).get(name, 0))
+
+
 #: The descriptor flags every directory and entry open uses. ``O_NOFOLLOW`` is
 #: absent on Windows, where the privacy check rejects a reparse point instead.
-_DIRECTORY_FLAGS = (
-    os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-)
+_DIRECTORY_FLAGS = os.O_RDONLY | _os_flag("O_DIRECTORY") | _os_flag("O_NOFOLLOW") | _os_flag("O_CLOEXEC")
 #: The descriptor flags every entry open uses. ``O_NONBLOCK`` makes the open
 #: return instead of waiting: a FIFO entry with no writer would otherwise block
 #: before the regular-file check could refuse it. ``O_NOFOLLOW`` is absent on
 #: Windows, where the privacy check rejects a reparse point instead.
-_ENTRY_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+_ENTRY_FLAGS = os.O_RDONLY | _os_flag("O_NOFOLLOW") | _os_flag("O_CLOEXEC") | _os_flag("O_NONBLOCK")
 
 #: A single cache entry larger than this is refused instead of read into
 #: memory. An AST pickle for a very large unit is far below it.
@@ -346,7 +350,7 @@ class PrivateDirectory:
         try:
             descriptor = os.open(
                 temp_name,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | _os_flag("O_NOFOLLOW"),
                 0o600,
                 dir_fd=self._descriptor,
             )
@@ -461,7 +465,7 @@ class PrivateDirectory:
             return None
 
     def _open_exclusive(self, name: str) -> int:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _os_flag("O_NOFOLLOW")
         if self._descriptor is None:  # pragma: no cover - Windows opens no descriptor
             return os.open(self.path / name, flags, 0o600)
         return os.open(name, flags, 0o600, dir_fd=self._descriptor)

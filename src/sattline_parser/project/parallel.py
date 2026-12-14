@@ -37,10 +37,21 @@ __all__ = [
 #: of multiplying the process count.
 POOL_WORKER_ENV = "SATTLINE_PARSER_POOL_WORKER"
 
+
+class _LoadState(threading.local):
+    """Per-thread count of loads that are resolving."""
+
+    depth: int
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.depth = 0
+
+
 #: Per-thread count of loads that are resolving. A load constructed while one is
 #: already running is nested by definition, even in a process that may otherwise
 #: start children.
-_LOAD_STATE = threading.local()
+_LOAD_STATE = _LoadState()
 
 _POOL_WORKER_VALUE = "1"
 
@@ -52,7 +63,7 @@ def _mark_pool_worker() -> None:
 
 def loads_in_progress() -> int:
     """How many loads are resolving on this thread."""
-    return int(getattr(_LOAD_STATE, "depth", 0))
+    return _LOAD_STATE.depth
 
 
 @contextmanager

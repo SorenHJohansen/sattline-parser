@@ -1,8 +1,7 @@
-# pyright: reportMissingParameterType=false, reportPrivateUsage=false, reportUnknownArgumentType=false, reportUnknownParameterType=false
 import dataclasses
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import NoReturn
 
 import pytest
 
@@ -29,6 +28,7 @@ from sattline_parser.models.ast_model import (
 from sattline_parser.models.clauses import ClippingClause
 from sattline_parser.models.expressions import Assignment, VarRef
 
+from .._typing_support import invalid_value
 from ._parser_core_test_support import _module_header
 
 
@@ -57,7 +57,7 @@ def test_a_literal_keeps_its_metadata_immutable() -> None:
         del real.written
 
 
-def test_ast_model_helpers_cover_reduce_usage_and_string_formats(monkeypatch: pytest.MonkeyPatch):
+def test_ast_model_helpers_cover_reduce_usage_and_string_formats(monkeypatch: pytest.MonkeyPatch) -> None:
     span = SourceSpan(start=2, end=3, line=1, column=3)
     int_lit = IntLiteral(7, span)
     float_lit = FloatLiteral(2.5, span)
@@ -71,16 +71,16 @@ def test_ast_model_helpers_cover_reduce_usage_and_string_formats(monkeypatch: py
     assert str(Variable(name="Count", datatype="integer", init_value=0)).startswith("Name: 'Count'")
 
     with pytest.raises(TypeError, match="Expected ScalarDatatype or str"):
-        ScalarDatatype.from_any(cast(Any, 123))
+        ScalarDatatype.from_any(invalid_value(123))
     with pytest.raises(TypeError, match="Expected ScalarDatatype or str"):
-        Variable(name="Broken", datatype=cast(Any, 123))
+        Variable(name="Broken", datatype=invalid_value(123))
 
-    def _raise_value_error(cls, value):
+    def _raise_value_error(cls: type[ScalarDatatype], value: object) -> NoReturn:
         raise ValueError("bad datatype")
 
     monkeypatch.setattr(ScalarDatatype, "from_any", classmethod(_raise_value_error))
     with pytest.raises(ValueError, match="bad datatype"):
-        Variable(name="Exploded", datatype=cast(Any, object()))
+        Variable(name="Exploded", datatype=invalid_value(object()))
 
     assert (
         str(
@@ -160,7 +160,7 @@ def test_ast_model_helpers_cover_reduce_usage_and_string_formats(monkeypatch: py
             Equation(
                 name="EqEmpty",
                 position=(5.0, 6.0),
-                size=cast(Any, None),
+                size=None,
                 code=[],
             )
         ]
@@ -170,7 +170,7 @@ def test_ast_model_helpers_cover_reduce_usage_and_string_formats(monkeypatch: py
             Equation(
                 name="EqDirect",
                 position=(7.0, 8.0),
-                size=cast(Any, None),
+                size=None,
                 code=[Assignment(VarRef("Direct"), IntLiteral(2))],
             )
         ]
@@ -301,5 +301,6 @@ def test_variable_group_does_not_share_a_mutable_init_payload() -> None:
     assert first.init_value == second.init_value == {"Time_Value": "12:00:00"}
     assert first.init_value is not second.init_value
 
-    cast(dict[str, str | None], first.init_value)["Time_Value"] = "01:00:00"
+    assert isinstance(first.init_value, dict)
+    first.init_value["Time_Value"] = "01:00:00"
     assert second.init_value == {"Time_Value": "12:00:00"}

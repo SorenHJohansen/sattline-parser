@@ -8,13 +8,14 @@ transformer, with source spans in companion-file coordinates.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, fields, is_dataclass, replace
+from dataclasses import dataclass, replace
 from functools import lru_cache
-from typing import Any, cast
+from typing import TYPE_CHECKING, TypeGuard
 
 from lark import Tree
 from lark.exceptions import LarkError
 
+from sattline_parser.models._reflection import dataclass_field_items, is_dataclass_instance
 from sattline_parser.models.ast_model import FloatLiteral, GraphicsBinding, IntLiteral, SourceSpan
 from sattline_parser.source_io import build_lark_parser
 from sattline_parser.transformer.sl_transformer import SLTransformer
@@ -44,19 +45,39 @@ _GRAPHICS_EXPR_KEYWORD_RE = re.compile(
     re.IGNORECASE,
 )
 
+type _RebaseContainer = dict[object, object] | list[object] | tuple[object, ...] | Tree[object]
+
+
+def _is_object_tree(value: object) -> TypeGuard[Tree[object]]:
+    return isinstance(value, Tree)
+
+
+def _is_rebase_container(value: object) -> TypeGuard[_RebaseContainer]:
+    return isinstance(value, (dict, list, tuple, Tree))
+
+
+if TYPE_CHECKING:
+    from typing import Protocol
+
+    from lark import Token
+
+    class _ExpressionParser(Protocol):
+        """The subset of ``Lark`` the graphics-expression parser needs."""
+
+        def parse(self, text: str) -> Tree[Token]: ...
+
 
 @lru_cache(maxsize=1)
-def _graphics_expression_parser() -> Any:
+def _graphics_expression_parser() -> _ExpressionParser:
     return build_lark_parser(start="expression")
 
 
 def _unwrap_expression_root(node: object) -> object:
-    if isinstance(node, Tree):
-        tree = cast(Tree[object], node)
-        children = cast(list[object], tree.children)
-        if tree.data == "expression" and len(children) == 1:
+    if _is_object_tree(node):
+        children = node.children
+        if node.data == "expression" and len(children) == 1:
             return children[0]
-        return cast(object, tree)
+        return node
     return node
 
 
@@ -98,7 +119,7 @@ class _SpanRebase:
             return IntLiteral(int(value), rebased)
         return FloatLiteral(float(value), rebased)
 
-    def container(self, value: dict[str, object] | list[object] | tuple[object, ...] | Tree[object]) -> object:
+    def container(self, value: _RebaseContainer) -> object:
         if isinstance(value, dict):
             for key, item in value.items():
                 value[key] = self.convert(item)
@@ -113,20 +134,16 @@ class _SpanRebase:
             value.children[index] = self.convert(item)
         return value
 
-    def structure(self, value: object) -> object:
-        instance = cast(Any, value)
-        changes = {field.name: self.convert(getattr(instance, field.name)) for field in fields(instance)}
-        return replace(instance, **changes)
-
     def convert(self, value: object) -> object:
         if isinstance(value, SourceSpan):
             return self.apply(value)
         if isinstance(value, (IntLiteral, FloatLiteral)):
             return self.literal(value)
-        if isinstance(value, (dict, list, tuple, Tree)):
-            return self.container(cast("dict[str, object] | list[object] | tuple[object, ...] | Tree[object]", value))
-        if is_dataclass(value) and not isinstance(value, type):
-            return self.structure(value)
+        if _is_rebase_container(value):
+            return self.container(value)
+        if is_dataclass_instance(value):
+            changes = {name: self.convert(item) for name, item in dataclass_field_items(value)}
+            return replace(value, **changes)
         return value
 
 

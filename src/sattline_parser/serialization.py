@@ -22,16 +22,28 @@ wants the whole tree should use.
 
 from __future__ import annotations
 
-import dataclasses
 import json
 from collections.abc import Mapping, Sequence
 from enum import Enum
 from pathlib import Path
-from typing import cast
+from typing import TypeGuard
 
+from .models._reflection import dataclass_field_items, is_dataclass_instance
 from .models.ast_model import FloatLiteral, IntLiteral, SourceSpan
 
 __all__ = ["to_json", "to_jsonable"]
+
+
+def _is_object_mapping(value: object) -> TypeGuard[Mapping[object, object]]:
+    return isinstance(value, Mapping)
+
+
+def _is_object_set(value: object) -> TypeGuard[set[object] | frozenset[object]]:
+    return isinstance(value, (set, frozenset))
+
+
+def _is_object_sequence(value: object) -> TypeGuard[Sequence[object]]:
+    return isinstance(value, Sequence)
 
 
 def to_jsonable(value: object, *, depth: int | None = None) -> object:
@@ -83,20 +95,14 @@ def _convert(value: object, *, remaining: int | None) -> object:
     if remaining is not None and remaining <= 0:
         return _placeholder(value)
     next_remaining = None if remaining is None else remaining - 1
-    if isinstance(value, Mapping):
-        pairs = cast("Mapping[object, object]", value)
-        return {str(key): _convert(item, remaining=next_remaining) for key, item in pairs.items()}
-    if isinstance(value, (set, frozenset)):
-        members = cast("set[object] | frozenset[object]", value)
-        return [_convert(item, remaining=next_remaining) for item in sorted(members, key=_sort_key)]
-    if isinstance(value, Sequence):
-        items = cast("Sequence[object]", value)
-        return [_convert(item, remaining=next_remaining) for item in items]
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return {
-            field.name: _convert(getattr(value, field.name), remaining=next_remaining)
-            for field in dataclasses.fields(value)
-        }
+    if _is_object_mapping(value):
+        return {str(key): _convert(item, remaining=next_remaining) for key, item in value.items()}
+    if _is_object_set(value):
+        return [_convert(item, remaining=next_remaining) for item in sorted(value, key=_sort_key)]
+    if _is_object_sequence(value):
+        return [_convert(item, remaining=next_remaining) for item in value]
+    if is_dataclass_instance(value):
+        return {name: _convert(item, remaining=next_remaining) for name, item in dataclass_field_items(value)}
     return repr(value)[:200]
 
 
@@ -110,13 +116,10 @@ def _span(span: SourceSpan) -> dict[str, object]:
 
 
 def _placeholder(value: object) -> str:
-    if isinstance(value, Mapping):
-        pairs = cast("Mapping[object, object]", value)
-        return f"<{len(pairs)} keys>"
-    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-        items = cast("Sequence[object]", value)
-        return f"<{len(items)} items>"
-    if isinstance(value, (set, frozenset)):
-        members = cast("set[object] | frozenset[object]", value)
-        return f"<{len(members)} items>"
+    if _is_object_mapping(value):
+        return f"<{len(value)} keys>"
+    if _is_object_sequence(value) and not isinstance(value, (str, bytes, bytearray)):
+        return f"<{len(value)} items>"
+    if _is_object_set(value):
+        return f"<{len(value)} items>"
     return f"<{type(value).__name__}>"

@@ -121,7 +121,11 @@ def test_a_lookup_cache_that_lost_its_root_disables_the_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _write_tree(tmp_path)
-    monkeypatch.setattr(FileLookupCache, "enabled", property(lambda _self: False))
+
+    def disabled_property(_self: FileLookupCache) -> bool:
+        return False
+
+    monkeypatch.setattr(FileLookupCache, "enabled", property(disabled_property))
 
     info = _load(tmp_path, cache_dir=tmp_path / "cache").cache_info
 

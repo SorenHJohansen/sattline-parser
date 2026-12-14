@@ -17,11 +17,11 @@ from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 from logging import getLogger
 from pathlib import Path
-from typing import Any, cast
 
 from lark import Token
 from lark.exceptions import UnexpectedCharacters, UnexpectedEOF, UnexpectedInput, UnexpectedToken
 
+from sattline_parser._lark_errors import parse_error_fields, set_parse_error_position
 from sattline_parser.errors import PARSE_FAILURES, SourceTooDeepError, source_line_at
 from sattline_parser.models.ast_model import BasePicture
 from sattline_parser.preprocessing.compressed import PreprocessError
@@ -162,8 +162,9 @@ def failure_source_line(raw_bytes: bytes, line: int | None) -> str | None:
 
 def parse_failure_record(exc: BaseException) -> ParseFailure:
     """Describe *exc* without pickling parser state."""
-    token = getattr(exc, "token", None)
-    expected = getattr(exc, "expected", None) or getattr(exc, "allowed", ())
+    fields = parse_error_fields(exc)
+    token = fields.token
+    expected = fields.expected or fields.allowed
     unicode_error = (
         (exc.encoding, exc.object[:MAX_UNICODE_ERROR_BYTES], exc.start, exc.end, exc.reason)
         if isinstance(exc, UnicodeDecodeError)
@@ -172,20 +173,16 @@ def parse_failure_record(exc: BaseException) -> ParseFailure:
     return ParseFailure(
         type_name=type(exc).__name__,
         message=str(exc) or type(exc).__name__,
-        line=_optional_int(getattr(exc, "line", None)),
-        column=_optional_int(getattr(exc, "column", None)),
-        pos_in_stream=_optional_int(getattr(exc, "pos_in_stream", None)),
-        token_type=str(token.type) if isinstance(token, Token) else None,
+        line=fields.line,
+        column=fields.column,
+        pos_in_stream=fields.pos_in_stream,
+        token_type=token.type if isinstance(token, Token) else None,
         token_value=str(token) if isinstance(token, Token) else None,
-        expected=tuple(sorted(str(item) for item in expected)),
-        char=getattr(exc, "char", None),
-        limit=_optional_int(getattr(exc, "limit", None)),
+        expected=tuple(sorted(expected)),
+        char=fields.char,
+        limit=fields.limit,
         unicode_error=unicode_error,
     )
-
-
-def _optional_int(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def rebuild_parse_failure(record: ParseFailure) -> BaseException:
@@ -216,9 +213,7 @@ def rebuild_parse_failure(record: ParseFailure) -> BaseException:
         return UnexpectedEOF(list(record.expected))
     if record.type_name == "UnexpectedInput":
         error = UnexpectedInput(record.message)
-        error.line = line
-        error.column = column
-        cast(Any, error).pos_in_stream = pos
+        set_parse_error_position(error, line=line, column=column, pos_in_stream=pos)
         return error
     if record.type_name == "PreprocessError":
         return PreprocessError(record.message)
@@ -527,7 +522,7 @@ class ParseExecutor:
                 log_failures=self._log_failures,
             )
         except PARSE_FAILURES as exc:
-            source_line = failure_source_line(raw_bytes, getattr(exc, "line", None))
+            source_line = failure_source_line(raw_bytes, parse_error_fields(exc).line)
             if dependency is None:
                 raise ArtifactLoadError(
                     program_name,

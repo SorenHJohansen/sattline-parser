@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import argparse
-from typing import cast
 
 from lark.exceptions import UnexpectedInput
 
+from sattline_parser._json_types import validate_json
 from sattline_parser.api import parse_source_text
 from sattline_parser.preprocessing import PreprocessError
 
@@ -16,6 +16,7 @@ from .._io import display_path, read_source
 from .._json import to_jsonable
 from .._validate import summarise
 from ._common import (
+    SubparserRegistry,
     add_output_flags,
     add_source_flags,
     emit_findings,
@@ -29,7 +30,7 @@ __all__ = ["DEFAULT_DEPTH", "register", "run"]
 DEFAULT_DEPTH = 5
 
 
-def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:  # pyright: ignore[reportPrivateUsage]
+def register(subparsers: SubparserRegistry) -> None:
     parser: argparse.ArgumentParser = subparsers.add_parser("parse", help="show the structure of one unit")
     parser.add_argument("path", metavar="PATH", help="source file, or '-' for stdin")
     add_source_flags(parser)
@@ -71,11 +72,11 @@ def run(args: argparse.Namespace) -> int:
         emit_payload({**summary, "ok": True, "findings": []}, args=args, schema="parse", compact=args.compact)
         return int(ExitCode.OK)
     for label, value in summary.items():
-        if isinstance(value, dict):
-            counts = cast("dict[str, object]", value)
+        validated = validate_json(value)
+        if isinstance(validated, dict):
             print(f"{label}:")
-            for key, item in counts.items():
+            for key, item in validated.items():
                 print(f"  {key}: {item}")
         else:
-            print(f"{label}: {value}")
+            print(f"{label}: {validated}")
     return int(ExitCode.OK)

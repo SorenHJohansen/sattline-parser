@@ -6,10 +6,20 @@ the shape, so a future weakening is visible.
 
 from __future__ import annotations
 
-from typing import Any
-
 from sattline_parser.api import parse_and_validate
-from sattline_parser.validation.diagnostics import DiagnosticCode
+from sattline_parser.models.ast_model import (
+    Sequence,
+    SFCAlternative,
+    SFCBodyItem,
+    SFCCodeBlocks,
+    SFCParallel,
+    SFCStep,
+    SFCSubsequence,
+    SFCTransition,
+    SFCTransitionSub,
+)
+from sattline_parser.validation.diagnostics import Diagnostic, DiagnosticCode
+from sattline_parser.validation.sequences import check_sequence_positions
 
 _HEADER = (
     '"Syntax version 2.23, date: 2026-10-26-12:00:00.000 N"\n'
@@ -26,7 +36,7 @@ _HEADER = (
 _FOOTER = "ENDDEF (*BasePicture*);\n"
 
 
-def _diagnostics(body: str) -> tuple[Any, ...]:
+def _diagnostics(body: str) -> tuple[Diagnostic, ...]:
     source = _HEADER + body + _FOOTER
     _picture, diagnostics = parse_and_validate(source)
     # Every finding must be locatable: a message without a span forces a search.
@@ -216,20 +226,6 @@ def test_a_clean_sequence_reports_nothing() -> None:
 # The grammar already refuses empty bodies, so these paths are only reachable
 # from a programmatically built AST (consumer code, cached payloads, tests).
 # They still have to report the same findings rather than silently passing.
-
-from sattline_parser.models.ast_model import (  # noqa: E402
-    Sequence,
-    SFCAlternative,
-    SFCBodyItem,
-    SFCCodeBlocks,
-    SFCParallel,
-    SFCStep,
-    SFCSubsequence,
-    SFCTransition,
-    SFCTransitionSub,
-)
-from sattline_parser.validation.diagnostics import Diagnostic  # noqa: E402
-from sattline_parser.validation.sequences import check_sequence_positions  # noqa: E402
 
 _SEQ_TYPE = "SEQUENCE"
 _OPEN_TYPE = "OPENSEQUENCE"

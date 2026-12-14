@@ -68,7 +68,7 @@ _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
 def _build_reserved_identifier_keywords() -> frozenset[str]:
     reserved: set[str] = set()
-    values: list[object] = [getattr(const, name) for name in dir(const) if name.startswith("GRAMMAR_VALUE_")]
+    values: list[object] = [value for name, value in vars(const).items() if name.startswith("GRAMMAR_VALUE_")]
     values.extend(const.BOOL_SPELLINGS)
     for value in values:
         if not isinstance(value, str) or _IDENTIFIER_RE.fullmatch(value) is None:

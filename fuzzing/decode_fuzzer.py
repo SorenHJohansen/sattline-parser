@@ -10,12 +10,30 @@ feedback; an ``instrument_imports`` block cannot work because the
 runs (see ``parser_fuzzer`` for details).
 """
 
+import importlib
 import sys
-
-import atheris  # type: ignore[import-untyped]
+from collections.abc import Callable
+from typing import Protocol, runtime_checkable
 
 from sattline_parser.preprocessing import PreprocessError
 from sattline_parser.preprocessing.compressed import preprocess_source
+
+
+@runtime_checkable
+class _AtherisModule(Protocol):
+    instrument_all: Callable[[], None]
+    Setup: Callable[[list[str], Callable[[bytes], None]], None]
+    Fuzz: Callable[[], None]
+
+
+def _load_atheris() -> _AtherisModule:
+    module = importlib.import_module("atheris")
+    if not isinstance(module, _AtherisModule):
+        raise RuntimeError("atheris module does not expose the expected fuzzing API")
+    return module
+
+
+atheris = _load_atheris()
 
 
 def test_one_input(data: bytes) -> None:
@@ -28,6 +46,6 @@ def test_one_input(data: bytes) -> None:
 
 
 if __name__ == "__main__":
-    atheris.instrument_all()  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
+    atheris.instrument_all()
     atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()

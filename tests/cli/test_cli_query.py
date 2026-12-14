@@ -1,9 +1,11 @@
-# pyright: reportMissingParameterType=false, reportUnknownArgumentType=false, reportUnknownMemberType=false, reportUnknownParameterType=false, reportUnknownVariableType=false
 """``sattline query``: structural questions over one unit."""
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
+
+import pytest
 
 from sattline_parser.cli import main
 from sattline_parser.cli._exit import ExitCode
@@ -126,7 +128,7 @@ _FULL_SOURCE = (
 )
 
 
-def test_module_parameters_and_type_instances(tmp_path, capsys) -> None:
+def test_module_parameters_and_type_instances(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Full.s", _FULL_SOURCE)
 
     assert main(["query", str(source), "--what", "symbols"]) == ExitCode.OK
@@ -136,7 +138,7 @@ def test_module_parameters_and_type_instances(tmp_path, capsys) -> None:
     assert "module_instance Inst" in out
 
 
-def test_every_sfc_construct_is_walked(tmp_path, capsys) -> None:
+def test_every_sfc_construct_is_walked(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Full.s", _FULL_SOURCE)
 
     assert main(["query", str(source), "--what", "symbols"]) == ExitCode.OK
@@ -150,7 +152,7 @@ def test_every_sfc_construct_is_walked(tmp_path, capsys) -> None:
     assert "substep Group" in out
 
 
-def test_statements_and_expressions_are_walked(tmp_path, capsys) -> None:
+def test_statements_and_expressions_are_walked(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Full.s", _FULL_SOURCE)
 
     assert main(["query", str(source), "--what", "writers"]) == ExitCode.OK
@@ -169,7 +171,7 @@ def test_statements_and_expressions_are_walked(tmp_path, capsys) -> None:
     assert "callers Outer" in out
 
 
-def test_symbols_cover_every_declaration_kind(tmp_path, capsys) -> None:
+def test_symbols_cover_every_declaration_kind(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Query.s", _MODULE_SOURCE)
 
     assert main(["query", str(source), "--what", "symbols"]) == ExitCode.OK
@@ -185,7 +187,7 @@ def test_symbols_cover_every_declaration_kind(tmp_path, capsys) -> None:
     assert "record_field Field [Rec]" in out
 
 
-def test_symbol_rows_carry_the_declaration_span(tmp_path, capsys) -> None:
+def test_symbol_rows_carry_the_declaration_span(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Query.s", _MODULE_SOURCE)
 
     assert main(["query", str(source), "--what", "symbols", "--name", "Flag", "--json"]) == ExitCode.OK
@@ -198,7 +200,7 @@ def test_symbol_rows_carry_the_declaration_span(tmp_path, capsys) -> None:
     assert rows[0]["end"] is not None
 
 
-def test_name_module_and_limit_filters(tmp_path, capsys) -> None:
+def test_name_module_and_limit_filters(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Query.s", _MODULE_SOURCE)
 
     assert main(["query", str(source), "--what", "symbols", "--name", "inner"]) == ExitCode.OK
@@ -213,7 +215,7 @@ def test_name_module_and_limit_filters(tmp_path, capsys) -> None:
     assert len(capsys.readouterr().out.strip().splitlines()) == 1
 
 
-def test_sequences_report_the_sfc_structure(tmp_path, capsys) -> None:
+def test_sequences_report_the_sfc_structure(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Query.s", _MODULE_SOURCE)
 
     assert main(["query", str(source), "--what", "sequences"]) == ExitCode.OK
@@ -223,7 +225,7 @@ def test_sequences_report_the_sfc_structure(tmp_path, capsys) -> None:
     assert "4 element(s)" in out
 
 
-def test_symbols_returns_declarations_only(tmp_path, capsys) -> None:
+def test_symbols_returns_declarations_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Query.s", _MODULE_SOURCE)
 
     assert main(["query", str(source), "--what", "symbols", "--name", "Gate"]) == ExitCode.OK
@@ -241,14 +243,14 @@ def test_symbols_returns_declarations_only(tmp_path, capsys) -> None:
     assert {row["kind"] for row in payload["rows"]} == {"symbols"}
 
 
-def test_definitions_is_no_longer_a_query_kind(tmp_path, capsys) -> None:
+def test_definitions_is_no_longer_a_query_kind(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Query.s", _MODULE_SOURCE)
 
     assert main(["query", str(source), "--what", "definitions"]) == ExitCode.USAGE
     assert "invalid choice" in capsys.readouterr().err
 
 
-def test_references_writers_and_callers(tmp_path, capsys) -> None:
+def test_references_writers_and_callers(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Query.s", _MODULE_SOURCE)
 
     assert main(["query", str(source), "--what", "references", "--name", "Flag"]) == ExitCode.OK
@@ -261,7 +263,7 @@ def test_references_writers_and_callers(tmp_path, capsys) -> None:
     assert "callers Helper" in capsys.readouterr().out
 
 
-def test_graph_and_interact_objects(tmp_path, capsys) -> None:
+def test_graph_and_interact_objects(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Query.s", _MODULE_SOURCE)
 
     assert main(["query", str(source), "--what", "graph-objects"]) == ExitCode.OK
@@ -303,7 +305,7 @@ _ANNOTATION_TAIL_SOURCE = (
 )
 
 
-def test_references_include_annotation_tails(tmp_path, capsys) -> None:
+def test_references_include_annotation_tails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "AnnotationTails.s", _ANNOTATION_TAIL_SOURCE)
 
     assert main(["query", str(source), "--what", "references"]) == ExitCode.OK
@@ -320,7 +322,7 @@ def test_references_include_annotation_tails(tmp_path, capsys) -> None:
     assert out.count("references Flag") == 3
 
 
-def test_json_and_jsonl_rows(tmp_path, capsys) -> None:
+def test_json_and_jsonl_rows(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Query.s", VALID_SOURCE)
 
     assert main(["query", str(source), "--what", "symbols", "--json"]) == ExitCode.OK
@@ -343,7 +345,9 @@ _FOLDED_NAME_SOURCE = VALID_SOURCE.replace(
 )
 
 
-def test_name_filter_uses_the_language_fold_not_unicode_casefold(tmp_path, capsys) -> None:
+def test_name_filter_uses_the_language_fold_not_unicode_casefold(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """``Straße`` and ``STRASSE`` are two identifiers, not one casefold key."""
     source = write_source(tmp_path, "Folded.s", _FOLDED_NAME_SOURCE)
 
@@ -356,7 +360,9 @@ def test_name_filter_uses_the_language_fold_not_unicode_casefold(tmp_path, capsy
     assert [row["name"] for row in rows] == ["STRASSE"]
 
 
-def test_query_failure_jsonl_streams_the_finding_then_a_summary(tmp_path, capsys) -> None:
+def test_query_failure_jsonl_streams_the_finding_then_a_summary(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     source = write_source(tmp_path, "Broken.s", PARSE_ERROR_SOURCE)
 
     assert main(["query", str(source), "--jsonl"]) == ExitCode.FINDINGS
@@ -374,14 +380,16 @@ def test_query_failure_jsonl_streams_the_finding_then_a_summary(tmp_path, capsys
     }
 
 
-def test_no_match_is_a_finding_exit(tmp_path, capsys) -> None:
+def test_no_match_is_a_finding_exit(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Query.s", VALID_SOURCE)
 
     assert main(["query", str(source), "--what", "references", "--name", "Nowhere"]) == ExitCode.FINDINGS
     assert capsys.readouterr().out == ""
 
 
-def test_paths_absolute_applies_to_the_document_file(tmp_path, capsys, monkeypatch) -> None:
+def test_paths_absolute_applies_to_the_document_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     write_source(tmp_path, "Query.s", VALID_SOURCE)
     monkeypatch.chdir(tmp_path)
 
@@ -391,14 +399,14 @@ def test_paths_absolute_applies_to_the_document_file(tmp_path, capsys, monkeypat
     assert payload["file"] == str((tmp_path / "Query.s").resolve())
 
 
-def test_query_on_a_broken_source_reports_the_parse_error(tmp_path, capsys) -> None:
+def test_query_on_a_broken_source_reports_the_parse_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Broken.s", PARSE_ERROR_SOURCE)
 
     assert main(["query", str(source), "--what", "symbols"]) == ExitCode.FINDINGS
     assert "unexpected end of file" in capsys.readouterr().out
 
 
-def test_companions_and_bad_limits_are_refused(tmp_path, capsys) -> None:
+def test_companions_and_bad_limits_are_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     companion = tmp_path / "M.y"
     companion.write_text("", encoding="utf-8")
     assert main(["query", str(companion)]) == ExitCode.USAGE

@@ -43,12 +43,13 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left, bisect_right
-from typing import Protocol, cast
 from weakref import WeakSet
 
 from lark import Token, Tree
 from lark.exceptions import UnexpectedCharacters, UnexpectedInput
 from lark.tree import Meta
+
+from sattline_parser._lark_errors import parse_error_fields, set_parse_error_context, set_parse_error_position
 
 __all__ = [
     "GENERATED",
@@ -73,14 +74,6 @@ def mark_remapped(exc: Exception) -> None:
 def is_remapped(exc: Exception) -> bool:
     """Whether ``exc`` was already remapped into original-source coordinates."""
     return exc in _REMAPPED
-
-
-class _PositionedError(Protocol):
-    """The runtime position fields Lark attaches to an ``UnexpectedInput``."""
-
-    pos_in_stream: int | None
-    line: int
-    column: int
 
 
 class Generated(int):
@@ -355,16 +348,32 @@ class SourceDocument:
         return slot < 0 or indices[slot] < norm_start
 
 
+def _span_bounds(target: Token | Meta) -> tuple[int, int] | None:
+    """The integer ``(start_pos, end_pos)`` of a token or meta, or ``None``."""
+    if isinstance(target, Token):
+        start_pos: object = target.start_pos
+        end_pos: object = target.end_pos
+    else:
+        try:
+            start_pos = target.start_pos
+            end_pos = target.end_pos
+        except AttributeError:
+            return None
+    if not isinstance(start_pos, int) or not isinstance(end_pos, int):
+        return None
+    return start_pos, end_pos
+
+
 def _remap_span(target: Token | Meta, doc: SourceDocument) -> bool:
     """Rewrite one token/meta span into original coordinates.
 
     Returns ``False`` when the node carries no usable span, so the caller can
     tell "nothing to do" from "remapped".
     """
-    start_pos = getattr(target, "start_pos", None)
-    end_pos = getattr(target, "end_pos", None)
-    if not isinstance(start_pos, int) or not isinstance(end_pos, int):
+    bounds = _span_bounds(target)
+    if bounds is None:
         return False
+    start_pos, end_pos = bounds
     # ``map_position`` refuses only a negative offset. A position past the end of
     # the normalized text is clamped to the end boundary, so a node whose ends
     # are out of range keeps a meaningful clamped span instead of being nudged
@@ -422,22 +431,23 @@ def remap_parse_error(exc: Exception, doc: SourceDocument) -> None:
     if is_remapped(exc):
         # Already in original coordinates; remapping again would shift twice.
         return
+    fields = parse_error_fields(exc)
     remapped = False
-    pos = getattr(exc, "pos_in_stream", None)
+    pos = fields.pos_in_stream
     mapped: int | None = None
-    if isinstance(pos, int):
+    if pos is not None:
         mapped = doc.map_position(pos)
         if mapped is not None:
             line, column = doc.line_col(mapped)
-            positioned = cast(_PositionedError, exc)
-            positioned.pos_in_stream = mapped
-            positioned.line = line
-            positioned.column = column
+            set_parse_error_position(exc, line=line, column=column, pos_in_stream=mapped)
             remapped = True
     if isinstance(exc, UnexpectedCharacters) and mapped is not None and 0 <= mapped < len(doc.original_text):
-        exc.char = doc.original_text[mapped]
-        exc._context = exc.get_context(doc.original_text)  # pyright: ignore[reportPrivateUsage]
-    token = getattr(exc, "token", None)
+        set_parse_error_context(
+            exc,
+            char=doc.original_text[mapped],
+            context=exc.get_context(doc.original_text),
+        )
+    token = fields.token
     if isinstance(token, Token) and _remap_span(token, doc):
         remapped = True
     if remapped:

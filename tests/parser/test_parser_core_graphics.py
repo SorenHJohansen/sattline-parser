@@ -1,5 +1,4 @@
-# pyright: reportPrivateUsage=false, reportTypedDictNotRequiredAccess=false
-from typing import Any, cast
+from collections.abc import Callable
 
 import pytest
 from lark import Token, Tree
@@ -7,6 +6,7 @@ from lark.exceptions import UnexpectedInput
 from lark.tree import Meta
 
 from sattline_parser import parse_source_text as parser_core_parse_source_text
+from sattline_parser._json_types import require_json_list, require_json_object
 from sattline_parser.api import parse_source_text
 from sattline_parser.ast import walk
 from sattline_parser.formatting import format_source
@@ -26,7 +26,7 @@ from sattline_parser.models.clauses import (
     TailedClause,
 )
 from sattline_parser.models.expressions import Compare, VarRef
-from sattline_parser.models.properties import GraphProperties
+from sattline_parser.models.properties import GraphProperties, InteractBodyEntry
 from sattline_parser.models.tails import VarTail
 from sattline_parser.serialization import to_jsonable
 from sattline_parser.transformer._module_shared import InterimCoords, TextContent, TransformerItem
@@ -35,7 +35,7 @@ from sattline_parser.transformer._payloads import CommonProperties
 from ._parser_core_test_support import _GraphicsHarness, _repo_path
 
 
-def test_graphics_interact_mixin_keeps_graph_object_enable_tail():
+def test_graphics_interact_mixin_keeps_graph_object_enable_tail() -> None:
     mixin = _GraphicsHarness()
     tail = VarTail("in", "Flag")
     graph_object = mixin.rectangle_object(
@@ -45,11 +45,11 @@ def test_graphics_interact_mixin_keeps_graph_object_enable_tail():
         ]
     )
 
-    assert graph_object.properties[parser_const.KEY_ENABLE] is True
-    assert graph_object.properties[parser_const.KEY_ENABLE_TAIL] == tail
+    assert graph_object.properties.get(parser_const.KEY_ENABLE) is True
+    assert graph_object.properties.get(parser_const.KEY_ENABLE_TAIL) == tail
 
 
-def test_graphics_interact_mixin_builds_graph_objects_and_lists():
+def test_graphics_interact_mixin_builds_graph_objects_and_lists() -> None:
     mixin = _GraphicsHarness()
     coords = ((1.0, 2.0), (3.0, 4.0))
     coord_tail = VarTail("in", "CoordTail")
@@ -64,9 +64,9 @@ def test_graphics_interact_mixin_builds_graph_objects_and_lists():
     )
 
     assert text_object.type == parser_const.GRAMMAR_VALUE_TEXTOBJECT
-    assert text_object.properties[parser_const.KEY_COORDS] == coords
-    assert text_object.properties[parser_const.KEY_TAILS] == [coord_tail, payload_tail]
-    assert text_object.properties["text_vars"] == [VarRef("Caption")]
+    assert text_object.properties.get(parser_const.KEY_COORDS) == coords
+    assert text_object.properties.get(parser_const.KEY_TAILS) == [coord_tail, payload_tail]
+    assert text_object.properties.get("text_vars") == [VarRef("Caption")]
 
     skipped_empty_text = mixin.text_object(
         [
@@ -79,26 +79,27 @@ def test_graphics_interact_mixin_builds_graph_objects_and_lists():
 
     # The marker binds the text written immediately before it, even when that
     # text is empty; it must not reach back to an earlier caption.
-    assert skipped_empty_text.properties["text_vars"] == [VarRef("")]
+    assert skipped_empty_text.properties.get("text_vars") == [VarRef("")]
     assert mixin.text_content(Meta(), ["Visible text"]) == TextContent("Visible text")
 
     # A marker with no text before it is grammar-legal: it is kept as an empty
     # label instead of raising or misbinding.
     bare_marker = mixin.text_object([InterimCoords(coords=coords), Token(parser_const.TOKEN_VARNAME, "Broken")])
-    assert bare_marker.properties["text_vars"] == [VarRef("")]
+    assert bare_marker.properties.get("text_vars") == [VarRef("")]
 
-    for method_name, expected_type, keeps_coords in (
-        ("rectangle_object", parser_const.GRAMMAR_VALUE_RECTANGLEOBJECT, True),
-        ("line_object", parser_const.GRAMMAR_VALUE_LINEOBJECT, True),
-        ("oval_object", parser_const.GRAMMAR_VALUE_OVALOBJECT, True),
-        ("polygon_object", parser_const.GRAMMAR_VALUE_POLYGONOBJECT, False),
-        ("segment_object", parser_const.GRAMMAR_VALUE_SEGMENTOBJECT, True),
-    ):
-        graph_object = getattr(mixin, method_name)([InterimCoords(coords=coords, tails=[coord_tail])])
+    builders: tuple[tuple[Callable[[list[TransformerItem]], GraphObject], str, bool], ...] = (
+        (mixin.rectangle_object, parser_const.GRAMMAR_VALUE_RECTANGLEOBJECT, True),
+        (mixin.line_object, parser_const.GRAMMAR_VALUE_LINEOBJECT, True),
+        (mixin.oval_object, parser_const.GRAMMAR_VALUE_OVALOBJECT, True),
+        (mixin.polygon_object, parser_const.GRAMMAR_VALUE_POLYGONOBJECT, False),
+        (mixin.segment_object, parser_const.GRAMMAR_VALUE_SEGMENTOBJECT, True),
+    )
+    for builder, expected_type, keeps_coords in builders:
+        graph_object = builder([InterimCoords(coords=coords, tails=[coord_tail])])
         assert graph_object.type == expected_type
         if keeps_coords:
-            assert graph_object.properties[parser_const.KEY_COORDS] == coords
-        assert graph_object.properties[parser_const.KEY_TAILS] == [coord_tail]
+            assert graph_object.properties.get(parser_const.KEY_COORDS) == coords
+        assert graph_object.properties.get(parser_const.KEY_TAILS) == [coord_tail]
 
     # The composite marker takes only the layer clause.
     composite = mixin.composite_object([7])
@@ -128,7 +129,7 @@ def test_graphics_interact_mixin_builds_graph_objects_and_lists():
         mixin.text_content(Meta(), [1, 2])
 
 
-def test_graph_objects_collects_objects_and_takes_no_section_layer():
+def test_graph_objects_collects_objects_and_takes_no_section_layer() -> None:
     mixin = _GraphicsHarness()
     rect = mixin.rectangle_object([InterimCoords(coords=((0.0, 0.0), (1.0, 1.0)))])
     text = mixin.text_object(["Caption"])
@@ -140,10 +141,10 @@ def test_graph_objects_collects_objects_and_takes_no_section_layer():
     assert result == [rect, text, explicit]
     assert "layer" not in rect.properties
     assert "layer" not in text.properties
-    assert explicit.properties["layer"] == 9
+    assert explicit.properties.get("layer") == 9
 
 
-def test_graph_object_layer_is_per_object_not_section_level():
+def test_graph_object_layer_is_per_object_not_section_level() -> None:
     # The real parser rejects a section-level layer clause. A layer belongs to
     # the object that declares it, so there is nothing to propagate.
     bp = parser_core_parse_source_text(
@@ -165,7 +166,7 @@ def test_graph_object_layer_is_per_object_not_section_level():
     assert [go.properties.get("layer") for go in bp.moduledef.graph_objects] == [2, 3]
 
 
-def test_graphobjects_section_layer_clause_is_rejected():
+def test_graphobjects_section_layer_clause_is_rejected() -> None:
     with pytest.raises(UnexpectedInput):
         parser_core_parse_source_text(
             '"SyntaxVersion"\n'
@@ -194,7 +195,7 @@ def _composite_source(graph_body: str) -> str:
     )
 
 
-def test_composite_marker_takes_only_the_layer_clause():
+def test_composite_marker_takes_only_the_layer_clause() -> None:
     """Reads `CompositeObject [Layer_ = <int>]` and nothing else."""
     bare = parser_core_parse_source_text(_composite_source("   CompositeObject"))
     assert bare.moduledef is not None
@@ -209,7 +210,7 @@ def test_composite_marker_takes_only_the_layer_clause():
     assert commented.moduledef.graph_objects[0].properties == {"layer": 3}
 
 
-def test_composite_marker_rejects_other_object_properties():
+def test_composite_marker_rejects_other_object_properties() -> None:
     for body in (
         "   CompositeObject Enable_ = True",
         "   CompositeObject OutlineColour : Colour0 = 2",
@@ -218,7 +219,7 @@ def test_composite_marker_rejects_other_object_properties():
             parser_core_parse_source_text(_composite_source(body))
 
 
-def test_graphics_property_readers_accept_on_off():
+def test_graphics_property_readers_accept_on_off() -> None:
     """`On`/`Off` are equivalent to `True`/`False` in a property reader."""
     on = parser_core_parse_source_text(
         _composite_source("   RectangleObject ( -1.0 , 1.0 ) ( 1.0 , -1.0 ) Enable_ = On")
@@ -228,12 +229,12 @@ def test_graphics_property_readers_accept_on_off():
     )
 
     assert on.moduledef is not None
-    assert on.moduledef.graph_objects[0].properties[parser_const.KEY_ENABLE] is True
+    assert on.moduledef.graph_objects[0].properties.get(parser_const.KEY_ENABLE) is True
     assert off.moduledef is not None
-    assert off.moduledef.graph_objects[0].properties[parser_const.KEY_ENABLE] is False
+    assert off.moduledef.graph_objects[0].properties.get(parser_const.KEY_ENABLE) is False
 
 
-def test_graph_object_handles_standalone_and_attached_connection_nodes():
+def test_graph_object_handles_standalone_and_attached_connection_nodes() -> None:
     mixin = _GraphicsHarness()
 
     bare_object = mixin.connection_node_bare([])
@@ -242,7 +243,7 @@ def test_graph_object_handles_standalone_and_attached_connection_nodes():
 
     positioned = mixin.connection_node([Token("LPAR", "("), 0.25, Token("COMMA", ","), 0.25])
     assert positioned.type == parser_const.GRAMMAR_VALUE_CONNECTIONNODE
-    assert positioned.properties[parser_const.KEY_COORDS] == (0.25, 0.25)
+    assert positioned.properties.get(parser_const.KEY_COORDS) == (0.25, 0.25)
 
     with pytest.raises(ValueError, match="connection_node expected two REAL coordinates"):
         mixin.connection_node([0.25])
@@ -266,7 +267,7 @@ def test_graph_object_handles_standalone_and_attached_connection_nodes():
     assert merged.layer == 3
 
 
-def test_interact_simple_item_extracts_type_from_grammar_tree():
+def test_interact_simple_item_extracts_type_from_grammar_tree() -> None:
     # The real grammar yields interact_type_simple as the type name; the type
     # must be extracted, never defaulted to "Interact".
     mixin = _GraphicsHarness()
@@ -286,7 +287,7 @@ def test_interact_simple_item_extracts_type_from_grammar_tree():
     assert mixin.interact_type_simple([Token("COMBUT", "ComBut_")]) == "ComBut_"
 
 
-def test_interact_scale_selector_maps_relative_and_abs():
+def test_interact_scale_selector_maps_relative_and_abs() -> None:
     mixin = _GraphicsHarness()
     assert mixin.interact_scale_selector(Meta(), [Token("RELATIVE_KW", "Relative_")]) == ScaleSelector("relative")
     assert mixin.interact_scale_selector(Meta(), [Token("ABS_KW", "Abs_")]) == ScaleSelector("abs")
@@ -294,7 +295,7 @@ def test_interact_scale_selector_maps_relative_and_abs():
         mixin.interact_scale_selector(Meta(), [Token("NAME", "Other")])
 
 
-def test_interact_alignment_and_body_rules_return_typed_payloads():
+def test_interact_alignment_and_body_rules_return_typed_payloads() -> None:
     mixin = _GraphicsHarness()
 
     assert mixin.alignment(Meta(), [Token("LEFTALIGNED", "LeftAligned")]) == Alignment("left")
@@ -321,7 +322,7 @@ def test_interact_alignment_and_body_rules_return_typed_payloads():
     assert body[1].text == "(* note *)"
 
 
-def test_interact_pick_button_models_literal_and_reference():
+def test_interact_pick_button_models_literal_and_reference() -> None:
     """`IntObjPickButton "=" STRING [VarName]`; VarName is a postfix marker."""
     mixin = _GraphicsHarness()
 
@@ -337,7 +338,7 @@ def test_interact_pick_button_models_literal_and_reference():
         mixin.interact_pick_button(Meta(), [Token("INTOBJPICKBUTTON_KW", "IntObjPickButton")])
 
 
-def test_interactor_body_accepts_pick_button_and_scale_selector():
+def test_interactor_body_accepts_pick_button_and_scale_selector() -> None:
     bp = parser_core_parse_source_text(
         '"SyntaxVersion"\n'
         '"OriginalFileDate"\n'
@@ -361,7 +362,7 @@ def test_interactor_body_accepts_pick_button_and_scale_selector():
     assert ScaleSelector("relative") in payloads
 
 
-def test_interact_flag_captures_plain_string_name():
+def test_interact_flag_captures_plain_string_name() -> None:
     # NAME terminals arrive as plain strings after token coercion; the name
     # must land in "name", not in "tail".
     mixin = _GraphicsHarness()
@@ -369,7 +370,7 @@ def test_interact_flag_captures_plain_string_name():
     assert mixin.interact_flag(Meta(), [Token("TEXTOBJECT", "TextObject")]) == FlagClause("TextObject")
 
 
-def test_common_properties_preserves_layer_enable_and_colour_content():
+def test_common_properties_preserves_layer_enable_and_colour_content() -> None:
     mixin = _GraphicsHarness()
     colour = ColourSpec("outline")
     enable = EnableClause(False, VarTail("in", "Enabled"))
@@ -389,12 +390,12 @@ def test_common_properties_preserves_layer_enable_and_colour_content():
             merged,
         ]
     )
-    assert obj.properties["layer"] == 7
-    assert obj.properties[parser_const.KEY_ENABLE] is False
-    assert obj.properties["colours"] == [colour]
+    assert obj.properties.get("layer") == 7
+    assert obj.properties.get(parser_const.KEY_ENABLE) is False
+    assert obj.properties.get("colours") == [colour]
 
 
-def test_combutproc_item_preserves_assignments_flags_enables_layers_and_colours():
+def test_combutproc_item_preserves_assignments_flags_enables_layers_and_colours() -> None:
     mixin = _GraphicsHarness()
     assign = AssignClause("Variable", 0, VarTail("out", "AssignTail"))
     enable = EnableClause(True, VarTail("in", "En"))
@@ -411,18 +412,18 @@ def test_combutproc_item_preserves_assignments_flags_enables_layers_and_colours(
             mixin.combutproc_tail([colour]),
         ],
     )
-    assert item.properties["layers"] == [3]
-    assert item.properties["assigns"] == [assign]
-    assert item.properties["enables"] == [enable]
-    assert item.properties["flags"] == [flag]
-    assert item.properties["colours"] == [colour]
-    assert item.properties["tails"] == [VarTail("out", "AssignTail"), VarTail("in", "En")]
+    assert item.properties.get("layers") == [3]
+    assert item.properties.get("assigns") == [assign]
+    assert item.properties.get("enables") == [enable]
+    assert item.properties.get("flags") == [flag]
+    assert item.properties.get("colours") == [colour]
+    assert item.properties.get("tails") == [VarTail("out", "AssignTail"), VarTail("in", "En")]
 
     with pytest.raises(ValueError, match="combutproc_tail expected a tail item"):
         mixin.combutproc_tail([])
 
 
-def test_procedure_call_keeps_name_out_of_args():
+def test_procedure_call_keeps_name_out_of_args() -> None:
     mixin = _GraphicsHarness()
     assert mixin.procedure_call(Meta(), ["OpenValve", 42]) == ProcedureCall("OpenValve", (42,))
     assert mixin.procedure_args([1, Token("COMMA", ","), VarTail("in", "Arg")]) == [1, VarTail("in", "Arg")]
@@ -430,7 +431,7 @@ def test_procedure_call_keeps_name_out_of_args():
         mixin.procedure_call(Meta(), [42])
 
 
-def test_tailed_clause_handlers_build_typed_plain_and_tailed_clauses():
+def test_tailed_clause_handlers_build_typed_plain_and_tailed_clauses() -> None:
     mixin = _GraphicsHarness()
     tail = VarTail("in", "T")
     width = TailedClause(parser_const.GRAMMAR_VALUE_WIDTH_KEY, 2, tail)
@@ -491,13 +492,12 @@ def test_tailed_clause_handlers_build_typed_plain_and_tailed_clauses():
         mixin.color_properties([])
 
 
-def _body_payloads(interactor: object) -> list[object]:
+def _body_payloads(interactor: InteractObject) -> list[InteractBodyEntry]:
     """Return one interactor's typed body entries."""
-    properties = getattr(interactor, "properties", {})
-    return list(cast("dict[str, Any]", properties).get("body") or ())
+    return list(interactor.properties.get("body") or ())
 
 
-def test_polygon_object_keeps_points_and_per_coordinate_tails():
+def test_polygon_object_keeps_points_and_per_coordinate_tails() -> None:
     mixin = _GraphicsHarness()
     bound = VarTail("in", "PointToggle")
 
@@ -509,15 +509,15 @@ def test_polygon_object_keeps_points_and_per_coordinate_tails():
         ]
     )
 
-    assert polygon.properties[parser_const.KEY_POINTS] == [
+    assert polygon.properties.get(parser_const.KEY_POINTS) == [
         PolygonPoint(0.0, 1.0),
         PolygonPoint(1.0, 1.0, y_tails=(bound,)),
     ]
     # The flat view keeps the same tail object, and the walk emits it once.
-    assert polygon.properties[parser_const.KEY_TAILS] == [bound]
+    assert polygon.properties.get(parser_const.KEY_TAILS) == [bound]
 
 
-def test_text_object_keeps_its_typed_clauses_and_connection_node():
+def test_text_object_keeps_its_typed_clauses_and_connection_node() -> None:
     mixin = _GraphicsHarness()
     width = TailedClause("Width_", 6)
     fraction = TailedClause("ValueFraction", 2)
@@ -539,15 +539,15 @@ def test_text_object_keeps_its_typed_clauses_and_connection_node():
     )
     properties = text.properties
 
-    assert properties[parser_const.KEY_WIDTH] is width
-    assert properties[parser_const.KEY_VALUE_FRACTION] is fraction
-    assert properties[parser_const.KEY_FORMAT_STRING] is format_string
-    assert properties[parser_const.KEY_ALIGNMENTS] == [alignment]
-    assert properties[parser_const.KEY_CONNECTION_NODE] is node
-    assert properties[parser_const.KEY_TEXT_VARS] == [VarRef("LabelValue")]
+    assert properties.get(parser_const.KEY_WIDTH) is width
+    assert properties.get(parser_const.KEY_VALUE_FRACTION) is fraction
+    assert properties.get(parser_const.KEY_FORMAT_STRING) is format_string
+    assert properties.get(parser_const.KEY_ALIGNMENTS) == [alignment]
+    assert properties.get(parser_const.KEY_CONNECTION_NODE) is node
+    assert properties.get(parser_const.KEY_TEXT_VARS) == [VarRef("LabelValue")]
 
 
-def test_common_properties_keeps_a_bare_connection_node():
+def test_common_properties_keeps_a_bare_connection_node() -> None:
     """The bare marker is modelled, not skipped, so its presence survives."""
     mixin = _GraphicsHarness()
     bare = mixin.connection_node_bare([])
@@ -556,18 +556,18 @@ def test_common_properties_keeps_a_bare_connection_node():
 
     assert payload.connection_node is bare
     rectangle = mixin.rectangle_object([InterimCoords(coords=((0.0, 0.0), (1.0, 1.0))), payload])
-    assert rectangle.properties[parser_const.KEY_CONNECTION_NODE] is bare
+    assert rectangle.properties.get(parser_const.KEY_CONNECTION_NODE) is bare
     assert parser_const.KEY_COORDS not in bare.properties
 
 
-def test_a_second_bare_connection_node_marker_is_rejected():
+def test_a_second_bare_connection_node_marker_is_rejected() -> None:
     mixin = _GraphicsHarness()
 
     with pytest.raises(ValueError, match="more than one bare ConnectionNode"):
         mixin.common_properties([mixin.connection_node_bare([]), mixin.connection_node_bare([])])
 
 
-def test_a_text_object_with_both_connection_node_forms_is_rejected():
+def test_a_text_object_with_both_connection_node_forms_is_rejected() -> None:
     """One property key holds both shapes, so the ambiguous pair is refused."""
     mixin = _GraphicsHarness()
     positioned = GraphObject("ConnectionNode", {"coords": (0.5, 0.5)})
@@ -583,7 +583,7 @@ def test_a_text_object_with_both_connection_node_forms_is_rejected():
         )
 
 
-def test_applying_a_bare_connection_node_twice_is_rejected():
+def test_applying_a_bare_connection_node_twice_is_rejected() -> None:
     """The property key is singular, so a second application refuses to overwrite."""
     mixin = _GraphicsHarness()
     properties = GraphProperties()
@@ -594,7 +594,7 @@ def test_applying_a_bare_connection_node_twice_is_rejected():
         mixin._apply_common_properties(properties, [payload])
 
 
-def test_a_bare_connection_node_survives_parse_walk_and_format():
+def test_a_bare_connection_node_survives_parse_walk_and_format() -> None:
     source = (
         '"Syntax version 2.23"\n'
         '"Original file date: ---"\n'
@@ -609,7 +609,7 @@ def test_a_bare_connection_node_survives_parse_walk_and_format():
     bp = parser_core_parse_source_text(source)
     assert bp.moduledef is not None
     rectangle = bp.moduledef.graph_objects[0]
-    node = rectangle.properties[parser_const.KEY_CONNECTION_NODE]
+    node = rectangle.properties.get(parser_const.KEY_CONNECTION_NODE)
     assert isinstance(node, GraphObject)
     assert node.type == parser_const.GRAMMAR_VALUE_CONNECTIONNODE
     assert node.properties == {}
@@ -617,11 +617,11 @@ def test_a_bare_connection_node_survives_parse_walk_and_format():
 
     # The serializer is structural, so the modelled marker appears in the data
     # view without a serializer change.
-    payload = cast("dict[str, object]", to_jsonable(bp))
-    module_def = cast("dict[str, object]", payload["moduledef"])
-    objects = cast("list[object]", module_def["graph_objects"])
-    first = cast("dict[str, object]", objects[0])
-    properties = cast("dict[str, object]", first["properties"])
+    payload = require_json_object(to_jsonable(bp))
+    module_def = require_json_object(payload["moduledef"])
+    objects = require_json_list(module_def["graph_objects"])
+    first = require_json_object(objects[0])
+    properties = require_json_object(first["properties"])
     assert properties["connection_node"] == {"type": "ConnectionNode", "properties": {}, "span": None}
 
     formed = format_source(bp)
@@ -630,7 +630,7 @@ def test_a_bare_connection_node_survives_parse_walk_and_format():
     assert parse_source_text(formed) == bp
 
 
-def test_graph_object_geometry_fixture_keeps_every_property_it_spells():
+def test_graph_object_geometry_fixture_keeps_every_property_it_spells() -> None:
     """End to end: a polygon's points and a text object's clauses reach the AST."""
     source = _repo_path("tests", "fixtures", "corpus", "valid", "GraphObjectGeometry.s").read_text(encoding="utf-8")
     bp = parser_core_parse_source_text(source)
@@ -638,7 +638,8 @@ def test_graph_object_geometry_fixture_keeps_every_property_it_spells():
     objects = {graph_object.type: graph_object for graph_object in bp.moduledef.graph_objects}
 
     polygon = objects[parser_const.GRAMMAR_VALUE_POLYGONOBJECT]
-    points = polygon.properties[parser_const.KEY_POINTS]
+    points = polygon.properties.get(parser_const.KEY_POINTS)
+    assert points is not None
     assert [(point.x, point.y) for point in points] == [
         (-0.9, 0.9),
         (-0.5, 0.9),
@@ -648,23 +649,34 @@ def test_graph_object_geometry_fixture_keeps_every_property_it_spells():
     ]
     # The bound coordinate is the fourth point's y, and the flat view holds the
     # same tail object rather than a copy.
-    assert polygon.properties[parser_const.KEY_TAILS] == [points[3].y_tails[0]]
+    assert polygon.properties.get(parser_const.KEY_TAILS) == [points[3].y_tails[0]]
     bound = points[3].y_tails[0]
     assert isinstance(bound, VarTail) and bound.value == "PointToggle"
     assert [point.x_tails for point in points] == [(), (), (), (), ()]
 
     text = objects[parser_const.GRAMMAR_VALUE_TEXTOBJECT]
-    width = text.properties[parser_const.KEY_WIDTH]
+    width = text.properties.get(parser_const.KEY_WIDTH)
+    assert width is not None
     assert (width.key, width.value) == ("Width_", 6)
     assert isinstance(width.tail, VarTail) and width.tail.value == "LabelWidth"
-    assert width.tail is text.properties[parser_const.KEY_TAILS][0]
-    assert text.properties[parser_const.KEY_VALUE_FRACTION].value == 2
-    assert text.properties[parser_const.KEY_FORMAT_STRING].value == "%g"
-    assert [alignment.value for alignment in text.properties[parser_const.KEY_ALIGNMENTS]] == ["right"]
-    assert text.properties[parser_const.KEY_CONNECTION_NODE].properties[parser_const.KEY_COORDS] == (0.6, 0.2)
+    tails = text.properties.get(parser_const.KEY_TAILS)
+    assert tails is not None
+    assert width.tail is tails[0]
+    value_fraction = text.properties.get(parser_const.KEY_VALUE_FRACTION)
+    assert value_fraction is not None
+    assert value_fraction.value == 2
+    format_string = text.properties.get(parser_const.KEY_FORMAT_STRING)
+    assert format_string is not None
+    assert format_string.value == "%g"
+    alignments = text.properties.get(parser_const.KEY_ALIGNMENTS)
+    assert alignments is not None
+    assert [alignment.value for alignment in alignments] == ["right"]
+    connection_node = text.properties.get(parser_const.KEY_CONNECTION_NODE)
+    assert connection_node is not None
+    assert connection_node.properties.get(parser_const.KEY_COORDS) == (0.6, 0.2)
 
 
-def test_interact_widgets_fixture_preserves_types_names_and_assignments():
+def test_interact_widgets_fixture_preserves_types_names_and_assignments() -> None:
     # End-to-end regression: parsing InteractWidgets.s must not silently drop
     # interactor types, flag names, or assignment lines.
     source = _repo_path("tests", "fixtures", "corpus", "valid", "InteractWidgets.s").read_text(encoding="utf-8")
@@ -674,18 +686,19 @@ def test_interact_widgets_fixture_preserves_types_names_and_assignments():
 
     assert set(interactors) == {"TextBox_", "ComBut_", "ComButProc_"}
     text_box = interactors["TextBox_"]
-    body_text = " ".join(repr(item) for item in cast(list[Any], text_box.properties.get("body", [])))
+    body_text = " ".join(repr(item) for item in text_box.properties.get("body") or [])
     assert "Int_Value" in body_text and "Digits_" in body_text
     # ``Abs_``/``Relative_`` are modelled as a distinct scale-mode selector now.
     assert ScaleSelector("abs") in _body_payloads(text_box)
     assert ScaleSelector("abs") in _body_payloads(interactors["ComBut_"])
 
     proc_item = interactors["ComButProc_"]
-    assert proc_item.properties.get("assigns") is not None
-    assert "Variable" in repr(proc_item.properties["assigns"])
+    assigns = proc_item.properties.get("assigns")
+    assert assigns is not None
+    assert "Variable" in repr(assigns)
 
 
-def test_interact_body_is_typed_and_keeps_alignment_and_comments():
+def test_interact_body_is_typed_and_keeps_alignment_and_comments() -> None:
     code = (
         '"SyntaxVersion"\n'
         '"OriginalFileDate"\n'
@@ -711,7 +724,7 @@ def test_interact_body_is_typed_and_keeps_alignment_and_comments():
     assert not any(isinstance(entry, Tree) for entry in body)
 
 
-def test_interact_body_entries_are_typed_payloads():
+def test_interact_body_entries_are_typed_payloads() -> None:
     source = _repo_path("tests", "fixtures", "corpus", "valid", "InteractWidgets.s").read_text(encoding="utf-8")
     bp = parser_core_parse_source_text(source)
     assert bp.moduledef is not None
@@ -723,7 +736,7 @@ def test_interact_body_entries_are_typed_payloads():
         assert all(not isinstance(entry, Tree) for entry in body)
 
 
-def test_moduledef_options_fixture_preserves_grid_zoom_and_layers():
+def test_moduledef_options_fixture_preserves_grid_zoom_and_layers() -> None:
     source = (
         '"SyntaxVersion"\n'
         '"OriginalFileDate"\n'
@@ -746,7 +759,7 @@ def test_moduledef_options_fixture_preserves_grid_zoom_and_layers():
     assert bp.moduledef.layer_limit == 3.0
 
 
-def test_graphics_interact_mixin_cover_interact_helpers_and_validation_errors():
+def test_graphics_interact_mixin_cover_interact_helpers_and_validation_errors() -> None:
     mixin = _GraphicsHarness()
     coords = ((0.0, 0.0), (1.0, 1.0))
     coord_tail = VarTail("in", "CoordTail")
@@ -773,16 +786,16 @@ def test_graphics_interact_mixin_cover_interact_helpers_and_validation_errors():
     )
 
     assert combut.type == parser_const.GRAMMAR_VALUE_COMBUTPROC
-    assert combut.properties[parser_const.KEY_COORDS] == [coords]
-    assert combut.properties[parser_const.KEY_PROCEDURE] == ProcedureCall("OtherProc")
-    assert combut.properties[parser_const.KEY_TAILS] == [coord_tail]
+    assert combut.properties.get(parser_const.KEY_COORDS) == [coords]
+    assert combut.properties.get(parser_const.KEY_PROCEDURE) == ProcedureCall("OtherProc")
+    assert combut.properties.get(parser_const.KEY_TAILS) == [coord_tail]
     assert simple.type == "Button_"
-    assert simple.properties[parser_const.KEY_COORDS] == [coords]
-    assert simple.properties[parser_const.KEY_BODY] == [enable_body]
-    assert simple.properties[parser_const.KEY_TAILS] == [VarTail("in", "EnableVar")]
+    assert simple.properties.get(parser_const.KEY_COORDS) == [coords]
+    assert simple.properties.get(parser_const.KEY_BODY) == [enable_body]
+    assert simple.properties.get(parser_const.KEY_TAILS) == [VarTail("in", "EnableVar")]
 
     without_body = mixin.interact_simple_item(Meta(), ["Button_", InterimCoords(coords=coords)])
-    assert without_body.properties[parser_const.KEY_BODY] is None
+    assert without_body.properties.get(parser_const.KEY_BODY) is None
 
     assert mixin.enable(Meta(), [False, VarTail("in", "EnableExpr")]) == EnableClause(
         False, VarTail("in", "EnableExpr")
@@ -830,7 +843,7 @@ def test_graphics_interact_mixin_cover_interact_helpers_and_validation_errors():
         mixin.objsizedef([1])
 
 
-def test_a_repeated_singular_graph_clause_is_rejected():
+def test_a_repeated_singular_graph_clause_is_rejected() -> None:
     mixin = _GraphicsHarness()
 
     with pytest.raises(ValueError, match="Layer_"):
@@ -839,7 +852,7 @@ def test_a_repeated_singular_graph_clause_is_rejected():
         mixin.common_properties([EnableClause(True), EnableClause(False)])
 
 
-def test_colour_clause_keys_are_compared_through_the_identifier_fold():
+def test_colour_clause_keys_are_compared_through_the_identifier_fold() -> None:
     mixin = _GraphicsHarness()
 
     colour = mixin._colour_spec(
@@ -861,7 +874,7 @@ def test_colour_clause_keys_are_compared_through_the_identifier_fold():
         mixin._colour_spec("outline", [TailedClause("ColourStyle", 1.0), TailedClause("COLOURSTYLE", 2.0)])
 
 
-def test_a_procedure_interactor_keeps_the_written_keyword_and_exposes_a_folded_kind():
+def test_a_procedure_interactor_keeps_the_written_keyword_and_exposes_a_folded_kind() -> None:
     mixin = _GraphicsHarness()
     coords = ((0.0, 0.0), (1.0, 1.0))
     proc = ProcedureCall("ToggleWindow")
@@ -881,7 +894,7 @@ def test_a_procedure_interactor_keeps_the_written_keyword_and_exposes_a_folded_k
     )
 
 
-def test_a_var_name_marker_does_not_reach_past_another_marker():
+def test_a_var_name_marker_does_not_reach_past_another_marker() -> None:
     mixin = _GraphicsHarness()
     coords = ((0.0, 0.0), (1.0, 1.0))
 
@@ -895,10 +908,10 @@ def test_a_var_name_marker_does_not_reach_past_another_marker():
     )
 
     # The first marker takes the caption; the second has no text of its own.
-    assert graph_object.properties["text_vars"] == [VarRef("Caption"), VarRef("")]
+    assert graph_object.properties.get("text_vars") == [VarRef("Caption"), VarRef("")]
 
 
-def test_a_repeated_singular_text_object_clause_is_rejected():
+def test_a_repeated_singular_text_object_clause_is_rejected() -> None:
     mixin = _GraphicsHarness()
 
     cases: list[tuple[list[TransformerItem], str]] = [
@@ -915,7 +928,7 @@ def test_a_repeated_singular_text_object_clause_is_rejected():
             mixin.text_object(items)
 
 
-def test_text_object_clause_keys_are_compared_through_the_identifier_fold():
+def test_text_object_clause_keys_are_compared_through_the_identifier_fold() -> None:
     mixin = _GraphicsHarness()
 
     text = mixin.text_object(
@@ -926,9 +939,15 @@ def test_text_object_clause_keys_are_compared_through_the_identifier_fold():
         ]
     )
 
-    assert text.properties[parser_const.KEY_WIDTH].key == "WIDTH_"
-    assert text.properties[parser_const.KEY_VALUE_FRACTION].key == "VALUEFRACTION"
-    assert text.properties[parser_const.KEY_FORMAT_STRING].key == "FORMAT_STRING_"
+    width = text.properties.get(parser_const.KEY_WIDTH)
+    assert width is not None
+    assert width.key == "WIDTH_"
+    value_fraction = text.properties.get(parser_const.KEY_VALUE_FRACTION)
+    assert value_fraction is not None
+    assert value_fraction.key == "VALUEFRACTION"
+    format_string = text.properties.get(parser_const.KEY_FORMAT_STRING)
+    assert format_string is not None
+    assert format_string.key == "FORMAT_STRING_"
 
     # A mixed-case repeat is the same clause, so it is rejected too.
     with pytest.raises(ValueError, match="Width_"):

@@ -1,6 +1,3 @@
-# pyright: reportOptionalIterable=false, reportOptionalMemberAccess=false, reportOptionalSubscript=false, reportPrivateUsage=false, reportTypedDictNotRequiredAccess=false, reportUnknownMemberType=false, reportUnknownVariableType=false
-from types import SimpleNamespace
-
 import pytest
 from lark import Token
 from lark.tree import Meta
@@ -25,13 +22,13 @@ from sattline_parser.models.tails import LitStringTail, VarTail
 from sattline_parser.transformer._module_shared import GlobalKeyword
 from sattline_parser.transformer._tokens_mixin import DEFAULT_INIT, DURATION_VALUE_SENTINEL
 
-from ._parser_core_test_support import _ExpressionsHarness, _parse_to_basepicture, _repo_path, _TokensHarness
+from ._parser_core_test_support import _ExpressionsHarness, _meta, _parse_to_basepicture, _repo_path, _TokensHarness
 
-_META = SimpleNamespace(line=1, column=1, start_pos=10, end_pos=20, end_line=1, end_column=11)
+_META = _meta(line=1, column=1, start_pos=10, end_pos=20, end_line=1, end_column=11)
 _SPAN = SourceSpan(start=10, end=20, line=1, column=1)
 
 
-def test_a_very_long_integer_token_clamps_instead_of_raising():
+def test_a_very_long_integer_token_clamps_instead_of_raising() -> None:
     mixin = _TokensHarness()
     text = "9" * 4301
     tok = Token(
@@ -45,7 +42,7 @@ def test_a_very_long_integer_token_clamps_instead_of_raising():
     assert value.written == text
 
 
-def test_tokens_mixin_coerces_supported_terminals_and_keywords():
+def test_tokens_mixin_coerces_supported_terminals_and_keywords() -> None:
     mixin = _TokensHarness()
     signed_int = Token("SIGNED_INT", "-7", start_pos=10, line=4, column=2, end_line=4, end_column=4, end_pos=12)
     real_value = Token("REAL", "3.25", start_pos=20, line=8, column=6, end_line=8, end_column=10, end_pos=24)
@@ -78,7 +75,7 @@ def test_tokens_mixin_coerces_supported_terminals_and_keywords():
     assert mixin.DURATION_VALUE(None) is DURATION_VALUE_SENTINEL
 
 
-def test_tokens_mixin_rejects_invalid_bool_and_bad_datecode_tokens():
+def test_tokens_mixin_rejects_invalid_bool_and_bad_datecode_tokens() -> None:
     mixin = _TokensHarness()
 
     with pytest.raises(ValueError, match="BOOL expected"):
@@ -94,7 +91,7 @@ def test_tokens_mixin_rejects_invalid_bool_and_bad_datecode_tokens():
         mixin.sl_datecode([Token("NAME", "NoDateCode")])
 
 
-def test_expressions_mixin_coerces_values_and_builds_expression_tuples():
+def test_expressions_mixin_coerces_values_and_builds_expression_tuples() -> None:
     mixin = _ExpressionsHarness()
 
     assert mixin.value([True]) is True
@@ -148,7 +145,7 @@ def test_expressions_mixin_coerces_values_and_builds_expression_tuples():
     )
 
 
-def test_expressions_mixin_builds_statements_calls_and_conditionals():
+def test_expressions_mixin_builds_statements_calls_and_conditionals() -> None:
     mixin = _ExpressionsHarness()
 
     assert mixin.unary_expression(_META, ["expr"]) == "expr"
@@ -244,7 +241,7 @@ def test_expressions_mixin_builds_statements_calls_and_conditionals():
         mixin.statement(_META, [])
 
 
-def test_expression_and_value_literal_allowlists_are_symmetric():
+def test_expression_and_value_literal_allowlists_are_symmetric() -> None:
     # Expressions end their recursion in the same `value` production that the
     # standalone value contexts (interact assignments, format strings, colour
     # tails, proc args) use, so the literal allowlist is one source of truth.
@@ -298,7 +295,11 @@ def test_expression_and_value_literal_allowlists_are_symmetric():
             f"      {equation_stmt}\n"
             "ENDDEF (*BasePicture*);\n"
         )
-        assignment = bp.modulecode.equationblocks[0].code[0]
+        module_code = bp.modulecode
+        assert module_code is not None
+        equation_blocks = module_code.equationblocks
+        assert equation_blocks is not None
+        assignment = equation_blocks[0].code[0]
         assert isinstance(assignment, Assignment)
         assert not isinstance(assignment.value, VarRef), f"{literal_kind} literal did not parse as expression operand"
 
@@ -354,7 +355,8 @@ def test_interact_plain_value_accepts_on_off() -> None:
     )
 
     assert bp.moduledef is not None
-    body = bp.moduledef.interact_objects[0].properties[parser_const.KEY_BODY]
+    body = bp.moduledef.interact_objects[0].properties.get(parser_const.KEY_BODY)
+    assert body is not None
     values = {entry.name: entry.value for entry in body if isinstance(entry, AssignClause)}
     assert values == {"Value": True, "Other": False}
 

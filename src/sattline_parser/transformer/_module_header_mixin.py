@@ -1,12 +1,9 @@
 """Module header parsing helpers for the SattLine transformer."""
 
-# ruff: noqa: N802
-
 from __future__ import annotations
 
-from typing import Any, cast
-
 from lark import Token
+from lark.tree import Meta
 
 from sattline_parser.grammar import constants as const
 from sattline_parser.models.ast_model import CodeComment, ModuleHeader
@@ -53,7 +50,7 @@ class ModuleHeaderMixin:
         return None
 
     @v_args(meta=True)
-    def arguments(self, meta: Any, items: list[TransformerItem]) -> ModuleArguments:
+    def arguments(self, meta: Meta, items: list[TransformerItem]) -> ModuleArguments:
         """Grammar arguments -> the typed content of the invocation argument list.
 
         The rule repeats, but ``Layer_``, ``Enable_``, ``Module_In_View`` and
@@ -103,7 +100,7 @@ class ModuleHeaderMixin:
         )
 
     @v_args(meta=True)
-    def module_header(self, meta: Any, items: list[TransformerItem]) -> ModuleHeader:
+    def module_header(self, meta: Meta, items: list[TransformerItem]) -> ModuleHeader:
         """Grammar module_header -> ModuleHeader with position, arguments, layer, enable."""
         name: str | None = None
         coords5: tuple[float, float, float, float, float] | None = None
@@ -122,7 +119,7 @@ class ModuleHeaderMixin:
             elif isinstance(it, InterimCoords):
                 coords = float_tuple(it.coords, 5)
                 if coords is not None:
-                    coords5 = cast(tuple[float, float, float, float, float], coords)
+                    coords5 = (coords[0], coords[1], coords[2], coords[3], coords[4])
                     coord_tails.extend(it.tails or ())
                     coordinate_tails = it.coord_tails or ()
                     coordinate_clippings = it.coord_clippings or ()

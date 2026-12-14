@@ -4,18 +4,13 @@ from __future__ import annotations
 
 import errno
 import os
-import sys
 from pathlib import Path
 
 import pytest
+from lark import Lark
 
-_ROOT = Path(__file__).resolve().parents[1]
-_SRC = _ROOT / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
-
-from sattline_parser.api import create_parser  # noqa: E402
-from sattline_parser.transformer.sl_transformer import SLTransformer  # noqa: E402
+from sattline_parser.api import create_parser
+from sattline_parser.transformer.sl_transformer import SLTransformer
 
 
 @pytest.fixture
@@ -55,12 +50,12 @@ def symlink_supported(tmp_path: Path) -> None:
 
 
 @pytest.fixture(scope="session")
-def parser():
+def parser() -> Lark:
     """Configured Lark parser for SattLine."""
     return create_parser()
 
 
 @pytest.fixture(scope="session")
-def transformer():
+def transformer() -> SLTransformer:
     """SLTransformer instance."""
     return SLTransformer()

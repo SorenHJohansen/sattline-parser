@@ -1,7 +1,3 @@
-# pyright: reportMissingParameterType=false, reportPrivateUsage=false, reportUnknownParameterType=false
-from types import SimpleNamespace
-from typing import Any, cast
-
 import pytest
 from lark import Token, Tree
 from lark.tree import Meta
@@ -44,31 +40,30 @@ from sattline_parser.transformer._payloads import ClipValue, CoordinateClipping,
 from sattline_parser.transformer._tokens_mixin import DURATION_VALUE_SENTINEL
 from sattline_parser.transformer.sl_transformer import _is_tree
 
-from ._parser_core_test_support import _module_header, _ModulesHarness
+from .._typing_support import assert_isinstance
+from ._parser_core_test_support import _meta, _module_header, _ModulesHarness
 
 
-def test_modules_mixin_helpers_flatten_nested_module_trees_and_meta_spans():
-    meta = SimpleNamespace(line=12, column=4, start_pos=100, end_pos=120)
+def test_modules_mixin_helpers_flatten_nested_module_trees_and_meta_spans() -> None:
+    meta = _meta(line=12, column=4, start_pos=100, end_pos=120)
     nested_tree = Tree(
         parser_const.TREE_TAG_MODULE_BODY,
         ["beta", Tree(parser_const.TREE_TAG_BASE_MODULE_BODY, ["gamma"])],
     )
 
     assert meta_span(meta) == SourceSpan(start=100, end=120, line=12, column=4)
-    assert meta_span(SimpleNamespace(line=None, column=4)) is None
-    assert meta_span(SimpleNamespace(line=12, column=4, start_pos=1, end_pos=1)) == SourceSpan(
-        start=1, end=1, line=12, column=4
-    )
+    assert meta_span(_meta(line=None, column=4)) is None
+    assert meta_span(_meta(line=12, column=4, start_pos=1, end_pos=1)) == SourceSpan(start=1, end=1, line=12, column=4)
     assert _is_tree(nested_tree) is True
     assert _is_tree("not-a-tree") is False
     assert list(flatten_items(["alpha", ["delta"], nested_tree])) == ["alpha", "delta", "beta", "gamma"]
 
 
-def test_modules_mixin_module_header_collects_argument_metadata():
+def test_modules_mixin_module_header_collects_argument_metadata() -> None:
     mixin = _ModulesHarness()
 
     header = mixin.module_header(
-        SimpleNamespace(line=5, column=2, start_pos=20, end_pos=30),
+        _meta(line=5, column=2, start_pos=20, end_pos=30),
         [
             "Motor",
             InterimCoords(coords=(1, 2, 3, 4, 5), tails=[VarTail("in", "PosX")]),
@@ -98,7 +93,7 @@ def test_modules_mixin_module_header_collects_argument_metadata():
     assert header.invocation_arguments == (parser_const.GRAMMAR_VALUE_IGNOREMAXMODULE,)
 
     tuple_header = mixin.module_header(
-        SimpleNamespace(line=6, column=4),
+        _meta(line=6, column=4),
         [
             "Valve",
             InterimCoords(coords=(6, 7, 8, 9, 10)),
@@ -110,10 +105,10 @@ def test_modules_mixin_module_header_collects_argument_metadata():
     assert tuple_header.invocation_arguments == ("FreeArg",)
 
     with pytest.raises(ValueError, match="module_header missing invoke_coord"):
-        mixin.module_header(SimpleNamespace(line=1, column=1), ["BrokenHeader"])
+        mixin.module_header(_meta(line=1, column=1), ["BrokenHeader"])
 
 
-def test_modules_mixin_arguments_collect_every_typed_argument_kind():
+def test_modules_mixin_arguments_collect_every_typed_argument_kind() -> None:
     mixin = _ModulesHarness()
     args = mixin.arguments(
         Meta(),
@@ -140,7 +135,7 @@ def test_modules_mixin_arguments_collect_every_typed_argument_kind():
     )
 
 
-def test_modules_mixin_coordinate_helpers_preserve_pairs_tails_and_clipping_tree():
+def test_modules_mixin_coordinate_helpers_preserve_pairs_tails_and_clipping_tree() -> None:
     mixin = _ModulesHarness()
     coord_tail = CoordTail(VarTail("in", "PanelResize"))
 
@@ -190,7 +185,9 @@ def test_modules_mixin_coordinate_helpers_preserve_pairs_tails_and_clipping_tree
     ("frame_marker", "expected_type"),
     [(False, SingleModule), (True, FrameModule)],
 )
-def test_modules_mixin_invocation_new_module_collects_decls_and_frame_marker(frame_marker, expected_type):
+def test_modules_mixin_invocation_new_module_collects_decls_and_frame_marker(
+    frame_marker: bool, expected_type: type[SingleModule] | type[FrameModule]
+) -> None:
     mixin = _ModulesHarness()
     header = _module_header("Child")
     module_param = Variable(name="Param", datatype="integer")
@@ -203,7 +200,7 @@ def test_modules_mixin_invocation_new_module_collects_decls_and_frame_marker(fra
         is_source_global=False,
         source_literal=1,
     )
-    items: list[Any] = [
+    items: list[object] = [
         header,
         101,
         Tree(parser_const.GRAMMAR_VALUE_MODULEPARAMETERS, [module_param]),
@@ -238,10 +235,12 @@ def test_modules_mixin_invocation_new_module_collects_decls_and_frame_marker(fra
         ]
     )
 
-    assert [cast(ModuleTypeInstance, sub).moduletype_name for sub in nested_result.submodules] == ["NestedType"]
+    assert [assert_isinstance(sub, ModuleTypeInstance).moduletype_name for sub in nested_result.submodules] == [
+        "NestedType"
+    ]
 
 
-def test_modules_mixin_base_picture_module_collects_nested_children_and_scan_group():
+def test_modules_mixin_base_picture_module_collects_nested_children_and_scan_group() -> None:
     mixin = _ModulesHarness()
     header = _module_header("BasePicture")
     datatype = DataType(name="Payload", description=None, datecode=100)
@@ -250,25 +249,19 @@ def test_modules_mixin_base_picture_module_collects_nested_children_and_scan_gro
     child = ModuleTypeInstance(header=_module_header("Nested"), moduletype_name="NestedType")
     moduledef = ModuleDef()
 
-    result = mixin.base_picture_module(
+    body_tree: Tree[object] = Tree(
+        parser_const.TREE_TAG_BASE_MODULE_BODY,
         [
-            header,
-            Tree(
-                parser_const.TREE_TAG_BASE_MODULE_BODY,
-                cast(
-                    Any,
-                    [
-                        Tree(parser_const.TREE_TAG_DATATYPE_LIST, [datatype]),
-                        Tree(parser_const.TREE_TAG_MODULETYPE_LIST, [moduletype]),
-                        Tree(parser_const.GRAMMAR_VALUE_LOCALVARIABLES, [local_var]),
-                        Tree(parser_const.TREE_TAG_SUBMODULES, [[child]]),
-                        moduledef,
-                        GroupConnInfo(VarRef("ScanRoot"), True),
-                    ],
-                ),
-            ),
-        ]
+            Tree(parser_const.TREE_TAG_DATATYPE_LIST, [datatype]),
+            Tree(parser_const.TREE_TAG_MODULETYPE_LIST, [moduletype]),
+            Tree(parser_const.GRAMMAR_VALUE_LOCALVARIABLES, [local_var]),
+            Tree(parser_const.TREE_TAG_SUBMODULES, [[child]]),
+            moduledef,
+            GroupConnInfo(VarRef("ScanRoot"), True),
+        ],
     )
+    result_items: list[object] = [header, body_tree]
+    result = mixin.base_picture_module(result_items)
 
     assert isinstance(result, BasePicture)
     assert result.datatype_defs == [datatype]
@@ -288,10 +281,10 @@ def test_modules_mixin_base_picture_module_collects_nested_children_and_scan_gro
         mixin.base_picture_module([])
 
 
-def test_modules_mixin_variable_group_and_mapping_helpers_preserve_modifiers_and_state_suffixes():
+def test_modules_mixin_variable_group_and_mapping_helpers_preserve_modifiers_and_state_suffixes() -> None:
     mixin = _ModulesHarness()
     parsed_name = mixin.variable_name(
-        SimpleNamespace(line=9, column=3, start_pos=90, end_pos=100),
+        _meta(line=9, column=3, start_pos=90, end_pos=100),
         [
             Token(parser_const.KEY_NAME, "Pump"),
             Token(parser_const.KEY_DOT, "."),
@@ -300,7 +293,7 @@ def test_modules_mixin_variable_group_and_mapping_helpers_preserve_modifiers_and
         ],
     )
     mapping = mixin.moduletype_par_transfer(
-        SimpleNamespace(line=9, column=3, start_pos=90, end_pos=100),
+        _meta(line=9, column=3, start_pos=90, end_pos=100),
         [
             parsed_name,
             GLOBAL_KEYWORD,
@@ -344,7 +337,7 @@ def test_modules_mixin_variable_group_and_mapping_helpers_preserve_modifiers_and
     assert scan_group == GroupConnInfo(parsed_name, True)
 
     suffix_state_name = mixin.variable_name(
-        SimpleNamespace(line=11, column=3, start_pos=70, end_pos=80),
+        _meta(line=11, column=3, start_pos=70, end_pos=80),
         [
             Token(parser_const.KEY_NAME, "Pump"),
             Token(parser_const.KEY_DOT, "."),
@@ -382,7 +375,7 @@ ENDDEF (*BasePicture*);
     assert not any(mapping.is_source_global for mapping in instance.parametermappings)
 
 
-def test_base_picture_module_keeps_the_root_frame_marker():
+def test_base_picture_module_keeps_the_root_frame_marker() -> None:
     mixin = _ModulesHarness()
 
     framed = mixin.base_picture_module([_module_header("Base"), True, 7, ModuleDef()])

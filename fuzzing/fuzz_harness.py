@@ -11,6 +11,7 @@ so a real hard timeout requires a separate process.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import pathlib
 import queue
@@ -20,8 +21,13 @@ import subprocess
 import sys
 import threading
 import time
-import typing as t
 from dataclasses import dataclass
+from typing import IO
+
+from lark.exceptions import UnexpectedInput
+
+from sattline_parser._json_types import require_json_object
+from sattline_parser.preprocessing import PreprocessError
 
 _WORKER_HEADER = struct.Struct(">I")
 
@@ -66,7 +72,7 @@ def main() -> None:
                     "node_count": sum(1 for _ in walk(picture)),
                 },
             }
-        except Exception as exc:  # noqa: BLE001 - serialised for the parent
+        except Exception as exc:  # Serialised for the parent
             result = {
                 "ok": False,
                 "error_class": f"{type(exc).__module__}.{type(exc).__name__}",
@@ -146,7 +152,7 @@ class FuzzTimeoutError(Exception):
     """
 
 
-def _drain_worker_results(stream: t.IO[bytes], results_queue: queue.Queue[dict[str, object]]) -> None:
+def _drain_worker_results(stream: IO[bytes], results_queue: queue.Queue[dict[str, object]]) -> None:
     """Read length-prefixed results from the worker *stream* until EOF/error."""
     try:
         while True:
@@ -190,7 +196,7 @@ class _FuzzWorker:
 
     def _read_loop(self) -> None:
         proc = self._proc
-        if proc is None or proc.stdout is None:  # pragma: no cover - defensive guard
+        if proc is None or proc.stdout is None:  # defensive guard
             return
         _drain_worker_results(proc.stdout, self._results)
 
@@ -200,7 +206,7 @@ class _FuzzWorker:
         if proc is None or proc.stdin is None:
             self._restart()
             proc = self._proc
-        if proc is None or proc.stdin is None:  # pragma: no cover - spawn always succeeds or raises
+        if proc is None or proc.stdin is None:  # spawn always succeeds or raises
             return {"ok": False, "error_class": "WorkerError", "error_message": "worker failed to spawn"}
         try:
             data = source.encode("utf-8")
@@ -234,17 +240,15 @@ class _FuzzWorker:
                 return
 
     def _close(self) -> None:
-        import contextlib  # noqa: PLC0415
-
         proc = self._proc
         self._proc = None
         if proc is not None:
-            with contextlib.suppress(OSError):  # pragma: no cover - defensive cleanup
+            with contextlib.suppress(OSError):  # defensive cleanup
                 proc.kill()
-            with contextlib.suppress(subprocess.TimeoutExpired):  # pragma: no cover - SIGKILL always reaps
+            with contextlib.suppress(subprocess.TimeoutExpired):  # SIGKILL always reaps
                 proc.wait(timeout=1)
         if self._reader is not None and self._reader.is_alive():
-            self._reader.join(timeout=1)  # pragma: no cover - timing dependent
+            self._reader.join(timeout=1)  # timing dependent
 
     def close(self) -> None:
         with self._lock:
@@ -269,13 +273,13 @@ def _reconstruct_error(error_class: str, message: str) -> Exception:
         def _message_only_init(self: Exception, msg: str) -> None:
             Exception.__init__(self, msg)
 
-        if isinstance(cls, type) and issubclass(cls, BaseException):
-            shim = type(
+        if isinstance(cls, type) and issubclass(cls, Exception):
+            shim: type[Exception] = type(
                 f"Reconstructed{class_name}",
                 (cls,),
                 {"__init__": _message_only_init, "__str__": Exception.__str__},
             )
-            return t.cast(Exception, shim(message))
+            return shim(message)
     except (ImportError, AttributeError, TypeError):
         pass
     return RuntimeError(message or error_class)
@@ -289,9 +293,10 @@ def _as_float(value: object) -> float:
 
 def _as_summary(value: object) -> FuzzSummary | None:
     """Build a :class:`FuzzSummary` from a worker payload, or ``None``."""
-    if not isinstance(value, dict):
+    try:
+        payload = require_json_object(value)
+    except ValueError:
         return None
-    payload = t.cast(dict[str, object], value)
     root_name = payload.get("root_name")
     node_count = payload.get("node_count")
     if not isinstance(root_name, str) or not isinstance(node_count, int):
@@ -533,10 +538,6 @@ def _is_expected_parse_error(error: Exception) -> bool:
     considered expected: an internal transformer or parser bug raising one must
     be treated as a fuzz failure.
     """
-    from lark.exceptions import UnexpectedInput  # noqa: PLC0415
-
-    from sattline_parser.preprocessing import PreprocessError  # noqa: PLC0415
-
     return isinstance(error, UnexpectedInput | PreprocessError)
 
 

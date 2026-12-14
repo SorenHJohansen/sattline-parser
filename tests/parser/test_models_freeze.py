@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import dataclasses
 import pickle
-from typing import cast
 
 import pytest
 
@@ -13,6 +12,8 @@ from sattline_parser.api import parse_source_text
 from sattline_parser.ast import BasePicture, IntLiteral
 from sattline_parser.formatting import format_source
 from sattline_parser.models.freeze import FrozenMapping, copy_frozen_ast, freeze_ast
+
+from .._typing_support import assert_isinstance, invalid_value
 
 _SOURCE = """"Syntax version 2.23"
 "Original file date: ---"
@@ -29,7 +30,7 @@ ENDDEF (*Frozen*);
 
 
 def _frozen_picture() -> BasePicture:
-    return cast(BasePicture, freeze_ast(parse_source_text(_SOURCE, log_failures=False)))
+    return assert_isinstance(freeze_ast(parse_source_text(_SOURCE, log_failures=False)), BasePicture)
 
 
 def test_a_frozen_time_value_still_renders_as_source() -> None:
@@ -73,15 +74,17 @@ def test_a_frozen_tree_deep_copies_and_stays_immutable() -> None:
 
 
 def test_a_frozen_mapping_is_read_only() -> None:
-    frozen = cast("FrozenMapping[object, object]", freeze_ast({"items": [1, 2]}))
+    frozen_result = freeze_ast({"items": [1, 2]})
+    frozen = FrozenMapping({"items": (1, 2)})
 
-    assert isinstance(frozen, FrozenMapping)
+    assert isinstance(frozen_result, FrozenMapping)
+    assert frozen_result == frozen
     assert frozen["items"] == (1, 2)
     assert list(frozen) == ["items"]
     assert len(frozen) == 1
     assert repr(frozen) == "FrozenMapping({'items': (1, 2)})"
     with pytest.raises(TypeError):
-        cast("dict[str, object]", frozen)["other"] = 3
+        invalid_value(frozen)["other"] = 3
 
 
 def test_a_frozen_mapping_copies_without_breaking_the_read_only_view() -> None:
@@ -116,7 +119,7 @@ ENDDEF (*Shared*);
     assert original_tails is not None
     assert original_tail is original_tails[0]
 
-    copied = cast(BasePicture, copy_frozen_ast(picture))
+    copied = assert_isinstance(copy_frozen_ast(picture), BasePicture)
 
     assert copied.moduledef is not None
     copied_rectangle = copied.moduledef.graph_objects[0]
@@ -151,7 +154,7 @@ ENDDEF (*Literal*);
     literal = picture.localvariables[0].init_value
     assert isinstance(literal, IntLiteral)
 
-    copied = cast(BasePicture, copy_frozen_ast(picture))
+    copied = assert_isinstance(copy_frozen_ast(picture), BasePicture)
     copied_literal = copied.localvariables[0].init_value
     assert isinstance(copied_literal, IntLiteral)
     assert copied_literal == literal

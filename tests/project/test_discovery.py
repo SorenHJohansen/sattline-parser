@@ -1,4 +1,3 @@
-# pyright: reportPrivateUsage=false
 """Unit tests for file discovery (``project/discovery.py``)."""
 
 from __future__ import annotations
@@ -552,9 +551,14 @@ def _forbid_filesystem_access(monkeypatch: pytest.MonkeyPatch, forbidden: Path) 
         _check(path)
         return real_path_open(path, mode, buffering, encoding, errors, newline)
 
-    def os_stat(path: object, *args: object, **kwargs: object) -> os.stat_result:
+    def os_stat(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes] | int,
+        *,
+        dir_fd: int | None = None,
+        follow_symlinks: bool = True,
+    ) -> os.stat_result:
         _check(path)
-        return real_os_stat(path, *args, **kwargs)  # pyright: ignore[reportArgumentType]
+        return real_os_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
 
     def identity(path: Path) -> ArtifactIdentity:
         _check(path)
@@ -871,7 +875,7 @@ def test_the_stat_fallback_ignores_a_directory_named_like_a_body(tmp_path: Path)
 
 
 def test_the_stat_fallback_ignores_a_fifo_named_like_a_body(tmp_path: Path) -> None:
-    if not hasattr(os, "mkfifo"):
+    if "mkfifo" not in dir(os):
         pytest.skip("this platform has no FIFOs")
     root = tmp_path / "p"
     root.mkdir()

@@ -30,7 +30,17 @@ from sattline_parser.models.clauses import (
     ProcedureCall,
     TailedClause,
 )
-from sattline_parser.models.expressions import SLExpression
+from sattline_parser.models.expressions import (
+    BinOp,
+    BoolOp,
+    Compare,
+    FuncCall,
+    NotOp,
+    SLExpression,
+    TernaryOp,
+    UnaryOp,
+    VarRef,
+)
 from sattline_parser.models.tails import is_expression_tail
 from sattline_parser.names import fold_identifier
 from sattline_parser.validation.code import ValidationContext, walk_expression
@@ -133,7 +143,12 @@ def _check_coordinate_real(
 
 def _expression_span(expr: SLExpression) -> SourceSpan | None:
     """Span of a parsed expression node; primitives carry none."""
-    span = getattr(expr, "span", None)
+    if isinstance(
+        expr, (VarRef, BoolOp, NotOp, Compare, BinOp, UnaryOp, FuncCall, TernaryOp, m.IntLiteral, m.FloatLiteral)
+    ):
+        span = expr.span
+    else:
+        return None
     return span if isinstance(span, SourceSpan) else None
 
 

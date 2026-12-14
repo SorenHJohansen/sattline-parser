@@ -21,6 +21,7 @@ Draft is `.s`, `.l`, `.g`, `.p`; official is `.x`, `.z`, `.y`, `.q`. See
 | Grammar and tokenization | `grammar/` | `create_parser`, `SLTransformer` |
 | Compressed-source preprocessing and source provenance | `preprocessing/`, `source_document.py` | `preprocess_source`, `SourceDocument` |
 | AST models and transformation | `models/`, `transformer/` | `BasePicture`, `SLTransformer` |
+| Shared runtime typing boundaries | `models/_reflection.py`, `_json_types.py`, `_lark_errors.py` | `dataclass_field_items`, `require_json_object`, `parse_error_fields` |
 | Syntax diagnostics | `errors.py` | `describe_parse_error` |
 | Graphics and distribution companion parsing and data models | `project/graphics_*.py`, `project/distribution.py`, `project/models.py` | `parse_graphics_file`, `parse_distribution_file` |
 | SattLine project discovery | `project/discovery.py`, `project/formats.py` | `ProjectLookup` |

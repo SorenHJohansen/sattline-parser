@@ -20,10 +20,10 @@ import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import MappingProxyType
-from typing import cast
 
 import regex
 
+from sattline_parser._json_types import json_string_field, require_json_list, require_json_object
 from sattline_parser.grammar import constants as const
 from sattline_parser.source_document import GENERATED, SourceDocument
 
@@ -43,10 +43,21 @@ __all__ = [
 #: keywords and operators only; literal source text is emitted unencoded by the
 #: compressor.
 _TOKEN_DATA_PATH = Path(__file__).with_name("scanner_tokens.json")
-_TOKEN_DATA: dict[str, str] = {
-    row["code"]: row["text"]
-    for row in cast("list[dict[str, str]]", json.loads(_TOKEN_DATA_PATH.read_text(encoding="utf-8")))
-}
+
+
+def _load_scanner_tokens() -> dict[str, str]:
+    """Load and validate the compact scanner token table."""
+    document: object = json.loads(_TOKEN_DATA_PATH.read_text(encoding="utf-8"))
+    result: dict[str, str] = {}
+    for index, row in enumerate(require_json_list(document, path="scanner_tokens")):
+        entry = require_json_object(row, path=f"scanner_tokens[{index}]")
+        code = json_string_field(entry, "code", path=f"scanner_tokens[{index}]")
+        text = json_string_field(entry, "text", path=f"scanner_tokens[{index}]")
+        result[code] = text
+    return result
+
+
+_TOKEN_DATA: dict[str, str] = _load_scanner_tokens()
 
 #: Read-only view of the token table: decoding must be a pure function, so no
 #: caller may mutate the mapping that every later decode reads.
@@ -318,6 +329,13 @@ def _align_replacement(replacement: str, region: str, region_map: list[int]) -> 
     return result
 
 
+def _checked_map(decoded: str, char_map: list[int]) -> tuple[str, list[int]]:
+    """Return ``(decoded, char_map)`` after checking they have the same length."""
+    if len(char_map) != len(decoded):
+        raise PreprocessError("internal error: decoded text / map length mismatch")
+    return decoded, char_map
+
+
 def _regex_sub(
     decoded: str,
     char_map: list[int],
@@ -347,9 +365,7 @@ def _regex_sub(
         parts.append(decoded[last:])
         new_map.extend(char_map[last:])
     new_decoded = "".join(parts)
-    if len(new_map) != len(new_decoded):  # pragma: no cover - invariant by construction
-        raise PreprocessError("internal error: decoded text / map length mismatch")  # pragma: no cover
-    return new_decoded, new_map
+    return _checked_map(new_decoded, new_map)
 
 
 def _decode_markers_in_run(
@@ -404,9 +420,7 @@ def _decode_with_map(text: str, mapping: Mapping[str, str]) -> tuple[str, list[i
         cursor = end
     _decode_markers_in_run(text, cursor, len(text), mapping, parts, char_map)
     decoded = "".join(parts)
-    if len(char_map) != len(decoded):  # pragma: no cover - invariant by construction
-        raise PreprocessError("internal error: decoded text / map length mismatch")  # pragma: no cover
-    return decoded, char_map
+    return _checked_map(decoded, char_map)
 
 
 def decode_compressed(text: str, mapping: Mapping[str, str]) -> str:

@@ -1,11 +1,12 @@
-# pyright: reportMissingParameterType=false, reportUnknownArgumentType=false, reportUnknownMemberType=false, reportUnknownParameterType=false, reportUnknownVariableType=false
 """``sattline decode``, ``diff`` and ``corpus``."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Sequence
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -19,7 +20,7 @@ from ._cli_support import CONSECUTIVE_STEPS_SOURCE, VALID_SOURCE, write_source
 _COMPACT = '"Syntax version 2.23, date: 2026-10-28-00:00:00.000 C"\n#22 Tail\n'
 
 
-def test_decode_prints_plain_text(tmp_path, capsys) -> None:
+def test_decode_prints_plain_text(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "M.s", VALID_SOURCE)
 
     assert main(["decode", str(source)]) == ExitCode.OK
@@ -27,7 +28,7 @@ def test_decode_prints_plain_text(tmp_path, capsys) -> None:
     assert capsys.readouterr().out == VALID_SOURCE
 
 
-def test_decode_reports_and_embeds_json(tmp_path, capsys) -> None:
+def test_decode_reports_and_embeds_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "M.x", _COMPACT)
 
     assert main(["decode", str(source), "--report"]) == ExitCode.OK
@@ -45,7 +46,7 @@ def test_decode_reports_and_embeds_json(tmp_path, capsys) -> None:
     assert "SEQUENCE" in payload["decoded"]
 
 
-def test_decode_report_names_a_plain_source(tmp_path, capsys) -> None:
+def test_decode_report_names_a_plain_source(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "M.s", VALID_SOURCE)
 
     assert main(["decode", str(source), "--report"]) == ExitCode.OK
@@ -53,14 +54,16 @@ def test_decode_report_names_a_plain_source(tmp_path, capsys) -> None:
     assert json.loads(capsys.readouterr().out)["encoding"] == "plain"
 
 
-def test_decode_refuses_undecodable_input(tmp_path, capsys) -> None:
+def test_decode_refuses_undecodable_input(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Broken.x", '"Syntax version 2.23, date: 2026-10-28-00:00:00.000 C"\n#00\n')
 
     assert main(["decode", str(source)]) == ExitCode.USAGE
     assert "Unknown compressed marker" in capsys.readouterr().err
 
 
-def test_paths_absolute_applies_to_decode_and_diff(tmp_path, capsys, monkeypatch) -> None:
+def test_paths_absolute_applies_to_decode_and_diff(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     write_source(tmp_path, "M.s", VALID_SOURCE)
     monkeypatch.chdir(tmp_path)
     resolved = str((tmp_path / "M.s").resolve())
@@ -74,21 +77,21 @@ def test_paths_absolute_applies_to_decode_and_diff(tmp_path, capsys, monkeypatch
     assert payload["new"]["file"] == resolved
 
 
-def test_decode_report_and_json_are_mutually_exclusive(tmp_path, capsys) -> None:
+def test_decode_report_and_json_are_mutually_exclusive(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "M.s", VALID_SOURCE)
 
     assert main(["decode", str(source), "--report", "--json"]) == ExitCode.USAGE
     assert "not allowed with argument" in capsys.readouterr().err
 
 
-def test_diff_reports_no_differences(tmp_path, capsys) -> None:
+def test_diff_reports_no_differences(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "M.s", VALID_SOURCE)
 
     assert main(["diff", str(source), str(source)]) == ExitCode.OK
     assert capsys.readouterr().out.strip() == "no differences"
 
 
-def test_diff_reports_added_findings_and_count_changes(tmp_path, capsys) -> None:
+def test_diff_reports_added_findings_and_count_changes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     old = write_source(tmp_path, "Old.s", VALID_SOURCE)
     new = write_source(tmp_path, "New.s", CONSECUTIVE_STEPS_SOURCE)
 
@@ -98,7 +101,7 @@ def test_diff_reports_added_findings_and_count_changes(tmp_path, capsys) -> None
     assert "+ CONSECUTIVE_SEQUENCE_STEPS: Consecutive SFC steps" in out
 
 
-def test_diff_json_payload(tmp_path, capsys) -> None:
+def test_diff_json_payload(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     old = write_source(tmp_path, "Old.s", VALID_SOURCE)
     new = write_source(tmp_path, "New.s", CONSECUTIVE_STEPS_SOURCE)
 
@@ -111,7 +114,7 @@ def test_diff_json_payload(tmp_path, capsys) -> None:
     assert added["rule"] == "CONSECUTIVE_SEQUENCE_STEPS"
 
 
-def test_diff_reports_structural_count_changes(tmp_path, capsys) -> None:
+def test_diff_reports_structural_count_changes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     with_equation = VALID_SOURCE.replace(
         "ENDDEF (*BasePicture*);",
         "EQUATIONBLOCK Extra COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :\n   Flag = True;\nENDDEF (*BasePicture*);",
@@ -147,7 +150,7 @@ _NESTED_SEQUENCE = (
 )
 
 
-def test_diff_reports_a_nested_only_sequence_change(tmp_path, capsys) -> None:
+def test_diff_reports_a_nested_only_sequence_change(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """A sequence added inside a submodule is a count change, not a silent pass."""
     root = "ModuleDef\nClippingBounds"
     old = write_source(tmp_path, "Old.s", VALID_SOURCE.replace(root, _NESTED_CHILD.format(code_block="") + root))
@@ -165,7 +168,7 @@ def test_diff_reports_a_nested_only_sequence_change(tmp_path, capsys) -> None:
     assert payload["counts"]["changed"] == {"sequences": {"old": 1, "new": 2}}
 
 
-def test_diff_reports_a_source_that_stops_parsing(tmp_path, capsys) -> None:
+def test_diff_reports_a_source_that_stops_parsing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     old = write_source(tmp_path, "Old.s", VALID_SOURCE)
     new = write_source(tmp_path, "New.s", '"only one header"\n')
 
@@ -175,7 +178,9 @@ def test_diff_reports_a_source_that_stops_parsing(tmp_path, capsys) -> None:
     assert "does not parse" in out
 
 
-def test_diff_reports_no_count_changes_when_a_side_does_not_parse(tmp_path, capsys) -> None:
+def test_diff_reports_no_count_changes_when_a_side_does_not_parse(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     old = write_source(tmp_path, "Old.s", VALID_SOURCE)
     new = write_source(tmp_path, "New.s", '"only one header"\n')
 
@@ -192,7 +197,9 @@ def test_diff_reports_no_count_changes_when_a_side_does_not_parse(tmp_path, caps
     assert "~" not in capsys.readouterr().out
 
 
-def test_diff_reports_removed_findings_and_an_unparseable_old(tmp_path, capsys) -> None:
+def test_diff_reports_removed_findings_and_an_unparseable_old(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     old = write_source(tmp_path, "Old.s", CONSECUTIVE_STEPS_SOURCE)
     new = write_source(tmp_path, "New.s", VALID_SOURCE)
 
@@ -204,7 +211,7 @@ def test_diff_reports_removed_findings_and_an_unparseable_old(tmp_path, capsys) 
     assert "Broken.s: does not parse" in capsys.readouterr().out
 
 
-def test_corpus_summary_and_exit_codes(tmp_path, capsys) -> None:
+def test_corpus_summary_and_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     write_source(tmp_path, "Clean.s", VALID_SOURCE)
     write_source(tmp_path, "Steps.s", CONSECUTIVE_STEPS_SOURCE)
 
@@ -224,7 +231,7 @@ def test_corpus_summary_and_exit_codes(tmp_path, capsys) -> None:
     assert all("warnings" not in row for row in payload["results"])
 
 
-def test_corpus_jobs_match_a_serial_run(tmp_path, capsys) -> None:
+def test_corpus_jobs_match_a_serial_run(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     for index in range(6):
         write_source(
             tmp_path,
@@ -240,13 +247,13 @@ def test_corpus_jobs_match_a_serial_run(tmp_path, capsys) -> None:
     assert pooled == serial
 
 
-def test_corpus_falls_back_when_a_pool_cannot_start(tmp_path, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
-    from sattline_parser.cli.cmds import corpus as corpus_command  # noqa: PLC0415
-
+def test_corpus_falls_back_when_a_pool_cannot_start(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     write_source(tmp_path, "Clean.s", VALID_SOURCE)
     write_source(tmp_path, "Other.s", VALID_SOURCE)
 
-    def unavailable(max_workers: int) -> object:
+    def unavailable(max_workers: int) -> NoReturn:
         raise OSError("no fork today")
 
     monkeypatch.setattr(corpus_command, "process_pool", unavailable)
@@ -256,7 +263,7 @@ def test_corpus_falls_back_when_a_pool_cannot_start(tmp_path, capsys, monkeypatc
     assert payload["files"] == 2
 
 
-def test_corpus_rejects_removed_fail_on_values(tmp_path, capsys) -> None:
+def test_corpus_rejects_removed_fail_on_values(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     write_source(tmp_path, "Clean.s", VALID_SOURCE)
 
     for value in ("warning", "any", "never"):
@@ -264,7 +271,7 @@ def test_corpus_rejects_removed_fail_on_values(tmp_path, capsys) -> None:
         assert "expected one of" in capsys.readouterr().err
 
 
-def test_corpus_reports_unreadable_files(tmp_path, capsys) -> None:
+def test_corpus_reports_unreadable_files(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (tmp_path / "Bad.s").write_bytes(b"\x81")
     write_source(tmp_path, "Clean.s", VALID_SOURCE)
 
@@ -272,7 +279,7 @@ def test_corpus_reports_unreadable_files(tmp_path, capsys) -> None:
     assert "READ_ERROR: 1" in capsys.readouterr().out
 
 
-def test_corpus_needs_a_directory(tmp_path, capsys) -> None:
+def test_corpus_needs_a_directory(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "M.s", VALID_SOURCE)
 
     assert main(["corpus", str(source)]) == ExitCode.USAGE
@@ -288,12 +295,19 @@ def test_corpus_needs_a_directory(tmp_path, capsys) -> None:
     assert "or less" in capsys.readouterr().err
 
 
-def test_corpus_falls_back_when_the_pool_dies(tmp_path, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_corpus_falls_back_when_the_pool_dies(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     write_source(tmp_path, "Clean.s", VALID_SOURCE)
     write_source(tmp_path, "Other.s", VALID_SOURCE)
 
     class DeadPool:
-        def map(self, function, iterable, chunksize: int = 1):
+        def map(
+            self,
+            function: Callable[[Path], corpus_command.CorpusRow],
+            iterable: Sequence[Path],
+            chunksize: int = 1,
+        ) -> list[corpus_command.CorpusRow]:
             raise BrokenProcessPool("a worker died")
 
         def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
@@ -309,13 +323,20 @@ def test_corpus_falls_back_when_the_pool_dies(tmp_path, capsys, monkeypatch: pyt
     assert payload["files"] == 2
 
 
-def test_corpus_cancels_a_dead_pool_on_interrupt(tmp_path, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_corpus_cancels_a_dead_pool_on_interrupt(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     write_source(tmp_path, "Clean.s", VALID_SOURCE)
     write_source(tmp_path, "Other.s", VALID_SOURCE)
     shutdowns: list[dict[str, object]] = []
 
     class InterruptedPool:
-        def map(self, function, iterable, chunksize: int = 1):
+        def map(
+            self,
+            function: Callable[[Path], corpus_command.CorpusRow],
+            iterable: Sequence[Path],
+            chunksize: int = 1,
+        ) -> list[corpus_command.CorpusRow]:
             raise KeyboardInterrupt
 
         def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
@@ -330,10 +351,16 @@ def test_corpus_cancels_a_dead_pool_on_interrupt(tmp_path, capsys, monkeypatch: 
     assert shutdowns == [{"wait": False, "cancel_futures": True}]
 
 
-def test_corpus_stays_in_process_in_a_daemonic_parent(tmp_path, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_corpus_stays_in_process_in_a_daemonic_parent(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     write_source(tmp_path, "Clean.s", VALID_SOURCE)
     write_source(tmp_path, "Other.s", VALID_SOURCE)
-    monkeypatch.setattr(corpus_command, "pool_allowed", lambda: False)
+
+    def disallow_pool() -> bool:
+        return False
+
+    monkeypatch.setattr(corpus_command, "pool_allowed", disallow_pool)
 
     assert main(["corpus", str(tmp_path), "--jobs", "2", "--json"]) == ExitCode.OK
     payload = json.loads(capsys.readouterr().out)

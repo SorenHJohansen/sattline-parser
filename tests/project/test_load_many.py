@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -103,10 +102,9 @@ def _load_many(
     *,
     validate: LoadValidation | None = None,
 ) -> dict[str, TargetLoadResult]:
-    kwargs: dict[str, Any] = {}
-    if validate is not None:
-        kwargs["validate"] = validate
-    return SattLineProject.load_many([root], LoadMode.DRAFT, targets, **kwargs)
+    if validate is None:
+        return SattLineProject.load_many([root], LoadMode.DRAFT, targets)
+    return SattLineProject.load_many([root], LoadMode.DRAFT, targets, validate=validate)
 
 
 def test_load_many_keeps_successful_targets_beside_a_broken_one(tmp_path: Path) -> None:

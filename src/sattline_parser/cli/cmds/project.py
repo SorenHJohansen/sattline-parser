@@ -29,6 +29,7 @@ from .._exit import ExitCode
 from .._findings import PROJECT_LOAD_RULE, PROJECT_QUERY_RULE, Finding
 from .._json import SCHEMA_PREFIX, dumps
 from ._common import (
+    SubparserRegistry,
     add_fail_on,
     add_output_flags,
     add_sarif_flag,
@@ -74,7 +75,7 @@ def _default_cache_dir() -> Path | None:
         return None
 
 
-def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:  # pyright: ignore[reportPrivateUsage]
+def register(subparsers: SubparserRegistry) -> None:
     parser: argparse.ArgumentParser = subparsers.add_parser(
         "project", help="load a project tree: programs, artifacts, dependencies"
     )
