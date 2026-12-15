@@ -1,11 +1,10 @@
 "Syntax version 2.23, date: 2026-11-15-11:00:00.000 N"
 "Original file date: ---"
 "Program date: 2026-11-15-11:00:00.000, name: DottedMappingFieldMismatch"
-(* SEMANTIC: A parameter mapping targets a record field, and the source has the
-   wrong datatype for that field.
-   ChildType declares a record parameter 'Settings'; its 'Flag' field is boolean.
-   The caller maps the integer variable 'CounterValue' to that field.
-   Expected: strict syntax-check fails with the parameter-transfer type mismatch. *)
+(* INVALID: A parameter mapping target is one formal identifier. A dotted
+   target such as Settings.Flag is not a formal identifier and is rejected at
+   parse time; a source path may still carry dots and a state suffix.
+   Expected: parse error. *)
 
 BasePicture Invocation
    ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0
@@ -38,7 +37,7 @@ LOCALVARIABLES
 
 SUBMODULES
    Child Invocation
-      ( 0.1 , 0.1 , 0.0 , 0.4 , 0.4
+      ( 0.0 , 0.0 , 0.0 , 0.0 , 0.0
        ) : ChildType (
       Settings.Flag => CounterValue);
 

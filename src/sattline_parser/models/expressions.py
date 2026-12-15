@@ -44,6 +44,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
+from .identifiers import IdentifierSegment, parse_identifier_segments
+
 if TYPE_CHECKING:
     from .ast_model import SourceSpan
 
@@ -112,6 +114,15 @@ class VarRef:
     name: str
     state: str | None = None
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
+    #: The dotted path split into segments, keeping quoted spellings intact.
+    segments: tuple[IdentifierSegment, ...] = field(default_factory=tuple)
+
+    def __post_init__(self) -> None:
+        if not self.segments:
+            if self.name:
+                object.__setattr__(self, "segments", parse_identifier_segments(self.name))
+        elif not self.name:
+            object.__setattr__(self, "name", ".".join(segment.spelling for segment in self.segments))
 
 
 # ---------------------------------------------------------------------------

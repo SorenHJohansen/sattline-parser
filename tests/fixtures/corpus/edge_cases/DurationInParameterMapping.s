@@ -2,8 +2,8 @@
 "Original file date: ---"
 "Program date: 2026-04-23-12:00:00.000, name: DurParamMapping"
 (* Covers Duration_Value "..." used as the source value in a => parameter mapping.
-   The grammar allows Duration_Value before the literal in a moduletype_par_transfer:
-     variable_name "=>" GLOBAL_KW? DURATION_VALUE? (value | variable_name | time_value)
+   The grammar requires quoted Duration_Value content in a mapping:
+     NAME "=>" GLOBAL_KW? (DURATION_VALUE STRING | value | variable_name | time_value)
    This fixture uses Duration_Value literals to supply timeout constants to a
    timer module type's duration parameters.
    Expected: strict syntax-check passes. *)

@@ -16,6 +16,7 @@ from sattline_parser.models.ast_model import (
     MappingSource,
     ModuleCode,
     ModuleDef,
+    ModuleSection,
     ModuleTypeDef,
     ModuleTypeInstance,
     ParameterMapping,
@@ -214,8 +215,10 @@ def test_module_block_fields_are_plain_optional_fields(
     field_names = {dataclass_field.name for dataclass_field in dataclasses.fields(module)}
     assert "moduledef" in field_names
     assert "modulecode" in field_names
+    assert "sections" in field_names
     assert "moduledefs" not in field_names
     assert "modulecodes" not in field_names
+    assert module.sections == []
 
     assert module.moduledef is None
     assert module.modulecode is None
@@ -224,6 +227,20 @@ def test_module_block_fields_are_plain_optional_fields(
     module.modulecode = module_code
     assert module.moduledef is module_def
     assert module.modulecode is module_code
+
+
+def test_module_section_carries_one_kind_payload_and_span() -> None:
+    span = SourceSpan(start=4, end=40, line=2, column=1)
+    module_def = ModuleDef()
+    section = ModuleSection(kind="moduledef", moduledef=module_def, span=span)
+
+    assert section.kind == "moduledef"
+    assert section.moduledef is module_def
+    assert section.declarations == []
+    assert section.variables == []
+    assert section.submodules == []
+    assert section.modulecode is None
+    assert section.span == span
 
 
 def test_datatype_string_formats_its_variables() -> None:

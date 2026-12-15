@@ -81,9 +81,7 @@ _RESERVED_IDENTIFIER_KEYWORDS = _build_reserved_identifier_keywords()
 
 
 def _identifier_length(name: str) -> int:
-    if len(name) >= 2 and name.startswith("'") and name.endswith("'"):
-        return len(name[1:-1])
-    return len(name)
+    return len(name.encode("cp1252", errors="replace"))
 
 
 def check_identifier(
@@ -101,7 +99,7 @@ def check_identifier(
         errors.append(
             Diagnostic(
                 code=DiagnosticCode.IDENTIFIER_TOO_LONG,
-                message=f"{what} name {name!r} exceeds {_MAX_IDENTIFIER_LENGTH} characters",
+                message=f"{what} name {name!r} exceeds {_MAX_IDENTIFIER_LENGTH} bytes",
                 span=span,
             )
         )

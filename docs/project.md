@@ -101,16 +101,19 @@ nor gets opened. An index hit is re-statted before it is returned, so a body
 deleted after the index was built reports a miss instead of a later "failed to
 parse".
 
-A dependency name is a bare unit name, never a path. It is validated against
-the SattLine identifier charset, so separators, drive or alternate-stream
+The dependency sidecar reader extracts each entry's logical library name before
+any filesystem lookup. Blank and space-only lines are ignored, and ordinary
+spaces around a name are trimmed. A known path prefix is removed before lookup
+for `:`, `/`, `\`, and `%LIBS%` prefixes, while the original and extracted
+values are both preserved; unrecognised legacy separators are not guessed. The
+extracted name is validated against the SattLine identifier charset by the
+shared rule in `project/unit_names.py`, so separators, drive or alternate-stream
 colons, UNC prefixes, parent references, control characters, and the
 Windows-invalid filename characters are refused on every platform; Windows
-device names are refused on Windows. The name is not limited to 20 characters
-here: that length is the declaration rule `SL-V038`, not a resolution rule. The
-`stat` fallback additionally requires the candidate to resolve inside the lookup
-base. A `.l` line of `../outside/Secret`, or an absolute path, therefore resolves
-to nothing and is reported as a missing dependency instead of loading a body
-outside every root.
+device names are refused on Windows. A line beyond the 100-byte native
+destination is truncated on reading: the original text is preserved and the
+delivered truncated name is reported. The `stat` fallback additionally requires
+the candidate to resolve inside the lookup base.
 
 Default target discovery uses the same name rule, so `sattline project <dir>`
 never offers a name the resolver would refuse. A code file directly under a
@@ -161,9 +164,9 @@ sequenceDiagram
     PL->>PL: and report a sidecar at the alias prefix as unused
     PL->>F: find_deps_beside(code_path, name)
     F-->>PL: deps_path or None
-    PL->>PL: read dependency names
-    loop each dependency
-        PL->>PL: visit(dep, declared_by=name)
+    PL->>PL: read raw dependency entries and effective list
+    loop each effective entry from the end
+        PL->>PL: visit(dep delivered name, declared_by=name)
     end
     PL->>PL: append a Plan, so plans come out post-order
     Note over L: phase 2: parse every planned body
@@ -234,10 +237,13 @@ observable orders:
   prefix is silent. A failure to resolve or parse raises instead. Discovery rows
   come first, in discovery order, then assembly rows in plan order.
 
-Type-reference binding checks run as each file is assembled against its
-dependency-first closure. `validate=INVOKED` additionally runs **after** the
-graph is complete, because it needs the whole invocation graph. The loader
-walks `invoked_moduletypes` and appends the invoked-scope diagnostics.
+Type-reference binding checks run as each file is assembled against the
+definitions directly visible to it: the file itself and its effective direct
+dependency list in lookup order. Loading still walks the transitive dependency
+closure, but a transitive dependency is not directly visible. `validate=INVOKED`
+additionally runs **after** the graph is complete, because it needs the whole
+invocation graph. The loader walks `invoked_moduletypes` and appends the
+invoked-scope diagnostics.
 
 ### Partial success
 
@@ -276,6 +282,43 @@ A skipped-file finding belongs to no loaded unit, so every target reports it.
 A plan that never finished because its target failed is rolled back before the
 next target is planned, so a later target can plan the same artifact cleanly. A
 dependency that did finish before the failure stays planned and is reused.
+
+## Dependencies and direct visibility
+
+A dependency sidecar is parsed into a `DependencyDeclarations` model on
+`SattLineProgram.dependency_declarations`. Each raw entry exposes the raw line
+text and its source span, the extracted logical name, the decoded effective
+name, the delivered name after the 100-byte native destination limit, duplicate
+occurrences, and normalization facts. Blank and space-only lines are ignored.
+Ordinary spaces around a name are trimmed. Known path prefixes for `:`, `/`,
+`\`, and `%LIBS%` are removed before lookup while preserving the original and
+extracted values; unrecognised legacy separators are not guessed. A line over
+100 bytes is truncated on reading, preserving the original text and reporting
+the delivered truncated name.
+
+The effective list keeps one entry per folded unit name at its first file
+position, and a repeated name does not move its earlier position. Lookup reads
+that effective list backwards, so the last listed unique dependency has first
+choice. Loading walks dependency edges from the end of the effective list and
+still loads the full transitive dependency closure. Direct reference visibility
+is narrower: a reference checks the optional system root, then the referencing
+unit itself, then its effective direct dependency list in lookup order. A
+transitive dependency is loaded and validated as its own unit but is not
+directly visible from its dependent's dependents.
+
+One ordered `DefinitionResolver` serves module types, records, reachability,
+cycle edges, and validation. Selection takes the requester unit, name,
+namespace, and effective list. It checks the optional system root, the
+requester's own local declaration, then ordered external units, and returns the
+definition, its owning unit, and the dependency entry that supplied it. Results
+are typed `SelectionStatus` values: `FOUND`, `MISSING`, or `PRIVATE`. If the
+first match is private to another file, selection returns the private result
+without retrying later definitions. Multiple dependencies never raise an
+ambiguity error because order chooses one. Privacy filters direct references:
+another unit cannot invoke a private module type directly, while the defining
+unit can. A public wrapper can invoke and export a private child, so wrapper
+expansion is not pruned. Module-type recursion edges use the selected owner from
+the same resolver under direct visibility, not the transitive closure.
 
 ## Identity
 
@@ -406,14 +449,18 @@ see and rejects the first cycle with `ModuleTypeCycleError`. A graph node is one
 *definition*, identified by its owning program and folded type name, so two
 libraries that reuse a name are not merged.
 
-A reference binds to what its own file can see. It resolves to the referencing
-file's own definition first, then to any definition in the referencing unit's
-own closure, never to a definition the referencing unit cannot resolve. A
-wrapper that defines `Motor` around a dependency's `Valve` therefore cannot
-capture the dependency's `Valve -> Motor` reference, even though the wrapper is
-the unit being checked. Only a cycle whose definitions all lie in the checked
-unit's closure is reported, so an unrelated closure's layout cannot fail this
-one.
+A reference binds to what its own file can directly see. Selection checks the
+optional system root, the referencing file's own definition, then the
+referencing unit's effective direct dependency list in lookup order, never
+through a transitive dependency and never to a definition the referencing unit
+cannot resolve. A private definition is visible only from its defining unit, and
+the first private match returns a private result without retrying later
+definitions. Module-type recursion edges use the selected owner from the same
+ordered resolver. A wrapper that defines `Motor` around a dependency's `Valve`
+therefore cannot capture the dependency's `Valve -> Motor` reference, even
+though the wrapper is the unit being checked. Only a cycle whose definitions
+all lie in the checked unit's closure is reported, so an unrelated closure's
+layout cannot fail this one.
 
 The check runs before validation and is not governed by `LoadValidation`, so
 `validate=NONE` cannot let a recursive type through. Unused module types in a
@@ -463,10 +510,12 @@ flowchart TB
 
 All scopes check datatype references on record fields, parameters and local
 variables, and module-type instance references, including those in unused
-declarations and nested modules. A reference resolves against the containing
-file and its transitive dependencies, not against a consumer or an unrelated
-target. The finding belongs to the containing file. Builtin datatype typo
-suggestions and unknown datatype or module-type names are reported once.
+declarations and nested modules. A reference resolves through the ordered
+selector: the optional system root, the containing file, then its effective
+direct dependency list in lookup order, not a transitive dependency, a consumer,
+or an unrelated target. Loading still loads the transitive dependency closure.
+The finding belongs to the containing file. Builtin datatype typo suggestions
+and unknown datatype or module-type names are reported once.
 
 | Scope | Checks in addition to type-reference binding |
 | --- | --- |
@@ -478,8 +527,12 @@ The unconditional pass does not check executable bodies, initializers or
 default expressions, parameter mappings, write checks, or other declaration
 rules. Any such checks remain scoped as before. `invoked_moduletypes`
 walks the target's module tree, follows every `ModuleTypeInstance` reference
-into loaded definitions, and continues through their submodules. Only reached
-dependency module types receive the additional checks. Their containing files'
+into loaded definitions, and continues through their submodules. Each reference
+is selected through the same ordered direct resolver: the optional system root,
+the referencing unit itself, then its effective direct dependency list in lookup
+order. A private definition cannot be invoked from another unit, and a first
+private match is not retried against later definitions. Only reached dependency
+module types receive the additional checks. Their containing files'
 record definitions still supply their local type shapes, but unrelated record
 declarations and base parameters do not receive additional checks merely because
 a module type is invoked.
@@ -491,7 +544,9 @@ Every finding the loader produces is final. A load is all or nothing, so a
 definition can never be missing from a closure that a finding was computed
 against: a missing or unparseable artifact raises instead of leaving a program
 out. `DATECODE_CONFLICT` compares declarations that did load, and the mapping
-and transfer rules see every definition their program's closure reaches.
+and transfer rules see every definition directly visible to their program: the
+optional system root, the program itself, and its effective direct dependency
+list in lookup order.
 
 ## Load failures
 
@@ -549,6 +604,7 @@ classDiagram
         graphics: GraphicsModel | None
         distribution: DistributionData | None
         dependencies: tuple[str, ...]
+        dependency_declarations: DependencyDeclarations
         format: ProgramFormat
         source_path: Path | None
         deps_path: Path | None
@@ -585,6 +641,19 @@ classDiagram
         attributes: tuple[tuple[str, str], ...]
         download: str | None
     }
+    class DependencyDeclarations {
+        entries: tuple[DependencyEntry, ...]
+        effective
+        lookup_order
+    }
+    class DependencyEntry {
+        text: str
+        span: SourceSpan
+        logical_name: str
+        decoded effective name
+        delivered name after 100-byte limit
+        duplicate and normalization facts
+    }
     class DependencyGraph {
         nodes: tuple[str, ...]
         edges: tuple[tuple[str, str], ...]
@@ -608,7 +677,9 @@ classDiagram
     SattLineProject --> CacheInfo
     TargetLoadResult --> SattLineProject
     SattLineProgram --> ProgramFormat
+    SattLineProgram --> DependencyDeclarations
     SattLineProgram --> DistributionData
+    DependencyDeclarations --> DependencyEntry
     DistributionData --> DistributionTarget
 ```
 
@@ -620,6 +691,14 @@ language identity instead. `get`, `__contains__`, `dependencies_of`, and
 `dependencies_of` returns the declared spelling in declaration order, and
 `dependents_of` returns each dependent's declared spelling in load order, so a
 name either method returns can be passed back to `get`.
+
+`SattLineProgram.dependency_declarations` carries the raw and effective
+dependency model: every raw sidecar entry with its raw text, source span,
+extracted logical name, decoded effective name, delivered name after the
+100-byte native limit, duplicate and normalization facts, the effective list
+with one entry per folded name at its first file position, and the reversed
+lookup order. See
+[dependencies and direct visibility](#dependencies-and-direct-visibility).
 
 A `DependencyGraph` resolves a name by its exact node key first, then by the
 casefolded spelling, then by the language identity, so a unit keyed by its
@@ -677,20 +756,23 @@ over the same project return the same tuples. The index records where a name
 appears, not what it resolves to: a reference to a name defined nowhere still
 has a usage site, and validation is what reports it.
 
-`invoked_moduletypes(programs, targets, *, closure_of=None)` is exported from
-`sattline_parser.project`. It returns the module types each unit actually
-reaches, which is why a dependency file is validated only for the parts a target
-invokes. Its keys are the mapping keys the caller supplied (the loader passes
-plan keys), its values are module-type names folded with `fold_identifier`, and
-`closure_of` must answer in the same key space as `programs`. See
-[validation scopes](#validation-scopes).
+`invoked_moduletypes(programs, targets, *, lookup_dependencies=None, resolver=None)`
+is exported from `sattline_parser.project`. It returns the module types each
+unit actually reaches, which is why a dependency file is validated only for the
+parts a target invokes. Its keys are the mapping keys the caller supplied (the
+loader passes plan keys), its values are module-type names folded with
+`fold_identifier`. `lookup_dependencies` maps each program key to its effective
+direct dependency keys in lookup order; when omitted, the effective direct
+dependencies are derived from each program's `dependency_declarations`.
+`resolver` lets the loader pass the shared `DefinitionResolver` it already uses
+for validation and cycle analysis. See [validation scopes](#validation-scopes).
 
 `SattLineProject.invoked_moduletypes(targets=None)` is the same walk over the
 project's own view keys, so a consumer does not need to rebuild the key space.
-It follows resolved dependency edges, including an alias spelling, and every
-selected target appears in the result with an empty set when it reaches no
-module types. Pass target names, or omit them to treat every loaded unit as a
-target.
+It follows resolved dependency edges, including an alias spelling, through the
+same direct lookup mapping, and every selected target appears in the result
+with an empty set when it reaches no module types. Pass target names, or omit
+them to treat every loaded unit as a target.
 
 `ProjectIndex.definitions_of` and `ProjectIndex.usages_of` accept an optional
 `kind=SymbolKind` filter, and `defined_names(kind=...)` reports only names with
@@ -1100,6 +1182,8 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | Test | What it protects |
 | --- | --- |
 | `tests/project/test_discovery.py` | Ordered lookup and path-list notation |
+| `tests/project/test_dependencies.py` | Raw dependency entries, spans, extraction, truncation, folding, and duplicates |
+| `tests/project/test_resolution.py` | Ordered definition selection, direct visibility, and private selections |
 | `tests/project/test_formats.py` | Extension selection and companion pairing |
 | `tests/project/test_loader.py` | Recursive loading and post-order |
 | `tests/project/test_load_many.py` | Partial-success multi-target loading and shared closures |

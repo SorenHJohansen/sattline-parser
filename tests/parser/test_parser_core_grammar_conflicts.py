@@ -8,7 +8,7 @@ a change has to be made deliberately, with the numbers updated here.
 
 The conflicts are all comment or property-separator ambiguity:
 
-- ``COMMENT_START`` (38): a comment may be attached before or after the item it
+- ``COMMENT_START`` (29): a comment may be attached before or after the item it
   precedes, so both a shift (consume the comment as part of the next construct)
   and a reduce (close the current construct first) are possible. Shifting keeps
   the comment attached to the following construct, which is what the grammar
@@ -37,7 +37,7 @@ from sattline_parser.grammar.resolved import resolved_grammar
 from sattline_parser.grammar.sattline_lexer import SattLineLexer
 
 #: Every shift/reduce conflict the grammar currently leaves to Lark's default.
-_EXPECTED_CONFLICTS = {"COMMENT_START": 38, "CONNECTIONNODE": 8}
+_EXPECTED_CONFLICTS = {"COMMENT_START": 29, "CONNECTIONNODE": 8}
 
 
 @pytest.fixture(scope="module")

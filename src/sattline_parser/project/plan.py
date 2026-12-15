@@ -11,9 +11,10 @@ unit are two plans and one repeated spelling is one plan.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from .dependencies import DependencyDeclarations
 from .identity import ArtifactIdentity
 from .models import SidecarState
 
@@ -30,6 +31,11 @@ class ResolvedArtifact:
     deps_path: Path | None
     sidecar: SidecarState
     dependencies: tuple[str, ...]
+    dependency_declarations: DependencyDeclarations = field(default_factory=DependencyDeclarations)
+
+    def __post_init__(self) -> None:
+        if not self.dependency_declarations.entries and self.dependencies:
+            object.__setattr__(self, "dependency_declarations", DependencyDeclarations.from_names(self.dependencies))
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,8 +46,8 @@ class Plan:
     known before parse work starts. Assembly consumes plans in plan order,
     which is post-order: every dependency precedes its consumer. ``key`` is the
     resolved code path, so two roots holding a same-named unit are two plans.
-    ``dependencies`` holds the plan key of each resolved dependency, in
-    declaration order.
+    ``dependencies`` holds the plan key of each resolved effective dependency
+    in effective lookup order, last-listed dependency first.
     """
 
     key: str

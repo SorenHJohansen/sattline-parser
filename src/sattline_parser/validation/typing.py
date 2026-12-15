@@ -43,6 +43,7 @@ from sattline_parser.models.expressions import (
     UnaryOp,
     VarRef,
 )
+from sattline_parser.models.identifiers import parse_identifier_segments
 from sattline_parser.names import fold_identifier
 from sattline_parser.validation.symbols import Scope
 from sattline_parser.validation.type_graph import TypeGraph
@@ -167,7 +168,14 @@ def format_datatype(datatype: ScalarDatatype | str | None) -> str:
 
 
 def split_dotted_name(name: str) -> tuple[str, tuple[str, ...]]:
-    parts = tuple(part for part in str(name).split(".") if part)
+    parts = tuple(segment.spelling for segment in parse_identifier_segments(str(name)) if segment.spelling)
+    if not parts:
+        return "", ()
+    return parts[0], parts[1:]
+
+
+def _ref_parts(ref: VarRef) -> tuple[str, tuple[str, ...]]:
+    parts = tuple(segment.spelling for segment in ref.segments if segment.spelling)
     if not parts:
         return "", ()
     return parts[0], parts[1:]
@@ -210,7 +218,7 @@ def resolve_ref_datatype(
     scope: Scope,
     type_graph: FieldGraph,
 ) -> ScalarDatatype | str | None:
-    base_name, field_path = split_dotted_name(ref.name)
+    base_name, field_path = _ref_parts(ref)
     if not base_name:
         return None
     variable = scope.lookup(base_name)
@@ -230,7 +238,7 @@ def unresolved_reference_is_a_defect(ref: VarRef, scope: Scope, type_graph: Type
     expose date, time, and duration component accessors, so a dotted access on
     one is not a field typo.
     """
-    base_name, field_path = split_dotted_name(ref.name)
+    base_name, field_path = _ref_parts(ref)
     base = scope.lookup(base_name)
     if base is None:
         return True
@@ -266,9 +274,10 @@ def is_sfc_runtime_accessor(
     accessor names apply; that is the case for a mapping source, where the
     sequence may live in another module of the same program.
     """
-    root, separator, suffix = ref.name.partition(".")
-    if not separator or "." in suffix:
+    parts = tuple(segment.spelling for segment in ref.segments if segment.spelling)
+    if len(parts) != 2:
         return False
+    root, suffix = parts
     key = fold_identifier(root)
     allowed = sfc_accessors.get(key)
     if allowed is not None:
@@ -288,7 +297,7 @@ def resolve_ref_state(
     does not resolve, so the caller stays silent instead of guessing. Only the
     leaf is read, matching the declaration the write target names.
     """
-    base_name, field_path = split_dotted_name(ref.name)
+    base_name, field_path = _ref_parts(ref)
     if not base_name:
         return None
     variable = scope.lookup(base_name)
@@ -583,7 +592,7 @@ def assignment_types(
     stays silent instead of reading whichever definition happened to win.
     """
     graph = type_graph if type_graph is not None else TypeGraph.from_datatypes(records.values())
-    base_name, field_path = split_dotted_name(assignment.target.name)
+    base_name, field_path = _ref_parts(assignment.target)
     variable = scope.lookup(base_name)
     target = None if variable is None else resolve_variable_field_datatype(variable, field_path, graph)
     source = infer_expr_type(assignment.value, scope, records, graph)

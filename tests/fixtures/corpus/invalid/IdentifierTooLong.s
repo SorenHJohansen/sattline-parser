@@ -1,7 +1,7 @@
 "Syntax version 2.23, date: 2026-11-15-12:00:00.000 N"
 "Original file date: ---"
 "Program date: 2026-11-15-12:00:00.000, name: IdentifierTooLong"
-(* The language caps a declared identifier at 20 characters. The source still
+(* The language caps a declared identifier at 20 bytes including quote delimiters. The source still
    parses, so the finding is SL-V038 at the declaration rather than a lexer
    error at the twenty-first character. *)
 

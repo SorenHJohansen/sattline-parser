@@ -12,7 +12,7 @@ from sattline_parser.api import parse_source_file
 from sattline_parser.ast import walk
 from sattline_parser.cli import main
 from sattline_parser.cli._exit import ExitCode
-from sattline_parser.models.ast_model import BasePicture
+from sattline_parser.models.ast_model import BasePicture, ModuleSection, ModuleTypeDef, Variable
 
 from ._cli_support import PARSE_ERROR_SOURCE, VALID_SOURCE, FakeStdin, write_source
 
@@ -52,7 +52,19 @@ def test_summary_json_and_jsonl(tmp_path: Path, capsys: pytest.CaptureFixture[st
 
 
 def _walk_count(picture: BasePicture, field: str) -> int:
-    return sum(1 for event in walk(picture) if event.field == field)
+    events = list(walk(picture))
+    if field == "moduletype_defs":
+        return sum(1 for event in events if event.field == "declarations" and isinstance(event.node, ModuleTypeDef))
+    if field == "localvariables":
+        return sum(
+            1
+            for event in events
+            if event.field == "variables"
+            and isinstance(event.node, Variable)
+            and isinstance(event.parents[-1], ModuleSection)
+            and event.parents[-1].kind == "localvariables"
+        )
+    return sum(1 for event in events if event.field == field)
 
 
 def test_summary_counts_the_whole_module_tree(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

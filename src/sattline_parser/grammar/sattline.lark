@@ -44,19 +44,21 @@ header_lines:               syntax_version_line original_file_date_line program_
 // ============================================================================
 
 // Invocation types
-module_header:              NAME module_typedescription? INVOCATION module_typedescription? "(" invoke_coord arguments ")"
+module_header:              NAME module_typedescription? INVOCATION module_typedescription? module_header_layout?
+module_header_layout:       "(" invoke_coord arguments ")"
 argument:                   ZOOMABLE | IGNOREMAXMODULE | LAYERMODULE | layer_info | enable | module_in_view | zoomlimits | interact_assign_variable | SYMBOLMODULE | NON_ZOOMABLE
 arguments:                  argument*
 
 base_picture_module:        module_header ":" MODULEDEFINITION sl_datecode? frame_module? scan_group? base_module_body (ENDDEF_KW module_end_comment? ";")?
-base_module_body:           datatype_typedefinitions? moduletype_definitions? module_body
+base_module_body:           module_body
 
-module_body:                moduleparameters? localvariables? submodules? moduledef modulecode?
-invocation_new_module:      module_header ":" MODULEDEFINITION sl_datecode? frame_module? scan_group? module_body ENDDEF_KW module_end_comment? invocation_tail?
-invocation_module_type:     module_header ":" NAME comments? invocation_tail?
+module_body:                module_section*
+module_section:             typedefinitions_section | moduleparameters | localvariables | submodules | moduledef | modulecode
+invocation_new_module:      module_header ":" MODULEDEFINITION sl_datecode? frame_module? scan_group? module_body ENDDEF_KW module_end_comment? invocation_tail
+invocation_module_type:     module_header ":" NAME comments? invocation_tail
 ?invocation_tail:            ("(" moduletype_par_list ")")? ";"
 moduletype_par_list:        moduletype_par_transfer ("," moduletype_par_transfer)*
-moduletype_par_transfer:    variable_name "=>" GLOBAL_KW? DURATION_VALUE? (value | variable_name | time_value)
+moduletype_par_transfer:    NAME "=>" GLOBAL_KW? (DURATION_VALUE STRING | value | variable_name | time_value)
 frame_module:               "(" FRAME_MODULE ")"
 scan_group:                 "(" GROUPCONN "=" GLOBAL_KW? variable_name ")"
 invoke_coord:               REAL coord_tail* "," REAL coord_tail* "," REAL coord_tail* "," REAL coord_tail* "," REAL coord_tail*
@@ -65,8 +67,10 @@ sl_datecode:                DATECODE_PREFIX SL_DATECODE
 // ============================================================================
 // TYPE DEFINITIONS - DATA TYPES (RECORDS)
 // ============================================================================
+typedefinitions_section:    datatype_typedefinitions | moduletype_definitions
 datatype_typedefinitions:   TYPEDEFINITIONS record+
-record:                     NAME STRING? "=" RECORD_KW sl_datecode? variable_list? ENDDEF_KW module_end_comment? ";"?
+moduletype_definitions:     TYPEDEFINITIONS moduletype_definition+
+record:                     NAME STRING? "=" RECORD_KW sl_datecode? variable_list? ENDDEF_KW module_end_comment? ";"
 
 // ============================================================================
 // VARIABLES (AND PARAMETERS)
@@ -75,8 +79,8 @@ variable_item:              NAME (STRING | STRING_CRLF)? //unfortunately SattLin
 variable_group:             variable_item ("," variable_item)* ":" GLOBAL_KW? NAME (CONST_KW | STATE_KW | OPSAVE_KW | SECURE_KW)* opt_var_init? ";"
 variable_list:              variable_group+
 opt_var_init:               ASSIGN_INIT_VALUE (duration_value | time_value | value | DEFAULT)
-duration_value:             DURATION_VALUE STRING?
-time_value:                 TIME_VALUE STRING?
+duration_value:             DURATION_VALUE STRING
+time_value:                 TIME_VALUE STRING
 // `On`/`Off` are boolean literals with the same meaning as `True`/`False`
 // wherever BOOL is accepted. Graphics properties keep their NOTAIL variants
 // only for the trailing-colon lookahead, not for a narrower spelling.
@@ -85,7 +89,6 @@ value:                      BOOL | REAL | STRING | SIGNED_INT
 // ============================================================================
 // TYPE DEFINITIONS - MODULE TYPES
 // ============================================================================
-moduletype_definitions:     TYPEDEFINITIONS moduletype_definition+
 moduleparameters:           MODULEPARAMETERS variable_list
 localvariables:             LOCALVARIABLES variable_list
 moduletype_definition:      NAME module_typedescription? "=" PRIVATE_KW? MODULEDEFINITION sl_datecode? scan_group? module_body ENDDEF_KW module_end_comment? ";"
@@ -98,22 +101,21 @@ submodules:                 SUBMODULES (comments | invocation_new_module | invoc
 // ============================================================================
 // MODULE CODE
 // ============================================================================
-modulecode:                 MODULECODE (sequence | equationblock)+
+modulecode:                 MODULECODE (sequence | equationblock)*
 
 // --- Expression Rules (operator precedence from lowest to highest) ---
 ?expression:                ternary_if
                             | or_expression
 ?or_expression:             and_expression (OR and_expression)*
 ?and_expression:            not_expression (AND not_expression)*
-?not_expression:            NOT not_expression
+?not_expression:            NOT comparison_expression
                             | comparison_expression
 
 ?comparison_expression:     additive_expression ((LT | GT | EQ | NE | LE | GE) additive_expression)? -> compare
 
 ?additive_expression:       multiplicative_expression ((PLUS | MINUS) multiplicative_expression)*
 ?multiplicative_expression: unary_expression ((MULTIPLY | DIVIDE) unary_expression)*
-?unary_expression:          PLUS unary_expression
-                            | MINUS unary_expression
+?unary_expression:          (PLUS | MINUS) term
                             | term
 
 ternary_if:                 IF expression THEN expression (ELSIF expression THEN expression)* ELSE expression ENDIF
@@ -137,7 +139,9 @@ if_statement:               IF expression THEN (code_comment | statement)* (ELSI
 // transformer sees the same item order as before.
 sequence:                   SEQUENCE _sequence_tail ENDSEQUENCE
                           | OPENSEQUENCE _sequence_tail ENDOPENSEQUENCE
-_sequence_tail:             NAME? seq_control_opt? codeblock_coord objsizedef layer_info? sequence_body
+_sequence_tail:             NAME? quoted_description? seq_control_opt? layout? layer_info? sequence_body
+quoted_description:         STRING
+layout:                     codeblock_coord objsizedef
 // Every body element has a position: a step (SEQINITSTEP, SEQSTEP, SUBSEQSTEP,
 // PARALLELSEQ), a transition (SEQTRANSITION, SUBSEQTRANSITION, ALTERNATIVESEQ)
 // or a structural body (SUBSEQUENCE). SEQFORK is not an element: it is a
@@ -155,7 +159,8 @@ seq_element:                seqinitstep
                             | seqalternative
                             | seqparallel
 
-seq_control_opt:            "(" SEQCONTROL? ","? SEQTIMER? ")"
+seq_control_opt:            "(" seq_control_option ("," seq_control_option)* ")"
+seq_control_option:         SEQCONTROL | SEQTIMER
 codeblock_coord:            COORD_KW REAL "," REAL
 objsizedef:                 OBJSIZE REAL "," REAL
 
@@ -186,7 +191,7 @@ exitcode:                   EXITCODE (code_comment | statement)*
 // EQUATIONBLOCK and EQUATIONS are both accepted (the keywords set different
 // flags); the name, the coordinate/size metadata and the layer metadata are all
 // optional there, and only the statement list after ":" is required.
-equationblock:              (EQUATIONBLOCK | EQUATIONS) NAME? codeblock_coord? objsizedef? layer_info? ":" (code_comment | statement)*
+equationblock:              (EQUATIONBLOCK | EQUATIONS) NAME? quoted_description? layout? layer_info? ":" (code_comment | statement)*
 
 // ============================================================================
 // MODULE DEFINITION

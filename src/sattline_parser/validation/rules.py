@@ -342,7 +342,7 @@ RULES: tuple[Rule, ...] = (
     ),
     _rule(
         DiagnosticCode.IDENTIFIER_TOO_LONG,
-        "A declared identifier may be at most 20 characters.",
+        "A declared identifier may be at most 20 bytes including quote delimiters.",
         scope=RuleScope.DECLARATIONS,
     ),
     _rule(
@@ -406,13 +406,13 @@ RULES: tuple[Rule, ...] = (
     ),
     _rule(
         DiagnosticCode.PARAMETER_MAPPING_TARGET_UNKNOWN,
-        "A mapping target must name a field the resolved parameter exposes.",
+        "A mapping target must name a formal parameter the resolved definition exposes.",
         scope=RuleScope.MAPPINGS,
         details=(
             "A target that names no formal parameter is silent: SattLine keeps an instance mapping "
-            "after its parameter is deleted from the definition, so the clause is inert. A live "
-            "parameter keeps the field checks: field access on a scalar parameter, or a field the "
-            "resolved record does not declare, is reported."
+            "after its parameter is deleted from the definition, so the clause is inert. A mapping "
+            "target is one formal identifier; a hand-built model carrying a dotted target still "
+            "resolves through record fields and reports an unresolved field."
         ),
     ),
     _rule(

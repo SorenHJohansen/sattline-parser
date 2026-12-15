@@ -69,6 +69,7 @@ def test_a_picture_without_header_info_uses_the_placeholder_header() -> None:
     picture.header_info = None
     picture.moduledef = None
     picture.modulecode = None
+    picture.sections = []
 
     text = format_source(picture)
 
@@ -79,8 +80,8 @@ def test_a_duration_init_value_that_is_not_text_is_rendered_verbatim() -> None:
     assert fmt._init_value_text(_variable(init_value=5, init_is_duration=True)) == "5"
 
 
-def test_a_time_payload_without_text_is_the_keyword_alone() -> None:
-    assert fmt._init_value_text(_variable(init_value={"Time_Value": None})) == "Time_Value"
+def test_a_time_payload_with_text_is_written_with_its_quoted_content() -> None:
+    assert fmt._init_value_text(_variable(init_value={"Time_Value": "1h"})) == 'Time_Value "1h"'
 
 
 def test_a_multi_key_time_payload_raises() -> None:
@@ -122,6 +123,20 @@ def test_a_comment_in_a_sequence_body_is_written_once() -> None:
     assert "(* note *)" in text
 
 
+def test_a_header_without_layout_omits_the_empty_coordinate_list() -> None:
+    header = ModuleHeader(name="Unit", invoke_coord=None)
+    picture = _picture()
+    picture.header = header
+    picture.moduledef = None
+    picture.modulecode = None
+    picture.sections = []
+
+    text = format_source(picture)
+
+    assert "Unit Invocation : MODULEDEFINITION" in text
+    assert "()" not in text
+
+
 def test_header_arguments_are_all_written() -> None:
     header = ModuleHeader(
         name="Unit",
@@ -140,6 +155,7 @@ def test_header_arguments_are_all_written() -> None:
     picture.header = header
     picture.moduledef = None
     picture.modulecode = None
+    picture.sections = []
 
     text = format_source(picture)
 
@@ -285,6 +301,7 @@ def _render(module: ModuleDef, code: ModuleCode) -> str:
     picture = _picture()
     picture.moduledef = module
     picture.modulecode = code
+    picture.sections = []
     return format_source(picture)
 
 
@@ -390,6 +407,7 @@ def test_a_header_with_a_partially_grouped_tail_raises() -> None:
     picture.header.coordinate_tails = ((), (), (), (), ())
     picture.moduledef = None
     picture.modulecode = None
+    picture.sections = []
 
     with pytest.raises(UnsupportedFormattingError, match="coordinate tails"):
         format_source(picture)

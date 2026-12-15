@@ -45,6 +45,7 @@ from .models.ast_model import (
     ModuleCode,
     ModuleDef,
     ModuleHeader,
+    ModuleSection,
     ModuleTypeDef,
     ModuleTypeInstance,
     ParameterMapping,
@@ -102,6 +103,7 @@ from .models.expressions import (
 )
 from .models.freeze import FrozenMapping
 from .models.header import HeaderInfo
+from .models.identifiers import IdentifierSegment, parse_identifier_segments
 from .models.interactor_properties import (
     InteractorPropertyKind,
     InteractorPropertySpec,
@@ -154,6 +156,7 @@ __all__ = [
     "GraphProperties",
     "GraphicsBinding",
     "HeaderInfo",
+    "IdentifierSegment",
     "IfStmt",
     "IntLiteral",
     "InteractBodyEntry",
@@ -170,6 +173,7 @@ __all__ = [
     "ModuleHeader",
     "ModuleInViewClause",
     "ModuleMarker",
+    "ModuleSection",
     "ModuleTypeDef",
     "ModuleTypeInstance",
     "NestedClipping",
@@ -211,6 +215,7 @@ __all__ = [
     "is_expression_tail",
     "iter_child_nodes",
     "iter_literal_leaves",
+    "parse_identifier_segments",
     "tail_list",
     "typed_interactor_properties",
     "walk",

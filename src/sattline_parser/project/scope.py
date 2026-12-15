@@ -12,7 +12,7 @@ The validator never creates or removes entries.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
 from sattline_parser.models.ast_model import BasePicture, DataType, ModuleTypeDef, SourceSpan
@@ -27,6 +27,14 @@ from .errors import ModuleTypeCycleError
 from .models import LoadValidation, SattLineProgram
 from .plan import ResolvedArtifact
 from .reachability import invoked_moduletypes, iter_moduletype_refs
+from .resolution import (
+    DefinitionNamespace,
+    DefinitionResolver,
+    DependencyEntryInput,
+    datatype_resolver,
+    dependency_entries_from_programs,
+    moduletype_resolver,
+)
 
 __all__ = ["ProjectValidator"]
 
@@ -64,19 +72,34 @@ class ProjectValidator:
         registry: dict[str, SattLineProgram],
         resolved_dependencies: Mapping[str, tuple[str, ...]],
         target_plan_keys: set[str],
+        lookup_dependencies: Mapping[str, tuple[str, ...]] | None = None,
+        dependency_entries: DependencyEntryInput | None = None,
     ) -> None:
         self._validate = validate
         self._registry = registry
         self._resolved_dependencies = resolved_dependencies
+        if lookup_dependencies is None:
+            lookup_dependencies = {
+                key: tuple(reversed(dict.fromkeys(dependencies))) for key, dependencies in resolved_dependencies.items()
+            }
+        self._lookup_dependencies = lookup_dependencies
+        if dependency_entries is None:
+            dependency_entries = dependency_entries_from_programs(registry)
         self._target_plan_keys = target_plan_keys
-        #: Dependency closures and the definitions they expose are recomputed by
-        #: several validation passes. The resolved dependency mapping is complete
-        #: before validation runs, and the registry fills in post-order, so every
-        #: key in a unit's closure is registered before that unit's definitions
-        #: are collected. Each memoized answer is then stable for this validator.
+        #: Loading closures are used only to decide which owners a structural
+        #: check covers. Definition selection uses the ordered direct resolver.
         self._closure_cache: dict[frozenset[str], frozenset[str]] = {}
         self._visible_key_cache: dict[str, frozenset[str]] = {}
-        self._definitions_cache: dict[frozenset[str], tuple[tuple[DataType, ...], tuple[ModuleTypeDef, ...]]] = {}
+        self._moduletype_resolver: DefinitionResolver[ModuleTypeDef] = moduletype_resolver(
+            registry,
+            lookup_dependencies,
+            dependency_entries=dependency_entries,
+        )
+        self._datatype_resolver: DefinitionResolver[DataType] = datatype_resolver(
+            registry,
+            lookup_dependencies,
+            dependency_entries=dependency_entries,
+        )
 
     def artifact_diagnostics(
         self,
@@ -85,8 +108,7 @@ class ProjectValidator:
         key: str,
         artifact: ResolvedArtifact,
     ) -> tuple[Diagnostic, ...]:
-        dependencies = self._resolved_dependencies.get(key, ())
-        datatypes, moduletypes = self._visible_definitions(dependencies)
+        datatypes, moduletypes = self._visible_definitions(key)
         binding_diagnostics: list[Diagnostic] = []
         check_type_references(
             basepicture,
@@ -99,7 +121,6 @@ class ProjectValidator:
                 *binding_diagnostics,
                 *self._program_diagnostics(
                     basepicture,
-                    dependencies=dependencies,
                     library=artifact.library,
                     file_name=artifact.code_path.name,
                     key=key,
@@ -127,22 +148,22 @@ class ProjectValidator:
         """Reject a module type whose instantiation chain returns to itself.
 
         A node is one *definition* (owning unit plus folded name), so two
-        libraries that reuse a name are two nodes, not one. A reference is
-        resolved against the closure of the unit that holds it, never against
-        the closure of the unit being checked, because a definition binds to
-        what its own file can see. Checking a wrapper therefore cannot make a
-        dependency's reference point at the wrapper's same-named type. A local
-        definition wins first, then any definition the referencing unit's own
-        closure holds.
+        libraries that reuse a name are two nodes, not one. Each reference is
+        resolved by the shared ordered resolver in the unit that holds it, never
+        in the unit being checked, because a definition binds to what its own
+        file can directly see: itself, then its effective dependency lookup
+        list. Checking a wrapper therefore cannot make a dependency's reference
+        point at the wrapper's same-named type, and a transitive dependency is
+        not directly visible. A local definition wins first.
 
-        Only a cycle whose definitions all lie in the checked unit's closure is
-        reported, so an unrelated branch of the registry can never fail this
+        The loading closure is used only to decide which owners a structural
+        check covers, so an unrelated branch of the registry can never fail this
         unit's load. Only the first cycle matters, and a graph can hold
         exponentially many elementary cycles, so the search stops as soon as it
         finds one.
         """
         visible_by_key = {key: self.visible_plan_keys(key) for key in self._registry}
-        edges_by_owner, labels, owners = _moduletype_edges(self._registry, visible_by_key.__getitem__)
+        edges_by_owner, labels, owners = _moduletype_edges(self._registry, self._moduletype_resolver)
         # One global search decides whether any closure needs the per-unit walk.
         # A project with no recursive module type, which is the normal case,
         # then costs one pass over the edge set instead of a search per unit.
@@ -160,17 +181,16 @@ class ProjectValidator:
         reachable = invoked_moduletypes(
             self._registry,
             self._target_plan_keys,
-            closure_of=self.visible_plan_keys,
+            resolver=self._moduletype_resolver,
         )
         for key, program in list(self._registry.items()):
-            dependencies = self._resolved_dependencies.get(key, ())
             if key in self._target_plan_keys:
-                module_diagnostics = self._validate_code(program.code, dependencies=dependencies)
+                module_diagnostics = self._validate_code(program.code, key=key)
             else:
                 names = reachable.get(key)
                 if not names:
                     continue
-                visible_datatypes, visible_moduletypes = self._visible_definitions(dependencies)
+                visible_datatypes, visible_moduletypes = self._visible_definitions(key)
                 module_diagnostics = tuple(
                     diagnostic
                     for diagnostic in validate_moduletype_definitions(
@@ -200,7 +220,6 @@ class ProjectValidator:
             for key, program in list(self._registry.items()):
                 extra = self._program_diagnostics(
                     program.code,
-                    dependencies=self._resolved_dependencies.get(key, ()),
                     library=program.library,
                     file_name=_source_file_name(program),
                     key=key,
@@ -218,7 +237,7 @@ class ProjectValidator:
         self.validate_invoked()
 
     def closure(self, dependencies: Sequence[str]) -> frozenset[str]:
-        """Plan keys of every unit a set of resolved dependencies reaches."""
+        """Loading-closure plan keys reached by a set of resolved dependencies."""
         memo_key = frozenset(dependencies)
         cached = self._closure_cache.get(memo_key)
         if cached is not None:
@@ -236,41 +255,37 @@ class ProjectValidator:
         return result
 
     def visible_plan_keys(self, key: str) -> frozenset[str]:
-        """Keys of every unit *key* can see: itself plus its transitive deps."""
+        """Loading-closure plan keys covered by *key*: itself plus transitive deps.
+
+        This is the cycle-check coverage set, not the ordered direct visibility
+        used for reference resolution. References see only the current unit and
+        its effective dependency lookup list.
+        """
         cached = self._visible_key_cache.get(key)
         if cached is None:
             cached = frozenset({key}) | self.closure(self._resolved_dependencies.get(key, ()))
             self._visible_key_cache[key] = cached
         return cached
 
-    def _visible_definitions(
-        self, dependencies: Sequence[str]
-    ) -> tuple[tuple[DataType, ...], tuple[ModuleTypeDef, ...]]:
-        """Definitions from this unit's transitive dependency closure.
+    def _visible_definitions(self, key: str) -> tuple[tuple[DataType, ...], tuple[ModuleTypeDef, ...]]:
+        """External definitions directly visible to *key*, selected by order.
 
-        The registry is dependency-first, so filtering it by the closure keeps
-        a deterministic order. Using the whole registry here would let an
-        unrelated target's types hide an unknown-name finding. Two units with
-        the same closure see the same definitions, so the answer is memoized by
-        that closure rather than rebuilt for every unit.
+        Each name has one winning definition: the local definition if one
+        exists (already validated as part of the picture), otherwise the first
+        match in the unit's effective dependency lookup order. The resolver
+        reads the live registry, so a definition registered later is observed
+        rather than frozen from an earlier empty lookup.
         """
-        closure = self.closure(dependencies)
-        cached = self._definitions_cache.get(closure)
-        if cached is not None:
-            return cached
-        datatypes: list[DataType] = []
-        moduletypes: list[ModuleTypeDef] = []
-        for key, program in self._registry.items():
-            if key not in closure:
-                continue
-            datatypes.extend(program.code.datatype_defs)
-            moduletypes.extend(program.code.moduletype_defs)
-        definitions = (tuple(datatypes), tuple(moduletypes))
-        self._definitions_cache[closure] = definitions
-        return definitions
+        datatypes = tuple(
+            definition for owner, definition in self._datatype_resolver.selected_definitions(key) if owner != key
+        )
+        moduletypes = tuple(
+            definition for owner, definition in self._moduletype_resolver.selected_definitions(key) if owner != key
+        )
+        return datatypes, moduletypes
 
-    def _validate_code(self, code: BasePicture, *, dependencies: Sequence[str]) -> tuple[Diagnostic, ...]:
-        visible_datatypes, visible_moduletypes = self._visible_definitions(dependencies)
+    def _validate_code(self, code: BasePicture, *, key: str) -> tuple[Diagnostic, ...]:
+        visible_datatypes, visible_moduletypes = self._visible_definitions(key)
         return tuple(
             diagnostic
             for diagnostic in validate_basepicture(
@@ -302,14 +317,13 @@ class ProjectValidator:
         self,
         basepicture: BasePicture,
         *,
-        dependencies: Sequence[str],
         library: str | None,
         file_name: str,
         key: str,
     ) -> tuple[Diagnostic, ...]:
         if self._validate is LoadValidation.NONE:
             return ()
-        diagnostics = list(self._validate_code(basepicture, dependencies=dependencies))
+        diagnostics = list(self._validate_code(basepicture, key=key))
         diagnostics.extend(
             self._datecode_conflicts(
                 basepicture,
@@ -394,7 +408,7 @@ def _first_closure_cycle(
     visible_by_key: Mapping[str, frozenset[str]],
     edges_by_owner: Mapping[str, Sequence[tuple[str, str]]],
 ) -> tuple[str, ...] | None:
-    """The first cycle in any unit's visible closure, or ``None``."""
+    """The first cycle inside any unit's loading-closure coverage, or ``None``."""
     for visible_keys in visible_by_key.values():
         edges = [edge for owner_key in sorted(visible_keys) for edge in edges_by_owner.get(owner_key, ())]
         cycle = first_cycle(edges)
@@ -405,23 +419,18 @@ def _first_closure_cycle(
 
 def _moduletype_edges(
     programs: Mapping[str, SattLineProgram],
-    closure_of: Callable[[str], frozenset[str]],
+    resolver: DefinitionResolver[ModuleTypeDef],
 ) -> tuple[dict[str, tuple[tuple[str, str], ...]], dict[str, str], dict[str, str]]:
     """The instantiation edges of every definition, grouped by owning unit.
 
     A node is one definition, identified by its owning unit and folded name, so
     two units may each define a type of the same name without becoming a
-    cycle. Each definition's references are resolved against the closure of the
-    unit that holds it (:func:`closure_of`), because a reference binds to what
-    its own file can see. Returns the edges grouped by the source definition's
-    owner, plus the display name and owning unit of every node the cycle report
-    needs. The caller selects the owners that belong to the closure it checks,
-    which is what keeps an unrelated closure's cycle out of this unit's result.
+    cycle. Each definition's references use the shared ordered direct resolver
+    in the unit that holds it, so a reference binds only to what its own file
+    sees. Missing and private references contribute no edge. Returns the edges
+    grouped by the source definition's owner, plus the display name and owning
+    unit of every node the cycle report needs.
     """
-    index: dict[str, list[tuple[str, ModuleTypeDef]]] = {}
-    for program_key, program in programs.items():
-        for moduletype in program.code.moduletype_defs:
-            index.setdefault(fold_identifier(moduletype.name), []).append((program_key, moduletype))
     labels: dict[str, str] = {}
     owners: dict[str, str] = {}
     edges_by_owner: dict[str, list[tuple[str, str]]] = {}
@@ -432,21 +441,15 @@ def _moduletype_edges(
         owners.setdefault(node, programs[owner_key].name)
         return node
 
-    def targets_for(owner_key: str, reference: str) -> list[tuple[str, ModuleTypeDef]]:
-        candidates = index.get(fold_identifier(reference), ())
-        local = [entry for entry in candidates if entry[0] == owner_key]
-        if local:
-            return local
-        visible = closure_of(owner_key)
-        return [entry for entry in candidates if entry[0] in visible]
-
     for owner_key, program in programs.items():
         outgoing = edges_by_owner.setdefault(owner_key, [])
         for moduletype in program.code.moduletype_defs:
             node = node_for(owner_key, moduletype)
             for reference in iter_moduletype_refs(moduletype.submodules):
-                for target_key, target in targets_for(owner_key, reference):
-                    outgoing.append((node, node_for(target_key, target)))
+                selection = resolver.select(owner_key, reference, namespace=DefinitionNamespace.MODULETYPE)
+                if selection.definition is None or selection.owner is None or not selection.found:
+                    continue
+                outgoing.append((node, node_for(selection.owner, selection.definition)))
     return {owner_key: tuple(edges) for owner_key, edges in edges_by_owner.items()}, labels, owners
 
 

@@ -45,6 +45,8 @@ TREE_TAG_VAR_LIST: Final = "var_list"
 TREE_TAG_MODULETYPE_PAR_LIST: Final = "moduletype_par_list"
 TREE_TAG_BASE_MODULE_BODY: Final = "base_module_body"
 TREE_TAG_MODULE_BODY: Final = "module_body"
+TREE_TAG_MODULE_SECTION: Final = "module_section"
+TREE_TAG_MODULE_SECTIONS: Final = "module_sections"
 TREE_TAG_SUBMODULES: Final = "submodules"
 TREE_TAG_MODULETYPE_DEFINITION: Final = "moduletype_definition"
 
@@ -345,11 +347,18 @@ GRAMMAR_REGEX_NAME: Final = (
 #: a signed literal, because a value list such as ``-2.33 -3.12`` separates two
 #: literals with nothing but whitespace and must keep both of them.
 _NUMERIC_SIGN_BLOCKERS: Final = rf'(?:(?<![{GRAMMAR_CHARSET_NAME})"\]])[+-])?'
-GRAMMAR_REGEX_SIGNED_INT: Final = rf"/{_NUMERIC_SIGN_BLOCKERS}\d+/"
-GRAMMAR_REGEX_SIGNED_INT_NOTAIL: Final = rf"/{_NUMERIC_SIGN_BLOCKERS}\d+(?![\d.])(?!(?:[ \t\r\n]*:))/"
-GRAMMAR_REGEX_REAL: Final = rf"/{_NUMERIC_SIGN_BLOCKERS}(?:\d+\.\d+(?:[eE][+-]?\d+)?|\d+[eE][+-]?\d+)/"
+_NUMERIC_DIGITS: Final = r"\d(?:_?\d)*"
+GRAMMAR_REGEX_SIGNED_INT: Final = rf"/{_NUMERIC_SIGN_BLOCKERS}{_NUMERIC_DIGITS}(?![\d_])/"
+GRAMMAR_REGEX_SIGNED_INT_NOTAIL: Final = rf"/{_NUMERIC_SIGN_BLOCKERS}{_NUMERIC_DIGITS}(?![\d._])(?!(?:[ \t\r\n]*:))/"
+GRAMMAR_REGEX_REAL: Final = (
+    rf"/{_NUMERIC_SIGN_BLOCKERS}(?:{_NUMERIC_DIGITS}\.{_NUMERIC_DIGITS}"
+    rf"(?:[eE][+-]?{_NUMERIC_DIGITS})?|{_NUMERIC_DIGITS}[eE][+-]?{_NUMERIC_DIGITS})"
+    rf"(?![\d_])/"
+)
 GRAMMAR_REGEX_REAL_NOTAIL: Final = (
-    rf"/{_NUMERIC_SIGN_BLOCKERS}(?:\d+\.\d+(?:[eE][+-]?\d+)?|\d+[eE][+-]?\d+)(?![ \t\r\n]*:)/"
+    rf"/{_NUMERIC_SIGN_BLOCKERS}(?:{_NUMERIC_DIGITS}\.{_NUMERIC_DIGITS}"
+    rf"(?:[eE][+-]?{_NUMERIC_DIGITS})?|{_NUMERIC_DIGITS}[eE][+-]?{_NUMERIC_DIGITS})"
+    rf"(?![\d_])(?![ \t\r\n]*:)/"
 )
 
 # ---------------------------------------------------------------------------
@@ -570,6 +579,8 @@ __all__ = [
     "TREE_TAG_MODULETYPE_LIST",
     "TREE_TAG_MODULETYPE_PAR_LIST",
     "TREE_TAG_MODULE_BODY",
+    "TREE_TAG_MODULE_SECTION",
+    "TREE_TAG_MODULE_SECTIONS",
     "TREE_TAG_SUBMODULES",
     "TREE_TAG_VAR_LIST",
 ]

@@ -16,6 +16,7 @@ from sattline_parser import parse_source_text
 from sattline_parser.models.ast_model import BasePicture, GraphicsBinding
 from sattline_parser.project import (
     ArtifactLoadError,
+    DependencyDeclarations,
     DependencyGraph,
     DependencyNotFoundError,
     DependencyParseError,
@@ -91,7 +92,30 @@ def test_sattline_program_defaults() -> None:
     program = SattLineProgram(name="p1", code=_code())
     assert program.graphics is None
     assert program.dependencies == ()
+    assert program.dependency_declarations == DependencyDeclarations.empty()
     assert program.format.mode is LoadMode.OFFICIAL
+
+
+def test_sattline_program_derives_dependency_declarations_from_dependencies() -> None:
+    program = SattLineProgram(name="p1", code=_code(), dependencies=("Dep", "dep"))
+
+    assert program.dependency_declarations.spellings == ("Dep", "dep")
+    assert [entry.duplicate for entry in program.dependency_declarations.entries] == [False, True]
+    assert program.dependency_declarations.effective_names == ("Dep",)
+    assert program.dependency_declarations.lookup_names == ("Dep",)
+
+
+def test_sattline_program_keeps_explicit_dependency_declarations() -> None:
+    declarations = DependencyDeclarations.from_text("First\nLast\nFirst\n")
+    program = SattLineProgram(
+        name="p1",
+        code=_code(),
+        dependencies=declarations.spellings,
+        dependency_declarations=declarations,
+    )
+
+    assert program.dependency_declarations is declarations
+    assert program.dependency_declarations.lookup_names == ("Last", "First")
 
 
 def test_sattline_program_fully_specified() -> None:

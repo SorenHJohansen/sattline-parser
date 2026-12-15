@@ -3,7 +3,7 @@
 "Program date: 2026-04-23-12:00:00.000, name: QuotedIdentifiers"
 (* Covers quoted identifier syntax and extended-Latin identifiers.
    Quoted identifiers allow spaces and special characters in variable names.
-   A declared identifier may have at most 20 characters; a longer spelling
+   A declared identifier may have at most 20 bytes including quote delimiters; a longer spelling
    parses and reports SL-V038 rather than failing in the lexer.
    Keyword-prefixed identifiers (e.g. IFState, ANDFailed) are valid because
    keywords are only tokenized as standalone words.

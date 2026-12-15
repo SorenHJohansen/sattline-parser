@@ -66,8 +66,24 @@ def test_every_valid_fixture_has_a_module_definition() -> None:
         assert bp.moduledef is not None, path.name
 
 
-def test_fixture_repeated_moduledef_blocks_is_rejected() -> None:
-    _rejects_fixture("invalid", "RepeatedModuleDefBlocks.s")
+def test_fixture_repeated_module_sections_are_preserved_in_order() -> None:
+    bp = _load_fixture("RepeatedModuleDefBlocks.s", "edge_cases")
+    assert [section.kind for section in bp.sections] == [
+        "localvariables",
+        "moduledef",
+        "modulecode",
+        "moduledef",
+        "modulecode",
+    ]
+    assert bp.moduledef is not None
+    assert bp.modulecode is not None
+
+
+def test_fixture_module_code_without_module_def_is_accepted() -> None:
+    bp = _load_fixture("ModuleCodeWithoutModuleDef.s", "edge_cases")
+    assert bp.moduledef is None
+    assert bp.modulecode is not None
+    assert [section.kind for section in bp.sections] == ["localvariables", "modulecode"]
 
 
 def test_fixture_graph_object_enable_tails_keep_tail_content() -> None:
@@ -140,7 +156,7 @@ def test_fixture_deeply_nested_comments_roundtrip_as_single_comment() -> None:
 
 
 def test_invalid_fixtures_are_rejected() -> None:
-    _rejects_fixture("invalid", "ModuleCodeWithoutModuleDef.s")
+    _rejects_fixture("invalid", "DottedMappingFieldMismatch.s")
     _rejects_fixture("invalid", "GraphObjectsDoubleLayer.s")
     _rejects_fixture("invalid", "UnterminatedComment.s")
     _rejects_fixture("invalid", "CoordInVarTail.s")

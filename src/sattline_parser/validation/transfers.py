@@ -42,9 +42,9 @@ def check_parameter_transfers(
 
     ``parameters`` are the formals the mappings target, ``subject`` names the
     declaration in the sentence (``Submodule Child`` or ``Module type T``), and
-    ``scope`` is the scope the mapping sources resolve in. A dotted target
-    resolves through the type graph, so ``Settings.Flag => Counter`` is compared
-    against the field's datatype rather than the record's.
+    ``scope`` is the scope the mapping sources resolve in. A mapping target is
+    one formal identifier; a hand-built dotted target still resolves through
+    the type graph.
     """
     formals = {fold_identifier(parameter.name): parameter for parameter in parameters}
     for mapping in mappings:

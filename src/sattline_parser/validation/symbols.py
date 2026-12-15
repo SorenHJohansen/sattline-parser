@@ -65,7 +65,9 @@ def resolve_var_chain(ref: VarRef, scope: Scope, records: dict[str, DataType]) -
     write rule can see a ``Const`` root: the leaf field of ``Rec.Field`` carries
     its own modifiers, not the root's.
     """
-    parts = ref.name.split(".")
+    parts = tuple(segment.spelling for segment in ref.segments if segment.spelling)
+    if not parts:
+        return ()
     current = scope.lookup(parts[0])
     if current is None:
         return ()

@@ -18,7 +18,7 @@ from sattline_parser.models.clauses import (
 )
 from sattline_parser.models.tails import Tail
 
-from ._module_shared import InterimCoords, TransformerItem, float_tuple, meta_span, v_args
+from ._module_shared import InterimCoords, ModuleHeaderLayout, TransformerItem, float_tuple, meta_span, v_args
 from ._payloads import Zoomable
 from ._tokens_mixin import token_span
 
@@ -99,9 +99,20 @@ class ModuleHeaderMixin:
             span=meta_span(meta),
         )
 
+    def module_header_layout(self, items: list[TransformerItem]) -> ModuleHeaderLayout:
+        """Grammar module_header_layout -> optional coordinates plus arguments."""
+        coords: InterimCoords | None = None
+        arguments = ModuleArguments()
+        for item in items:
+            if isinstance(item, InterimCoords):
+                coords = item
+            elif isinstance(item, ModuleArguments):
+                arguments = item
+        return ModuleHeaderLayout(coords=coords, arguments=arguments)
+
     @v_args(meta=True)
     def module_header(self, meta: Meta, items: list[TransformerItem]) -> ModuleHeader:
-        """Grammar module_header -> ModuleHeader with position, arguments, layer, enable."""
+        """Grammar module_header -> ModuleHeader with optional position, arguments, layer."""
         name: str | None = None
         coords5: tuple[float, float, float, float, float] | None = None
         coord_tails: list[Tail] = []
@@ -113,6 +124,16 @@ class ModuleHeaderMixin:
         for it in items:
             if isinstance(it, CodeComment):
                 description_comments.append(it)
+            elif isinstance(it, ModuleHeaderLayout):
+                arguments = it.arguments
+                layout_coords = it.coords
+                if layout_coords is not None:
+                    coords = float_tuple(layout_coords.coords, 5)
+                    if coords is not None:
+                        coords5 = (coords[0], coords[1], coords[2], coords[3], coords[4])
+                        coord_tails.extend(layout_coords.tails or ())
+                        coordinate_tails = layout_coords.coord_tails or ()
+                        coordinate_clippings = layout_coords.coord_clippings or ()
             elif isinstance(it, str) and not isinstance(it, Token):
                 if name is None:
                     name = it
@@ -125,9 +146,6 @@ class ModuleHeaderMixin:
                     coordinate_clippings = it.coord_clippings or ()
             elif isinstance(it, ModuleArguments):
                 arguments = it
-
-        if coords5 is None:
-            raise ValueError("module_header missing invoke_coord")
 
         return ModuleHeader(
             name=name or "",

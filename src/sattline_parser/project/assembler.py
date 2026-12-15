@@ -163,6 +163,7 @@ class ProjectAssembler:
             code=basepicture,
             graphics=graphics,
             dependencies=artifact.dependencies,
+            dependency_declarations=artifact.dependency_declarations,
             format=ProgramFormat(
                 mode=body_mode(artifact.code_path.suffix, self._mode),
                 code_ext=artifact.code_path.suffix.lower(),
