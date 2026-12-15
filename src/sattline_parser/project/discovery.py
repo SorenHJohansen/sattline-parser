@@ -369,6 +369,7 @@ class ProjectLookup:
         index: SourceIndex | None = None,
         cache: FileLookupCache | None = None,
         debug: Callable[[str], None] | None = None,
+        strict: bool = True,
     ) -> None:
         #: The effective roots. A later root with a name an earlier root already
         #: holds is shadowed and never searched.
@@ -377,6 +378,9 @@ class ProjectLookup:
         #: resolves every name in the same order.
         self._ordered = self._roots
         self._mode = mode
+        #: Whether source selection rejects the other artifact family. Fallback
+        #: policy is separate from the selected mode.
+        self._strict = strict
         self._index = index if index is not None else SourceIndex(self._roots)
         self._cache = cache
         self._debug = debug
@@ -384,6 +388,11 @@ class ProjectLookup:
     def _dbg(self, message: str) -> None:
         if self._debug is not None:
             self._debug(message)
+
+    @property
+    def _cache_mode(self) -> str:
+        """The cache key suffix, distinct for strict and two-way selection."""
+        return self._mode.value if self._strict else f"{self._mode.value}:fallback"
 
     def _find_in_base(self, name: str, extensions: Sequence[str], base: Path, *, kind: str) -> Path | None:
         """Resolve ``name`` against a single base via its index, then a stat fallback."""
@@ -445,12 +454,12 @@ class ProjectLookup:
         """
         if self._cache is None:
             return None
-        cached = self._cache.get(kind, name, self._mode.value)
+        cached = self._cache.get(kind, name, self._cache_mode)
         if not cached:
             return None
         base = Path(cached["base_dir"])
         if not cached["base_dir"] or not _is_allowed_base(self._roots, base):
-            self._cache.forget(kind, name, self._mode.value)
+            self._cache.forget(kind, name, self._cache_mode)
             return None
         # The position is matched lexically too, so a rejected or accepted
         # recorded base is never resolved: only the trusted ordered roots are.
@@ -460,7 +469,7 @@ class ProjectLookup:
             None,
         )
         if position is None:
-            self._cache.forget(kind, name, self._mode.value)
+            self._cache.forget(kind, name, self._cache_mode)
             return None
         for outranking in ordered[:position]:
             found = self._find_in_base(name, extensions, outranking, kind=kind)
@@ -479,12 +488,12 @@ class ProjectLookup:
             self._dbg(f"Using cached {kind} file: {found}")
             self._remember(kind, name, base, found.suffix.lower())
             return found, base
-        self._cache.forget(kind, name, self._mode.value)
+        self._cache.forget(kind, name, self._cache_mode)
         return None
 
     def _remember(self, kind: str, name: str, base: Path, ext: str) -> None:
         if self._cache is not None:
-            self._cache.set(kind, name, self._mode.value, base, ext)
+            self._cache.set(kind, name, self._cache_mode, base, ext)
 
     def _find_with_base(self, name: str, kind: ArtifactKind) -> tuple[Path, Path] | None:
         """Resolve ``name`` and return ``(path, resolving_base)``, or ``None``."""
@@ -493,7 +502,7 @@ class ProjectLookup:
                 f"{kind.value} companions are resolved beside the body that owns them, "
                 f"not through the ordered roots; use the companion resolver for the body"
             )
-        extensions = candidate_extensions(kind, self._mode)
+        extensions = candidate_extensions(kind, self._mode, strict=self._strict)
         kind_value = kind.value
         cached = self._find_in_cached_base(kind_value, name, extensions, ordered=self._ordered)
         if cached is not None:

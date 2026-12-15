@@ -133,7 +133,8 @@ def test_documentation_table_matches_the_registry() -> None:
 def test_markdown_table_can_hide_retired_rules() -> None:
     table = render_markdown_table(include_retired=False)
 
-    assert "SL-V001" not in table
+    assert "SL-V001" in table
+    assert "SL-V003" not in table
     assert "SL-V004" in table
 
 

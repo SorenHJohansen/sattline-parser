@@ -67,9 +67,11 @@ class ProjectAssembler:
         debug: Callable[[str], None] | None,
         companions: CompanionIndex,
         diagnose: Diagnose,
+        strict: bool = True,
         companion_loader: CompanionLoader | None = None,
     ) -> None:
         self._mode = mode
+        self._strict = strict
         self._registry = registry
         self._validator = validator
         self._debug = debug
@@ -197,6 +199,13 @@ class ProjectAssembler:
                 wanted=companion_extensions_for_code(code_path.suffix, self._mode),
                 family=ALL_GRAPHICS_EXTENSIONS,
             )
+            if self._strict:
+                self._diagnose(
+                    LoadDiagnosticKind.GRAPHICS_MISSING,
+                    name,
+                    f"no graphics companion beside {code_path.name!r}; source loaded without graphics",
+                    code_path,
+                )
             return None, None
         graphics = _load_graphics(
             self._dbg,

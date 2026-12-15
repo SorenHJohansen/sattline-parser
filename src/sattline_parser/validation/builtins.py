@@ -8,6 +8,7 @@ than rebuilding the view on every checked call.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cache
 from typing import Final
@@ -17,6 +18,7 @@ from sattline_parser.builtins.functions import (
 )
 from sattline_parser.builtins.functions import (
     BuiltinParameter,
+    BuiltinReturnRule,
     get_function_signature,
 )
 from sattline_parser.models.ast_model import ScalarDatatype
@@ -50,6 +52,23 @@ class BuiltinFunction:
     parameters: tuple[BuiltinParameter, ...] = ()
     kind: str = "function"
     return_type: str | None = None
+    return_rules: tuple[BuiltinReturnRule, ...] = ()
+
+    def resolve_return_type(self, argument_types: Sequence[object]) -> str | None:
+        """Resolve a function result from argument datatypes."""
+        if not self.return_rules:
+            return self.return_type
+        for rule in self.return_rules:
+            index = rule.argument - 1
+            if index >= len(argument_types):
+                continue
+            actual = argument_types[index]
+            if actual is None:
+                continue
+            raw = actual.value if isinstance(actual, ScalarDatatype) else actual
+            if fold_identifier(str(raw)) == fold_identifier(rule.datatype):
+                return rule.return_type
+        return None
 
 
 @cache
@@ -78,6 +97,7 @@ def _adapt(signature: _BuiltinFunction) -> BuiltinFunction:
         parameters=signature.parameters,
         kind=signature.kind,
         return_type=signature.return_type,
+        return_rules=signature.return_rules,
     )
 
 

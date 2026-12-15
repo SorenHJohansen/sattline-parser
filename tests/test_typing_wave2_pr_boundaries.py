@@ -57,6 +57,29 @@ def test_parse_parameter_validates_direction_choice() -> None:
         functions._parse_parameter(entry)
 
 
+def test_availability_from_missing_meta_defaults_to_incomplete() -> None:
+    availability = functions._availability_from_meta({})
+
+    assert availability.universal_complete is False
+    assert availability.configuration_bound_count == 0
+    assert availability.configuration_bound_included is False
+    assert availability.configuration_bound_reason == ""
+
+
+def test_parse_parameter_validates_collection_role_choice() -> None:
+    entry: dict[str, object] = {
+        "name": "Arg",
+        "datatype": "Integer",
+        "direction": "in",
+        "sorting": "RS",
+        "ownership": "RO",
+        "collection_role": 1,
+    }
+
+    with pytest.raises(JsonShapeError, match=r"parameter\.collection_role: expected one of"):
+        functions._parse_parameter(entry)
+
+
 def test_parse_function_validates_parameters_and_kind() -> None:
     bad_parameters = _function_entry()
     bad_parameters["parameters"] = "not-an-array"

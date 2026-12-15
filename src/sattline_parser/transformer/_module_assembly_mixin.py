@@ -408,7 +408,7 @@ class ModuleAssemblyMixin:
         param_mappings: list[ParameterMapping] = []
         scan_group_info: GroupConnInfo | None = None
         trailing_comments: list[CodeComment] = []
-        is_frame_module = any(it is True for it in items)
+        is_frame_module = False
 
         for item in flatten_items(items):
             if isinstance(item, ModuleHeader) and header is None:
@@ -417,6 +417,8 @@ class ModuleAssemblyMixin:
                 trailing_comments.append(item)
             elif isinstance(item, int) and not isinstance(item, bool) and datecode is None:
                 datecode = item
+            elif item is True:
+                is_frame_module = True
             elif isinstance(item, GroupConnInfo):
                 scan_group_info = item
             elif is_tree(item) and item.data == const.TREE_TAG_MODULETYPE_PAR_LIST:
@@ -456,6 +458,14 @@ class ModuleAssemblyMixin:
             trailing_comments=trailing_comments,
             sections=sections,
         )
+
+    def module_options(self, items: list[TransformerItem]) -> list[TransformerItem]:
+        """Grammar module_options -> flat list of option payloads."""
+        return [item for item in items if item is True or isinstance(item, GroupConnInfo)]
+
+    def moduletype_options(self, items: list[TransformerItem]) -> list[TransformerItem]:
+        """Grammar moduletype_options -> flat list of group connection payloads."""
+        return [item for item in items if isinstance(item, GroupConnInfo)]
 
     def frame_module(self, _items: list[TransformerItem]) -> Literal[True]:
         """Grammar frame_module -> marker that selects a ``FrameModule``.

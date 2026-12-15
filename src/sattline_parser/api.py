@@ -21,6 +21,7 @@ from lark import Lark
 
 from .errors import PARSE_FAILURES, ParseErrorDetails, SourceTooDeepError, describe_parse_error, source_line_at
 from .models.ast_model import BasePicture, DataType, ModuleTypeDef
+from .models.semantics import SEMANTIC_FINGERPRINT_VERSION, semantic_fingerprint
 from .preprocessing import render_ide_text
 from .source_document import split_source_lines
 from .source_io import (
@@ -76,6 +77,7 @@ def parse_and_validate(
 __all__ = [
     "MAX_SOURCE_DEPTH",
     "PARSE_FAILURES",
+    "SEMANTIC_FINGERPRINT_VERSION",
     "ParseErrorDetails",
     "SourceTooDeepError",
     "build_lark_parser",
@@ -89,6 +91,7 @@ __all__ = [
     "parse_source_text",
     "read_text_cp1252",
     "render_ide_text",
+    "semantic_fingerprint",
     "source_line_at",
     "source_text_for_parse",
     "split_source_lines",

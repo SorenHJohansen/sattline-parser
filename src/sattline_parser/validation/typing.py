@@ -17,8 +17,8 @@ returns ``None`` for anything it cannot determine, and every caller skips
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Mapping
 from collections.abc import Sequence as AbcSequence
+from datetime import date as _date
 from enum import StrEnum
 from typing import Protocol, TypeGuard
 
@@ -47,6 +47,12 @@ from sattline_parser.models.identifiers import parse_identifier_segments
 from sattline_parser.names import fold_identifier
 from sattline_parser.validation.symbols import Scope
 from sattline_parser.validation.type_graph import TypeGraph
+from sattline_parser.validation.type_rules import (
+    TypeOutcome,
+    assignment_outcome,
+    conditional_outcome,
+    mapped_literal_outcome,
+)
 
 
 class TypeFamily(StrEnum):
@@ -85,25 +91,13 @@ _STRING_SIMPLE_TYPES: frozenset[ScalarDatatype] = frozenset(
 
 _ANYTYPE = fold_identifier("anytype")
 
-#: Runtime suffixes a step exposes through its node shape.
-SFC_STEP_ACCESSOR_SUFFIXES: frozenset[str] = frozenset({"x", "hold", "reset", "t"})
-#: Runtime suffixes a sequence exposes once it enables ``SeqControl``.
-SFC_SEQUENCE_ACCESSOR_SUFFIXES: frozenset[str] = frozenset({"hold", "reset", "disable"})
-#: Fallback for a root whose element kind is not recorded, such as a name
-#: reached only through the program-wide SFC set in a mapping.
-SFC_ACCESSOR_SUFFIXES: frozenset[str] = SFC_STEP_ACCESSOR_SUFFIXES | SFC_SEQUENCE_ACCESSOR_SUFFIXES
-
 
 _PLAIN_DURATION_LITERAL_RE = re.compile(r"\d+(?:\.\d+)?")
-_DURATION_COMPONENT_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\d+d", re.IGNORECASE),
-    re.compile(r"\d+h", re.IGNORECASE),
-    re.compile(r"\d+m(?!s)", re.IGNORECASE),
-    re.compile(r"\d+(?:\.\d+)?s", re.IGNORECASE),
-    re.compile(r"\d+ms", re.IGNORECASE),
-)
-_TIME_LITERAL_RE = re.compile(r"\d{4}-\d{2}-\d{2}-\d{2}:\d{2}:\d{2}\.\d{3}")
+_DURATION_UNITS: tuple[str, ...] = ("d", "h", "m", "s", "ms")
+_TIME_LITERAL_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})-(\d{2}):(\d{2}):(\d{2})\.(\d{3})\Z")
 _TYPO_SUGGESTION_MAX_DISTANCE = 2
+_TIME_COMPONENT_ACCESSORS: frozenset[str] = frozenset(fold_identifier(name) for name in ("Date", "Time"))
+_DURATION_COMPONENT_ACCESSORS: frozenset[str] = frozenset(fold_identifier(name) for name in ("Days", "Milliseconds"))
 
 
 def datatype_family(datatype: ScalarDatatype | str) -> TypeFamily | None:
@@ -190,6 +184,9 @@ class FieldSpec(Protocol):
     @property
     def state(self) -> bool | None: ...
 
+    @property
+    def const(self) -> bool | None: ...
+
 
 class FieldGraph(Protocol):
     """Structural view of a record field graph."""
@@ -202,6 +199,11 @@ def resolve_variable_field_datatype(
     field_path: tuple[str, ...],
     type_graph: FieldGraph,
 ) -> ScalarDatatype | str | None:
+    if isinstance(type_graph, TypeGraph):
+        if not field_path:
+            return variable.datatype
+        chain = type_graph.resolve_field_path(variable.datatype, field_path)
+        return None if chain is None else chain[-1].datatype
     current: ScalarDatatype | str = variable.datatype
     for field_name in field_path:
         if isinstance(current, ScalarDatatype):
@@ -245,44 +247,29 @@ def unresolved_reference_is_a_defect(ref: VarRef, scope: Scope, type_graph: Type
     if not field_path:
         return False
     current: ScalarDatatype | str = base.datatype
+    owner: tuple[str | None, str | None, str | None] | None = None
     for field_name in field_path:
-        # A temporal value reached at any point exposes the same component
-        # accessors as a temporal root, so its tail is never a field typo.
-        if current in {ScalarDatatype.TIME, ScalarDatatype.DURATION}:
-            return False
+        if current is ScalarDatatype.TIME:
+            if fold_identifier(field_name) not in _TIME_COMPONENT_ACCESSORS:
+                return True
+            current = ScalarDatatype.STRING
+            continue
+        if current is ScalarDatatype.DURATION:
+            if fold_identifier(field_name) not in _DURATION_COMPONENT_ACCESSORS:
+                return True
+            current = ScalarDatatype.INTEGER
+            continue
         if isinstance(current, ScalarDatatype):
             return True
-        if not type_graph.has_known_fields(str(current)):
+        record = type_graph.record_in_context(str(current), owner)
+        if record is None or not record.shape_known:
             return False
-        field = type_graph.field(str(current), field_name)
+        field = record.fields_by_key.get(fold_identifier(field_name))
         if field is None:
             return True
         current = field.datatype
+        owner = record.owner
     return False
-
-
-def is_sfc_runtime_accessor(
-    ref: VarRef,
-    sfc_names: Collection[str],
-    sfc_accessors: Mapping[str, frozenset[str]],
-) -> bool:
-    """Whether *ref* is a dotted runtime field of a known SFC element.
-
-    A root declared in the current module uses its element-kind set, so
-    ``Step.X`` and ``Seq.Hold`` are accessors while ``Seq.X`` and ``Step.Foo``
-    are not. A root known only by name has no element-kind entry, so the generic
-    accessor names apply; that is the case for a mapping source, where the
-    sequence may live in another module of the same program.
-    """
-    parts = tuple(segment.spelling for segment in ref.segments if segment.spelling)
-    if len(parts) != 2:
-        return False
-    root, suffix = parts
-    key = fold_identifier(root)
-    allowed = sfc_accessors.get(key)
-    if allowed is not None:
-        return suffix.casefold() in allowed
-    return key in sfc_names and suffix.casefold() in SFC_ACCESSOR_SUFFIXES
 
 
 def resolve_ref_state(
@@ -307,6 +294,11 @@ def resolve_ref_state(
         return bool(variable.state)
     current: ScalarDatatype | str = variable.datatype
     state = False
+    if isinstance(type_graph, TypeGraph):
+        chain = type_graph.resolve_field_path(variable.datatype, field_path)
+        if chain is None:
+            return None
+        return bool(chain[-1].state)
     for field_name in field_path:
         if isinstance(current, ScalarDatatype):
             return None
@@ -319,6 +311,13 @@ def resolve_ref_state(
 
 
 def is_valid_duration_literal(value: object) -> bool:
+    """Whether *value* is a well-formed duration payload.
+
+    Components are ordered ``d``, ``h``, ``m``, ``s``, ``ms``. An underscore
+    may separate components, only the final component may carry a fraction, and
+    data after a fractional component is rejected. A standalone number is valid
+    only when it is zero; every other standalone number requires a unit.
+    """
     if not isinstance(value, str):
         return False
 
@@ -332,18 +331,59 @@ def is_valid_duration_literal(value: object) -> bool:
         return False
 
     if _PLAIN_DURATION_LITERAL_RE.fullmatch(text):
-        return True
+        return all(char in "0." for char in text)
 
     position = 0
-    matched_component = False
-    for pattern in _DURATION_COMPONENT_PATTERNS:
-        match = pattern.match(text, position)
-        if match is None:
-            continue
-        matched_component = True
-        position = match.end()
+    last_component = -1
+    components = 0
+    while position < len(text):
+        if components > 0 and text[position] == "_":
+            position += 1
+            if position >= len(text) or text[position] == "_":
+                return False
+        digit_start = position
+        while position < len(text) and text[position].isdigit():
+            position += 1
+        if position == digit_start:
+            return False
+        fractional = False
+        if position < len(text) and text[position] == ".":
+            fractional = True
+            position += 1
+            fraction_start = position
+            while position < len(text) and text[position].isdigit():
+                position += 1
+            if position == fraction_start:
+                return False
+        remainder = text[position:].lower()
+        if remainder.startswith("ms"):
+            unit = "ms"
+            position += 2
+        elif remainder.startswith("d"):
+            unit = "d"
+            position += 1
+        elif remainder.startswith("h"):
+            unit = "h"
+            position += 1
+        elif remainder.startswith("m"):
+            unit = "m"
+            position += 1
+        elif remainder.startswith("s"):
+            unit = "s"
+            position += 1
+        else:
+            return False
+        component_index = _DURATION_UNITS.index(unit)
+        if component_index <= last_component:
+            return False
+        last_component = component_index
+        components += 1
+        if fractional and position != len(text):
+            return False
+        if position < len(text) and text[position] not in {"_"} and not text[position].isdigit():
+            return False
 
-    return matched_component and position == len(text)
+    return components > 0
 
 
 def _is_object_dict(value: object) -> TypeGuard[dict[object, object]]:
@@ -362,7 +402,18 @@ def extract_time_literal(value: object) -> str | None:
 
 
 def is_valid_time_literal(value: object) -> bool:
-    return isinstance(value, str) and _TIME_LITERAL_RE.fullmatch(value.strip()) is not None
+    """Whether *value* is a time payload with a real calendar date and clock time."""
+    if not isinstance(value, str):
+        return False
+    match = _TIME_LITERAL_RE.fullmatch(value.strip())
+    if match is None:
+        return False
+    year, month, day, hour, minute, second, _millisecond = (int(group) for group in match.groups())
+    try:
+        _date(year, month, day)
+    except ValueError:
+        return False
+    return 0 <= hour <= 23 and 0 <= minute <= 59 and 0 <= second <= 59
 
 
 def infer_literal_datatype(value: object, *, is_duration: bool = False) -> ScalarDatatype | str | None:
@@ -387,16 +438,26 @@ def literal_matches_expected_datatype(
     *,
     is_duration: bool = False,
 ) -> bool:
-    if has_time_literal_marker(literal) and not is_valid_time_literal(extract_time_literal(literal)):
-        return False
+    if has_time_literal_marker(literal):
+        if not is_valid_time_literal(extract_time_literal(literal)):
+            return False
+        return _is_time_datatype(expected) or _is_duration_datatype(expected)
 
     actual = infer_literal_datatype(literal, is_duration=is_duration)
-    if assignment_type_matches(actual, expected):
+    if actual is None or expected is None:
         return True
-
-    return (isinstance(literal, str) and _is_duration_datatype(expected) and is_valid_duration_literal(literal)) or (
-        isinstance(literal, str) and _is_time_datatype(expected) and is_valid_time_literal(literal)
-    )
+    normalized_actual = _normalize(actual)
+    normalized_expected = _normalize(expected)
+    if is_anytype_datatype(normalized_actual) or is_anytype_datatype(normalized_expected):
+        return True
+    if is_string_simple_type(normalized_actual) and is_string_simple_type(normalized_expected):
+        return True
+    outcome = mapped_literal_outcome(normalized_expected, normalized_actual)
+    if outcome is TypeOutcome.ACCEPT or outcome is TypeOutcome.CONVERT:
+        return True
+    if isinstance(literal, str) and _is_duration_datatype(expected) and is_valid_duration_literal(literal):
+        return True
+    return bool(isinstance(literal, str) and _is_time_datatype(expected) and is_valid_time_literal(literal))
 
 
 def _is_duration_datatype(datatype: ScalarDatatype | str | None) -> bool:
@@ -454,25 +515,9 @@ def assignment_type_matches(
     actual: ScalarDatatype | str | None,
     expected: ScalarDatatype | str | None,
 ) -> bool:
-    normalized_actual = _normalize(actual)
-    normalized_expected = _normalize(expected)
-    if normalized_actual is None or normalized_expected is None:
-        return True
-    if is_anytype_datatype(normalized_actual) or is_anytype_datatype(normalized_expected):
-        return True
-    if is_numeric_datatype(normalized_actual) and is_numeric_datatype(normalized_expected):
-        # The parser accepts both numeric directions: a narrowing real into
-        # integer is not rejected because no such assignment is established.
-        return True
-    if normalized_actual == const.GRAMMAR_VALUE_TIME_VALUE:
-        return normalized_expected in {ScalarDatatype.TIME, ScalarDatatype.DURATION}
-    if isinstance(normalized_expected, ScalarDatatype):
-        if not isinstance(normalized_actual, ScalarDatatype):
-            return False
-        return builtin_type_matches(normalized_actual, normalized_expected, direction="in")
-    if isinstance(normalized_actual, ScalarDatatype):
-        return False
-    return fold_identifier(format_datatype(normalized_actual)) == fold_identifier(format_datatype(normalized_expected))
+    """Ordinary assignment compatibility (actual source, expected destination)."""
+    outcome = assignment_outcome(expected, actual)
+    return outcome is TypeOutcome.ACCEPT or outcome is TypeOutcome.CONVERT or outcome is TypeOutcome.UNPROVEN
 
 
 def merge_numeric_types(datatypes: AbcSequence[ScalarDatatype | str | None]) -> ScalarDatatype | None:
@@ -486,22 +531,11 @@ def merge_numeric_types(datatypes: AbcSequence[ScalarDatatype | str | None]) -> 
 def merge_compatible_types(
     datatypes: AbcSequence[ScalarDatatype | str | None],
 ) -> ScalarDatatype | str | None:
-    filtered = [_normalize(datatype) for datatype in datatypes if datatype is not None]
-    if not filtered:
+    """Conditional-expression branch result for compatible branches."""
+    outcome, result = conditional_outcome(datatypes)
+    if outcome is not TypeOutcome.ACCEPT:
         return None
-
-    first = filtered[0]
-    if all(datatype == first for datatype in filtered[1:]):
-        return first
-
-    numeric = merge_numeric_types(filtered)
-    if numeric is not None:
-        return numeric
-
-    if all(is_string_simple_type(datatype) for datatype in filtered):
-        return ScalarDatatype.STRING
-
-    return None
+    return result
 
 
 def expression_is_zero_literal(node: object) -> bool:
@@ -548,7 +582,13 @@ def infer_expression_datatype(
         return merge_compatible_types(branch_types)
     if isinstance(expr, FuncCall):
         signature = get_function_signature(expr.name)
-        if signature is None or signature.return_type is None:
+        if signature is None:
+            return None
+        if signature.return_rules:
+            argument_types = [infer_expression_datatype(arg, scope, type_graph) for arg in expr.args]
+            resolved = signature.resolve_return_type(argument_types)
+            return None if resolved is None else normalize_builtin_datatype(resolved)
+        if signature.return_type is None:
             return None
         return normalize_builtin_datatype(signature.return_type)
     return None

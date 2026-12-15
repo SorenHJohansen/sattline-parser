@@ -111,9 +111,11 @@ class ProjectPlanner:
         diagnose: Callable[..., None],
         artifact_resolver: ArtifactResolver | None = None,
         companions: CompanionIndex | None = None,
+        strict: bool = True,
     ) -> None:
         self._lookup = lookup
         self._mode = mode
+        self._strict = strict
         self._debug = debug
         self._diagnose = diagnose
         self._artifact_resolver = artifact_resolver or self.resolve_artifact
@@ -188,7 +190,7 @@ class ProjectPlanner:
         and names the file once, instead of failing the load on a target the
         resolver could only refuse.
         """
-        candidates = code_ext_candidates(self._mode)
+        candidates = code_ext_candidates(self._mode, strict=self._strict)
         for path in self._lookup.unusable_code_files():
             if path.suffix.lower() not in candidates:
                 continue

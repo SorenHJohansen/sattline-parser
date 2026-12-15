@@ -21,6 +21,16 @@ from sattline_parser.models.expressions import (
     UnaryOp,
     VarRef,
 )
+from sattline_parser.models.semantics import (
+    SEMANTIC_FINGERPRINT_VERSION,
+    ExpressionKind,
+    FieldRole,
+    StatementKind,
+    expression_kind,
+    field_role,
+    semantic_fingerprint,
+    statement_kind,
+)
 from sattline_parser.preprocessing import (
     is_compressed,
     preprocess_sl_text,
@@ -48,6 +58,7 @@ from .serialization import to_json, to_jsonable
 if TYPE_CHECKING:
     from .project import (
         parse_distribution_file,
+        parse_distribution_syntax,
         parse_distribution_text,
         parse_graphics_file,
         parse_graphics_text,
@@ -60,6 +71,7 @@ if TYPE_CHECKING:
 _PROJECT_EXPORTS = frozenset(
     {
         "parse_distribution_file",
+        "parse_distribution_syntax",
         "parse_distribution_text",
         "parse_graphics_file",
         "parse_graphics_text",
@@ -81,6 +93,7 @@ def __getattr__(name: str) -> object:
 
 __all__ = [
     "MAX_SOURCE_DEPTH",
+    "SEMANTIC_FINGERPRINT_VERSION",
     "Assignment",
     "BasePicture",
     "BinOp",
@@ -88,6 +101,8 @@ __all__ = [
     "Compare",
     "Diagnostic",
     "DiagnosticCode",
+    "ExpressionKind",
+    "FieldRole",
     "FuncCall",
     "FuncCallStmt",
     "IfStmt",
@@ -98,6 +113,7 @@ __all__ = [
     "SLTransformer",
     "SourceSpan",
     "SourceTooDeepError",
+    "StatementKind",
     "TernaryOp",
     "UnaryOp",
     "VarRef",
@@ -106,10 +122,13 @@ __all__ = [
     "constants",
     "create_parser",
     "describe_parse_error",
+    "expression_kind",
+    "field_role",
     "is_compressed",
     "iter_child_nodes",
     "parse_and_validate",
     "parse_distribution_file",
+    "parse_distribution_syntax",
     "parse_distribution_text",
     "parse_graphics_file",
     "parse_graphics_text",
@@ -121,7 +140,9 @@ __all__ = [
     "render_ide_text",
     "resolve_distribution_companion_path",
     "resolve_graphics_companion_path",
+    "semantic_fingerprint",
     "split_source_lines",
+    "statement_kind",
     "to_json",
     "to_jsonable",
     "validate_basepicture",

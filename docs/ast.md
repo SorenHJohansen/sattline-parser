@@ -261,11 +261,15 @@ the parsed spelling (`"variable_name"` or `"value"`) and is stored as that
 string. Neither type should be converted to the other style.
 
 `attribute_order` keeps declaration modifiers in source order, lowercased. The
-order matters: `State OpSave` is valid, while `OpSave State` and
-`OpSave Const` are not. Boolean flags alone cannot express that rule.
+order matters: `State` may appear before `Secure` or `OpSave`, while `Const`
+must appear alone and only one of `Secure` and `OpSave` is allowed. Boolean
+flags alone cannot express that rule.
 
 `datecode` is `None` when the source omitted it. The parser never stamps an
 import date or invents a default. Stamping is a separate consumer operation.
+`effective_datecode` keeps the written field untouched and returns the reduced
+value for datecode comparison: a value at or above 2,000,000,000 has
+2,000,000,000 subtracted once.
 
 `BasePicture.header_info` holds the three quoted header lines as written and the
 optional change description comment. `program_name` is the convenience view
@@ -850,6 +854,76 @@ and a spelled literal would be indistinguishable from a string value. Read
 `span`, `clamped`, and `written` on the model when the source text matters. The
 same contract applies to the CLI JSON schemas, which are documented in
 [cli.md](cli.md).
+
+## Semantic fingerprint and node kinds
+
+`semantic_fingerprint(value)` encodes a model value into versioned, tagged
+canonical bytes for comparing revisions without presentation noise. The
+encoding starts with a header carrying `SEMANTIC_FINGERPRINT_VERSION`, and the
+bytes are the comparison value; a caller that needs a short digest hashes them.
+The fingerprint is not stored in the AST cache or anywhere else, so it adds no
+cache format. The encoder walks dataclasses and sequences with an explicit
+stack, so a deeply nested expression within the parser depth limit does not
+grow the Python call stack.
+
+| Value | Encoding rule |
+| --- | --- |
+| `None` | dedicated tag |
+| `bool` | true and false have separate tags, so `True` and `1` differ |
+| `int`, `IntLiteral` | integer tag and decimal value; literal `span`, `clamped`, and `written` are ignored |
+| `float`, `FloatLiteral` | real tag and canonical `float.hex()` value, distinct from every integer; literal metadata is ignored |
+| `str` | string tag and UTF-8 content |
+| enum member | enum tag with the enum class identity and its value, so an enum never equals a plain string |
+| list, tuple | ordered sequence tag, length, and items in order; `CodeComment` items are presentation and are omitted |
+| set, frozenset | set tag and canonically sorted encoded items |
+| mapping | mapping tag and canonically sorted encoded key and value pairs; `FrozenMapping` and `dict` encode alike |
+| dataclass | class identity, semantic field count, and field name and value pairs in declaration order |
+| anything else | `TypeError` |
+
+Presentation fields are omitted from the fingerprint and from the field-role
+registry query. `field_role(owner, name)` accepts a model dataclass class or
+instance and returns `FieldRole.SEMANTIC` or `FieldRole.PRESENTATION`. The
+registry covers every dataclass field of every model class and raises
+`ValueError` for an unclassified field, `TypeError` for a non-dataclass owner,
+and `AttributeError` for an undeclared field.
+
+The presentation categories are:
+
+| Category | Fields |
+| --- | --- |
+| Layout and spans | every `SourceSpan` field, `declaration_span`, `span`, `position`, `size`, `invoke_coord`, and `ClippingClause.bounds` |
+| Comments | `CodeComment.text`, `trailing_comments`, `description_comments`, and `HeaderInfo.description` |
+| Descriptions | `Variable.description`, `DataType.description`, `Sequence.description`, and `Equation.description` |
+| Header text | `BasePicture.header_info`, `BasePicture.program_name`, and the three `HeaderInfo` lines |
+| Provenance | `origin_file` and `origin_lib` |
+| Fixed labels and spelling | `BasePicture.name`, `GraphicsBinding.raw_text`, `LitStringTail.keyword`, and `InteractorPropertySpec.summary` |
+
+Everything else is semantic, including code, declarations, datatypes,
+modifiers, `attribute_order`, names, variable states, optional presence, values,
+literal values, module sections, SFC structure, property maps, and clause
+payloads. Literal spelling metadata lives on `IntLiteral` and `FloatLiteral`
+rather than in dataclass fields; the encoder ignores `span`, `clamped`, and
+`written` and keeps the numeric type and value.
+
+`ExpressionKind` is the closed enum for every expression alternative:
+`BOOLEAN`, `INTEGER`, `REAL`, `STRING`, `VAR_REF`, `BOOL_OP`, `NOT_OP`,
+`COMPARE`, `BIN_OP`, `UNARY_OP`, `FUNC_CALL`, and `TERNARY_OP`.
+`expression_kind(value)` returns the kind, checking bool before int and
+rejecting enums and non-expressions with `TypeError`. `StatementKind` is the
+closed enum `ASSIGNMENT`, `FUNC_CALL_STMT`, and `IF_STMT`, and
+`statement_kind(value)` classifies a statement; a `CodeComment` is a code item,
+not a statement, and raises `TypeError`.
+
+```python
+from sattline_parser import parse_source_file
+from sattline_parser.ast import ExpressionKind, VarRef, expression_kind, semantic_fingerprint
+
+left = semantic_fingerprint(parse_source_file("left.s"))
+right = semantic_fingerprint(parse_source_file("right.s"))
+same_meaning = left == right
+kind = expression_kind(VarRef("Count"))
+assert kind is ExpressionKind.VAR_REF
+```
 
 ## Traversal
 

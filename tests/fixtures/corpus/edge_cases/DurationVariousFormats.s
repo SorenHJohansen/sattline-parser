@@ -11,7 +11,7 @@
    of legal duration/time usage exists, so the variables are declared and left
    alone. See invalid/NonNumericComparisonOperand.s.
    D01-D03 full "d h m s ms" forms; D04-D06 short forms (h/m/s);
-   D07-D10 combined forms; D11-D13 plain decimal seconds.  *)
+   D07-D10 combined forms; D11-D13 fractional seconds and unit forms; D14 underscore separator; D15 fractional final component. *)
 
 BasePicture Invocation
    ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0
@@ -31,9 +31,11 @@ LOCALVARIABLES
    D09: duration  := Duration_Value "1h30m";
    D10: duration  := Duration_Value "2h15m30s";
 
-   D11: duration  := Duration_Value "12.345";
+   D11: duration  := Duration_Value "12.345s";
    D12: duration  := Duration_Value "0";
-   D13: duration  := Duration_Value "3600";
+   D13: duration  := Duration_Value "3600s";
+   D14: duration  := Duration_Value "1h_30m";
+   D15: duration  := Duration_Value "2.5h";
 
    Sink: boolean  := False;
 

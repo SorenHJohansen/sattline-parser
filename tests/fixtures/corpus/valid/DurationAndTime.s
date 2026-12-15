@@ -22,7 +22,7 @@ LOCALVARIABLES
    DurHours: duration  := Duration_Value "1h";
    DurMinutes: duration  := Duration_Value "4m";
    DurComplex: duration  := Duration_Value "5d5h3m6.5s";
-   DurSeconds: duration  := Duration_Value "12.345";
+   DurSeconds: duration  := Duration_Value "12.345s";
    DurZero: duration  := Duration_Value "0";
    DurNegative: duration  := Duration_Value "-0d0h5m0s0ms";
    TimeFull: time  := Time_Value "1984-01-01-00:00:00.000";

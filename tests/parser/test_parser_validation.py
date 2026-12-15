@@ -113,6 +113,7 @@ _INVALID_VALIDATION_FIXTURES: dict[str, str] = {
     "FrameModuleParameterMappings": "SL-V027",
     "OldOnMappingSource": "SL-V005",
     "ProcedureAsValue": "SL-V060",
+    "FunctionAsStatement": "SL-V061",
     "OldNewOnNonState": "SL-V005",
     "OldNewOnNonStateRecordField": "SL-V006",
     "WriteToConstVariable": "SL-V007",
@@ -137,9 +138,25 @@ _INVALID_VALIDATION_FIXTURES: dict[str, str] = {
     "WriteToOldState": "SL-V035",
     "IdentifierTooLong": "SL-V038",
     "AssignmentFamilyMismatch": "SL-V029",
+    "AssignmentTemporalAndRecordSameType": "SL-V029",
+    "ComparisonEqualityBoolean": "SL-V028",
+    "ConditionalBranchTypes": "SL-V044",
+    "ConstantFormalParameter": "SL-V062",
+    "DuplicateSiblingFoldedModuleType": "SL-V004",
+    "DurationStandaloneNumber": "SL-V011",
+    "DurationTrailingAfterFraction": "SL-V011",
+    "DurationUnorderedComponents": "SL-V011",
+    "MappedLiteralRealToInteger": "SL-V050",
+    "MappedVariableRealFromInteger": "SL-V027",
+    "TemporalUnknownAccessor": "SL-V019",
+    "TimeOutOfRange": "SL-V012",
     "IfConditionNotBoolean": "SL-V030",
     "EnableTailNotBoolean": "SL-V030",
     "TransitionConditionNotBoolean": "SL-V030",
+    "DuplicateDatatypeName": "SL-V001",
+    "DuplicateModuletypeName": "SL-V002",
+    "BadDurationLiteral": "SL-V011",
+    "BadTimeLiteral": "SL-V012",
 }
 
 #: Fixtures for rules the real parser does NOT enforce. Kept as files so the
@@ -147,14 +164,10 @@ _INVALID_VALIDATION_FIXTURES: dict[str, str] = {
 #: these, because the editor refuses to CREATE such a declaration but its
 #: parser ACCEPTS the same source loaded from disk.
 _RETIRED_VALIDATION_FIXTURES: dict[str, str] = {
-    "DuplicateDatatypeName": "SL-V001",
-    "DuplicateModuletypeName": "SL-V002",
     "DuplicateVariableNames": "SL-V003",
     "InitValueTypeMismatch": "SL-V008",
     "BadBareDurationString": "SL-V009",
     "BadBareTimeString": "SL-V010",
-    "BadDurationLiteral": "SL-V011",
-    "BadTimeLiteral": "SL-V012",
     "SFCInitStepNotFirst": "SL-V022",
     "SFCInitStepRepeated": "SL-V022",
     "DuplicateRecordFieldName": "SL-V025",
@@ -294,14 +307,10 @@ def _codes(subdir: str, stem: str) -> set[str]:
     return {d.code.value for d in parse_and_validate(_raw(_corpus(f"{subdir}/{stem}.s")))[1]}
 
 
-def test_temporal_comparison_keeps_both_sides() -> None:
-    """A duration or time against a numeric literal is clean; two temporal
-    operands are rejected by the same operand rule.
-
-    The valid fixture ``TemporalVsNumericCompare.s`` and the invalid fixture
-    ``TemporalVsTemporalCompare.s`` pin both sides.
-    """
-    assert _codes("valid", "TemporalVsNumericCompare") == set()
+def test_temporal_comparisons_reject_numeric_and_temporal_operands() -> None:
+    """Every ordinary comparison requires numeric operands; temporal operands
+    reject, including temporal versus numeric and temporal versus temporal."""
+    assert _codes("invalid", "TemporalVsNumericCompare") == {"SL-V028"}
     assert _codes("invalid", "TemporalVsTemporalCompare") == {"SL-V028"}
 
 
@@ -519,7 +528,7 @@ def test_retired_rules_stay_silent_on_hand_built_asts() -> None:
         _var("T", "time", init_value={"Time_Value": "2026/04/23 12:00:00"}),
         _var("T2", "time", init_value={"Time_Value": None}),
     ]
-    assert validate_basepicture(keyworded_inits) == ()
+    assert [d.code.value for d in validate_basepicture(keyworded_inits)] == ["SL-V011", "SL-V012", "SL-V012"]
 
     duplicate_definitions = _base_picture()
     duplicate_definitions.datatype_defs = [
@@ -530,7 +539,7 @@ def test_retired_rules_stay_silent_on_hand_built_asts() -> None:
         ModuleTypeDef(name="Controller", datecode=1),
         ModuleTypeDef(name="controller", datecode=2),
     ]
-    assert validate_basepicture(duplicate_definitions) == ()
+    assert [d.code.value for d in validate_basepicture(duplicate_definitions)] == ["SL-V001", "SL-V002"]
 
     shadowing = _base_picture()
     shadowing.datatype_defs = [DataType(name="Integer", description=None, datecode=1, var_list=[])]
@@ -630,7 +639,7 @@ def test_builtin_arity_and_out_arg_checks() -> None:
     codes = {d.code.value for d in validate_basepicture(bp)}
     assert "SL-V013" in codes
     assert "SL-V014" in codes
-    assert codes == {"SL-V013", "SL-V014", "SL-V043", "SL-V047"}
+    assert codes == {"SL-V013", "SL-V014", "SL-V043", "SL-V047", "SL-V061"}
 
 
 def test_builtin_optional_trailing_arguments_are_accepted() -> None:
@@ -660,10 +669,11 @@ def test_string_cursor_parameter_accepts_a_const_string_but_checks_the_rest() ->
     bp.localvariables = [
         _var("Template", "string", const=True, init_value="Template"),
         _var("Cursor", "integer", init_value=0),
+        _var("Sink", "integer", init_value=0),
     ]
-    const_ok = FuncCallStmt(FuncCall(name="GetStringPos", args=(VarRef("Template"),)))
-    wrong_datatype = FuncCallStmt(FuncCall(name="GetStringPos", args=(VarRef("Cursor"),)))
-    not_a_reference = FuncCallStmt(FuncCall(name="GetStringPos", args=(1,)))
+    const_ok = Assignment(VarRef("Sink"), FuncCall(name="GetStringPos", args=(VarRef("Template"),)))
+    wrong_datatype = Assignment(VarRef("Sink"), FuncCall(name="GetStringPos", args=(VarRef("Cursor"),)))
+    not_a_reference = Assignment(VarRef("Sink"), FuncCall(name="GetStringPos", args=(1,)))
     bp.modulecode = ModuleCode(equationblocks=[_equation(const_ok, wrong_datatype, not_a_reference)])
 
     diagnostics = [d.code.value for d in validate_basepicture(bp)]
@@ -761,7 +771,7 @@ def test_assignment_to_sequence_runtime_accessor_is_not_undefined() -> None:
 
 
 def test_expression_walk_covers_all_node_kinds() -> None:
-    fn = FuncCallStmt(FuncCall(name="Equal", args=(VarRef("A"), VarRef("B"))))
+    fn = FuncCallStmt(FuncCall(name="ClearStatusMac", args=(VarRef("A"),)))
     expression_nodes = FuncCall(
         name="Mix",
         args=(
@@ -1330,7 +1340,7 @@ def test_param_transfer_compatibilities_clean() -> None:
                 _transfer("Speed", "SpeedRef"),  # real => real
                 _transfer("Running", "RunFlag"),  # boolean => boolean
                 _transfer("Count", "Counter"),  # integer => integer
-                _transfer("Gain", "Counter"),  # integer => real: numeric widening
+                _transfer("Gain", "SpeedRef"),  # real => real
                 _transfer("SharedBias", None, global_=True),  # GLOBAL source: unresolved
             ],
         )
@@ -1726,24 +1736,15 @@ def test_operand_rule_skips_call_results_and_record_fields() -> None:
     assert [d.code.value for d in validate_basepicture(bp) if d.code.value.startswith("SL-V02")] == []
 
 
-def test_operand_rule_allows_temporal_against_numeric_literal_only() -> None:
-    """The rule is narrower than "temporal is always fine".
-
-    A duration or time compared against an integer or real literal is accepted:
-    ``Elapsed == 5``, ``Elapsed > 2.5`` and ``Stamp == 5``. Two temporal
-    operands are rejected with the same code: ``ZeroDur == ZeroFull``,
-    ``NegFive == NegHour`` and ``DurFull == DurBare``.
-
-    The valid fixture ``TemporalVsNumericCompare.s`` and the invalid fixture
-    ``TemporalVsTemporalCompare.s`` pin both sides.
-    """
+def test_operand_rule_rejects_temporal_against_numeric_and_temporal() -> None:
+    """Every ordinary comparison requires numeric operands; a temporal operand rejects."""
     numeric_side = _typed_bp(
         [_var("Elapsed", "duration"), _var("Stamp", "time"), _var("Sink", "boolean")],
         Assignment(VarRef("Sink"), Compare(VarRef("Elapsed"), "==", 5)),
         Assignment(VarRef("Sink"), Compare(VarRef("Elapsed"), ">", 2.5)),
         Assignment(VarRef("Sink"), Compare(VarRef("Stamp"), "==", 5)),
     )
-    assert [d.code.value for d in validate_basepicture(numeric_side)] == []
+    assert [d.code.value for d in validate_basepicture(numeric_side)] == ["SL-V028"] * 3
 
     temporal_side = _typed_bp(
         [_var("DurFull", "duration"), _var("Stamp", "time"), _var("Sink", "boolean")],
@@ -1770,20 +1771,20 @@ def test_operand_diagnostics_point_at_each_operand_not_the_whole_comparison() ->
     assert "ZeroFull" in first_comparison[1].message
 
 
-def test_operand_rule_allows_boolean_equality() -> None:
+def test_operand_rule_rejects_boolean_equality() -> None:
     boolean = _typed_bp(
         [_var("Run", "boolean"), _var("Sink", "boolean")],
         Assignment(VarRef("Sink"), Compare(VarRef("Run"), "==", VarRef("Run"))),
     )
-    assert [d.code.value for d in validate_basepicture(boolean)] == []
+    assert [d.code.value for d in validate_basepicture(boolean)] == ["SL-V028", "SL-V028"]
 
 
-def test_operand_rule_flags_incompatible_equality() -> None:
+def test_operand_rule_rejects_boolean_numeric_equality() -> None:
     mixed = _typed_bp(
         [_var("Run", "boolean"), _var("Count", "integer"), _var("Sink", "boolean")],
         Assignment(VarRef("Sink"), Compare(VarRef("Run"), "==", VarRef("Count"))),
     )
-    assert [d.code.value for d in validate_basepicture(mixed)] == ["SL-V041"]
+    assert [d.code.value for d in validate_basepicture(mixed)] == ["SL-V028"]
 
 
 def test_assignment_rule_allows_numeric_widening_and_same_family() -> None:
@@ -2201,25 +2202,37 @@ def test_clipping_tail_is_checked_once() -> None:
     assert [d.code.value for d in diagnostics] == ["SL-V032"]
 
 
-def test_an_untyped_builtin_with_unknown_arity_is_not_rejected() -> None:
-    """``GetPrivilegeFlag`` has no transcribed parameter list, so a call is not judged."""
+def test_privilege_registrations_record_zero_arguments() -> None:
+    """Known zero-argument registrations accept an empty call and reject an argument."""
     bp = _base_picture()
     bp.localvariables = [_var("Flag", "boolean")]
     bp.modulecode = ModuleCode(
         equationblocks=[
             _equation(
-                FuncCallStmt(FuncCall("GetPrivilegeFlag", (VarRef("Flag"),))),
-                FuncCallStmt(FuncCall("ResetPrivilegeFlag", (VarRef("Flag"),))),
+                Assignment(VarRef("Flag"), FuncCall("GetPrivilegeFlag", ())),
+                FuncCallStmt(FuncCall("ResetPrivilegeFlag", ())),
             )
         ]
     )
 
     assert validate_basepicture(bp) == ()
 
+    bad = _base_picture()
+    bad.localvariables = [_var("Flag", "boolean")]
+    bad.modulecode = ModuleCode(
+        equationblocks=[
+            _equation(
+                FuncCallStmt(FuncCall("ResetPrivilegeFlag", (VarRef("Flag"),))),
+            )
+        ]
+    )
+    assert [d.code.value for d in validate_basepicture(bad)] == ["SL-V013"]
+
 
 def test_a_typed_builtin_still_reports_arity() -> None:
     bp = _base_picture()
-    bp.modulecode = ModuleCode(equationblocks=[_equation(FuncCallStmt(FuncCall("Abs", ())))])
+    bp.localvariables = [_var("Sink", "integer", init_value=0)]
+    bp.modulecode = ModuleCode(equationblocks=[_equation(Assignment(VarRef("Sink"), FuncCall("Abs", ())))])
 
     assert [d.code.value for d in validate_basepicture(bp)] == ["SL-V013"]
 
@@ -2247,7 +2260,7 @@ def test_a_field_of_a_duplicated_record_name_stays_silent() -> None:
     bp.localvariables = [_var("Sensor", "SensorType"), _var("Sink", "integer")]
     bp.modulecode = ModuleCode(equationblocks=[_equation(Assignment(VarRef("Sink"), VarRef("Sensor.Value")))])
 
-    assert validate_basepicture(bp) == ()
+    assert [d.code.value for d in validate_basepicture(bp)] == ["SL-V001"]
 
 
 def test_known_record_bad_field_is_undefined_on_write_and_read() -> None:
@@ -2546,12 +2559,8 @@ def test_ordinary_modules_bound_variable_scope_and_frames_are_transparent() -> N
     assert all("ParentInput" in d.message for d in diagnostics[1:])
 
 
-def test_sfc_element_names_resolve_across_module_bounds() -> None:
-    """A dotted SFC accessor may name an element from another module block.
-
-    Shipped library code assigns ``Seq.Reset`` from an equation block while the
-    sequence lives in a nested module, so the element set is program-wide.
-    """
+def test_sfc_element_names_do_not_resolve_across_module_bounds() -> None:
+    """Generated SFC declarations belong to their owning module only."""
     header = (
         '"Syntax version 2.23, date: 2026-11-02-12:00:00.000 N"\n'
         '"Original file date: ---"\n'
@@ -2584,9 +2593,9 @@ def test_sfc_element_names_resolve_across_module_bounds() -> None:
     )
     diagnostics = parse_and_validate(header + picture + typedefs + locals_block + body)[1]
     codes = [diagnostic.code.value for diagnostic in diagnostics]
-    # The nested element resolves; a genuinely unknown root still reports.
-    assert codes == ["SL-V019"]
-    assert "Unknown" in diagnostics[0].message
+    # Neither the module-type sequence nor a genuinely unknown root resolves.
+    assert codes == ["SL-V019", "SL-V019", "SL-V019"]
+    assert sum("Unknown" in diagnostic.message for diagnostic in diagnostics) == 1
 
 
 def test_identifier_folding_uses_the_cp1252_byte_table() -> None:
@@ -2769,6 +2778,51 @@ def test_a_procedure_statement_call_is_not_a_value_position() -> None:
     )
 
     assert validate_basepicture(bp) == ()
+
+
+def test_a_function_statement_call_is_reported() -> None:
+    """A known function result cannot form a statement; an unknown callee stays unresolved."""
+    bp = _typed_bp(
+        [_var("Sink", "integer")],
+        FuncCallStmt(FuncCall("Abs", (VarRef("Sink"),))),
+        FuncCallStmt(FuncCall("UserProcedure", (VarRef("Sink"),))),
+    )
+
+    diagnostics = [d for d in validate_basepicture(bp) if d.code is DiagnosticCode.FUNCTION_IN_STATEMENT_POSITION]
+
+    assert [d.code.value for d in diagnostics] == ["SL-V061"]
+    assert "abs" in diagnostics[0].message
+    assert diagnostics[0].span is None
+
+
+def test_abs_selects_return_type_and_rejects_non_numeric_arguments() -> None:
+    """ABS is Integer for Integer, Real for Real, and rejects Boolean or records."""
+    accepted = _typed_bp(
+        [
+            _var("Count", "integer"),
+            _var("Rate", "real"),
+            _var("IntSink", "integer"),
+            _var("RealSink", "real"),
+        ],
+        Assignment(VarRef("IntSink"), FuncCall("Abs", (VarRef("Count"),))),
+        Assignment(VarRef("RealSink"), FuncCall("Abs", (VarRef("Rate"),))),
+    )
+    assert validate_basepicture(accepted) == ()
+
+    rejected = _typed_bp(
+        [
+            _var("Flag", "boolean"),
+            _var("Rec", "GroupData"),
+            _var("Raw", "AnyType"),
+            _var("Sink", "integer"),
+        ],
+        Assignment(VarRef("Sink"), FuncCall("Abs", (VarRef("Flag"),))),
+        Assignment(VarRef("Sink"), FuncCall("Abs", (VarRef("Rec"),))),
+        Assignment(VarRef("Sink"), FuncCall("Abs", (VarRef("Raw"),))),
+    )
+    diagnostics = [d for d in validate_basepicture(rejected) if d.code is DiagnosticCode.BUILTIN_ARG_TYPE_MISMATCH]
+    assert [d.code.value for d in diagnostics] == ["SL-V047", "SL-V047"]
+    assert "'Integer', 'Real'" in diagnostics[0].message
 
 
 def test_setioattribute_const_argument_is_exempt_from_the_caller_write_rule() -> None:

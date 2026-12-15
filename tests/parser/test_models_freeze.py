@@ -161,3 +161,30 @@ ENDDEF (*Literal*);
     assert copied_literal is not literal
     with pytest.raises(dataclasses.FrozenInstanceError):
         copied_literal.written = "caller mutation"
+
+
+def test_freeze_ast_detaches_literal_metadata_in_place() -> None:
+    """Freezing in place still replaces a numeric literal with a detached copy."""
+    picture = parse_source_text(
+        """"Syntax version 2.23"
+"Original file date: ---"
+"Program date: ---, name: Literal"
+Frozen Invocation ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0 ) : MODULEDEFINITION
+LOCALVARIABLES
+   X: integer := 7;
+ModuleDef
+ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
+ENDDEF (*Literal*);
+""",
+        log_failures=False,
+    )
+    literal = picture.localvariables[0].init_value
+    assert isinstance(literal, IntLiteral)
+
+    frozen = assert_isinstance(freeze_ast(picture), BasePicture)
+    frozen_literal = frozen.localvariables[0].init_value
+    assert isinstance(frozen_literal, IntLiteral)
+    assert frozen_literal == literal
+    assert frozen_literal is not literal
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        frozen_literal.written = "caller mutation"

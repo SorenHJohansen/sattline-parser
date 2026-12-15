@@ -209,8 +209,10 @@ def test_binding_line_skips_a_negative_length_match() -> None:
     assert messages == ()
 
 
-def test_literal_path_keeps_a_non_numeric_nested_prefix() -> None:
-    assert graphics_parsing._extract_literal_path("1 ABC DEF") == "ABC DEF"
+def test_picture_literal_target_keeps_a_non_numeric_module_path() -> None:
+    target = graphics_parsing._picture_literal_target(0, "ABC DEF")
+    assert target.kind == "module_reference"
+    assert target.raw_text == "ABC DEF"
 
 
 def test_defined_names_keeps_the_first_spelling_on_a_tie() -> None:

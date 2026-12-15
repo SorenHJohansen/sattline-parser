@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
 from sattline_parser.models.ast_model import BasePicture, DataType, ModuleTypeDef, SourceSpan
+from sattline_parser.models.datecode import effective_datecode
 from sattline_parser.names import fold_identifier
 from sattline_parser.validation import validate_basepicture
 from sattline_parser.validation.declarations import check_type_references
@@ -101,6 +102,22 @@ class ProjectValidator:
             dependency_entries=dependency_entries,
         )
 
+    def _private_moduletype_names(self, basepicture: BasePicture, key: str) -> frozenset[str]:
+        """Module-type names this unit references that select a foreign private definition."""
+        references = list(iter_moduletype_refs(basepicture.submodules))
+        for moduletype in basepicture.moduletype_defs:
+            references.extend(iter_moduletype_refs(moduletype.submodules))
+        private: set[str] = set()
+        for name in references:
+            selection = self._moduletype_resolver.select(
+                key,
+                name,
+                namespace=DefinitionNamespace.MODULETYPE,
+            )
+            if selection.is_private:
+                private.add(fold_identifier(name))
+        return frozenset(private)
+
     def artifact_diagnostics(
         self,
         basepicture: BasePicture,
@@ -109,12 +126,14 @@ class ProjectValidator:
         artifact: ResolvedArtifact,
     ) -> tuple[Diagnostic, ...]:
         datatypes, moduletypes = self._visible_definitions(key)
+        private_moduletypes = self._private_moduletype_names(basepicture, key)
         binding_diagnostics: list[Diagnostic] = []
         check_type_references(
             basepicture,
             binding_diagnostics,
             external_datatypes=datatypes,
             external_moduletype_defs=moduletypes,
+            private_moduletypes=tuple(private_moduletypes),
         )
         if self._validate is not LoadValidation.INVOKED:
             return (
@@ -198,6 +217,7 @@ class ProjectValidator:
                         self._invoked_view(program.code, names),
                         external_datatypes=visible_datatypes,
                         external_moduletype_defs=visible_moduletypes,
+                        private_moduletypes=tuple(self._private_moduletype_names(program.code, key)),
                     )
                     if diagnostic.code not in _TYPE_REFERENCE_CODES
                 )
@@ -276,22 +296,28 @@ class ProjectValidator:
         reads the live registry, so a definition registered later is observed
         rather than frozen from an earlier empty lookup.
         """
-        datatypes = tuple(
-            definition for owner, definition in self._datatype_resolver.selected_definitions(key) if owner != key
-        )
+        datatypes: list[DataType] = []
+        for owner in reversed(self._datatype_resolver.owner_order(key)):
+            if owner == key:
+                continue
+            program = self._registry.get(owner)
+            if program is not None:
+                datatypes.extend(program.code.datatype_defs)
         moduletypes = tuple(
             definition for owner, definition in self._moduletype_resolver.selected_definitions(key) if owner != key
         )
-        return datatypes, moduletypes
+        return tuple(datatypes), moduletypes
 
     def _validate_code(self, code: BasePicture, *, key: str) -> tuple[Diagnostic, ...]:
         visible_datatypes, visible_moduletypes = self._visible_definitions(key)
+        private_moduletypes = self._private_moduletype_names(code, key)
         return tuple(
             diagnostic
             for diagnostic in validate_basepicture(
                 code,
                 external_datatypes=visible_datatypes,
                 external_moduletype_defs=visible_moduletypes,
+                private_moduletypes=tuple(private_moduletypes),
             )
             if diagnostic.code not in _TYPE_REFERENCE_CODES
         )
@@ -349,16 +375,18 @@ class ProjectValidator:
         source_label = f"{library}/{file_name}"
         moduletype_versions: dict[str, dict[int, set[str]]] = {}
         for moduletype in basepicture.moduletype_defs:
-            if moduletype.datecode is not None:
-                moduletype_versions.setdefault(fold_identifier(moduletype.name), {}).setdefault(
-                    moduletype.datecode, set()
-                ).add(source_label)
+            version = effective_datecode(moduletype.datecode)
+            if version is not None:
+                moduletype_versions.setdefault(fold_identifier(moduletype.name), {}).setdefault(version, set()).add(
+                    source_label
+                )
         datatype_versions: dict[str, dict[int, set[str]]] = {}
         for datatype in basepicture.datatype_defs:
-            if datatype.datecode is not None:
-                datatype_versions.setdefault(fold_identifier(datatype.name), {}).setdefault(
-                    datatype.datecode, set()
-                ).add(source_label)
+            version = effective_datecode(datatype.datecode)
+            if version is not None:
+                datatype_versions.setdefault(fold_identifier(datatype.name), {}).setdefault(version, set()).add(
+                    source_label
+                )
 
         conflicts: list[Diagnostic] = []
         reported: set[tuple[str, str]] = set()
@@ -464,12 +492,16 @@ def _datecode_conflict(
 ) -> Diagnostic | None:
     if datecode is None or not known:
         return None
-    others = {version: labels for version, labels in known.items() if version != datecode}
+    effective = effective_datecode(datecode)
+    if effective is None:
+        return None
+    others = {version: labels for version, labels in known.items() if version != effective}
     if not others:
         return None
     detail = ", ".join(f"{version} in {', '.join(sorted(labels))}" for version, labels in sorted(others.items()))
+    shown = str(datecode) if datecode == effective else f"{datecode} (effective {effective})"
     return Diagnostic(
         code=DiagnosticCode.DATECODE_CONFLICT,
-        message=f"{kind} {name!r} datecode {datecode} in {source_label} conflicts with {detail}",
+        message=f"{kind} {name!r} datecode {shown} in {source_label} conflicts with {detail}",
         span=span,
     )

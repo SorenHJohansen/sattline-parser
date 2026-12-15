@@ -15,8 +15,6 @@ into findings in the scope that encloses the container:
 
 from __future__ import annotations
 
-from collections.abc import Collection
-
 from sattline_parser.models import WalkEvent, walk
 from sattline_parser.models import ast_model as m
 from sattline_parser.models.ast_model import SourceSpan
@@ -180,7 +178,6 @@ def check_annotation_tails(
     scope: Scope,
     records: dict[str, m.DataType],
     type_graph: TypeGraph,
-    sfc_names: Collection[str],
     errors: list[Diagnostic],
 ) -> None:
     """Check every expression tail attached to ``container`` in ``scope``.
@@ -193,8 +190,8 @@ def check_annotation_tails(
         scope=scope,
         records=records,
         type_graph=type_graph,
-        sfc_names=set(sfc_names),
         errors=errors,
+        sequence_declarations=scope.sequence_declarations,
     )
     for event in walk(container):
         context = _tail_context(event)

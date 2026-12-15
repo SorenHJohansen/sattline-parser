@@ -69,6 +69,9 @@ class DiagnosticCode(StrEnum):
     UNKNOWN_MODULETYPE_NAME = "SL-V058"
     NUMERIC_LITERAL_OUT_OF_RANGE = "SL-V059"
     PROCEDURE_IN_VALUE_POSITION = "SL-V060"
+    FUNCTION_IN_STATEMENT_POSITION = "SL-V061"
+    CONSTANT_FORMAL_PARAMETER = "SL-V062"
+    PRIVATE_MODULETYPE_INVOCATION = "SL-V063"
 
 
 #: Retired rules and their reasons live in the rule registry, which is the one

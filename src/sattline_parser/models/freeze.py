@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Iterator, Mapping
-from typing import TYPE_CHECKING, Protocol, TypeGuard, runtime_checkable
+from typing import TYPE_CHECKING, TypeGuard
 
 from ._reflection import dataclass_field_items, dataclass_field_values, is_dataclass_instance
 
@@ -30,14 +30,7 @@ if TYPE_CHECKING:
 
 __all__ = ["FrozenMapping", "FrozenNode", "copy_frozen_ast", "freeze_ast"]
 
-
-@runtime_checkable
-class _SourceLiteralFields(Protocol):
-    """The source metadata carried by ``IntLiteral`` and ``FloatLiteral``."""
-
-    span: object
-    clamped: bool
-    written: str | None
+_SCALAR_TYPES: frozenset[type] = frozenset({str, int, float, bool, type(None)})
 
 
 def _is_object_dict(value: object) -> TypeGuard[dict[object, object]]:
@@ -155,6 +148,8 @@ def copy_frozen_ast(value: object) -> object:
 
 def _is_composite(value: object) -> bool:
     """True for a value whose children have to be copied or frozen."""
+    if type(value) in _SCALAR_TYPES:
+        return False
     if _is_literal(value):
         return True
     if isinstance(value, (list, tuple, dict)):
@@ -170,7 +165,7 @@ def _is_literal(value: object) -> TypeGuard[IntLiteral | FloatLiteral]:
     as immutable scalars would share them with the caller across the project
     boundary, where those attributes could then be changed on both sides.
     """
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and isinstance(value, _SourceLiteralFields)
+    return "_source_literal" in type(value).__dict__
 
 
 def _copy_literal(value: IntLiteral | FloatLiteral) -> object:
@@ -216,23 +211,31 @@ def _rebuild(value: object, memo: dict[int, object]) -> object:
 
 
 def _freeze(value: object) -> object:
+    if type(value) in _SCALAR_TYPES:
+        return value
     if _is_literal(value):
         return _copy_literal(value)
     if isinstance(value, FrozenNode):
         for name, item in dataclass_field_items(value):
+            if type(item) in _SCALAR_TYPES:
+                continue
             object.__setattr__(value, name, _freeze(item))
         object.__setattr__(value, "_frozen", True)
         return value
     if _is_object_list(value):
-        return tuple(_freeze(item) for item in value)
+        return tuple(item if type(item) in _SCALAR_TYPES else _freeze(item) for item in value)
     if _is_object_tuple(value):
-        return tuple(_freeze(item) for item in value)
+        return tuple(item if type(item) in _SCALAR_TYPES else _freeze(item) for item in value)
     if _is_object_dict(value):
-        return FrozenMapping({key: _freeze(item) for key, item in value.items()})
+        return FrozenMapping(
+            {key: item if type(item) in _SCALAR_TYPES else _freeze(item) for key, item in value.items()}
+        )
     if is_dataclass_instance(value):
         # Frozen dataclasses from the model layer still contain containers that
         # need the same treatment, but they cannot be locked again.
         for name, item in dataclass_field_items(value):
+            if type(item) in _SCALAR_TYPES:
+                continue
             object.__setattr__(value, name, _freeze(item))
         return value
     return value

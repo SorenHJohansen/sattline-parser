@@ -305,8 +305,10 @@ assembles the AST:
   `BasePicture`, `SingleModule`, `FrameModule`, and `ModuleTypeDef`, while the
   flattened fields keep their aggregate views where the container has them;
 - builds `SingleModule`, `FrameModule`, and `ModuleTypeInstance`;
-- marks a `(Frame_Module)` invocation with a marker and excludes booleans from
-  the datecode collectors, so the marker can never be read as a datecode;
+- flattens each `module_options` group, accepts `Frame_Module` and
+  `GroupConn =` in one shared parenthesised group or separate groups, marks a
+  `(Frame_Module)` invocation with a marker, and excludes booleans from the
+  datecode collectors, so the marker can never be read as a datecode;
 - accepts a record description only when it is a real string, never the
   `RECORD` keyword token;
 - gives every variable in a group its own copy of a mutable init payload;

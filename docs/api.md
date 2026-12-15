@@ -231,6 +231,40 @@ attributes for source text and provenance and are deliberately absent from the
 data view; read them on the model when the spelling matters. See
 [ast.md](ast.md#serialization-and-pickling).
 
+## Semantic fingerprint and node kinds
+
+`sattline_parser.ast`, `sattline_parser.api`, and the top-level package expose
+the canonical semantic fingerprint, the field-role query, and closed node
+kinds. They are model facts and do not run validation or load the project
+layer.
+
+| Name | Export doors | Signature summary | Returns |
+| --- | --- | --- | --- |
+| `semantic_fingerprint` | `ast`, `api`, top-level | `(value)` | versioned tagged canonical semantic bytes |
+| `SEMANTIC_FINGERPRINT_VERSION` | `ast`, `api`, top-level | integer | encoding version carried in every fingerprint header |
+| `FieldRole` | `ast`, top-level | `StrEnum` of `SEMANTIC`, `PRESENTATION` | role of one model dataclass field |
+| `field_role` | `ast`, top-level | `(owner, name)` where `owner` is a model dataclass class or instance | `FieldRole`; raises on an unclassified field |
+| `ExpressionKind` | `ast`, top-level | `StrEnum` of every expression alternative | closed expression kind |
+| `expression_kind` | `ast`, top-level | `(value)` | `ExpressionKind`; rejects non-expressions |
+| `StatementKind` | `ast`, top-level | `StrEnum` of `ASSIGNMENT`, `FUNC_CALL_STMT`, `IF_STMT` | closed statement kind |
+| `statement_kind` | `ast`, top-level | `(value)` | `StatementKind`; rejects non-statements |
+
+`semantic_fingerprint` omits presentation fields, distinguishes booleans from
+integers and integers from reals, keeps enum type and value, retains sequence
+order, sorts sets and mappings canonically, and keeps dataclass class and field
+identity. For example, formatting whitespace, comments, descriptions, spans,
+header text, provenance, layout coordinates, and numeric literal spelling do
+not change the bytes, while a changed initializer, datatype, modifier, name,
+operator, or module section does. The encoding is versioned and is not persisted
+into any cache. See [ast.md](ast.md#semantic-fingerprint-and-node-kinds).
+
+`field_role` exposes the registry that classifies every model dataclass field as
+`FieldRole.SEMANTIC` or `FieldRole.PRESENTATION`. A new model field fails until
+it is classified, and the registry itself is checked by the test suite.
+`expression_kind` and `statement_kind` map every model alternative to its
+closed enum, with bool checked before int and comments treated as code items
+rather than statements.
+
 ## AST types
 
 `sattline_parser.ast` is the supported model surface. It re-exports every node,
@@ -280,8 +314,9 @@ These live in `sattline_parser.project` and are re-exported by
 
 | Name | Signature summary | Returns |
 | --- | --- | --- |
-| `parse_distribution_text` | `(text)` | `DistributionData` |
-| `parse_distribution_file` | `(path)` | `DistributionData` |
+| `parse_distribution_text` | `(text, *, version_family=None)` | `DistributionData` |
+| `parse_distribution_file` | `(path, *, version_family=None)` | `DistributionData` |
+| `parse_distribution_syntax` | `(text)` | `tuple[DistributionGroup, ...]` |
 | `resolve_distribution_companion_path` | `(code_path, *, mode)` | `Path | None` |
 
 These live in `sattline_parser.project` and are re-exported by
@@ -301,25 +336,30 @@ wheel, and the top-level package does not re-export them. Import
 
 | Group | Names |
 | --- | --- |
-| Loading | `SattLineProject` (including `from_programs`, `load`, and `load_many`), `ProjectLoader`, `LoadMode`, `LoadValidation`, `TargetLoadResult` |
+| Loading | `SattLineProject` (including `from_programs`, `load`, and `load_many`), `ProjectLoader`, `LoadMode`, `LoadValidation`, `FallbackPolicy`, `TargetLoadResult` |
 | Models | `SattLineProgram`, `DependencyGraph`, `ProgramFormat`, `SidecarState` |
 | Dependencies | `DependencyDeclarations`, `DependencyEntry`, `DependencyNameProblem`, `MAX_DEPENDENCY_NAME_BYTES`, `parse_dependency_text`, `read_dependency_declarations` |
 | Resolution | `DefinitionNamespace`, `DefinitionResolver`, `DefinitionSelection`, `SelectionStatus`, `moduletype_resolver`, `datatype_resolver`, `resolve_program_key`, `lookup_dependencies_from_programs`, `dependency_entries_from_programs`, `dependency_entries_from_pairs` |
 | Identity | `UnitIdentity`, `ArtifactIdentity` |
-| Index | `ProjectIndex`, `DefinitionSite`, `UsageSite`, `SymbolKind`, `invoked_moduletypes` |
+| Index | `ProjectIndex`, `TargetView`, `ResolvedDefinition`, `ResolvedReference`, `ResolvedCall`, `CallArgumentFact`, `CallKind`, `ArgumentKind`, `UnresolvedReason`, `ReferenceOrigin`, `OrderedMergeEntry`, `OrderedMergeView`, `ModuleTree`, `ModuleNode`, `ModuleNodeKind`, `SymbolKind`, `invoked_moduletypes` |
 | Diagnostics | `LoadDiagnostic`, `LoadDiagnosticKind` |
 | Errors | `ProjectLoadError`, `StructuralProjectError`, `DependencyCycleError`, `ModuleTypeCycleError`, `ArtifactLoadError`, `DependencyNotFoundError`, `DependencyParseError` |
 | Discovery | `ProjectLookup`, `SourceIndex`, `ordered_lookup_bases`, `parse_search_path`, `read_dependency_names` |
 | Formats | `ArtifactKind`, `body_mode`, `candidate_extensions`, `code_ext`, `code_ext_candidates`, `deps_ext`, `deps_ext_candidates`, `deps_extensions_for_code`, `distribution_ext`, `distribution_ext_candidates`, `distribution_extensions_for_code`, `find_companion_beside`, `graphics_ext`, `graphics_ext_candidates`, `preferred_extension` |
-| Graphics | `GraphicsModel`, `GraphicsBinding`, `GraphicsMessage`, `GraphicsCompositeRecord`, `GraphicsPictureDisplayRecord`, `GraphicsPathRow`, `GraphicsParseError`, `MAX_GRAPHICS_COMPANION_BYTES`, `parse_graphics_file`, `parse_graphics_text`, `resolve_graphics_companion_path` |
-| Distribution | `DistributionData`, `DistributionTarget`, `DistributionParseError`, `parse_distribution_file`, `parse_distribution_text`, `resolve_distribution_companion_path` |
+| Graphics | `GraphicsModel`, `GraphicsBinding`, `GraphicsFieldBinding`, `GraphicsPayloadPosition`, `GraphicsPayloadPositionMap`, `GraphicsMessage`, `GraphicsCompositeRecord`, `GraphicsPictureDisplayRecord`, `GraphicsPictureTarget`, `GraphicsPathRow`, `GraphicsModulePath`, `GraphicsModulePathStep`, `GraphicsModulePathStepKind`, `GraphicsModuleEnvironment`, `GraphicsModuleNode`, `GraphicsModuleDependency`, `GraphicsModuleDependencyKind`, `GraphicsModulePathResolution`, `GraphicsModulePathStatus`, `GraphicsPathCandidate`, `GraphicsPathStepResult`, `GraphicsModulePathError`, `GraphicsCursor`, `GraphicsCursorError`, `GraphicsParseMode`, `GraphicsParseError`, `MAX_GRAPHICS_COMPANION_BYTES`, `MAX_GRAPHICS_BINDING_TEXT_BYTES`, `parse_graphics_file`, `parse_graphics_text`, `parse_graphics_bindings_text`, `parse_graphics_literal_payload`, `parse_graphics_module_path`, `resolve_graphics_companion_path` |
+| Distribution | `DistributionData`, `DistributionTarget`, `DistributionTargetRole`, `DistributionVersionFamily`, `DistributionDownloadSetting`, `DistributionSystemKind`, `DistributionSection`, `DistributionSectionKind`, `DistributionGroup`, `DistributionScalar`, `DistributionFact`, `DistributionFactKind`, `DistributionMessage`, `DistributionParseError`, `MAX_SYSTEM_NAME_BYTES`, `parse_distribution_file`, `parse_distribution_syntax`, `parse_distribution_text`, `resolve_distribution_companion_path` |
 | Caches | `FileLookupCache`, `FileASTCache`, `CacheInfo`, `CacheDisabledReason`, `LOOKUP_CACHE_VERSION`, `FILE_AST_CACHE_VERSION`, `DEFAULT_LOOKUP_CACHE_FLUSH_INTERVAL` |
 
-`DistributionData` has `version`, `source_code_systems`, `executing_systems`, and
-the derived `has_executing_system`. `SattLineProgram.has_executing_system` adds
-the missing case: `None` when no companion was found. `DistributionParseError`
-is a `ValueError` raised by the parser, not a `ProjectLoadError`; the loader
-wraps it in `ArtifactLoadError` or `DependencyParseError`. See
+`DistributionData` keeps every section, repeated section, unknown section,
+version declaration, and owner declaration. It exposes `version`, `versions`,
+`sections`, `source_code_systems`, `executing_systems`, `owner_declarations`,
+`owners`, `owner_names`, `has_multiple_owners`, `unknown_sections`,
+`version_family`, `facts`, `messages`, and the derived
+`has_executing_system`. Each `DistributionTarget` keeps written and effective
+download values separately. `SattLineProgram.has_executing_system` adds the
+missing case: `None` when no companion was found. `DistributionParseError` is a
+`ValueError` raised by the parser, not a `ProjectLoadError`; the loader wraps it
+in `ArtifactLoadError` or `DependencyParseError`. See
 [project.md](project.md#distribution-companion).
 
 `SattLineProgram.dependency_declarations` is a `DependencyDeclarations` carrying
@@ -359,10 +399,15 @@ from `sattline_parser.project`, so a caller can catch the refusal and check the
 limit without importing an internal module; a companion at or under the limit
 still reports its structural problems as `GraphicsMessage` values.
 
-`SattLineProject.index` is a `ProjectIndex` answering "who defines X" through
-`definitions_of(name)` and "who uses Y" through `usages_of(name)`, case
-insensitively, with a `DefinitionSite` or `UsageSite` per place. See
-[project.md](project.md#symbol-index).
+`SattLineProject.index` is a resolved `ProjectIndex` built once from the
+immutable snapshot. Definitions are `ResolvedDefinition` values with a stable
+declaration key, owner, namespace, kind, effective datatype, module and display
+paths, field path, file and library, source, span, initializer, and modifiers.
+References are `ResolvedReference` values with source identity, line, column,
+length, text, state suffix, module context, and a target key or typed
+`UnresolvedReason`. Calls are `ResolvedCall` values with the selected target,
+resolved builtin signature, call kind, source location, module path, origin, and
+argument facts. See [project.md](project.md#resolved-introspection).
 
 `invoked_moduletypes(programs, targets, *, lookup_dependencies=None, resolver=None)`
 is the reachability walk the loader uses to scope dependency validation. Its
@@ -382,10 +427,20 @@ It follows resolved dependency edges, including an alias spelling, through the
 same direct lookup mapping, and every selected target appears in the result
 with an empty set when it reaches no module types.
 
-`ProjectIndex.definitions_of`, `ProjectIndex.usages_of`, and
-`ProjectIndex.defined_names` accept an optional `kind=SymbolKind` filter, so a
-consumer can ask for module-type declarations and references directly instead of
-filtering every result itself.
+`ProjectIndex` queries definitions by name, suffix, or source position,
+references by target key or position, and calls by name or file. Position
+queries accept a library-qualified file key and return original-source spans.
+Results sort by unit key and source offset, then the stable declaration key.
+`target_view(unit)` returns a `TargetView` implementing the Wave 3
+target-view protocol and exposing `visible_definitions`; `ordered_merge_view(unit)`
+returns an `OrderedMergeView` over the target and its effective direct
+dependencies while `loading_closure(unit)` keeps the transitive loading closure
+separate. `module_tree(unit)` returns a `ModuleTree` of root, nested modules,
+definitions, instances, full paths, kinds, origins, and synthetic
+`TypeDef:<name>` segments. `ProjectIndex.definitions_of`, `usages_of`, and
+`defined_names` accept an optional `kind=SymbolKind` filter. See
+[project.md](project.md#target-view-and-ordered-merge) and
+[project.md](project.md#module-tree).
 
 `SattLineProgram.identity` is the unit's `UnitIdentity` and
 `SattLineProgram.artifact_identity` is the `ArtifactIdentity` of its resolved
@@ -406,7 +461,8 @@ See [project.md](project.md) for behaviour.
 
 | Group | Names |
 | --- | --- |
-| Functions | `BUILTIN_FUNCTIONS`, `BUILTIN_ALIASES`, `CATALOGUE_META`, `BuiltinFunction`, `BuiltinParameter`, `get_function_signature`, `is_builtin_function` |
+| Functions | `BUILTIN_FUNCTIONS`, `BUILTIN_ALIASES`, `CATALOGUE_META`, `CATALOGUE_AVAILABILITY`, `BuiltinFunction`, `BuiltinParameter`, `BuiltinReturnRule`, `BuiltinAvailability`, `BuiltinNameResolution`, `BuiltinNameStatus`, `classify_builtin_call`, `get_function_signature`, `is_builtin_function` |
+| Strings | `CORE_STRING_OPERATIONS`, `get_string_operation`, `StringValue`, `StringOperationOutcome`, `StringOperationSpec`, `StringOperationArgument`, `StringOperationKind`, `StringArgumentEffect`, `StringStatusEffect`, `STRING_CAPACITIES`, `string_capacity`, `STRING_STATUS_SUCCESS`, `STRING_STATUS_INVALID`, `STRING_STATUS_RANGE`, `STRING_STATUS_TRUNCATED` |
 | Records | `BUILTIN_RECORD_SPECS`, `BUILTIN_DECLARED_DATATYPE_NAMES`, `FIELDLESS_BUILTIN_RECORD_NAMES`, `OPAQUE_BUILTIN_RECORD_NAMES`, `BuiltinFieldSpec` |
 
 See [builtins.md](builtins.md) for the catalogue and its provenance rules.

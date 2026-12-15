@@ -22,6 +22,10 @@
 | Companion | A `.g` / `.y` graphics file paired with a code body. |
 | Distribution companion | A `.p` / `.q` file that records the systems a unit is sent to. |
 | Executing system | One target listed under `ExecutingSystems` in a distribution companion. Configuration, not proof of a running unit. |
+| Source-code system kind | `Owner` or `System` under `SourceCodeSystems`; every `Owner` declaration is preserved. |
+| Distribution fact | A typed observation about distribution consistency, such as multiple owners, an unrecognised kind, or an overlong name. Facts do not encode lint policy. |
+| Download setting | Named `Download` values (`ShortStopReconfig`, `LowMemReconfig`, `InitDownload`, `NoDownload_ShortStop`, `NoDownload_LowMem`) or Boolean values in the alternate version family, with written and effective values kept separately. |
+| Fallback policy | Whether source selection may cross between `.s` and `.x`; separate from draft/official selection, with strict as the project-loading default. |
 | Datecode | A numeric version attached to a module type or datatype. The parser preserves absence; it never invents one. |
 | Draft | `.s` code, `.l` dependencies, `.g` graphics, `.p` distribution. |
 | Official | `.x` code, `.z` dependencies, `.y` graphics, `.q` distribution. |

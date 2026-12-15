@@ -94,6 +94,15 @@ def register(subparsers: SubparserRegistry) -> None:
         help="which artifacts to resolve (default: draft)",
     )
     parser.add_argument(
+        "--strict",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "keep strict source selection: --no-strict lets official mode fall back to a "
+            "draft .s body when no .x exists (default: strict)"
+        ),
+    )
+    parser.add_argument(
         "--targets",
         metavar="A,B",
         help="only load these program names (default: every source under the roots)",
@@ -306,7 +315,7 @@ def _load(args: argparse.Namespace) -> SattLineProject:
     targets = (
         tuple(part.strip() for part in args.targets.split(",") if part.strip())
         if args.targets
-        else _discover_targets(roots, mode=mode)
+        else _discover_targets(roots, mode=mode, strict=args.strict)
     )
     if not targets:
         roots_text = " ".join(str(root) for root in roots)
@@ -319,6 +328,7 @@ def _load(args: argparse.Namespace) -> SattLineProject:
         cache_dir=_cache_dir(args),
         validate=LoadValidation(args.validate),
         workers=args.workers,
+        strict=args.strict,
     )
 
 
@@ -341,7 +351,7 @@ def _default_workers() -> int:
     return max(1, min(_MAX_DEFAULT_WORKERS, os.cpu_count() or 1))
 
 
-def _discover_targets(roots: Sequence[Path], *, mode: LoadMode) -> tuple[str, ...]:
+def _discover_targets(roots: Sequence[Path], *, mode: LoadMode, strict: bool = True) -> tuple[str, ...]:
     """Every program name declared *in* the effective roots.
 
     A root is a library directory: the loader indexes the artifacts directly
@@ -355,7 +365,7 @@ def _discover_targets(roots: Sequence[Path], *, mode: LoadMode) -> tuple[str, ..
     file that fails the rule is left out and the loader reports it as a skipped
     file, which keeps the load alive and names it once.
     """
-    extensions = {extension.lower() for extension in code_ext_candidates(mode)}
+    extensions = {extension.lower() for extension in code_ext_candidates(mode, strict=strict)}
     names: set[str] = set()
     for root in ordered_lookup_bases(roots):
         names.update(

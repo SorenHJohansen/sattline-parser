@@ -34,6 +34,7 @@ from ._ast_model_support import (
     variable_list,
 )
 from .clauses import ClippingClause, ModuleArguments, NestedClipping
+from .datecode import effective_datecode
 from .expressions import (
     Assignment,
     BinOp,
@@ -153,6 +154,7 @@ class IntLiteral(int):
     parser's own, not a claim about what the language stores.
     """
 
+    _source_literal = True
     span: SourceSpan | None
     clamped: bool
     written: str | None
@@ -190,6 +192,7 @@ class FloatLiteral(float):
     what was written rather than the clamped value.
     """
 
+    _source_literal = True
     span: SourceSpan | None
     clamped: bool
     written: str | None
@@ -309,6 +312,11 @@ class DataType(FrozenNode):
     declaration_span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
     trailing_comments: list[CodeComment] = field(default_factory=code_comment_list)
 
+    @property
+    def effective_datecode(self) -> int | None:
+        """The effective reduced datecode; :attr:`datecode` keeps the written value."""
+        return effective_datecode(self.datecode)
+
     def __str__(self) -> str:
         return render_datatype(self)
 
@@ -383,12 +391,127 @@ class InteractObject(FrozenNode):
         return fold_identifier(self.type)
 
 
+@dataclass(frozen=True, slots=True)
+class GraphicsPayloadPosition:
+    """One original file position inside a graphics binding payload."""
+
+    offset: int
+    line: int
+    column: int
+
+
+@dataclass(frozen=True, slots=True)
+class GraphicsPayloadPositionMap:
+    """Map normalised payload text back to original companion positions.
+
+    Line breaks in a declared binding payload are normalised to one space for
+    parsing. ``positions`` has one entry per character of ``normalized_text``;
+    ``end`` is the position immediately after the payload. ``span`` returns a
+    source span in original coordinates for a range in the normalised text.
+    """
+
+    normalized_text: str
+    positions: tuple[GraphicsPayloadPosition, ...]
+    end: GraphicsPayloadPosition
+
+    def position(self, index: int) -> GraphicsPayloadPosition:
+        """The original position of ``index`` in the normalised text."""
+        if index < 0 or index > len(self.positions):
+            raise IndexError(index)
+        if index == len(self.positions):
+            return self.end
+        return self.positions[index]
+
+    def offset(self, index: int) -> int:
+        """The original character offset of ``index``."""
+        return self.position(index).offset
+
+    def line_column(self, index: int) -> tuple[int, int]:
+        """The one-based line and column of ``index``."""
+        position = self.position(index)
+        return position.line, position.column
+
+    def span(self, start: int, end: int) -> SourceSpan:
+        """A source span in original coordinates for a normalised range."""
+        first = self.position(start)
+        last = self.position(end)
+        return SourceSpan(
+            start=first.offset,
+            end=max(first.offset, last.offset),
+            line=first.line,
+            column=first.column,
+        )
+
+    @property
+    def is_multiline(self) -> bool:
+        """Whether the original payload spanned more than one source line."""
+        if not self.positions:
+            return self.end.line != self.position(0).line
+        first_line = self.positions[0].line
+        return any(position.line != first_line for position in self.positions) or self.end.line != first_line
+
+
+def build_graphics_payload_position_map(
+    payload: str,
+    *,
+    line: int,
+    column: int,
+    offset: int,
+) -> GraphicsPayloadPositionMap:
+    """Normalise line breaks in *payload* and map each character back."""
+    characters: list[str] = []
+    positions: list[GraphicsPayloadPosition] = []
+    current_line = line
+    current_column = column
+    current_offset = offset
+    index = 0
+    while index < len(payload):
+        character = payload[index]
+        if character == "\r" and index + 1 < len(payload) and payload[index + 1] == "\n":
+            characters.append(" ")
+            positions.append(GraphicsPayloadPosition(current_offset, current_line, current_column))
+            current_offset += 2
+            current_line += 1
+            current_column = 1
+            index += 2
+            continue
+        if character in "\r\n":
+            characters.append(" ")
+            positions.append(GraphicsPayloadPosition(current_offset, current_line, current_column))
+            current_offset += 1
+            current_line += 1
+            current_column = 1
+            index += 1
+            continue
+        characters.append(character)
+        positions.append(GraphicsPayloadPosition(current_offset, current_line, current_column))
+        current_offset += 1
+        current_column += 1
+        index += 1
+    return GraphicsPayloadPositionMap(
+        normalized_text="".join(characters),
+        positions=tuple(positions),
+        end=GraphicsPayloadPosition(current_offset, current_line, current_column),
+    )
+
+
 @dataclass
 class GraphicsBinding(FrozenNode):
     kind: str
     raw_text: str
     value: object | None = None
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
+    stored_value: str | None = None
+    declared_length: int | None = None
+    separator: str | None = None
+    payload: str | None = None
+    payload_bytes: bytes | None = None
+    effective_text: str | None = None
+    expected_datatype: str | None = None
+    parsed_value: object | None = None
+    conversion: str | None = None
+    normalized_payload: str | None = None
+    position_map: GraphicsPayloadPositionMap | None = field(default=None, compare=False, metadata={"layout": True})
 
 
 @dataclass
@@ -585,6 +708,11 @@ class SingleModule(FrozenNode):
     #: Body sections in source order, keeping section kind and repetitions.
     sections: list[ModuleSection] = field(default_factory=module_section_list)
 
+    @property
+    def effective_datecode(self) -> int | None:
+        """The effective reduced datecode; :attr:`datecode` keeps the written value."""
+        return effective_datecode(self.datecode)
+
     def __str__(self) -> str:
         return render_single_module(self)
 
@@ -608,6 +736,11 @@ class FrameModule(FrozenNode):
     trailing_comments: list[CodeComment] = field(default_factory=code_comment_list)
     #: Body sections in source order, keeping section kind and repetitions.
     sections: list[ModuleSection] = field(default_factory=module_section_list)
+
+    @property
+    def effective_datecode(self) -> int | None:
+        """The effective reduced datecode; :attr:`datecode` keeps the written value."""
+        return effective_datecode(self.datecode)
 
     def __str__(self) -> str:
         return render_frame_module(self)
@@ -645,6 +778,11 @@ class ModuleTypeDef(FrozenNode):
     trailing_comments: list[CodeComment] = field(default_factory=code_comment_list)
     #: Body sections in source order, keeping section kind and repetitions.
     sections: list[ModuleSection] = field(default_factory=module_section_list)
+
+    @property
+    def effective_datecode(self) -> int | None:
+        """The effective reduced datecode; :attr:`datecode` keeps the written value."""
+        return effective_datecode(self.datecode)
 
     def __str__(self) -> str:
         return render_moduletype_def(self)
@@ -706,6 +844,11 @@ class BasePicture(FrozenNode):
     is_frame_module: bool = False
     #: Body sections in source order, keeping section kind and repetitions.
     sections: list[ModuleSection] = field(default_factory=module_section_list)
+
+    @property
+    def effective_datecode(self) -> int | None:
+        """The effective reduced datecode; :attr:`datecode` keeps the written value."""
+        return effective_datecode(self.datecode)
 
     def __str__(self) -> str:
         return render_base_picture(self)

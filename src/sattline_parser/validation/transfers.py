@@ -4,10 +4,10 @@ A submodule declaration or module-type instance is rejected when its parameter
 transfer supplies a variable that is not compatible with the declared parameter
 datatype, for example mapping an integer counter into a boolean parameter yields
 ``Submodule Child, parameter EnableFlag: Variable CounterValue is an invalid
-type``. This is the single-file half of the cross-module contract: it is only
-resolvable when the formals are known, because they are declared in this file or
-in a loaded dependency. Transfers into a definition that is not loaded remain
-consumer/project-graph territory.
+type``. The mapping is stored once and resolved once through the effective
+binding table in :mod:`sattline_parser.validation.mapping_storage`, so typed
+variables use equal resolved types in both directions and aliases resolve to
+their final source storage.
 """
 
 from __future__ import annotations
@@ -17,15 +17,19 @@ from sattline_parser.models.ast_model import (
     ParameterMapping,
     Variable,
 )
-from sattline_parser.names import fold_identifier
 from sattline_parser.validation.diagnostics import Diagnostic, DiagnosticCode
-from sattline_parser.validation.symbols import Scope, resolve_var
+from sattline_parser.validation.mapping_storage import (
+    BindingStatus,
+    EffectiveBinding,
+    MappingSourceKind,
+    MappingStorage,
+    resolve_mapping_bindings,
+)
+from sattline_parser.validation.symbols import Scope
 from sattline_parser.validation.type_graph import TypeGraph
 from sattline_parser.validation.typing import (
-    builtin_type_matches,
     format_datatype,
     resolve_variable_field_datatype,
-    split_dotted_name,
 )
 
 
@@ -46,34 +50,62 @@ def check_parameter_transfers(
     one formal identifier; a hand-built dotted target still resolves through
     the type graph.
     """
-    formals = {fold_identifier(parameter.name): parameter for parameter in parameters}
-    for mapping in mappings:
-        base_name, field_path = split_dotted_name(mapping.target.name)
-        formal = formals.get(fold_identifier(base_name))
-        if formal is None:
+    resolved = resolve_mapping_bindings(
+        mappings,
+        parameters,
+        scope,
+        records,
+        type_graph,
+        declaring_module=subject,
+        caller_module=scope.owner,
+    )
+    check_resolved_parameter_transfers(mappings, parameters, subject, records, type_graph, errors, resolved)
+
+
+def check_resolved_parameter_transfers(
+    mappings: list[ParameterMapping],
+    parameters: list[Variable],
+    subject: str,
+    records: dict[str, DataType],
+    type_graph: TypeGraph,
+    errors: list[Diagnostic],
+    resolved: tuple[tuple[MappingStorage, EffectiveBinding], ...],
+) -> None:
+    """Run transfer checks over bindings already resolved once."""
+    del parameters, records
+    for storage, binding in resolved:
+        if not storage.selected or storage.target is None:
             continue
-        target_datatype = resolve_variable_field_datatype(formal, field_path, type_graph)
+        if storage.source_kind is not MappingSourceKind.VARIABLE:
+            continue
+        formal = storage.target
+        if storage.field_offset:
+            target_datatype = resolve_variable_field_datatype(
+                formal,
+                storage.field_offset.folded_segments,
+                type_graph,
+            )
+        else:
+            target_datatype = formal.datatype
         if target_datatype is None:
             # An unresolved field is the mapping-target rule's finding.
             continue
-        if mapping.source is None or mapping.is_source_global:
+        if binding.status is not BindingStatus.TYPE_MISMATCH:
             continue
-        source = resolve_var(mapping.source, scope, records)
-        if source is None:
-            continue
-        if builtin_type_matches(source.datatype, target_datatype, direction="in"):
-            continue
+        source_type = binding.resolved_source_datatype or binding.source_datatype
+        fallback_name = storage.source_root.spelling if storage.source_root is not None else "value"
+        source_name = binding.source_name or fallback_name
         errors.append(
             Diagnostic(
                 code=DiagnosticCode.PARAM_TRANSFER_TYPE_MISMATCH,
                 message=(
                     f"{subject}, parameter {formal.name}: "
-                    f"Variable {source.name} is an invalid type "
-                    f"({source.datatype_text} for {format_datatype(target_datatype)})"
+                    f"Variable {source_name} is an invalid type "
+                    f"({format_datatype(source_type)} for {format_datatype(target_datatype)})"
                 ),
-                span=mapping.span,
+                span=mappings[storage.occurrence_index].span,
             )
         )
 
 
-__all__ = ["check_parameter_transfers"]
+__all__ = ["check_parameter_transfers", "check_resolved_parameter_transfers"]

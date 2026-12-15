@@ -25,6 +25,7 @@ _LAYOUT_GEOMETRY = {
     (ast_model.Sequence, "size"),
     (ast_model.ModuleHeader, "invoke_coord"),
     (clauses.ClippingClause, "bounds"),
+    (ast_model.GraphicsBinding, "position_map"),
 }
 
 

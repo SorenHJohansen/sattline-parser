@@ -31,9 +31,15 @@ class _DataclassInstance(Protocol):
     __dataclass_fields__: ClassVar[dict[str, dataclasses.Field[object]]]
 
 
+@cache
+def _is_dataclass_type(cls: type) -> bool:
+    """Whether one runtime type is a dataclass, cached per class."""
+    return dataclasses.is_dataclass(cls)
+
+
 def _is_dataclass_instance(value: object) -> TypeGuard[_DataclassInstance]:
     """A type guard for dataclass instances, excluding dataclass classes."""
-    return dataclasses.is_dataclass(value) and not isinstance(value, type)
+    return _is_dataclass_type(type(value))
 
 
 def is_dataclass_instance(value: object) -> TypeGuard[_DataclassInstance]:

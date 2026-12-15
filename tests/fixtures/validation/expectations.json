@@ -9,7 +9,6 @@
     "edge_cases/DeepNestedParentheses.s": [],
     "edge_cases/DeeplyNestedComments.s": [],
     "edge_cases/DeeplyNestedComments1000.s": [],
-    "edge_cases/DuplicateDatatypeFieldType.s": [],
     "edge_cases/DuplicateSiblingCrossType.s": [],
     "edge_cases/DuplicateSiblingFrameAndModule.s": [],
     "edge_cases/DurationInParameterMapping.s": [],
@@ -20,6 +19,7 @@
     "edge_cases/FrameModuleInvocation.s": [],
     "edge_cases/GlobalParameterMapping.s": [],
     "edge_cases/KeywordPrefixedIdentifiers.s": [],
+    "edge_cases/MappedLiteralIntegerToReal.s": [],
     "edge_cases/MinimalSequence.s": [],
     "edge_cases/ModuleCodeWithoutModuleDef.s": [],
     "edge_cases/ModuleOptions.s": [],
@@ -111,10 +111,58 @@
         "line": 31
       }
     ],
-    "invalid/BadBareDurationString.s": [],
-    "invalid/BadBareTimeString.s": [],
-    "invalid/BadDurationLiteral.s": [],
-    "invalid/BadTimeLiteral.s": [],
+    "invalid/AssignmentTemporalAndRecordSameType.s": [
+      {
+        "code": "SL-V029",
+        "column": 7,
+        "length": 20,
+        "line": 24
+      },
+      {
+        "code": "SL-V029",
+        "column": 7,
+        "length": 22,
+        "line": 25
+      },
+      {
+        "code": "SL-V029",
+        "column": 7,
+        "length": 30,
+        "line": 26
+      }
+    ],
+    "invalid/BadBareDurationString.s": [
+      {
+        "code": "SL-V011",
+        "column": 4,
+        "length": 7,
+        "line": 13
+      }
+    ],
+    "invalid/BadBareTimeString.s": [
+      {
+        "code": "SL-V012",
+        "column": 4,
+        "length": 9,
+        "line": 13
+      }
+    ],
+    "invalid/BadDurationLiteral.s": [
+      {
+        "code": "SL-V011",
+        "column": 4,
+        "length": 7,
+        "line": 14
+      }
+    ],
+    "invalid/BadTimeLiteral.s": [
+      {
+        "code": "SL-V012",
+        "column": 4,
+        "length": 9,
+        "line": 14
+      }
+    ],
     "invalid/BuiltinDatatypeTypo.s": [
       {
         "code": "SL-V018",
@@ -128,6 +176,12 @@
         "code": "SL-V014",
         "column": 7,
         "length": 71,
+        "line": 26
+      },
+      {
+        "code": "SL-V044",
+        "column": 28,
+        "length": 49,
         "line": 26
       }
     ],
@@ -144,6 +198,28 @@
         "parse_error": true
       }
     ],
+    "invalid/ComparisonEqualityBoolean.s": [
+      {
+        "code": "SL-V028",
+        "column": 14,
+        "length": 5,
+        "line": 16
+      },
+      {
+        "code": "SL-V028",
+        "column": 23,
+        "length": 5,
+        "line": 16
+      }
+    ],
+    "invalid/ConditionalBranchTypes.s": [
+      {
+        "code": "SL-V044",
+        "column": 14,
+        "length": 34,
+        "line": 16
+      }
+    ],
     "invalid/ConsecutiveSeqSteps.s": [
       {
         "code": "SL-V016",
@@ -158,6 +234,14 @@
         "column": 7,
         "length": 27,
         "line": 22
+      }
+    ],
+    "invalid/ConstantFormalParameter.s": [
+      {
+        "code": "SL-V062",
+        "column": 4,
+        "length": 9,
+        "line": 10
       }
     ],
     "invalid/CoordInVarTail.s": [
@@ -200,8 +284,30 @@
         "parse_error": true
       }
     ],
-    "invalid/DuplicateDatatypeName.s": [],
-    "invalid/DuplicateModuletypeName.s": [],
+    "invalid/DuplicateDatatypeFieldType.s": [
+      {
+        "code": "SL-V001",
+        "column": 4,
+        "length": 65,
+        "line": 17
+      }
+    ],
+    "invalid/DuplicateDatatypeName.s": [
+      {
+        "code": "SL-V001",
+        "column": 4,
+        "length": 149,
+        "line": 19
+      }
+    ],
+    "invalid/DuplicateModuletypeName.s": [
+      {
+        "code": "SL-V002",
+        "column": 4,
+        "length": 215,
+        "line": 21
+      }
+    ],
     "invalid/DuplicateRecordFieldName.s": [],
     "invalid/DuplicateSFCElementNames.s": [
       {
@@ -209,6 +315,14 @@
         "column": 7,
         "length": 56,
         "line": 28
+      }
+    ],
+    "invalid/DuplicateSiblingFoldedModuleType.s": [
+      {
+        "code": "SL-V004",
+        "column": 4,
+        "length": 49,
+        "line": 19
       }
     ],
     "invalid/DuplicateSiblingFrameModules.s": [
@@ -228,6 +342,30 @@
       }
     ],
     "invalid/DuplicateVariableNames.s": [],
+    "invalid/DurationStandaloneNumber.s": [
+      {
+        "code": "SL-V011",
+        "column": 4,
+        "length": 5,
+        "line": 10
+      }
+    ],
+    "invalid/DurationTrailingAfterFraction.s": [
+      {
+        "code": "SL-V011",
+        "column": 4,
+        "length": 5,
+        "line": 10
+      }
+    ],
+    "invalid/DurationUnorderedComponents.s": [
+      {
+        "code": "SL-V011",
+        "column": 4,
+        "length": 5,
+        "line": 10
+      }
+    ],
     "invalid/EmptyRecordFieldAccess.s": [
       {
         "code": "SL-V019",
@@ -260,6 +398,14 @@
     "invalid/FreestandingCommentInModuleCode.s": [
       {
         "parse_error": true
+      }
+    ],
+    "invalid/FunctionAsStatement.s": [
+      {
+        "code": "SL-V061",
+        "column": 4,
+        "length": 6,
+        "line": 21
       }
     ],
     "invalid/GraphObjectsDoubleLayer.s": [
@@ -304,6 +450,22 @@
     "invalid/Malformed.s": [
       {
         "parse_error": true
+      }
+    ],
+    "invalid/MappedLiteralRealToInteger.s": [
+      {
+        "code": "SL-V050",
+        "column": 7,
+        "length": 12,
+        "line": 19
+      }
+    ],
+    "invalid/MappedVariableRealFromInteger.s": [
+      {
+        "code": "SL-V027",
+        "column": 7,
+        "length": 15,
+        "line": 22
       }
     ],
     "invalid/ModuleDefNoTrailingEnddef.s": [
@@ -527,6 +689,40 @@
         "line": 24
       }
     ],
+    "invalid/TemporalUnknownAccessor.s": [
+      {
+        "code": "SL-V019",
+        "column": 14,
+        "length": 11,
+        "line": 16
+      },
+      {
+        "code": "SL-V019",
+        "column": 14,
+        "length": 18,
+        "line": 17
+      }
+    ],
+    "invalid/TemporalVsNumericCompare.s": [
+      {
+        "code": "SL-V028",
+        "column": 18,
+        "length": 7,
+        "line": 37
+      },
+      {
+        "code": "SL-V028",
+        "column": 36,
+        "length": 7,
+        "line": 37
+      },
+      {
+        "code": "SL-V028",
+        "column": 55,
+        "length": 5,
+        "line": 37
+      }
+    ],
     "invalid/TemporalVsTemporalCompare.s": [
       {
         "code": "SL-V028",
@@ -607,6 +803,14 @@
         "column": 7,
         "length": 12,
         "line": 20
+      }
+    ],
+    "invalid/TimeOutOfRange.s": [
+      {
+        "code": "SL-V012",
+        "column": 4,
+        "length": 5,
+        "line": 10
       }
     ],
     "invalid/TransitionConditionNotBoolean.s": [
@@ -713,7 +917,6 @@
     "valid/SubmoduleParams.s": [],
     "valid/SubmoduleScanGroup.s": [],
     "valid/SubsequenceBlock.s": [],
-    "valid/TemporalVsNumericCompare.s": [],
     "valid/TypedExpressions.s": [],
     "valid/UnCompressedFullGrammar.s": [],
     "valid/VariableModifiers.s": []
