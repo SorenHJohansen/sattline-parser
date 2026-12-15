@@ -54,14 +54,14 @@ The validator builds one `_ValidationContext`:
   definition wins over a same-named dependency definition;
 - `moduletypes`: external module types, then the file's own;
 - `type_graph`: a case-insensitive `TypeGraph` over the same records;
-- `sfc_names`: every SFC step, transition, subsequence, and sequence name in
-  the program, collected once;
+- `scopes`: the immutable `ScopeBuilder` over the picture, visible definitions,
+  generated SFC declarations, and per-module mapping storage;
 - `allow_unresolved_external_datatypes`: a single-file escape hatch.
 
 Each module-code block then builds a `code.ValidationContext` holding the
-current scope, the shared records and type graph, that block's SFC names, and
-the shared diagnostic list. The code walk passes this one object instead of
-five positional arguments.
+current scope, the shared records and type graph, the sequence capability
+records from that scope, and the shared diagnostic list. The code walk passes
+this one object instead of five positional arguments.
 
 The builtin record catalogue represents the system records modelled here. The
 validator does not model a complete system module-type environment.
@@ -91,7 +91,7 @@ instead of a bare `RecursionError` from inside a rule.
 ```mermaid
 flowchart TB
     ROOT["BasePicture"] --> R2["check_identifiers"]
-    ROOT --> R3["build scope<br/>parameters + locals"]
+    ROOT --> R3["build immutable scopes<br/>locals, params, SFC variables"]
     ROOT --> R4["check_variable_declarations"]
     ROOT --> R5["check_record_fields"]
     ROOT --> R6["check_sibling_submodules"]
@@ -107,11 +107,19 @@ flowchart TB
     S3 --> S4["nested submodules"]
 ```
 
-An ordinary module resolves variable roots in its own parameters and locals,
-not in enclosing ordinary modules. A frame is transparent to this lookup:
-resolution uses the first enclosing non-frame module's scope. Record field
-access resolves through the top-level `DATATYPE` definitions and the builtin
-record specifications.
+A `Scope` is immutable and carries its owner, module path, kind, folded
+declarations, mapping storage, parent link, and origin. The base picture is the
+root. An ordinary module starts a new boundary and does not inherit enclosing
+ordinary variables. A frame is transparent, so lookup delegates to its parent.
+A module-type definition starts its own scope, and a module-type instance
+exposes its formal declarations while keeping its caller scope for mapping
+sources. Identifier identity uses encoded bytes and the CP1252 language fold
+everywhere; a quoted segment's 20-byte limit includes both delimiters, and a
+period inside a quoted segment remains content. Record field access resolves
+through the top-level `DATATYPE` definitions and the builtin record
+specifications. The scope builder accepts a picture with visible definitions or
+a target view, and cache ownership belongs to one builder instance or the
+immutable project snapshot, never a process-global cache.
 
 Annotation tails are checked in the scope that encloses their container: the
 base scope for the unit header and base `ModuleDef`, the parent scope for a
@@ -151,10 +159,14 @@ them, not a separate scope.
 | `code.py` | Module code and SFC: expressions, assignments, calls, conditions, `:Old`/`:New`, const writes, sequence structure, fork targets |
 | `sequences.py` | SFC position grammar: S/T/M body shapes for closed, transition, step, and open bodies |
 | `transfers.py` | Parameter-transfer type compatibility for a submodule or a module-type instance whose formals are known |
-| `parameter_mappings.py` | Submodule and module-type instance mappings: targets, literal and variable types |
-| `typing.py` | Scalar families, literal inference, assignment and operand compatibility, datatype typo suggestions |
+| `parameter_mappings.py` | Submodule and module-type instance mappings: targets, literal and variable types, aliases, const writes |
+| `mapping_storage.py` | Mapping storage, effective bindings, field offsets, shared actual identity, and `GLOBAL` climb |
+| `sequence_declarations.py` | Generated SFC declarations and capability-gated record field availability |
+| `scope_builder.py` | Immutable scope construction over a picture and visible definitions or a target view |
+| `typing.py` | Scalar families, literal inference, duration and time payload validation, temporal component facts, datatype typo suggestions |
+| `type_rules.py` | Pure operation-specific decision tables for assignment, comparison, conditional expression, mapped variable, mapped literal, and function argument |
 | `type_graph.py` | Record field resolution and leaf-path expansion |
-| `symbols.py` | Scope chain and reference resolution |
+| `symbols.py` | Immutable scope model, segment-aware lookup, and reference resolution |
 | `builtins.py` | Builtin arity, parameter directions and datatypes, datatype typo helper |
 
 `sattline_parser.types` publishes the pure type facts from `typing.py`. It is a
@@ -172,15 +184,31 @@ typing that needs a validation scope stays in this layer.
   This covers parameters, locals, and module-code names in single modules and
   frame modules alike.
 - Sibling submodule instance labels must be unique within their declaration
-  scope. A module-type instance is scoped by its module type, so two instances
-  of different types may share a label. A single module and a frame module are
-  each scoped by kind, so one container may hold a module-type instance, a
-  single module, and a frame module under one label. Only siblings that share a
-  label and a scope are a duplicate (`SL-V004`). The label is an instance name,
-  not a resolvable symbol: it is not entered into the variable scope, so a
-  reference to it is undefined.
-- Declaration modifiers are checked in source order. `State OpSave` is valid;
-  `OpSave State` and `OpSave Const` are invalid.
+  scope. A module-type instance is scoped by its folded module-type name, so
+  two instances of different types may share a label while spellings that fold
+  to one module-type key clash. A single module and a frame module are each
+  scoped by kind, so one container may hold a module-type instance, a single
+  module, and a frame module under one label. Only siblings that share a label
+  and a scope are a duplicate (`SL-V004`). The label is an instance name, not a
+  resolvable symbol: it is not entered into the variable scope, so a reference
+  to it is undefined.
+- A record datatype name and a module-type name are each declared at most once
+  per owning unit and namespace (`SL-V001`, `SL-V002`). The record and
+  module-type namespaces are separate. Duplicate detection is independent of
+  datecode: two declarations with the same name are a duplicate whether their
+  datecodes differ, agree, or are absent.
+- A formal module parameter cannot be declared `Const` (`SL-V062`).
+- Duration payloads are validated as declaration initializers (`SL-V011`):
+  components are ordered `d`, `h`, `m`, `s`, `ms`; an underscore may separate
+  components; only the final component may carry a fraction; data after a
+  fractional component rejects; a standalone number is accepted only when it is
+  zero; and other standalone numbers require a unit. Time payloads are validated
+  as declaration initializers (`SL-V012`) with a real calendar date and clock
+  range, not only by regular-expression shape.
+- Declaration modifiers are checked in source order. `Const` must appear alone;
+  `State` may appear before `Secure` or `OpSave`; and at most one of `Secure`
+  and `OpSave` is allowed. `OpSave State`, `OpSave Const`, `Const State`,
+  `State State`, `Secure State`, and `OpSave Secure` are invalid.
 - A declared datatype name must resolve to a file datatype, a builtin record,
   or a loaded external datatype, unless the single-file escape hatch applies.
 - A near miss of a builtin datatype name is reported as a typo only when exactly
@@ -195,6 +223,8 @@ typing that needs a validation scope stays in this layer.
   more than one valid shape, so a field's datatype there is unproven and an
   assignment through it is not type-checked. A same-named definition from a
   loaded dependency is replaced by the file's own, not counted as a duplicate.
+  A malformed local duplicate is removed from binding instead of falling back
+  to the same-named dependency definition.
 
 ### Module code and expressions
 
@@ -207,27 +237,48 @@ typing that needs a validation scope stays in this layer.
   call writes, so the argument is a value written into the addressed object, not
   a caller variable the callee assigns. The exemption is per builtin and per
   parameter, not a blanket `inout` exemption, so every other output argument
-  keeps the rule.
-- References to undefined variables are rejected, except SFC runtime
-  accessors and the `On`/`Off` runtime constants. A step exposes `.X`, and
-  `.Hold`/`.Reset` with `SeqControl` plus `.T` with `SeqTimer`; a sequence
-  exposes `.Hold`, `.Reset`, and `.Disable` with `SeqControl`. SFC element names
-  resolve program-wide, so an accessor is known from an equation block or a
-  parameter mapping even when the sequence lives in a sibling or nested frame
-  module. A missing root name is undefined. A dotted field path is judged one step at a time: a field on a
-  scalar is invalid, a field absent from a record whose shape is known is
+  keeps the rule. A write through an effective parameter-mapping alias to a
+  `Const` storage also rejects.
+- References to undefined variables are rejected, except generated SFC
+  declarations and the `On`/`Off` runtime constants. Named SFC steps, init
+  steps, transitions, and sequences are ordinary typed variables in their
+  owning module scope, using the record tables `StepStatus`,
+  `InitStepStatus`, `TimerStepStatus`, `TimerInitStepStatus`,
+  `TransitionStatus`, and `SeqListAttributes`. Confirmed fields include step
+  `X`, `Transit`, `Disable`, timer `T`, transition `Block`, `Force`, `ForceBack`,
+  sequence control `Hold`, `Reset`, `Disable`, `Reseted`, `Check`, and timer
+  `TimedOut`, `MaxTime`. Timer fields require timer capability. There is no
+  program-wide SFC name set and no fixed suffix fallback; a sibling or separate
+  module's sequence is not visible from another module. A frame is transparent,
+  so a sequence declared inside a frame belongs to the nearest enclosing
+  non-frame module. A capability combination without confirmed field
+  availability stays unproven rather than inventing a layout. A missing root
+  name is undefined. A dotted field path is judged one step at a time: a field
+  on a scalar is invalid, a field absent from a record whose shape is known is
   undefined, and a step through a record whose shape is not modelled (an opaque
   system type or an unloaded external record) is unproven, so it stays silent.
   A record name declared more than once has more than one valid shape, so a
-  missing field there is unproven too. Temporal values expose date, time, and
-  duration component accessors at any depth, so a dotted access on one is not a
-  field typo.
+  missing field there is unproven too. Temporal values expose only their real
+  component accessors: `Date` and `Time` for a time value, `Days` and
+  `Milliseconds` for a duration value. Any other field on a temporal value is
+  an undefined reference.
 - Builtin calls are checked for arity and for output arguments that must be
   writable variable references. Arity, argument-direction, and argument-datatype
   checks need a known signature, so they apply only to names in the catalogue.
   A catalogue name whose documented arity is unknown is carried without a
   parameter list, so no arity or argument check runs for it, and its string
   literal arguments stay rejected because no documented parameter accepts them.
+  A documented parameter may narrow its actual permitted argument types: `ABS`
+  permits `Integer` and `Real` and rejects Boolean and record arguments with
+  `SL-V047`. Its result type follows the argument through its argument-dependent
+  return rules, yielding Integer for an Integer argument and Real for a Real
+  argument.
+- A call name absent from the universal catalogue stays unresolved rather than
+  definitively unknown, because the catalogue availability metadata records
+  configuration-bound registrations that are not part of the universal table.
+  A missing-name error is only possible when the active catalogue is known
+  complete and configuration adds no names; the strict validator emits none for
+  an unresolved name.
 - A string literal argument is accepted only where the resolved signature
   documents an `in` parameter of a string datatype, so `LoggedIn("operator")` is
   legal. A written position (`in var`, `out`, `inout`) names a buffer that the
@@ -240,12 +291,27 @@ typing that needs a validation scope stays in this layer.
   instead of being read as an unproven type. The statement form is the legal way
   to call a procedure, and an unknown callee stays silent because it may be a
   function defined elsewhere.
+- A call to a known function cannot form a statement (`SL-V061`): its result is
+  a value and must be used where a value is required. The statement form is
+  reserved for procedures. An unknown callee stays unresolved because it may be
+  a procedure defined elsewhere.
 - Numeric operands are required for arithmetic; boolean operands for `AND`,
   `OR`, and `NOT`; a boolean condition for `IF`, `ELSIF`, and `WAIT_FOR`.
-- Assignment types must be compatible.
-- Comparison operands must be compatible. Each offending operand gets its own
-  finding, with that operand's span and name.
-- Ternary branches must have compatible types.
+- Ordinary assignment uses its own decision table (`SL-V029`): Integer from
+  Integer accepts; Integer from Real rejects; Real from Integer accepts with
+  Integer to Real conversion; Real from Real accepts; Boolean from Boolean
+  accepts; Record from the same resolved record identity rejects; Duration from
+  Duration rejects; Time from Time rejects. Every other ordinary assignment
+  rejects.
+- All six ordinary comparisons require numeric operands, including equality and
+  inequality. Integer with Real is allowed after numeric promotion. Boolean,
+  string, record, temporal, and temporal-with-numeric comparisons reject
+  (`SL-V028`) unless a dedicated function supplies that operation. Each
+  offending operand gets its own finding, with that operand's span and name.
+- A value-producing conditional expression accepts Boolean branches or numeric
+  branches with Integer and Real promotion. String branches, record branches,
+  and mixed Boolean and numeric branches reject (`SL-V044`). An imperative `IF`
+  statement is not a conditional expression.
 - A direct assignment to a native string variable is rejected (`SL-V045`); the
   value is copied with `CopyString` or `CopyVar`. The rule covers every string
   family: `String`, `IdentString`, `TagString`, `MaxString`, and `LineString`.
@@ -298,15 +364,44 @@ reuse the name of an element inside its own body.
   the mapping after the parameter is removed, so the clause is inert and its
   source is not checked either. When the formal list is unknown, the target
   stays unproven while a source is still checked.
-- A live mapping source must resolve in the invoking scope. A target that does
-  exist makes the clause live, so an undeclared source variable is `SL-V019`.
-  The source also resolves through the program-wide SFC facts, so a sequence
-  control accessor such as `StateReset => StateSequence.Reset` names a sequence
-  declared in a sibling or nested module. A source that resolves still has its
-  `:Old`/`:New` suffix checked.
+- Parameter mappings resolve once before all checks share the effective
+  binding. Mapped variables and mapped literals have separate tables: a Real
+  formal mapped from an Integer variable rejects shared storage (`SL-V027`), an
+  Integer formal mapped from a Real variable or literal rejects, a Real formal
+  with a Real variable accepts, an Integer literal mapped to a Real formal
+  accepts with value conversion, and typed variable mappings require equal
+  resolved types. A typed `AnyType` mapping follows its typed path, and an
+  untyped formal uses its separate path.
+- Each mapping occurrence is stored once with its target formal, ordered
+  occurrence, source kind, source segments, source literal, declaring module,
+  caller module, field offset, and selected flag. Targets resolve from the
+  callee formal list and the first occurrence is selected; a stale target is
+  inert and its source is not resolved. A live mapping source must resolve in
+  the invoking module scope. A target that does exist makes the clause live, so
+  an undeclared source variable is `SL-V019`. The source resolves module-locally:
+  a sequence control accessor such as `StateReset => StateSequence.Reset` names
+  a sequence declared in the same owning module, not a sibling or separate
+  module; a frame is transparent, so its sequence belongs to the enclosing
+  non-frame module. A source that resolves still has its `:Old`/`:New` suffix
+  checked.
+- A variable or parameter chain resolves once to its final source storage and
+  accumulates field offsets. The effective binding carries the declared formal
+  constraint, effective source datatype, source storage, const, state,
+  writability, and alias chain. Two formals pointing at one storage expose the
+  same actual identity. A parameter is never const. If the source type is
+  `String` and the formal says `IdentString`, the effective type is `String`.
+  Typed variable binding requires equal resolved types in both directions;
+  literal binding uses literal conversion rules, so an Integer literal may bind
+  a Real formal but a Real literal cannot bind an Integer formal. A write
+  through an effective alias to a Const storage reports the const-write rule.
 - A repeated target is accepted. The first entry for a target is the one the
-  instance uses, so a later entry with the same target is discarded and neither
-  its source nor its datatype is checked.
+  instance uses; later entries are inert and never feed binding checks, though
+  duplicate-structure facts remain visible.
+- `GLOBAL` starts at the module containing the parameter and climbs declaration
+  scopes one module level at a time, selecting the first declaration. A found
+  root stops the climb even when its field is unknown. `GLOBAL` does not follow
+  aliases. Unknown module capability, malformed mapping cycles, and reaching the
+  top without a match return explicit unresolved results.
 - Every live mapping is checked for an unknown target, a source that does not
   resolve, and literal or variable type mismatch. The checks are the same for a
   plain submodule as for a module-type instance. A mapping target is one formal
@@ -332,6 +427,15 @@ reuse the name of an element inside its own body.
   time.
 - When the module type is external, the mapping rule resolves against the
   loaded definition through the project layer.
+
+### Journal and event facts are not validation findings
+
+Journal and event relationships live on `ProjectIndex.semantic_facts` as
+language facts, not diagnostics. They have no rule code, severity, or lint
+policy. Layout compatibility, tag identity, storage containment, clamps,
+ranges, registrations, hidden variable accesses, interactor property groups,
+and queue layouts are values a consumer may inspect; validation stays focused
+on malformed language structure and reports no new code for these facts.
 
 ## Diagnostics
 
@@ -373,8 +477,8 @@ here. `sattline rules` exposes the same data on the command line.
 <!-- RULE-TABLE:START -->
 | Id | Name | Status | Scope | Summary |
 | --- | --- | --- | --- | --- |
-| `SL-V001` | `DUPLICATE_DATATYPE_NAME` | retired | declarations | A datatype name may be declared twice. |
-| `SL-V002` | `DUPLICATE_MODULETYPE_NAME` | retired | declarations | A module-type name may be declared twice. |
+| `SL-V001` | `DUPLICATE_DATATYPE_NAME` | active | declarations | A datatype name may be declared only once per unit and namespace. |
+| `SL-V002` | `DUPLICATE_MODULETYPE_NAME` | active | declarations | A module-type name may be declared only once per unit and namespace. |
 | `SL-V003` | `DUPLICATE_VARIABLE_NAME` | retired | declarations | A variable name may be declared twice. |
 | `SL-V004` | `DUPLICATE_SIBLING_SUBMODULE` | active | declarations | Two siblings in one declaration scope may not share an instance label. |
 | `SL-V005` | `OLD_NEW_ON_NON_STATE_VARIABLE` | active | code | `:Old` and `:New` require a State variable. |
@@ -383,8 +487,8 @@ here. `sattline rules` exposes the same data on the command line.
 | `SL-V008` | `INIT_VALUE_TYPE_MISMATCH` | retired | declarations | An initial value must match its variable's datatype. |
 | `SL-V009` | `BARE_DURATION_INIT` | retired | declarations | A duration variable needs a duration literal, not a bare string. |
 | `SL-V010` | `BARE_TIME_INIT` | retired | declarations | A time variable needs a time literal, not a bare string. |
-| `SL-V011` | `MALFORMED_DURATION_LITERAL` | retired | declarations | A duration literal must be well formed. |
-| `SL-V012` | `MALFORMED_TIME_LITERAL` | retired | declarations | A time literal must be well formed. |
+| `SL-V011` | `MALFORMED_DURATION_LITERAL` | active | declarations | A duration literal must be well formed. |
+| `SL-V012` | `MALFORMED_TIME_LITERAL` | active | declarations | A time literal must be well formed. |
 | `SL-V013` | `BUILTIN_WRONG_ARITY` | active | code | A builtin call must supply between its minimum and maximum argument count. |
 | `SL-V014` | `BUILTIN_OUT_ARG_NOT_VARIABLE` | active | code | A builtin output argument must be a plain variable reference. |
 | `SL-V015` | `STRING_LITERAL_CALL_ARGUMENT` | active | code | A string literal is not accepted in a call argument position. |
@@ -413,7 +517,7 @@ here. `sattline rules` exposes the same data on the command line.
 | `SL-V038` | `IDENTIFIER_TOO_LONG` | active | declarations | A declared identifier may be at most 20 bytes including quote delimiters. |
 | `SL-V039` | `RESERVED_KEYWORD_NAME` | active | declarations | A declaration may not use a reserved SattLine keyword as its name. |
 | `SL-V040` | `DATATYPE_TOO_FEW_FIELDS` | retired | declarations | A DATATYPE declaration must declare at least one field. |
-| `SL-V041` | `COMPARE_INCOMPATIBLE_OPERANDS` | active | code | Comparison operators require compatible operand datatypes. |
+| `SL-V041` | `COMPARE_INCOMPATIBLE_OPERANDS` | retired | code | Comparison operators require compatible operand datatypes. |
 | `SL-V042` | `DIVISION_BY_ZERO` | retired | code | Division by a literal zero is rejected. |
 | `SL-V043` | `LOGICAL_OPERAND_NOT_BOOLEAN` | active | code | Logical operators require boolean operands. |
 | `SL-V044` | `TERNARY_BRANCH_TYPES_INCOMPATIBLE` | active | code | IF-expression branches must have compatible datatypes. |
@@ -433,6 +537,9 @@ here. `sattline rules` exposes the same data on the command line.
 | `SL-V058` | `UNKNOWN_MODULETYPE_NAME` | active | mappings | A module-type instance must name a declared type or one visible from a loaded dependency. |
 | `SL-V059` | `NUMERIC_LITERAL_OUT_OF_RANGE` | active | code | A numeric literal that does not fit the 32-bit integer or real range is reported. |
 | `SL-V060` | `PROCEDURE_IN_VALUE_POSITION` | active | code | A procedure call returns no value and cannot be used where a value is required. |
+| `SL-V061` | `FUNCTION_IN_STATEMENT_POSITION` | active | code | A function call returns a value and cannot form a statement. |
+| `SL-V062` | `CONSTANT_FORMAL_PARAMETER` | active | declarations | A formal module parameter cannot be declared Const. |
+| `SL-V063` | `PRIVATE_MODULETYPE_INVOCATION` | active | mappings | A private module type cannot be invoked directly from another unit. |
 <!-- RULE-TABLE:END -->
 
 ### Numeric range findings quote the written literal
@@ -456,12 +563,11 @@ Disproved by loading the same source directly. The editor's UI refused to
 *create* such a declaration, but the file loaded and parsed from disk. A UI
 guard is not a parser rule:
 
-- duplicate datatype, module-type, variable, and record-field names;
+- duplicate variable and record-field names;
 - shadowing a builtin datatype;
 - a datatype declaration with no fields;
 - init value of a different datatype;
 - bare duration or time init;
-- malformed duration or time literal;
 - misplaced or missing init step;
 - a literal zero divisor (`DIVISION_BY_ZERO`): the valid full-grammar fixture
   divides by a literal zero, which is runtime semantics.
@@ -471,7 +577,9 @@ Superseded by a rule that already covers the shape:
 - `SEQUENCE_TRANSITION_AFTER_TRANSITION` is covered by
   `SEQUENCE_POSITION_INVALID`;
 - `PARALLEL_BRANCH_INCOMPLETE` is covered by `SFC_PARALLEL_BRANCH_START` and
-  the position rules.
+  the position rules;
+- `COMPARE_INCOMPATIBLE_OPERANDS` is superseded by numeric comparison operands
+  in `OPERAND_NOT_NUMERIC`.
 
 Do not reintroduce one of these without new, reproducible evidence.
 
@@ -490,8 +598,13 @@ The loader adds findings the single-file validator cannot know:
 | `PARAMETER_MAPPING_TARGET_UNKNOWN` | The formal parameter is in another file |
 | `PARAMETER_MAPPING_TYPE_MISMATCH` | The formal parameter is in another file |
 
-The loader scopes datecode conflicts to the unit that declares them. Unrelated
-programs that happen to declare the same name never conflict with each other.
+The loader scopes datecode conflicts and duplicate declarations to the unit
+that declares them. Unrelated programs that happen to declare the same name
+never conflict with each other. The written datecode is preserved on the AST,
+and the effective reduced value subtracts 2,000,000,000 once when the written
+value is at or above that threshold; datecode comparison uses the effective
+value. Duplicate record and module-type findings are independent of datecodes.
+A direct foreign private invocation reports `PRIVATE_MODULETYPE_INVOCATION`.
 Definition selection takes the requester unit, name, namespace, and effective
 dependency list. It checks the optional system root, the requester's own local
 declaration, then ordered external units; loading still walks the transitive
@@ -529,6 +642,7 @@ where the source is merely unproven.
 | Is an `AnyType` coordinate tail legal? | `SL-V032` exempts it, because `AnyType` proves nothing about the value. The tail is unproven rather than accepted. |
 | Does an out-of-range integer literal keep a value, and which one? | The parser normalises it to the 32-bit bound and records `clamped=True` alongside the written text. What the language stores or reports is not established, so no rule claims the stored value is the language's. |
 | Can `SL-V048` distinguish a formal deleted from the resolved definition from a misspelled target? | No. The finding names both causes, because the mapping and the definition are separate files and the validator sees only directly visible definitions. |
+| Is a call name absent from the universal builtin catalogue a missing builtin? | No. Configuration supplies 133 further registrations outside the universal table, so an unrecognised name stays unresolved and receives no definitive missing-name error. |
 
 ## Adding a rule
 
@@ -553,7 +667,8 @@ where the source is merely unproven.
 | Test | What it protects |
 | --- | --- |
 | `tests/parser/test_validation_rules.py` | Rule behaviour |
-| `tests/parser/test_validation_types.py` | Type rules and literal inference |
+| `tests/parser/test_validation_types.py` | Type rules, duration and time payloads, temporal accessors, and literal inference |
+| `tests/parser/test_wave4_validation.py` | Operation decision tables, duplicate declarations, constant formals, aliases, duration and time ranges, datecode reduction, and private invocation |
 | `tests/parser/test_validation_expectations.py` | Golden manifest agreement |
 | `tests/parser/test_parser_sequence_positions.py` | SFC body shapes |
 | `tests/parser/test_moduletype_declarations.py` | Declarations and transfers |

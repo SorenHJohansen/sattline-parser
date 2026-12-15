@@ -1,10 +1,10 @@
 "Syntax version 2.23, date: 2026-04-23-12:00:00.000 N"
 "Original file date: ---"
 "Program date: 2026-04-23-12:00:00.000, name: DuplicateDatatypeFieldType"
-(* Edge case: one datatype name declared twice with different types for the
-   same field. Two shapes are two valid readings, so the field's datatype is
-   unproven: Holder.Value cannot be type-checked, and the assignment is silent.
-   Expected: no findings. *)
+(* INVALID: one datatype name declared twice in one unit.
+   Duplicate record detection is independent of datecode and reports SL-V001.
+   The two shapes also leave Holder.Value unproven, so the assignment stays silent.
+   Expected: SL-V001. *)
 
 BasePicture Invocation
    ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0

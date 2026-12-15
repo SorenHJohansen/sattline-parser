@@ -14,16 +14,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
-from sattline_parser.models import walk
 from sattline_parser.models.ast_model import (
-    BasePicture,
     DataType,
     Equation,
     FloatLiteral,
-    FrameModule,
     IntLiteral,
     ModuleCode,
-    ModuleTypeInstance,
     Sequence,
     SFCAlternative,
     SFCBodyItem,
@@ -33,7 +29,6 @@ from sattline_parser.models.ast_model import (
     SFCSubsequence,
     SFCTransition,
     SFCTransitionSub,
-    SingleModule,
     SourceSpan,
     Variable,
 )
@@ -52,8 +47,15 @@ from sattline_parser.models.expressions import (
     VarRef,
 )
 from sattline_parser.names import fold_identifier
-from sattline_parser.validation.builtins import BuiltinFunction, builtin_function_signature
+from sattline_parser.validation.builtins import BuiltinFunction, BuiltinParameter, builtin_function_signature
 from sattline_parser.validation.diagnostics import Diagnostic, DiagnosticCode
+from sattline_parser.validation.mapping_storage import MappingStorage, resolve_source_binding
+from sattline_parser.validation.sequence_declarations import (
+    FieldAvailability,
+    GeneratedSequenceDeclaration,
+    collect_sequence_declarations,
+    field_status,
+)
 from sattline_parser.validation.sequences import check_sequence_positions
 from sattline_parser.validation.symbols import (
     Scope,
@@ -61,23 +63,34 @@ from sattline_parser.validation.symbols import (
     resolve_var,
 )
 from sattline_parser.validation.type_graph import TypeGraph
+from sattline_parser.validation.type_rules import (
+    TypeOutcome,
+    assignment_outcome,
+    comparison_operand_outcome,
+    conditional_outcome,
+)
 from sattline_parser.validation.typing import (
-    SFC_SEQUENCE_ACCESSOR_SUFFIXES,
-    SFC_STEP_ACCESSOR_SUFFIXES,
-    TypeFamily,
-    assignment_type_matches,
     assignment_types,
     builtin_type_matches,
-    datatype_family,
     infer_expr_type,
     is_anytype_datatype,
     is_boolean,
     is_numeric,
-    is_sfc_runtime_accessor,
     is_string_simple_type,
-    merge_compatible_types,
     unresolved_reference_is_a_defect,
 )
+
+__all__ = [
+    "ValidationContext",
+    "_temporal_numeric_pair",
+    "check_old_new",
+    "walk_code_item",
+    "walk_equation_block",
+    "walk_expression",
+    "walk_module_code",
+    "walk_sequence_body",
+    "walk_sfc_item",
+]
 
 _EQUALITY_COMPARISON_OPERATORS = frozenset({"==", "=", "!=", "<>"})
 
@@ -89,9 +102,10 @@ class ValidationContext:
     scope: Scope
     records: dict[str, DataType]
     type_graph: TypeGraph
-    sfc_names: set[str]
     errors: list[Diagnostic]
-    sfc_accessors: dict[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
+    sequence_declarations: Mapping[str, GeneratedSequenceDeclaration] = field(
+        default_factory=dict[str, GeneratedSequenceDeclaration]
+    )
 
 
 def walk_equation_block(equation: Equation, context: ValidationContext) -> None:
@@ -104,81 +118,17 @@ def walk_sequence_body(items: list[SFCBodyItem], context: ValidationContext) -> 
         walk_sfc_item(item, context)
 
 
-def _iter_program_module_codes(bp: BasePicture) -> list[ModuleCode]:
-    """Every ``ModuleCode`` block in one program file, nested modules included."""
-    codes: list[ModuleCode] = []
-    if bp.modulecode is not None:
-        codes.append(bp.modulecode)
-    pending: list[SingleModule | FrameModule | ModuleTypeInstance] = list(bp.submodules)
-    for moduletype in bp.moduletype_defs:
-        if moduletype.modulecode is not None:
-            codes.append(moduletype.modulecode)
-        pending.extend(moduletype.submodules)
-    while pending:
-        child = pending.pop()
-        if isinstance(child, ModuleTypeInstance):
-            continue
-        if child.modulecode is not None:
-            codes.append(child.modulecode)
-        pending.extend(child.submodules)
-    return codes
-
-
-def collect_program_sfc_facts(bp: BasePicture) -> tuple[frozenset[str], dict[str, frozenset[str]]]:
-    """Every SFC name visible anywhere in one program file, with its accessors.
-
-    SFC element names resolve program-wide: an equation block refers to a
-    sequence defined in a *nested* frame module by name (``Seq.Reset``), so a
-    module-local set alone would report those references as undefined. The same
-    name set serves a parameter mapping source, which resolves in the invoking
-    scope and may still name a sequence declared in another module.
-
-    The accessor map records the runtime suffixes each declared step and
-    sequence exposes. A mapping source has no module-local element-kind entry,
-    so it reads the program-wide entry instead of falling back to the union.
-    """
-    names: set[str] = set()
-    accessors: dict[str, frozenset[str]] = {}
-    for code in _iter_program_module_codes(bp):
-        steps, _transitions = _collect_module_jump_targets(code.sequences)
-        names |= steps
-        sequences = list(code.sequences or ())
-        names |= {fold_identifier(sequence.name) for sequence in sequences if sequence.name}
-        _steps, step_features, _sequence_names, sequence_features = _collect_sequence_features(sequences)
-        for key in step_features:
-            accessors[key] = SFC_STEP_ACCESSOR_SUFFIXES
-        for key in sequence_features:
-            accessors[key] = accessors.get(key, frozenset()) | SFC_SEQUENCE_ACCESSOR_SUFFIXES
-    return frozenset(names), accessors
-
-
-def walk_module_code(
-    mc: ModuleCode,
-    context: ValidationContext,
-    *,
-    program_sfc_names: frozenset[str] = frozenset(),
-    program_sfc_accessors: Mapping[str, frozenset[str]] | None = None,
-) -> None:
+def walk_module_code(mc: ModuleCode, context: ValidationContext) -> None:
     sequences = list(mc.sequences or ())
     step_names, transition_names = _collect_module_jump_targets(mc.sequences)
     name_counts = _collect_module_sfc_name_counts(mc.sequences)
-    all_known = step_names | transition_names
-    sfc_names = (
-        all_known | {fold_identifier(sequence.name) for sequence in sequences if sequence.name} | program_sfc_names
-    )
-    _steps, step_features, _sequence_names, sequence_features = _collect_sequence_features(sequences)
-    # The shape map lists the fields an element can expose, not the fields it
-    # currently enables. ``check_step_auto_variables`` reports a missing
-    # SeqControl/SeqTimer, so an unavailable-but-known field stays an accessor
-    # here and does not also become an undefined reference.
-    accessors: dict[str, frozenset[str]] = dict(program_sfc_accessors or {})
-    accessors.update(dict.fromkeys(step_features, SFC_STEP_ACCESSOR_SUFFIXES))
-    for key in sequence_features:
-        accessors[key] = accessors.get(key, frozenset()) | SFC_SEQUENCE_ACCESSOR_SUFFIXES
-    module_context = replace(context, sfc_names=set(sfc_names), sfc_accessors=accessors)
+    declarations = {
+        **{fold_identifier(declaration.name): declaration for declaration in collect_sequence_declarations(mc)},
+        **dict(context.sequence_declarations),
+    }
+    module_context = replace(context, sequence_declarations=declarations)
     _check_duplicate_sfc_names(mc.sequences, context.errors)
     check_sequence_positions(mc.sequences, context.errors)
-    check_step_auto_variables(mc, context)
     for sequence in sequences:
         _check_fork_targets(sequence.code, step_names, transition_names, name_counts, context.errors)
         walk_sequence_body(sequence.code, module_context)
@@ -186,124 +136,43 @@ def walk_module_code(
         walk_equation_block(equation, module_context)
 
 
-def _iter_var_refs(node: object) -> list[VarRef]:
-    """Every ``VarRef`` under ``node``, in source order."""
-    return [event.node for event in walk(node) if isinstance(event.node, VarRef)]
+def _check_generated_sequence_field(ref: VarRef, context: ValidationContext) -> bool:
+    """Report capability-gated generated SFC fields and prove unproven ones.
 
-
-def _iter_sfc_var_refs(items: list[SFCBodyItem]) -> list[VarRef]:
-    """Every ``VarRef`` in an SFC body, in source order."""
-    return [event.node for event in walk(items) if isinstance(event.node, VarRef)]
-
-
-def _collect_sequence_features(
-    sequences: list[Sequence],
-) -> tuple[dict[str, str], dict[str, set[str]], dict[str, str], dict[str, set[str]]]:
-    steps: dict[str, str] = {}
-    step_features: dict[str, set[str]] = {}
-    sequences_by_key: dict[str, str] = {}
-    sequence_features: dict[str, set[str]] = {}
-    for sequence in sequences:
-        sequence_key = fold_identifier(sequence.name or "")
-        sequences_by_key.setdefault(sequence_key, sequence.name or "")
-        features = sequence_features.setdefault(sequence_key, set())
-        if sequence.seqcontrol:
-            features.update(SFC_SEQUENCE_ACCESSOR_SUFFIXES)
-        _collect_step_features(sequence.code, bool(sequence.seqcontrol), bool(sequence.seqtimer), steps, step_features)
-    return steps, step_features, sequences_by_key, sequence_features
-
-
-def _collect_step_features(
-    items: list[SFCBodyItem],
-    seqcontrol: bool,
-    seqtimer: bool,
-    steps: dict[str, str],
-    step_features: dict[str, set[str]],
-) -> None:
-    for item in items:
-        if isinstance(item, SFCStep):
-            key = fold_identifier(item.name or "")
-            steps.setdefault(key, item.name or "")
-            features = step_features.setdefault(key, set())
-            features.add("x")
-            if seqcontrol:
-                features.update({"hold", "reset"})
-            if seqtimer:
-                features.add("t")
-        elif isinstance(item, (SFCAlternative, SFCParallel)):
-            for branch in item.branches:
-                _collect_step_features(branch, seqcontrol, seqtimer, steps, step_features)
-        elif isinstance(item, (SFCSubsequence, SFCTransitionSub)):
-            _collect_step_features(item.body, seqcontrol, seqtimer, steps, step_features)
-
-
-def check_step_auto_variables(mc: ModuleCode, context: ValidationContext) -> None:
-    """Check step/sequence runtime accessors such as ``Step.X`` and ``Step.Hold``.
-
-    A step always exposes ``.X``; ``.Hold``/``.Reset`` require ``SeqControl`` on
-    the enclosing sequence and ``.T`` requires ``SeqTimer``. A sequence exposes
-    ``.Hold``/``.Reset``/``.Disable`` under the same condition. Unknown roots and
-    unknown suffixes stay with the undefined-variable rule, so this only reports
-    known elements that lack the requested feature.
+    Returns ``True`` when this module has already handled the reference so the
+    ordinary undefined-variable rule must not also run.
     """
-    sequences = mc.sequences or ()
-    if not sequences:
-        return
-    steps, step_features, sequences_by_key, sequence_features = _collect_sequence_features(sequences)
-    refs: list[VarRef] = []
-    for equation in mc.equationblocks or ():
-        refs.extend(_iter_var_refs(equation.code))
-    for sequence in sequences:
-        refs.extend(_iter_sfc_var_refs(sequence.code))
-
-    for ref in refs:
-        parts = tuple(segment.spelling for segment in ref.segments if segment.spelling)
-        if len(parts) != 2:
-            continue
-        base_name, field_path = parts
-        suffix = field_path.casefold()
-        if suffix not in {"x", "hold", "reset", "t", "disable"}:
-            continue
-        if context.scope.lookup(base_name) is not None:
-            continue
-        base_key = fold_identifier(base_name)
-        step_name = steps.get(base_key)
-        if step_name is None:
-            sequence_name = sequences_by_key.get(base_key)
-            if sequence_name is None or suffix not in {"hold", "reset", "disable"}:
-                continue
-            if suffix in sequence_features.get(base_key, set()):
-                continue
-            feature = {"hold": "Hold", "reset": "Reset", "disable": "Disable"}[suffix]
-            context.errors.append(
-                Diagnostic(
-                    code=DiagnosticCode.STEP_AUTO_VARIABLE_UNAVAILABLE,
-                    message=(
-                        f"Variable reference {ref.name!r} is not available: "
-                        f"sequence {sequence_name!r} only exposes .{feature} when it enables SeqControl"
-                    ),
-                    span=ref.span,
-                )
-            )
-            continue
-        features = step_features.get(base_key, set())
-        if suffix == "x" or suffix in features:
-            continue
-        if suffix == "disable":
-            # A step does not expose .Disable; the undefined-variable rule owns it.
-            continue
-        feature = {"hold": "Hold", "reset": "Reset", "t": "T"}[suffix]
-        reason = "SeqTimer" if suffix == "t" else "SeqControl"
-        context.errors.append(
-            Diagnostic(
-                code=DiagnosticCode.STEP_AUTO_VARIABLE_UNAVAILABLE,
-                message=(
-                    f"Variable reference {ref.name!r} is not available: "
-                    f"step {step_name!r} only exposes .{feature} when its sequence enables {reason}"
-                ),
-                span=ref.span,
-            )
+    parts = tuple(segment for segment in ref.segments if segment.spelling)
+    if len(parts) != 2:
+        return False
+    declaration = context.sequence_declarations.get(parts[0].folded)
+    if declaration is None:
+        return False
+    if context.scope.lookup_root(parts[0]) is not declaration.variable:
+        return False
+    status, reason = field_status(declaration, parts[1].spelling)
+    if status is FieldAvailability.UNPROVEN:
+        return True
+    if status is FieldAvailability.AVAILABLE:
+        return False
+    if reason not in {"SeqControl", "SeqTimer"}:
+        return False
+    feature = parts[1].spelling
+    displayed = {"hold": "Hold", "reset": "Reset", "disable": "Disable", "t": "T"}.get(feature.casefold(), feature)
+    if declaration.kind.value == "sequence":
+        entity = f"sequence {declaration.name!r}"
+        message = f"{entity} only exposes .{displayed} when it enables {reason}"
+    else:
+        entity = "step" if declaration.kind.value != "transition" else "transition"
+        message = f"{entity} {declaration.name!r} only exposes .{displayed} when its sequence enables {reason}"
+    context.errors.append(
+        Diagnostic(
+            code=DiagnosticCode.STEP_AUTO_VARIABLE_UNAVAILABLE,
+            message=f"Variable reference {ref.name!r} is not available: {message}",
+            span=ref.span,
         )
+    )
+    return True
 
 
 def walk_code_item(item: object, context: ValidationContext) -> None:
@@ -311,6 +180,7 @@ def walk_code_item(item: object, context: ValidationContext) -> None:
         _check_assignment(item, context)
         walk_expression(item.value, context)
     elif isinstance(item, FuncCallStmt):
+        _check_function_statement_position(item.call, context)
         _check_call(item.call, context)
         for arg in item.call.args:
             walk_expression(arg, context)
@@ -326,13 +196,11 @@ def walk_code_item(item: object, context: ValidationContext) -> None:
 
 def walk_expression(expr: SLExpression, context: ValidationContext) -> None:
     if isinstance(expr, VarRef):
-        resolved = resolve_var(expr, context.scope, context.records)
+        if _check_generated_sequence_field(expr, context):
+            return
+        resolved = resolve_var(expr, context.scope, context.records, context.type_graph)
         check_old_new(expr, None if resolved is None else bool(resolved.state), context.errors)
-        if (
-            resolved is None
-            and unresolved_reference_is_a_defect(expr, context.scope, context.type_graph)
-            and not is_sfc_runtime_accessor(expr, context.sfc_names, context.sfc_accessors)
-        ):
+        if resolved is None and unresolved_reference_is_a_defect(expr, context.scope, context.type_graph):
             context.errors.append(
                 Diagnostic(
                     code=DiagnosticCode.UNDEFINED_VARIABLE,
@@ -388,27 +256,17 @@ def walk_sfc_item(item: SFCBodyItem, context: ValidationContext) -> None:
 
 
 def _temporal_numeric_pair(left_type: str | None, right_type: str | None) -> bool:
-    """A temporal operand may be compared with a numeric one (``Elapsed == 5``)."""
-    if left_type is None or right_type is None:
-        return False
-    left_family = datatype_family(left_type)
-    right_family = datatype_family(right_type)
-    return (left_family is TypeFamily.TEMPORAL and is_numeric(right_type)) or (
-        right_family is TypeFamily.TEMPORAL and is_numeric(left_type)
-    )
+    """Retired compatibility helper: temporal/numeric comparison is rejected."""
+    del left_type, right_type
+    return False
 
 
 def _check_operands(expr: Compare | BinOp, context: ValidationContext) -> None:
     """Operands of an operator must be of a type the operator accepts.
 
-    A comparison splits by operator: equality accepts any two compatible
-    types (two strings, two records of the same type, numeric pairs), while
-    ordering requires numeric operands. Arithmetic requires numeric operands
-    on both sides.
-
-    Each offending operand gets its own finding, carrying that operand's span
-    and name. Two operands of the same type are then distinguishable, and the
-    finding points at the operand rather than at the whole expression.
+    Every ordinary comparison requires numeric operands, including equality and
+    inequality. Arithmetic also requires numeric operands. Each offending
+    operand gets its own finding, carrying that operand's span and name.
     """
     left_operand, right_operand = expr.left, expr.right
     left_type = infer_expr_type(left_operand, context.scope, context.records, context.type_graph)
@@ -419,62 +277,20 @@ def _check_operands(expr: Compare | BinOp, context: ValidationContext) -> None:
     )
 
     if isinstance(expr, Compare):
-        if expr.op in _EQUALITY_COMPARISON_OPERATORS:
-            both_temporal = (
-                left_type is not None
-                and right_type is not None
-                and datatype_family(left_type) is TypeFamily.TEMPORAL
-                and datatype_family(right_type) is TypeFamily.TEMPORAL
-            )
-            incompatible = (
-                left_type is not None
-                and right_type is not None
-                and not is_anytype_datatype(left_type)
-                and not is_anytype_datatype(right_type)
-                and merge_compatible_types((left_type, right_type)) is None
-                and not _temporal_numeric_pair(left_type, right_type)
-            )
-            if both_temporal:
-                for operand, operand_type in operands:
-                    context.errors.append(
-                        Diagnostic(
-                            code=DiagnosticCode.OPERAND_NOT_NUMERIC,
-                            message=(
-                                f"Only integer and real allowed for this operator {expr.op}; "
-                                f"{_describe_operand(operand)} is of type {operand_type}"
-                            ),
-                            span=_operand_span(expr, operand),
-                        )
-                    )
-            elif incompatible:
+        for operand, operand_type in operands:
+            if operand_type is None or is_anytype_datatype(operand_type):
+                continue
+            if comparison_operand_outcome(operand_type) is TypeOutcome.REJECT:
                 context.errors.append(
                     Diagnostic(
-                        code=DiagnosticCode.COMPARE_INCOMPATIBLE_OPERANDS,
+                        code=DiagnosticCode.OPERAND_NOT_NUMERIC,
                         message=(
-                            f"Comparison operator {expr.op!r} expects compatible operands but got "
-                            f"{left_type!r} and {right_type!r}"
+                            f"Only integer and real allowed for this operator {expr.op}; "
+                            f"{_describe_operand(operand)} is of type {operand_type}"
                         ),
-                        span=_expression_span(expr),
+                        span=_operand_span(expr, operand),
                     )
                 )
-            return
-
-        for position, (operand, operand_type) in enumerate(operands):
-            if operand_type is None or is_anytype_datatype(operand_type) or is_numeric(operand_type):
-                continue
-            other_type = operands[1 - position][1]
-            if _temporal_numeric_pair(operand_type, other_type):
-                continue
-            context.errors.append(
-                Diagnostic(
-                    code=DiagnosticCode.OPERAND_NOT_NUMERIC,
-                    message=(
-                        f"Only integer and real allowed for this operator {expr.op}; "
-                        f"{_describe_operand(operand)} is of type {operand_type}"
-                    ),
-                    span=_operand_span(expr, operand),
-                )
-            )
         return
 
     for operand, operand_type in operands:
@@ -548,7 +364,8 @@ def _check_ternary_branches(expr: TernaryOp, context: ValidationContext) -> None
     if expr.else_expr is not None:
         branch_types.append(infer_expr_type(expr.else_expr, context.scope, context.records, context.type_graph))
     known_types = [datatype for datatype in branch_types if datatype is not None and not is_anytype_datatype(datatype)]
-    if len(known_types) < 2 or merge_compatible_types(known_types) is not None:
+    outcome, _result = conditional_outcome(known_types)
+    if outcome is not TypeOutcome.REJECT:
         return
     joined = ", ".join(sorted(set(known_types)))
     context.errors.append(
@@ -590,11 +407,30 @@ def _expression_span(expr: SLExpression) -> SourceSpan | None:
     return span if isinstance(span, SourceSpan) else None
 
 
+def _alias_const_source_name(ref: VarRef, context: ValidationContext) -> str | None:
+    """The Const storage name reached through a selected formal alias, if any."""
+    parts = tuple(segment for segment in ref.segments if segment.spelling)
+    if not parts:
+        return None
+    target_key = parts[0].folded
+    for item in context.scope.mappings:
+        if not isinstance(item, MappingStorage):
+            continue
+        if not item.selected or item.target is None:
+            continue
+        if fold_identifier(item.target.name) != target_key:
+            continue
+        binding = resolve_source_binding(item, context.scope, context.records, context.type_graph)
+        if binding.source_const:
+            return binding.source_name or ref.name
+    return None
+
+
 def _check_assignment(assignment: Assignment, context: ValidationContext) -> None:
-    resolved = resolve_var(assignment.target, context.scope, context.records)
+    if _check_generated_sequence_field(assignment.target, context):
+        return
+    resolved = resolve_var(assignment.target, context.scope, context.records, context.type_graph)
     if resolved is None:
-        if is_sfc_runtime_accessor(assignment.target, context.sfc_names, context.sfc_accessors):
-            return
         if unresolved_reference_is_a_defect(assignment.target, context.scope, context.type_graph):
             context.errors.append(
                 Diagnostic(
@@ -604,11 +440,18 @@ def _check_assignment(assignment: Assignment, context: ValidationContext) -> Non
                 )
             )
         return
-    if is_const_reference(assignment.target, context.scope, context.records):
+    alias_const = None
+    if not is_const_reference(assignment.target, context.scope, context.records, context.type_graph):
+        alias_const = _alias_const_source_name(assignment.target, context)
+    if (
+        is_const_reference(assignment.target, context.scope, context.records, context.type_graph)
+        or alias_const is not None
+    ):
+        shown = alias_const if alias_const is not None else assignment.target.name
         context.errors.append(
             Diagnostic(
                 code=DiagnosticCode.WRITE_TO_CONST_VARIABLE,
-                message=f"Cannot assign to Const variable {assignment.target.name} in module code",
+                message=f"Cannot assign to Const variable {shown} in module code",
                 span=assignment.span,
             )
         )
@@ -629,17 +472,21 @@ def _check_assignment(assignment: Assignment, context: ValidationContext) -> Non
             )
         )
     target_type, source_type = assignment_types(assignment, context.scope, context.records, context.type_graph)
-    if target_type is not None and source_type is not None and not assignment_type_matches(source_type, target_type):
-        context.errors.append(
-            Diagnostic(
-                code=DiagnosticCode.ASSIGNMENT_TYPE_MISMATCH,
-                message=(
-                    f"Datatype error in assignment: {assignment.target.name} is of type {target_type} "
-                    f"but is assigned a value of type {source_type}"
-                ),
-                span=assignment.span,
+    if target_type is not None and source_type is not None:
+        # A direct string assignment is owned by SL-V045; equal-family copy
+        # shapes do not get a second type-mismatch finding.
+        string_copy = is_string_simple_type(target_type) and is_string_simple_type(source_type)
+        if not string_copy and assignment_outcome(target_type, source_type) is TypeOutcome.REJECT:
+            context.errors.append(
+                Diagnostic(
+                    code=DiagnosticCode.ASSIGNMENT_TYPE_MISMATCH,
+                    message=(
+                        f"Datatype error in assignment: {assignment.target.name} is of type {target_type} "
+                        f"but is assigned a value of type {source_type}"
+                    ),
+                    span=assignment.span,
+                )
             )
-        )
 
 
 def _check_old_write_target(ref: VarRef, resolved: Variable | None, errors: list[Diagnostic]) -> None:
@@ -684,6 +531,27 @@ def check_old_new(ref: VarRef, is_state: bool | None, errors: list[Diagnostic]) 
     )
 
 
+def _check_function_statement_position(call: FuncCall, context: ValidationContext) -> None:
+    """A known function result cannot form a statement.
+
+    A procedure is called as a statement and a function supplies a value. A
+    resolved function in statement position is rejected; an unknown callee may
+    be a procedure defined elsewhere, so it stays unresolved.
+    """
+    signature = builtin_function_signature(call.name)
+    if signature is None or signature.kind != "function":
+        return
+    context.errors.append(
+        Diagnostic(
+            code=DiagnosticCode.FUNCTION_IN_STATEMENT_POSITION,
+            message=(
+                f"Built-in {signature.name} is a function and returns a value; its result cannot form a statement"
+            ),
+            span=call.span,
+        )
+    )
+
+
 def _check_procedure_value_position(call: FuncCall, context: ValidationContext) -> None:
     """A known procedure returns no value, so a value position is rejected.
 
@@ -707,6 +575,18 @@ def _check_procedure_value_position(call: FuncCall, context: ValidationContext) 
             span=call.span,
         )
     )
+
+
+def _builtin_argument_type_matches(actual_type: str, parameter: BuiltinParameter) -> bool:
+    """Whether an argument type satisfies a documented parameter."""
+    if parameter.permitted_types:
+        if is_anytype_datatype(actual_type):
+            return True
+        return any(
+            builtin_type_matches(actual_type, candidate, direction=parameter.direction)
+            for candidate in parameter.permitted_types
+        )
+    return builtin_type_matches(actual_type, parameter.datatype, direction=parameter.direction)
 
 
 def _check_call(call: FuncCall, context: ValidationContext) -> None:
@@ -754,11 +634,14 @@ def _check_call(call: FuncCall, context: ValidationContext) -> None:
         const_exempt = parameter.accepts_const_string or _is_object_write_parameter(signature.name, parameter.name)
         if isinstance(arg, VarRef):
             if is_write:
-                resolved = resolve_var(arg, context.scope, context.records)
+                resolved = resolve_var(arg, context.scope, context.records, context.type_graph)
                 if (
                     resolved is not None
-                    and is_const_reference(arg, context.scope, context.records)
                     and not const_exempt
+                    and (
+                        is_const_reference(arg, context.scope, context.records, context.type_graph)
+                        or _alias_const_source_name(arg, context) is not None
+                    )
                 ):
                     context.errors.append(
                         Diagnostic(
@@ -796,15 +679,18 @@ def _check_call(call: FuncCall, context: ValidationContext) -> None:
             )
             continue
         actual_type = infer_expr_type(arg, context.scope, context.records, context.type_graph)
-        if actual_type is not None and not builtin_type_matches(
-            actual_type, parameter.datatype, direction=parameter.direction
-        ):
+        if actual_type is not None and not _builtin_argument_type_matches(actual_type, parameter):
+            expected = (
+                ", ".join(repr(datatype) for datatype in parameter.permitted_types)
+                if parameter.permitted_types
+                else repr(parameter.datatype)
+            )
             context.errors.append(
                 Diagnostic(
                     code=DiagnosticCode.BUILTIN_ARG_TYPE_MISMATCH,
                     message=(
                         f"Argument {position} of built-in {signature.name} has datatype {actual_type!r} "
-                        f"but parameter {parameter.name!r} expects {parameter.datatype!r}"
+                        f"but parameter {parameter.name!r} expects {expected}"
                     ),
                     span=call.span,
                 )

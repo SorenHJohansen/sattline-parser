@@ -8,11 +8,22 @@ splitting the reference.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from ..names import fold_identifier
 
-__all__ = ["IdentifierSegment", "parse_identifier_segments"]
+__all__ = [
+    "IdentifierSegment",
+    "encode_identifier_bytes",
+    "folded_segment_path",
+    "parse_identifier_segments",
+]
+
+
+def encode_identifier_bytes(text: str) -> bytes:
+    """Encode identifier text in the CP1252 byte profile."""
+    return text.encode("cp1252", errors="replace")
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,9 +52,14 @@ class IdentifierSegment:
         return fold_identifier(self.spelling)
 
     @property
+    def encoded_bytes(self) -> bytes:
+        """The CP1252 encoded bytes of the written spelling, quotes included."""
+        return encode_identifier_bytes(self.spelling)
+
+    @property
     def byte_length(self) -> int:
         """The CP1252 byte length of the written spelling, quotes included."""
-        return len(self.spelling.encode("cp1252", errors="replace"))
+        return len(self.encoded_bytes)
 
 
 def parse_identifier_segments(text: str) -> tuple[IdentifierSegment, ...]:
@@ -81,3 +97,13 @@ def parse_identifier_segments(text: str) -> tuple[IdentifierSegment, ...]:
 
     segments.append(IdentifierSegment("".join(current), quoted))
     return tuple(segments)
+
+
+def folded_segment_path(segments: str | Sequence[IdentifierSegment]) -> tuple[str, ...]:
+    """Fold each non-empty segment of an identifier path into its key tuple.
+
+    A string argument is split with :func:`parse_identifier_segments`, so a
+    period inside a quoted segment remains part of that segment's key.
+    """
+    parsed = parse_identifier_segments(segments) if isinstance(segments, str) else segments
+    return tuple(segment.folded for segment in parsed if segment.spelling)

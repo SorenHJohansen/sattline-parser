@@ -657,7 +657,10 @@ def test_a_directory_named_like_a_deps_file_is_not_a_sidecar(tmp_path: Path) -> 
     program = project.get("Main")
     assert program.deps_path is None
     assert program.sidecar is SidecarState.ABSENT
-    assert [d.kind for d in project.diagnostics()] == [LoadDiagnosticKind.SIDECAR_MISSING]
+    assert [d.kind for d in project.diagnostics()] == [
+        LoadDiagnosticKind.SIDECAR_MISSING,
+        LoadDiagnosticKind.GRAPHICS_MISSING,
+    ]
 
 
 def test_load_draft_fallback_extensions(tmp_path: Path) -> None:
@@ -1255,7 +1258,10 @@ def test_missing_sidecar_is_reported_not_invented(tmp_path: Path) -> None:
     assert program.deps_path is None
     assert program.sidecar is SidecarState.ABSENT
     diagnostics = project.diagnostics()
-    assert [d.kind for d in diagnostics] == [LoadDiagnosticKind.SIDECAR_MISSING]
+    assert [d.kind for d in diagnostics] == [
+        LoadDiagnosticKind.SIDECAR_MISSING,
+        LoadDiagnosticKind.GRAPHICS_MISSING,
+    ]
 
 
 def test_empty_sidecar_is_distinct_from_absent(tmp_path: Path) -> None:
@@ -1267,7 +1273,10 @@ def test_empty_sidecar_is_distinct_from_absent(tmp_path: Path) -> None:
     program = project.get("Main")
     assert program.sidecar is SidecarState.EMPTY
     assert program.dependencies == ()
-    assert [d.kind for d in project.diagnostics()] == [LoadDiagnosticKind.SIDECAR_EMPTY]
+    assert [d.kind for d in project.diagnostics()] == [
+        LoadDiagnosticKind.SIDECAR_EMPTY,
+        LoadDiagnosticKind.GRAPHICS_MISSING,
+    ]
 
 
 def test_dependency_cycle_is_rejected_before_the_graph_is_returned(tmp_path: Path) -> None:
@@ -2012,7 +2021,7 @@ def test_a_target_reached_as_a_dependency_still_reports_its_datecode_conflict(
     project = SattLineProject.load([tmp_path], LoadMode.DRAFT, targets)
 
     conflicts = [d.code.value for d in project.get("Dep").diagnostics]
-    assert conflicts == ["SL-V057"]
+    assert conflicts == ["SL-V057", "SL-V002"]
 
 
 def test_an_oversize_distribution_companion_is_a_load_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2633,3 +2642,88 @@ def test_a_nested_load_parses_in_this_process_and_says_so_once(
     warnings = [record for record in caplog.records if "worker pool not started" in record.getMessage()]
     assert len(warnings) == 1
     assert loads_in_progress() == 0
+
+
+# --- wave 10 companion loading and selection policies ---------------------------
+
+
+def test_official_strict_default_rejects_draft_source(tmp_path: Path) -> None:
+    write_file(tmp_path, "Main.s", _CODE)
+
+    with pytest.raises(DependencyNotFoundError):
+        _load(tmp_path, mode=LoadMode.OFFICIAL)
+
+
+def test_official_non_strict_falls_back_to_draft_source(tmp_path: Path) -> None:
+    write_file(tmp_path, "Main.s", _CODE)
+    write_file(tmp_path, "Main.l", "")
+    write_file(tmp_path, "Main.p", _DISTRIBUTION)
+
+    project = SattLineProject.load([tmp_path], LoadMode.OFFICIAL, ["Main"], strict=False)
+
+    program = project.get("Main")
+    assert program.format.code_ext == ".s"
+    assert program.format.mode is LoadMode.DRAFT
+    assert program.sidecar is SidecarState.EMPTY
+    assert program.has_executing_system is True
+
+
+def test_official_non_strict_prefers_official_source_when_present(tmp_path: Path) -> None:
+    write_file(tmp_path, "Main.s", _CODE)
+    write_file(tmp_path, "Main.x", _CODE)
+    write_file(tmp_path, "Main.z", "")
+
+    project = SattLineProject.load([tmp_path], LoadMode.OFFICIAL, ["Main"], strict=False)
+
+    assert project.get("Main").format.code_ext == ".x"
+
+
+def test_missing_graphics_is_reported_in_strict_load_and_not_in_fallback_load(tmp_path: Path) -> None:
+    write_file(tmp_path, "Main.s", _CODE)
+
+    strict = SattLineProject.load([tmp_path], LoadMode.DRAFT, ["Main"])
+    relaxed = SattLineProject.load([tmp_path], LoadMode.DRAFT, ["Main"], strict=False)
+
+    assert LoadDiagnosticKind.GRAPHICS_MISSING in [d.kind for d in strict.diagnostics()]
+    assert LoadDiagnosticKind.GRAPHICS_MISSING not in [d.kind for d in relaxed.diagnostics()]
+    assert strict.get("Main").graphics is None
+    assert relaxed.get("Main").graphics is None
+
+
+def test_missing_distribution_is_tolerated_without_a_diagnostic(tmp_path: Path) -> None:
+    write_file(tmp_path, "Main.s", _CODE)
+    write_file(tmp_path, "Main.l", "")
+    write_file(tmp_path, "Main.g", "")
+
+    project = SattLineProject.load([tmp_path], LoadMode.DRAFT, ["Main"])
+
+    assert not any(d.kind is LoadDiagnosticKind.COMPANION_FAMILY_MISMATCH for d in project.diagnostics())
+    assert not any("distribution" in d.detail for d in project.diagnostics())
+    assert project.get("Main").distribution is None
+    assert project.get("Main").has_executing_system is None
+
+
+def test_missing_sidecar_recovers_with_zero_dependencies_and_empty_is_distinct(tmp_path: Path) -> None:
+    write_file(tmp_path, "Missing.s", _CODE)
+    write_file(tmp_path, "Empty.s", _CODE)
+    write_file(tmp_path, "Empty.l", "")
+
+    project = SattLineProject.load([tmp_path], LoadMode.DRAFT, ["Missing", "Empty"], strict=False)
+
+    assert project.get("Missing").sidecar is SidecarState.ABSENT
+    assert project.get("Missing").dependency_declarations == project.get("Empty").dependency_declarations
+    assert project.get("Missing").dependencies == ()
+    assert project.get("Empty").sidecar is SidecarState.EMPTY
+    assert project.get("Empty").dependencies == ()
+    kinds = [d.kind for d in project.diagnostics()]
+    assert LoadDiagnosticKind.SIDECAR_MISSING in kinds
+    assert LoadDiagnosticKind.SIDECAR_EMPTY in kinds
+
+
+def test_standalone_source_parse_needs_no_companions(tmp_path: Path) -> None:
+    code = write_file(tmp_path, "Alone.s", _CODE)
+
+    picture = parse_source_file(code)
+
+    assert isinstance(picture, BasePicture)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["Alone.s"]

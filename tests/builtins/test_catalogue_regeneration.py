@@ -128,3 +128,40 @@ def test_generator_accepts_an_integer_arity_for_an_untyped_entry() -> None:
     built = generator.build(source)
 
     assert _function(built, "getprivilegeflag")["arity"] == 1
+
+
+def test_generator_rejects_configuration_bound_entries_in_universal_table() -> None:
+    generator = _load_generator()
+    source = deepcopy(_source())
+    availability = _object(source["availability"])
+    configuration_bound = _object(availability["configuration_bound"])
+    configuration_bound["included"] = True
+
+    with pytest.raises(SystemExit) as exc_info:
+        generator.build(source)
+
+    assert "included must be false" in str(exc_info.value)
+
+
+def test_generator_rejects_return_rule_outside_permitted_types() -> None:
+    generator = _load_generator()
+    source = deepcopy(_source())
+    parameters = _list(_function(source, "abs")["parameters"])
+    _object(parameters[0])["permitted_types"] = ["Integer"]
+
+    with pytest.raises(SystemExit) as exc_info:
+        generator.build(source)
+
+    assert "not a permitted type" in str(exc_info.value)
+
+
+def test_generator_rejects_duplicate_parameter_effects() -> None:
+    generator = _load_generator()
+    source = deepcopy(_source())
+    parameters = _list(_function(source, "pid")["parameters"])
+    _object(parameters[0])["effects"] = ["reads_value", "reads_value"]
+
+    with pytest.raises(SystemExit) as exc_info:
+        generator.build(source)
+
+    assert "duplicate value" in str(exc_info.value)

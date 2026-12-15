@@ -108,8 +108,9 @@ is preserved rather than rejected.
 | `base_picture_module` | The root module; the trailing `ENDDEF` and its `;` may be omitted together, but a written `ENDDEF` requires its `;` |
 | `invocation_new_module` | A nested module body with its own `MODULEDEFINITION ... ENDDEF ;` |
 | `invocation_module_type` | A reference to a named module type, with optional parameter transfers and a required `;` |
-| `frame_module` | `( Frame_Module )`, a pure container |
-| `scan_group` | `( GroupConn = [GLOBAL] name )` |
+| `module_options` | A parenthesised option group containing one or more `Frame_Module` or `GroupConn = [GLOBAL] name` options, comma or whitespace separated |
+| `frame_module` | `Frame_Module`, a pure container option |
+| `scan_group` | `GroupConn = [GLOBAL] name` |
 | `moduletype_definition` | `Name = [PRIVATE_] MODULEDEFINITION ... ENDDEF ;` |
 
 `module_body` is `module_section*`. A section is one of

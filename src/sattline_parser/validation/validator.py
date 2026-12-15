@@ -11,7 +11,7 @@ point in :mod:`sattline_parser.api`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import TypeGuard
@@ -38,10 +38,12 @@ from sattline_parser.names import fold_identifier
 from sattline_parser.validation.annotations import check_annotation_tails
 from sattline_parser.validation.code import (
     ValidationContext,
-    collect_program_sfc_facts,
     walk_module_code,
 )
 from sattline_parser.validation.declarations import (
+    check_duplicate_declarations,
+    check_duplicate_moduletypes,
+    check_formal_parameters,
     check_identifiers,
     check_moduletype_identifiers,
     check_record_fields,
@@ -49,9 +51,11 @@ from sattline_parser.validation.declarations import (
     check_variable_declarations,
 )
 from sattline_parser.validation.diagnostics import Diagnostic, DiagnosticCode
-from sattline_parser.validation.parameter_mappings import check_parameter_mappings
-from sattline_parser.validation.symbols import Scope, build_scope
-from sattline_parser.validation.transfers import check_parameter_transfers
+from sattline_parser.validation.mapping_storage import MappingStorage, resolve_mapping_bindings
+from sattline_parser.validation.parameter_mappings import check_resolved_parameter_mappings
+from sattline_parser.validation.scope_builder import ScopeBuilder, VisibleDefinitions
+from sattline_parser.validation.symbols import Scope
+from sattline_parser.validation.transfers import check_resolved_parameter_transfers
 from sattline_parser.validation.type_graph import TypeGraph
 
 Submodule = SingleModule | FrameModule | ModuleTypeInstance
@@ -97,8 +101,10 @@ class _ValidationContext:
     moduletypes: dict[str, ModuleTypeDef]
     type_graph: TypeGraph
     allow_unresolved_external_datatypes: bool
-    sfc_names: frozenset[str]
-    sfc_accessors: Mapping[str, frozenset[str]]
+    scopes: ScopeBuilder
+    private_moduletypes: frozenset[str]
+    ambiguous_local_moduletypes: frozenset[str]
+    declared_datatypes: frozenset[str]
 
 
 def _code_context(scope: Scope, context: _ValidationContext, errors: list[Diagnostic]) -> ValidationContext:
@@ -106,8 +112,8 @@ def _code_context(scope: Scope, context: _ValidationContext, errors: list[Diagno
         scope=scope,
         records=context.records,
         type_graph=context.type_graph,
-        sfc_names=set(),
         errors=errors,
+        sequence_declarations=scope.sequence_declarations,
     )
 
 
@@ -123,9 +129,12 @@ def _check_annotation_tails(
         scope,
         context.records,
         context.type_graph,
-        context.sfc_names,
         errors,
     )
+
+
+def _scope_storages(scope: Scope) -> tuple[MappingStorage, ...]:
+    return tuple(item for item in scope.mappings if isinstance(item, MappingStorage))
 
 
 def _check_parameter_contract(
@@ -135,23 +144,29 @@ def _check_parameter_contract(
     scope: Scope,
     context: _ValidationContext,
     errors: list[Diagnostic],
+    *,
+    storages: tuple[MappingStorage, ...] = (),
 ) -> None:
     """Run the transfer and mapping rules for one declaration's formals.
 
     ``scope`` is the scope the mapping sources resolve in: the invoking scope for
     a submodule, the file scope for a module-type definition.
     """
-    check_parameter_transfers(mappings, parameters, subject, scope, context.records, context.type_graph, errors)
     expected = {fold_identifier(parameter.name): parameter for parameter in parameters}
-    check_parameter_mappings(
+    resolved = resolve_mapping_bindings(
         mappings,
-        expected,
+        parameters,
         scope,
+        context.records,
         context.type_graph,
-        errors,
-        sfc_names=context.sfc_names,
-        sfc_accessors=context.sfc_accessors,
+        declaring_module=subject,
+        caller_module=scope.owner,
+        storages=storages or None,
     )
+    check_resolved_parameter_transfers(
+        mappings, parameters, subject, context.records, context.type_graph, errors, resolved
+    )
+    check_resolved_parameter_mappings(mappings, expected, scope, context.type_graph, errors, resolved)
 
 
 def _check_numeric_literal_ranges(root: object, errors: list[Diagnostic]) -> None:
@@ -204,25 +219,54 @@ def _validation_context(
     external_datatypes: Sequence[DataType],
     external_moduletype_defs: Sequence[ModuleTypeDef],
     allow_unresolved_external_datatypes: bool,
-    *,
-    sfc_names: frozenset[str],
-    sfc_accessors: Mapping[str, frozenset[str]],
+    private_moduletypes: Collection[str] = (),
 ) -> _ValidationContext:
-    available_datatypes = [*external_datatypes, *bp.datatype_defs]
-    available_moduletypes = [*external_moduletype_defs, *bp.moduletype_defs]
     # A transcription cannot state a State, Const, or OpSave modifier, so a
     # declared record of the same name replaces it. The local file wins over a
-    # dependency definition, and both win over the builtin fallback.
+    # dependency definition, and both win over the builtin fallback. A local
+    # duplicate is malformed and removed from binding rather than falling back
+    # to a same-named dependency definition.
     records = {fold_identifier(datatype.name): datatype for datatype in _builtin_record_datatypes()}
-    for datatype in available_datatypes:
+    for datatype in external_datatypes:
         records[fold_identifier(datatype.name)] = datatype
+    local_record_keys: set[str] = set()
+    duplicate_record_keys: set[str] = set()
+    for datatype in bp.datatype_defs:
+        key = fold_identifier(datatype.name)
+        if key in local_record_keys:
+            duplicate_record_keys.add(key)
+        local_record_keys.add(key)
+        records[key] = datatype
+    for key in duplicate_record_keys:
+        records.pop(key, None)
+
+    moduletypes: dict[str, ModuleTypeDef] = {}
+    for moduletype in external_moduletype_defs:
+        moduletypes[fold_identifier(moduletype.name)] = moduletype
+    local_moduletype_keys: set[str] = set()
+    duplicate_moduletype_keys: set[str] = set()
+    for moduletype in bp.moduletype_defs:
+        key = fold_identifier(moduletype.name)
+        if key in local_moduletype_keys:
+            duplicate_moduletype_keys.add(key)
+        local_moduletype_keys.add(key)
+        moduletypes[key] = moduletype
+    for key in duplicate_moduletype_keys:
+        moduletypes.pop(key, None)
+
+    scopes = ScopeBuilder(
+        bp,
+        visible_definitions=VisibleDefinitions(datatypes=external_datatypes, moduletypes=external_moduletype_defs),
+    )
     return _ValidationContext(
         records=records,
-        moduletypes={fold_identifier(moduletype.name): moduletype for moduletype in available_moduletypes},
+        moduletypes=moduletypes,
         type_graph=TypeGraph.from_datatypes(bp.datatype_defs, fallback=external_datatypes),
         allow_unresolved_external_datatypes=allow_unresolved_external_datatypes,
-        sfc_names=sfc_names,
-        sfc_accessors=sfc_accessors,
+        scopes=scopes,
+        private_moduletypes=frozenset(fold_identifier(name) for name in private_moduletypes),
+        ambiguous_local_moduletypes=frozenset(duplicate_moduletype_keys),
+        declared_datatypes=frozenset(local_record_keys),
     )
 
 
@@ -232,6 +276,7 @@ def validate_basepicture(
     external_datatypes: Sequence[DataType] = (),
     external_moduletype_defs: Sequence[ModuleTypeDef] = (),
     allow_unresolved_external_datatypes: bool = False,
+    private_moduletypes: Collection[str] = (),
 ) -> tuple[Diagnostic, ...]:
     """Validate a transformed BasePicture; returns all findings (empty when valid).
 
@@ -252,30 +297,32 @@ def validate_basepicture(
     """
     _reject_over_deep_tree(bp)
     errors: list[Diagnostic] = []
-    sfc_names, sfc_accessors = collect_program_sfc_facts(bp)
     context = _validation_context(
         bp,
         external_datatypes,
         external_moduletype_defs,
         allow_unresolved_external_datatypes,
-        sfc_names=sfc_names,
-        sfc_accessors=sfc_accessors,
+        private_moduletypes,
     )
 
     check_identifiers(bp, errors)
+    check_duplicate_declarations(bp, errors)
+    check_formal_parameters(bp.moduleparameters, errors)
     _check_numeric_literal_ranges(bp, errors)
-    base_scope = build_scope(None, [*bp.moduleparameters, *bp.localvariables])
+    base_scope = context.scopes.build()
     check_variable_declarations(
         [*bp.moduleparameters, *bp.localvariables],
         context.records,
         errors,
         allow_unresolved_external_datatypes=allow_unresolved_external_datatypes,
+        declared_datatypes=tuple(context.declared_datatypes),
     )
     check_record_fields(
         context.records,
         errors,
         owned_records=bp.datatype_defs,
         allow_unresolved_external_datatypes=allow_unresolved_external_datatypes,
+        declared_datatypes=tuple(context.declared_datatypes),
     )
     check_sibling_submodules(bp.submodules, errors)
     _check_annotation_tails(bp.header, base_scope, context, errors)
@@ -286,8 +333,6 @@ def validate_basepicture(
         walk_module_code(
             bp.modulecode,
             _code_context(base_scope, context, errors),
-            program_sfc_names=context.sfc_names,
-            program_sfc_accessors=context.sfc_accessors,
         )
     for child in bp.submodules:
         _walk_submodule(child, base_scope, context, errors)
@@ -303,21 +348,21 @@ def validate_moduletype_definitions(
     *,
     external_datatypes: Sequence[DataType] = (),
     external_moduletype_defs: Sequence[ModuleTypeDef] = (),
+    private_moduletypes: Collection[str] = (),
 ) -> tuple[Diagnostic, ...]:
     """Validate selected module types using the containing picture's type shapes."""
     _reject_over_deep_tree(bp)
-    sfc_names, sfc_accessors = collect_program_sfc_facts(selected)
     context = _validation_context(
         bp,
         external_datatypes,
         external_moduletype_defs,
         False,
-        sfc_names=sfc_names,
-        sfc_accessors=sfc_accessors,
+        private_moduletypes,
     )
     errors: list[Diagnostic] = []
     for moduletype in selected.moduletype_defs:
         check_moduletype_identifiers(moduletype, errors)
+    check_duplicate_moduletypes(selected.moduletype_defs, errors)
     _check_numeric_literal_ranges(selected.moduletype_defs, errors)
     for moduletype in selected.moduletype_defs:
         _walk_moduletype_def(moduletype, context, errors)
@@ -331,10 +376,26 @@ def _walk_submodule(
     errors: list[Diagnostic],
 ) -> None:
     _check_annotation_tails(child.header, parent, context, errors)
+    scope = context.scopes.scope_for(child) or parent
+    storages = _scope_storages(scope)
     if isinstance(child, ModuleTypeInstance):
         moduletype = context.moduletypes.get(fold_identifier(child.moduletype_name))
         if moduletype is None:
-            if not context.allow_unresolved_external_datatypes:
+            folded_name = fold_identifier(child.moduletype_name)
+            if folded_name in context.ambiguous_local_moduletypes:
+                pass
+            elif folded_name in context.private_moduletypes:
+                errors.append(
+                    Diagnostic(
+                        code=DiagnosticCode.PRIVATE_MODULETYPE_INVOCATION,
+                        message=(
+                            f"Module type {child.moduletype_name!r} is private to its defining unit "
+                            "and cannot be invoked directly from another unit"
+                        ),
+                        span=child.header.declaration_span,
+                    )
+                )
+            elif not context.allow_unresolved_external_datatypes:
                 errors.append(
                     Diagnostic(
                         code=DiagnosticCode.UNKNOWN_MODULETYPE_NAME,
@@ -347,14 +408,23 @@ def _walk_submodule(
                 )
             # The formals are unknown, so the target side needs the formal
             # list and stays silent; a live source is still checked.
-            check_parameter_mappings(
+            resolved = resolve_mapping_bindings(
+                child.parametermappings,
+                None,
+                parent,
+                context.records,
+                context.type_graph,
+                declaring_module=f"Submodule {child.header.name}",
+                caller_module=parent.owner,
+                storages=storages or None,
+            )
+            check_resolved_parameter_mappings(
                 child.parametermappings,
                 None,
                 parent,
                 context.type_graph,
                 errors,
-                sfc_names=context.sfc_names,
-                sfc_accessors=context.sfc_accessors,
+                resolved,
             )
             return
         _check_parameter_contract(
@@ -364,9 +434,9 @@ def _walk_submodule(
             parent,
             context,
             errors,
+            storages=storages,
         )
         return
-    scope = _child_scope(child, parent)
     # A single module and a frame module both declare formals and carry a
     # mapping tail, so both get the transfer and mapping contract.
     _check_parameter_contract(
@@ -376,6 +446,7 @@ def _walk_submodule(
         parent,
         context,
         errors,
+        storages=storages,
     )
     _walk_definition(child, scope, context, errors)
 
@@ -388,12 +459,14 @@ def _walk_moduletype_def(
     # A module type definition carries no parameter mapping: the grammar has no
     # ``moduletype_par_list`` on ``moduletype_definition``, and a mapping belongs
     # to the submodule or module-type instance that invokes it.
-    scope = build_scope(None, [*moduletype.moduleparameters, *moduletype.localvariables])
+    scope = context.scopes.scope_for(moduletype) or context.scopes.build()
+    check_formal_parameters(moduletype.moduleparameters, errors)
     check_variable_declarations(
         [*moduletype.moduleparameters, *moduletype.localvariables],
         context.records,
         errors,
         allow_unresolved_external_datatypes=context.allow_unresolved_external_datatypes,
+        declared_datatypes=tuple(context.declared_datatypes),
     )
     check_sibling_submodules(moduletype.submodules, errors)
     if moduletype.moduledef is not None:
@@ -402,17 +475,9 @@ def _walk_moduletype_def(
         walk_module_code(
             moduletype.modulecode,
             _code_context(scope, context, errors),
-            program_sfc_names=context.sfc_names,
-            program_sfc_accessors=context.sfc_accessors,
         )
     for child in moduletype.submodules:
         _walk_submodule(child, scope, context, errors)
-
-
-def _child_scope(child: SingleModule | FrameModule, parent: Scope) -> Scope:
-    if isinstance(child, FrameModule):
-        return parent
-    return build_scope(None, [*_module_parameters(child), *_local_variables(child)])
 
 
 def _module_parameters(child: SingleModule | FrameModule) -> list[Variable]:
@@ -431,11 +496,13 @@ def _walk_definition(
 ) -> None:
     parameters = _module_parameters(child)
     notes = _local_variables(child)
+    check_formal_parameters(parameters, errors)
     check_variable_declarations(
         [*parameters, *notes],
         context.records,
         errors,
         allow_unresolved_external_datatypes=context.allow_unresolved_external_datatypes,
+        declared_datatypes=tuple(context.declared_datatypes),
     )
     check_sibling_submodules(child.submodules, errors)
     if child.moduledef is not None:
@@ -444,8 +511,6 @@ def _walk_definition(
         walk_module_code(
             child.modulecode,
             _code_context(scope, context, errors),
-            program_sfc_names=context.sfc_names,
-            program_sfc_accessors=context.sfc_accessors,
         )
     for sub in child.submodules:
         _walk_submodule(sub, scope, context, errors)

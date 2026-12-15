@@ -36,12 +36,23 @@ A `.s` body pairs only with `.l`, `.g`, and `.p`; an `.x` body pairs only with
 is never paired with an official sidecar or companion, and the reverse never
 happens either.
 
-Only the code body falls back, and only within one mode: draft mode prefers
-`.s` and falls back to `.x`, while official mode accepts `.x` only. Once the
-body is resolved, every other role has exactly one candidate extension, chosen
-by the body suffix. See `body_mode`, `deps_extensions_for_code`,
+Fallback policy is separate from mode selection. Draft selection prefers `.s`
+and keeps its one-way fallback to `.x`. Official selection prefers `.x` and is
+strict by default, so it rejects a draft `.s` body. With `strict=False` the
+selection routine falls back in both directions: official selection tries `.x`
+then `.s` when no `.x` body exists. `SattLineProject.load`,
+`SattLineProject.load_many`, `ProjectLoader`, `ProjectLookup`, and the
+`code_ext_candidates`, `deps_ext_candidates`, and `candidate_extensions`
+functions accept the explicit strict option, and strict remains the default for
+project loading. The CLI exposes `--strict` / `--no-strict` with strict as the
+default.
+
+Once the body is resolved, every other role has exactly one candidate extension,
+chosen by the body suffix. See `body_mode`, `deps_extensions_for_code`,
 `companion_extensions_for_code`, and `distribution_extensions_for_code` in
-`project/formats.py`.
+`project/formats.py`. An official load that falls back to a `.s` body reports
+the draft artifact family and pairs that body with its `.l`, `.g`, and `.p`
+artifacts.
 
 There is no "guess the extension" step. A companion has exactly one candidate
 extension and a sidecar has exactly one too, both chosen by the body suffix. A
@@ -231,11 +242,23 @@ observable orders:
 - **Diagnostics.** `SattLineProject.diagnostics()` reports only the non-fatal
   load conditions: a missing or empty sidecar, a sidecar elsewhere, a sidecar
   from the other artifact family, a companion from the other artifact family, a
-  code file whose stem cannot be a unit name, a folded-name collision, and an
-  alias prefix whose sidecar declarations were not used. The alias report is
-  about a prefix, not a second visit: a library reached twice under its own
-  prefix is silent. A failure to resolve or parse raises instead. Discovery rows
-  come first, in discovery order, then assembly rows in plan order.
+  missing graphics companion in strict loading, a code file whose stem cannot
+  be a unit name, a folded-name collision, and an alias prefix whose sidecar
+  declarations were not used. The alias report is about a prefix, not a second
+  visit: a library reached twice under its own prefix is silent. A failure to
+  resolve or parse raises instead. Discovery rows come first, in discovery
+  order, then assembly rows in plan order.
+
+A missing dependency sidecar is a recoverable loading condition: the body still
+loads with zero dependencies, `sidecar` is `SidecarState.ABSENT`, and
+`SIDECAR_MISSING` explains the condition. An empty sidecar declares zero
+dependencies too, but stays distinct as `SidecarState.EMPTY` with
+`SIDECAR_EMPTY`. A missing graphics companion leaves `graphics` as `None`;
+strict loading reports `GRAPHICS_MISSING`, while `strict=False` loads the source
+without that report. A missing distribution companion is always tolerated and
+recorded as absent, so `has_executing_system` is `None`. Standalone source
+parsing through `parse_source_file`, `parse_source_text`, and `parse_source_bytes`
+never requires any companion.
 
 Type-reference binding checks run as each file is assembled against the
 definitions directly visible to it: the file itself and its effective direct
@@ -572,10 +595,13 @@ and a module type that instantiates itself.
 A module type or datatype declaration shadows a same-named declaration held by a
 dependency, so a program and its libraries may carry different revisions without
 a finding. A conflict is reported only when one unit declares the same name
-itself with two different datecodes. Datecode findings belong to an explicitly
-selected program, not to a library import. Ownership comes from the target set,
-not from discovery order, so a target that was first reached as a dependency
-still reports its own conflict in either target order.
+itself with two different effective datecodes. The AST preserves the written
+datecode, and the effective value reduces values at or above 2,000,000,000 by
+that threshold once. Duplicate record and module-type findings are independent
+of datecodes. Datecode findings belong to an explicitly selected program, not to
+a library import. Ownership comes from the target set, not from discovery order,
+so a target that was first reached as a dependency still reports its own
+conflict in either target order.
 
 ## Models
 
@@ -630,16 +656,28 @@ classDiagram
         lookup_misses: int
     }
     class DistributionData {
-        version: str | None
+        version: str
+        versions: tuple[str, ...]
+        sections: tuple[DistributionSection, ...]
         source_code_systems: tuple[DistributionTarget, ...]
         executing_systems: tuple[DistributionTarget, ...]
+        owner_declarations: tuple[DistributionTarget, ...]
+        version_family: DistributionVersionFamily
+        facts: tuple[DistributionFact, ...]
+        messages: tuple[DistributionMessage, ...]
         has_executing_system: bool
     }
     class DistributionTarget {
         kind: str
         name: str
         attributes: tuple[tuple[str, str], ...]
-        download: str | None
+        role: DistributionTargetRole
+        written_download: str | None
+        effective_download: str | bool | None
+        effective_download_setting: DistributionDownloadSetting | None
+        download_defaulted: bool
+        recognised_kind: DistributionSystemKind | None
+        name_byte_length: int
     }
     class DependencyDeclarations {
         entries: tuple[DependencyEntry, ...]
@@ -660,8 +698,80 @@ classDiagram
     }
     class ProjectIndex {
         definitions_of(name)
-        usages_of(name)
-        defined_names()
+        definitions_by_suffix(suffix)
+        definitions_at(file_key, line, column)
+        references_to(key)
+        references_at(file_key, line, column)
+        calls_by_name(name)
+        calls_by_file(file_key)
+        target_view(unit)
+        ordered_merge_view(unit)
+        module_tree(unit)
+        loading_closure(unit)
+    }
+    class ResolvedDefinition {
+        key
+        owner
+        namespace
+        name
+        kind
+        datatype
+        module_path
+        display_path
+        field_path
+        file
+        library
+        source
+        span
+        initializer
+        modifiers
+    }
+    class ResolvedReference {
+        owner
+        source
+        file
+        library
+        kind
+        text
+        state
+        line
+        column
+        length
+        module_path
+        target_key
+        unresolved_reason
+        origin
+    }
+    class ResolvedCall {
+        owner
+        source
+        name
+        target
+        signature
+        call_kind
+        line
+        column
+        length
+        module_path
+        argument_facts
+        unresolved_reason
+        origin
+    }
+    class OrderedMergeView {
+        target
+        owners
+        entries
+        selected
+    }
+    class ModuleTree {
+        root
+        nodes
+    }
+    class TargetView {
+        lookup_datatype(name)
+        lookup_moduletype(name)
+        visible_definitions
+        merge_view
     }
     class ProgramFormat {
         mode: LoadMode
@@ -675,12 +785,20 @@ classDiagram
     SattLineProject --> DependencyGraph
     SattLineProject --> ProjectIndex
     SattLineProject --> CacheInfo
+    ProjectIndex --> ResolvedDefinition
+    ProjectIndex --> ResolvedReference
+    ProjectIndex --> ResolvedCall
+    ProjectIndex --> TargetView
+    ProjectIndex --> OrderedMergeView
+    ProjectIndex --> ModuleTree
     TargetLoadResult --> SattLineProject
     SattLineProgram --> ProgramFormat
     SattLineProgram --> DependencyDeclarations
     SattLineProgram --> DistributionData
     DependencyDeclarations --> DependencyEntry
+    DistributionData --> DistributionSection
     DistributionData --> DistributionTarget
+    DistributionData --> DistributionFact
 ```
 
 `SattLineProject` keys programs by view key internally while preserving the
@@ -722,39 +840,114 @@ The snapshot is what makes the lazy index safe: `project.index` cannot go stale
 because the tree it was built from cannot change. Build a new project if the
 source changed.
 
-## Symbol index
+## Resolved introspection
 
-`SattLineProject.index` answers "who defines X" and "who uses Y" across every
-loaded unit. It is built on first access from the parsed trees and cached for the
-lifetime of the project.
+`SattLineProject.index` is a resolved `ProjectIndex` over the immutable snapshot.
+It builds every definition, reference, call, target view, and module tree once on
+first access and caches the result for the lifetime of the project. Rebuilding an
+index from the same snapshot yields the same declaration keys and ordered fact
+tuples, and reading `project.index` again returns the same object. The index
+shares the ordered `DefinitionResolver` pair and Wave 3 `ScopeBuilder`; it has no
+second resolver and no process-global cache.
 
 ```mermaid
 flowchart LR
     P["SattLineProject.index"] --> I["ProjectIndex"]
-    I --> D["definitions_of(name)"]
-    I --> U["usages_of(name)"]
-    I --> N["defined_names()"]
-    D --> DS["DefinitionSite<br/>name, kind, program, library, span"]
-    U --> US["UsageSite<br/>name, kind, program, library, span"]
+    I --> D["definitions_of / definitions_by_suffix / definitions_at"]
+    I --> R["references_to / references_at"]
+    I --> C["calls_by_name / calls_by_file"]
+    I --> V["target_view / ordered_merge_view"]
+    I --> M["module_tree"]
+    D --> RD["ResolvedDefinition"]
+    R --> RR["ResolvedReference"]
+    C --> RC["ResolvedCall"]
 ```
 
-| Definition kind | Node |
+A `ResolvedDefinition` carries a stable `key` built from the owning unit,
+namespace, declaration identity (kind and folded name), module and field path,
+and declaration ordinal. It also carries `name`, `kind`, the effective
+`datatype`, `module_path`, `display_path`, `field_path`, `file`, `library`,
+`source`, `span`, `initializer`, and active `modifiers`.
+
+| Definition kind | Declaration |
 | --- | --- |
-| `PROGRAM` | the unit's `BasePicture` header |
+| `PROGRAM` | the unit itself |
 | `DATATYPE` | a record declaration |
 | `MODULETYPE` | a module-type declaration |
-| `VARIABLE` | a module parameter, local, or record field declaration |
+| `PARAMETER` | a module parameter |
+| `VARIABLE` | a local variable or generated sequence variable |
+| `FIELD` | a record field |
 
-| Usage kind | Node |
+A `ResolvedReference` carries the source identity (`source`, plus `file` and
+`library`), original-source `line`, `column`, and `length`, written `text`, the
+optional `state` suffix, `module_path` and `module_context`, and either a
+selected `target_key` or a typed `UnresolvedReason`. Reasons distinguish no
+selected owner, a private first match, unknown field, unknown datatype, and an
+unknown call rule. Ordered lookup never creates an ambiguous result: two
+dependencies with the same definition name keep the order winner. References
+come from every `VarRef`, datatype reference, and `ModuleTypeInstance`. Graphics
+references and calls from parsed graphics expressions join only when the binding
+span and the graphics companion origin are both known.
+
+| Reference kind | Node |
 | --- | --- |
-| `VARIABLE` | every `VarRef`, including a mapping source or target and a header argument |
-| `MODULETYPE` | every `ModuleTypeInstance` |
+| `VARIABLE` | a simple `VarRef` |
+| `FIELD` | a dotted `VarRef` or graphics path reference |
+| `MODULETYPE` | a `ModuleTypeInstance` |
+| `DATATYPE` | a custom record datatype on a declaration |
 
-Names compare with `fold_identifier`, so a lookup is case-insensitive. Results
-are sorted by unit name and then source offset, and deduplicated, so two runs
-over the same project return the same tuples. The index records where a name
-appears, not what it resolves to: a reference to a name defined nowhere still
-has a usage site, and validation is what reports it.
+A `ResolvedCall` carries the written `name`, selected canonical `target`, the
+resolved builtin `signature`, `call_kind` (`FUNCTION`, `PROCEDURE`, or
+`UNKNOWN`), source location, `module_path`, `span`, `origin`, a typed
+`unresolved_reason`, and `argument_facts` with position, argument kind,
+inferred datatype, documented direction, literal value, selected reference key,
+text, and span. An unknown call name is `UNKNOWN_RULE` rather than a guessed
+missing builtin.
+
+| Query | Result |
+| --- | --- |
+| `definitions_of(name, *, kind=None)` | declarations with that folded name |
+| `definitions_by_suffix(suffix, *, kind=None)` | declarations whose folded name or display path ends with the suffix |
+| `definitions_at(file_key, line, column=None)` | declarations whose span covers the position |
+| `references_to(key)` | references selected to the declaration key |
+| `references_at(file_key, line, column=None)` | references whose span covers the position |
+| `calls_by_name(name)` | calls whose written name matches the folded name |
+| `calls_by_file(file_key)` | calls in the source file |
+| `usages_of(name, *, kind=None)` | references whose written text matches the name |
+| `defined_names(*, kind=None)` | defined spellings, first spelling per folded key |
+
+Results sort by unit key and source offset, then the stable declaration key, and
+are deduplicated. Position queries accept the library-qualified file key, a bare
+file name, a stem, or a unit name. `references_to` reads only the target key, so
+a consumer can answer usages without rescanning source text.
+
+### Target view and ordered merge
+
+`ProjectIndex.target_view(unit)` returns a `TargetView` implementing the Wave 3
+target-view protocol (`lookup_datatype`, `lookup_moduletype`). Selection checks
+the target unit itself and its effective direct dependency list in lookup order.
+The transitive loading closure never grants direct visibility, and
+`ProjectIndex.loading_closure(unit)` exposes that closure separately as a set of
+unit keys.
+
+`TargetView.visible_definitions` returns the winning definitions visible to the
+target, and `ProjectIndex.ordered_merge_view(unit)` returns an `OrderedMergeView`
+over the target's own definitions followed by record and module-type definitions
+from each direct dependency in lookup order. A later declaration with the same
+namespace and folded name stays in the view as a shadowed entry carrying the
+winning key in `shadowed_by`. `OrderedMergeView.selected` returns winners only.
+
+### Module tree
+
+`ProjectIndex.module_tree(unit)` returns a `ModuleTree` whose pre-order traversal
+yields the unit root, nested single and frame modules, record and module-type
+definitions, their variable and field definitions, and module-type instances.
+Each `ModuleNode` carries its kind, name, full `path`, display path, owner,
+source `origin`, and a `definition_key` or resolved instance `target_key`.
+Record and module-type definitions use synthetic `TypeDef:<name>` path segments,
+so a record field path is distinct from a runtime module path. Instances are
+`INSTANCE` nodes, not definitions, and project runtime navigation paths are not
+treated as ordinary declarations.
 
 `invoked_moduletypes(programs, targets, *, lookup_dependencies=None, resolver=None)`
 is exported from `sattline_parser.project`. It returns the module types each
@@ -774,10 +967,42 @@ same direct lookup mapping, and every selected target appears in the result
 with an empty set when it reaches no module types. Pass target names, or omit
 them to treat every loaded unit as a target.
 
-`ProjectIndex.definitions_of` and `ProjectIndex.usages_of` accept an optional
-`kind=SymbolKind` filter, and `defined_names(kind=...)` reports only names with
-a declaration of that kind. A consumer can therefore ask for module-type
-definitions and references without filtering the whole result itself.
+### Journal and event semantic facts
+
+`ProjectIndex.semantic_facts` (also `SattLineProject.semantic_facts`) carries
+policy-free semantic relationships over resolved calls, records, storage
+offsets, and aliases. The same facts are reachable as `journal_facts`,
+`event_facts`, and `semantic_call_relationships`. Every relationship states a
+`read`, `write`, `registration`, `containment`, `resolution`, or `constraint`
+fact; none carries a finding, severity, or rule verdict. The builder runs once
+with the index over the same scopes, type graph, and `DefinitionResolver`, with
+no second resolver and no process-global cache.
+
+The journal facts are:
+
+| Fact | Meaning |
+| --- | --- |
+| `JournalCallLayoutFact`, `JournalLayoutComparisonFact` | Ordered scalar record components and resolved datatypes by position. Renames are ignored, count and type mismatches are incompatible, and reordering equal datatypes stays compatible. `compare_journal_layouts(left, right)` compares two `JournalRecordLayout` values directly |
+| `JournalTagFact`, `journal_tag_identity(text)` | A case-sensitive, 32-byte space-padded journal tag key, separate from identifier folding. Names beyond 32 bytes carry `beyond_limit=True` |
+| `JournalTagIndexFact` | Tag-index state for `-1`, `0`, positive, and below `-1`, with name-lookup and bypass flags and whether a successful write may update a negative index argument. `argument_key`, `storage`, and `JournalFacts.tag_index_uses_for` expose shared indexing |
+| `JournalFilteredReadFact` | Key containment in destination record storage using resolved offsets and alias identity, destination key reads before replacement, and status write on failure. `JournalEffectFact` records the ordered effects |
+| `JournalChannelEffectFact` | Separate channel-status and explicit-status effects for open, write, read, and close, including channel status updates through input-declared arguments |
+| `JournalActionFact` | Distinct dictionary-tag actions: a dictionary read through a string destination is supported, a dictionary write is rejected, and other reads and writes stay ordinary actions |
+
+The event facts are:
+
+| Fact | Meaning |
+| --- | --- |
+| `EventConditionNameFact` | Definition-name character rules (`_`, letters, digits, `$` allowed after the first character), 30-byte limit, and case-sensitive registration comparison. Duplicate registered names fail separately in `EventRegistrationFact` and `EventFacts.duplicate_failures` |
+| `EventValueConstraintFact` | Class clamps below 1 to 1, severity clamps to `0..127`, time filter accepts `0..3600` seconds and converts to milliseconds, type accepts `1..6`, and an invalid initial state becomes 2. Invalid inputs carry `EventFailureFact` outcomes |
+| `EventTriggerFact` | Trigger actions 1 activate/create, 2 deactivate, and 3 acknowledge; other values are invalid. Dynamic creation accepts only event types 1, 3, and 5. Missing events may be deactivated or acknowledged without error |
+| `EventDefinitionFact`, `EventObjectCallFact` | A definition registers monitored, old-monitored, state, transition-time, text, and object variables with their resolved storage. Later event-object calls link back to the definition and expose hidden reads and updates |
+| `EventPendingTimeFilterStatusFact` | Status code `700` as the named meaning `pending-time-filter`, not a policy verdict |
+| `InteractorEventPropertiesFact` | Typed text, tag, severity, and class values in native order, with `COMPLETE`, `PARTIAL`, and `NONE` group presence |
+| `EventQueueOutputLayoutFact` | The positional `EventQueueItem` output layout, expanding `Time` into two integer components (`Date` and `Time`) and keeping the separate `OverFlow` boolean output |
+
+The public fact types and helpers are exported from `sattline_parser.project`.
+
 
 ## Caches
 
@@ -1059,22 +1284,82 @@ ExecutingSystems
       Download ShortStopReconfig ) )
 ```
 
-`parse_distribution_file` reads it into `DistributionData`:
+`parse_distribution_text` and `parse_distribution_file` split distribution
+handling into a syntax stage and a consistency stage. `parse_distribution_syntax`
+exposes the syntax stage on its own. The syntax stage preserves every top-level
+section, every repeated section occurrence, every unknown section, and every
+scalar and nested group exactly as written. The consistency stage recognises
+sections and target roles, computes download facts, and records observations
+without choosing an owner or turning them into lint policy.
+
+`parse_distribution_file` reads the companion into `DistributionData`:
 
 | Field | Meaning |
 | --- | --- |
-| `version` | The `Version` string of `DistributionData` |
-| `source_code_systems` | Targets of `SourceCodeSystems` |
-| `executing_systems` | Targets of `ExecutingSystems` |
+| `version` | The first written `Version` string, kept as exact configuration |
+| `versions` | Every written `Version` declaration, in file order |
+| `sections` | Every `DistributionSection`, including repeated and unknown sections |
+| `source_code_systems` | All targets from every `SourceCodeSystems` section, in file order |
+| `executing_systems` | All targets from every `ExecutingSystems` section, in file order |
+| `owner_declarations` | Every `Owner` declaration from `SourceCodeSystems` |
+| `version_family` | `NAMED_SETTINGS`, `BOOLEAN`, or `UNKNOWN` |
+| `facts` | `DistributionFact` observations with source positions |
+| `messages` | `DistributionMessage` text derived from the facts |
 | `has_executing_system` | `True` when `executing_systems` is non-empty |
+| `owners` | View of `owner_declarations` |
+| `owner_names` | The names of every owner declaration |
+| `has_multiple_owners` | `True` when more than one owner is declared |
+| `ambiguities` | Facts that describe an ambiguous owner declaration set |
+| `unknown_sections` | Every section whose keyword is not recognised |
 
-A target is a `DistributionTarget` with `kind` (the section keyword as written,
-for example `Controller` or `OpStation`), `name` (the `Name` string), and
-`attributes` (the trailing `Keyword Value` pairs in file order).
+A `DistributionSection` keeps its raw `group` syntax plus its parsed `fields`
+and `targets`. A `DistributionTarget` keeps `kind` (the section keyword exactly
+as written), `name`, `attributes` (all trailing `Keyword Value` pairs in file
+order), `role` (`SOURCE_CODE` or `EXECUTING`), source line and column, written
+download value, effective download value, effective named setting,
+`download_defaulted`, and the recognised kind for its role.
 
-`SourceCodeSystems` entries never count as executing systems. The parse is
-structural: a group is read as an executing system only when it sits inside
-`ExecutingSystems`.
+Source-section kinds are `Owner` and `System`; executing-section kinds are
+`Controller` and `OpStation`. Comparison is case-insensitive while the written
+keyword is retained. Any other keyword stays in its section in file order and
+produces an `UNRECOGNISED_KIND` fact without inventing a target meaning or a
+download result. A repeated recognised section is preserved and produces a
+`DUPLICATE_SECTION` fact; an unknown section is preserved and produces an
+`UNRECOGNISED_SECTION` fact.
+
+All `Owner` declarations are kept. One owner is not selected over another: two
+or more declarations produce a `MULTIPLE_OWNERS` ambiguity fact, and both the
+`owner_declarations` tuple and the `ambiguities` view preserve every declaration.
+System names are limited to 32 encoded bytes (CP1252 when encodable, otherwise
+UTF-8); the written name is preserved and an overlong name produces a
+`SYSTEM_NAME_TOO_LONG` fact.
+
+Download semantics depend on the version family and target kind. The named
+settings are `ShortStopReconfig`, `LowMemReconfig`, `InitDownload`,
+`NoDownload_ShortStop`, and `NoDownload_LowMem`. The two no-download values map
+to the effective setting for the target kind: a `Controller` uses
+`NoDownload_ShortStop` and an `OpStation` uses `NoDownload_LowMem`; the other
+three named settings keep their own effective setting. Omitted `Download`
+written absence stays absent (`written_download` is `None`,
+`download_present` is `False`, `download_defaulted` is `True`), while its
+effective value starts at `NoDownload_ShortStop`. The boolean version family
+reads Boolean `Download` values: `true` maps to `ShortStopReconfig`, while
+`false` maps to `NoDownload_ShortStop` for a Controller and
+`NoDownload_LowMem` for an OpStation. An unknown value preserves the written
+value and produces an `UNKNOWN_DOWNLOAD_VALUE` fact with no effective result.
+
+The version family is inferred from the header version major (`1` for named
+settings, `2` for Boolean) or supplied explicitly through `version_family` on
+`parse_distribution_text` / `parse_distribution_file`. An exact workstation
+version string stays configuration data on `version` and is never replaced by a
+universal default. An unrecognised version family preserves written values and
+produces an `UNKNOWN_VERSION_FAMILY` fact without inventing an effective value.
+
+Facts carry `kind`, `message`, line, column, optional section, and optional
+target. They are observations, not findings or lint policy: a consumer decides
+whether an unrecognised kind, unknown value, overlong name, repeated section, or
+multiple owners matters. The `DistributionMessage` tuple carries the same
+explanations in source order.
 
 `SattLineProgram.has_executing_system` is the three-state answer a consumer
 needs:
@@ -1085,7 +1370,7 @@ needs:
 | `False` | A parsed companion lists none |
 | `None` | No companion was found, so the question is unanswerable |
 
-A companion that exists but does not match the structure raises
+A companion that exists but does not match the structural grammar raises
 `DistributionParseError`, which the loader turns into `ArtifactLoadError` (for a
 target) or `DependencyParseError` (for a dependency). It is never reported as an
 empty list, because "none" and "could not tell" are different answers. A missing
@@ -1093,13 +1378,13 @@ companion is not a diagnostic: distribution data is optional. A companion larger
 than `MAX_DISTRIBUTION_COMPANION_BYTES` (1 MiB) is a parse error too, refused
 before it is read, because a companion is a small configuration blob.
 
-This is deliberately stricter than the graphics companion, where structural
-problems become `GraphicsMessage` values on a companion that still loads. A
-graphics message still describes the file it came from; an unusable distribution
-companion cannot answer the one question it exists to answer, so the load fails
-instead of reporting the program as unconfigured. The three-state field therefore
-describes only what the parser could establish, and a rejected companion is
-never mistaken for "no companion".
+This is deliberately stricter about structural grammar than the graphics
+companion, where structural problems become `GraphicsMessage` values on a
+companion that still loads. A graphics message still describes the file it came
+from; an unusable distribution companion cannot answer the one question it
+exists to answer, so the load fails instead of reporting the program as
+unconfigured. The three-state field therefore describes only what the parser
+could establish, and a rejected companion is never mistaken for "no companion".
 
 The companion is read during assembly on every load, including a load served
 from a warm AST cache, so editing only the `.q` changes the answer without

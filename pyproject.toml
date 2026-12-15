@@ -137,6 +137,9 @@ ignore = [
 "src/sattline_parser/transformer/_module_assembly_mixin.py" = ["N802"]
 "src/sattline_parser/transformer/_module_header_mixin.py" = ["N802"]
 "src/sattline_parser/transformer/_module_layout_mixin.py" = ["N802"]
+# The public AST __all__ is pinned to plain lexicographic order by its test,
+# where an upper-case constant sorts before CamelCase names.
+"src/sattline_parser/ast.py" = ["RUF022"]
 "tests/parser/test_models_walk.py" = ["N802"]
 "tests/*.py" = ["S101"]
 "tests/**/*.py" = ["S101"]

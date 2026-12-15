@@ -34,6 +34,7 @@ from .models import (
 )
 from .reachability import invoked_moduletypes as _invoked_moduletypes
 from .resolution import dependency_entries_from_programs, lookup_dependencies_from_programs, moduletype_resolver
+from .semantic_facts import SemanticFacts
 
 
 class SattLineProject:
@@ -117,6 +118,7 @@ class SattLineProject:
         cache_dir: Path | None = None,
         validate: LoadValidation = LoadValidation.INVOKED,
         workers: int = 1,
+        strict: bool = True,
     ) -> SattLineProject:
         """Load a project from ``roots`` plus ``targets``.
 
@@ -154,6 +156,14 @@ class SattLineProject:
         resolves every artifact first, so the closure is complete before any
         parse starts and the result is identical at any worker count; only the
         time changes. ``1`` keeps the load in the calling process.
+
+        ``strict`` keeps the default fallback policy: official selection
+        accepts only ``.x`` and draft selection prefers ``.s`` with its
+        existing one-way fallback handled by the selection policy. With
+        ``strict=False`` source selection falls back in both directions, so
+        official mode may select a ``.s`` body when no ``.x`` exists. Strict
+        loading also reports a missing graphics companion; missing distribution
+        companions are always tolerated.
         """
         loader = ProjectLoader(
             roots=roots,
@@ -162,6 +172,7 @@ class SattLineProject:
             cache_dir=cache_dir,
             validate=validate,
             workers=workers,
+            strict=strict,
         )
         program_registry = loader.resolve(targets)
         project = cls()
@@ -181,6 +192,7 @@ class SattLineProject:
         cache_dir: Path | None = None,
         validate: LoadValidation = LoadValidation.INVOKED,
         workers: int = 1,
+        strict: bool = True,
     ) -> dict[str, TargetLoadResult]:
         """Load several targets, keeping the ones that succeed.
 
@@ -198,9 +210,10 @@ class SattLineProject:
         every target. :meth:`load` keeps its all-or-nothing contract for callers
         that require one complete dependency closure.
 
-        ``cache_dir``, ``validate``, ``workers``, and ``debug`` have the same
-        meaning as in :meth:`load`. A cache that cannot be established is
-        reported through :attr:`cache_info` on each returned project.
+        ``cache_dir``, ``validate``, ``workers``, ``debug``, and ``strict``
+        have the same meaning as in :meth:`load`. A cache that cannot be
+        established is reported through :attr:`cache_info` on each returned
+        project.
         """
         try:
             loader = ProjectLoader(
@@ -211,6 +224,7 @@ class SattLineProject:
                 validate=validate,
                 workers=workers,
                 defer_validation=True,
+                strict=strict,
             )
         except ProjectLoadError as exc:
             return {target: TargetLoadResult(target=target, error=exc) for target in targets}
@@ -428,16 +442,21 @@ class SattLineProject:
 
     @property
     def index(self) -> ProjectIndex:
-        """Definitions and uses across the loaded units, built once.
+        """Resolved definitions, references, calls, views, and module trees.
 
-        The index is derived from the parsed trees and cached for the lifetime
-        of the project. Use :meth:`ProjectIndex.definitions_of` to answer "who
-        defines X" and :meth:`ProjectIndex.usages_of` to answer "who uses Y".
-        Both compare names the way the language does, case-insensitively.
+        The index is derived from the immutable snapshot and cached for the
+        lifetime of the project. It shares the ordered resolver rules with the
+        project view and accepts alias spellings when selecting dependency
+        definitions.
         """
         if self._index is None:
-            self._index = ProjectIndex(self._programs)
+            self._index = ProjectIndex(self._programs, resolve_spelling=self._resolve_view)
         return self._index
+
+    @property
+    def semantic_facts(self) -> SemanticFacts:
+        """Journal and event semantic facts over the resolved project calls."""
+        return self.index.semantic_facts
 
 
 __all__ = ["SattLineProject"]

@@ -49,18 +49,20 @@ module_header_layout:       "(" invoke_coord arguments ")"
 argument:                   ZOOMABLE | IGNOREMAXMODULE | LAYERMODULE | layer_info | enable | module_in_view | zoomlimits | interact_assign_variable | SYMBOLMODULE | NON_ZOOMABLE
 arguments:                  argument*
 
-base_picture_module:        module_header ":" MODULEDEFINITION sl_datecode? frame_module? scan_group? base_module_body (ENDDEF_KW module_end_comment? ";")?
+base_picture_module:        module_header ":" MODULEDEFINITION sl_datecode? module_options* base_module_body (ENDDEF_KW module_end_comment? ";")?
 base_module_body:           module_body
 
 module_body:                module_section*
 module_section:             typedefinitions_section | moduleparameters | localvariables | submodules | moduledef | modulecode
-invocation_new_module:      module_header ":" MODULEDEFINITION sl_datecode? frame_module? scan_group? module_body ENDDEF_KW module_end_comment? invocation_tail
+invocation_new_module:      module_header ":" MODULEDEFINITION sl_datecode? module_options* module_body ENDDEF_KW module_end_comment? invocation_tail
 invocation_module_type:     module_header ":" NAME comments? invocation_tail
 ?invocation_tail:            ("(" moduletype_par_list ")")? ";"
 moduletype_par_list:        moduletype_par_transfer ("," moduletype_par_transfer)*
 moduletype_par_transfer:    NAME "=>" GLOBAL_KW? (DURATION_VALUE STRING | value | variable_name | time_value)
-frame_module:               "(" FRAME_MODULE ")"
-scan_group:                 "(" GROUPCONN "=" GLOBAL_KW? variable_name ")"
+module_options:             "(" (frame_module | scan_group) (","? (frame_module | scan_group))* ")"
+moduletype_options:         "(" scan_group ")"
+frame_module:               FRAME_MODULE
+scan_group:                 GROUPCONN "=" GLOBAL_KW? variable_name
 invoke_coord:               REAL coord_tail* "," REAL coord_tail* "," REAL coord_tail* "," REAL coord_tail* "," REAL coord_tail*
 sl_datecode:                DATECODE_PREFIX SL_DATECODE
 
@@ -91,7 +93,7 @@ value:                      BOOL | REAL | STRING | SIGNED_INT
 // ============================================================================
 moduleparameters:           MODULEPARAMETERS variable_list
 localvariables:             LOCALVARIABLES variable_list
-moduletype_definition:      NAME module_typedescription? "=" PRIVATE_KW? MODULEDEFINITION sl_datecode? scan_group? module_body ENDDEF_KW module_end_comment? ";"
+moduletype_definition:      NAME module_typedescription? "=" PRIVATE_KW? MODULEDEFINITION sl_datecode? moduletype_options? module_body ENDDEF_KW module_end_comment? ";"
 
 // ============================================================================
 // SUBMODULES

@@ -326,15 +326,20 @@ def test_unresolved_reference_is_a_defect_judges_the_field_path() -> None:
     assert unresolved_reference_is_a_defect(VarRef("Root.Part.Missing.Deep"), scope, graph) is True
 
 
-def test_unresolved_reference_stays_silent_inside_a_temporal_field() -> None:
-    """A temporal value exposes its component accessors at any depth."""
+def test_only_real_temporal_component_accessors_are_not_defects() -> None:
+    """A temporal value exposes only its real component accessors at any depth."""
     inner = _record("Inner", _var("Stamp", ScalarDatatype.TIME), _var("Elapsed", ScalarDatatype.DURATION))
     outer = _record("Outer", _var("Part", "Inner"))
     graph = TypeGraph.from_datatypes([inner, outer])
     scope = build_scope(None, [_var("Root", "Outer")])
 
     assert unresolved_reference_is_a_defect(VarRef("Root.Part.Stamp.Time"), scope, graph) is False
+    assert unresolved_reference_is_a_defect(VarRef("Root.Part.Stamp.Date"), scope, graph) is False
+    assert unresolved_reference_is_a_defect(VarRef("Root.Part.Elapsed.Days"), scope, graph) is False
     assert unresolved_reference_is_a_defect(VarRef("Root.Part.Elapsed.Milliseconds"), scope, graph) is False
+    assert unresolved_reference_is_a_defect(VarRef("Root.Part.Stamp.Bogus"), scope, graph) is True
+    assert unresolved_reference_is_a_defect(VarRef("Root.Part.Elapsed.Bogus"), scope, graph) is True
+    assert unresolved_reference_is_a_defect(VarRef("Root.Part.Elapsed.Days.Bogus"), scope, graph) is True
 
 
 def test_resolve_ref_datatype() -> None:
@@ -350,9 +355,19 @@ def test_resolve_ref_datatype() -> None:
 
 
 def test_is_valid_duration_literal() -> None:
-    assert is_valid_duration_literal("5") is True
-    assert is_valid_duration_literal("-2.5") is True
+    assert is_valid_duration_literal("0") is True
+    assert is_valid_duration_literal("-0.0") is True
+    assert is_valid_duration_literal("5") is False
+    assert is_valid_duration_literal("-2.5") is False
     assert is_valid_duration_literal("1h30m") is True
+    assert is_valid_duration_literal("1h_30m") is True
+    assert is_valid_duration_literal("1.5h") is True
+    assert is_valid_duration_literal("1.5h30m") is False
+    assert is_valid_duration_literal("1h_30m_500ms") is True
+    assert is_valid_duration_literal("1h__30m") is False
+    assert is_valid_duration_literal("1h_") is False
+    assert is_valid_duration_literal("30m1h") is False
+    assert is_valid_duration_literal("1m500ms2s") is False
     assert is_valid_duration_literal("250ms") is True
     assert is_valid_duration_literal("") is False
     assert is_valid_duration_literal("-") is False
@@ -368,6 +383,12 @@ def test_time_literal_helpers() -> None:
     assert extract_time_literal("x") is None
     assert extract_time_literal({"Time_Value": 5}) is None
     assert is_valid_time_literal("2026-01-01-00:00:00.000") is True
+    assert is_valid_time_literal("2024-02-29-23:59:59.999") is True
+    assert is_valid_time_literal("2025-02-29-00:00:00.000") is False
+    assert is_valid_time_literal("2026-02-30-00:00:00.000") is False
+    assert is_valid_time_literal("2026-01-01-24:00:00.000") is False
+    assert is_valid_time_literal("2026-01-01-00:60:00.000") is False
+    assert is_valid_time_literal("2026-01-01-00:00:60.000") is False
     assert is_valid_time_literal("2026-01-01") is False
     assert is_valid_time_literal(5) is False
 
@@ -431,14 +452,20 @@ def test_assignment_type_matches() -> None:
     assert assignment_type_matches("integer", None) is True
     assert assignment_type_matches("anytype", "integer") is True
     assert assignment_type_matches("integer", "anytype") is True
-    assert assignment_type_matches("real", "integer") is True
+    assert assignment_type_matches("integer", "integer") is True
+    assert assignment_type_matches("real", "integer") is False
     assert assignment_type_matches("integer", "real") is True
-    assert assignment_type_matches("Time_Value", "time") is True
-    assert assignment_type_matches("Time_Value", "duration") is True
+    assert assignment_type_matches("real", "real") is True
+    assert assignment_type_matches("boolean", "boolean") is True
+    assert assignment_type_matches("Time_Value", "time") is False
+    assert assignment_type_matches("Time_Value", "duration") is False
     assert assignment_type_matches("Time_Value", "integer") is False
-    assert assignment_type_matches("MyRecord", "MyRecord") is True
+    assert assignment_type_matches("MyRecord", "MyRecord") is False
     assert assignment_type_matches("MyRecord", "Other") is False
     assert assignment_type_matches("MyRecord", ScalarDatatype.INTEGER) is False
+    assert assignment_type_matches("duration", "duration") is False
+    assert assignment_type_matches("time", "time") is False
+    assert assignment_type_matches("boolean", "integer") is False
 
 
 def test_merge_numeric_and_compatible_types() -> None:
@@ -449,7 +476,8 @@ def test_merge_numeric_and_compatible_types() -> None:
     assert merge_compatible_types(()) is None
     assert merge_compatible_types(("integer", "integer")) == ScalarDatatype.INTEGER
     assert merge_compatible_types(("integer", "real")) is ScalarDatatype.REAL
-    assert merge_compatible_types(("identstring", "tagstring")) is ScalarDatatype.STRING
+    assert merge_compatible_types(("boolean", "boolean")) is ScalarDatatype.BOOLEAN
+    assert merge_compatible_types(("identstring", "tagstring")) is None
     assert merge_compatible_types(("integer", "boolean")) is None
 
 
@@ -499,6 +527,9 @@ def test_infer_expression_datatype_builtin_calls() -> None:
     graph = _graph()
     scope = build_scope(None, [])
     assert infer_expression_datatype(FuncCall("StringLength", (VarRef("X"),)), scope, graph) is ScalarDatatype.INTEGER
+    assert infer_expression_datatype(FuncCall("Abs", (IntLiteral(1),)), scope, graph) is ScalarDatatype.INTEGER
+    assert infer_expression_datatype(FuncCall("Abs", (FloatLiteral(1.5),)), scope, graph) is ScalarDatatype.REAL
+    assert infer_expression_datatype(FuncCall("Abs", (True,)), scope, graph) is None
     assert infer_expression_datatype(FuncCall("ResetPrivilegeFlag", ()), scope, graph) is None
     assert infer_expression_datatype(FuncCall("UserProc", ()), scope, graph) is None
     assert infer_expression_datatype(object(), scope, graph) is None
@@ -656,19 +687,18 @@ def test_parameter_mapping_repeated_target_keeps_the_first_entry() -> None:
     assert errors == []
 
 
-def test_parameter_mapping_sfc_accessor_source_resolves_program_wide() -> None:
-    """A mapping source may name a sequence declared in another module."""
+def test_parameter_mapping_sfc_accessor_source_resolves_in_module_scope() -> None:
+    """A generated sequence variable resolves its record field in the owning module."""
     graph = _graph()
     expected = {fold_identifier("StateReset"): _var("StateReset", "boolean")}
     errors: list[Diagnostic] = []
+    scope = build_scope(None, [_var("StateSequence", "SeqListAttributes")])
     check_parameter_mappings(
         [_mapping("StateReset", source="StateSequence.Reset")],
         expected,
-        build_scope(None, []),
+        scope,
         graph,
         errors,
-        sfc_names={fold_identifier("StateSequence")},
-        sfc_accessors={fold_identifier("StateSequence"): frozenset({"hold", "reset", "disable"})},
     )
     assert errors == []
 
@@ -678,14 +708,13 @@ def test_parameter_mapping_sfc_accessor_is_kind_restricted() -> None:
     graph = _graph()
     expected = {fold_identifier("StateReset"): _var("StateReset", "boolean")}
     errors: list[Diagnostic] = []
+    scope = build_scope(None, [_var("StateSequence", "SeqListAttributes")])
     check_parameter_mappings(
         [_mapping("StateReset", source="StateSequence.X")],
         expected,
-        build_scope(None, []),
+        scope,
         graph,
         errors,
-        sfc_names={fold_identifier("StateSequence")},
-        sfc_accessors={fold_identifier("StateSequence"): frozenset({"hold", "reset", "disable"})},
     )
     assert _codes(errors) == ["SL-V019"]
 

@@ -43,6 +43,14 @@
   "aliases": {
     "EqualString": "equalstrings"
   },
+  "availability": {
+    "universal_complete": false,
+    "configuration_bound": {
+      "count": 133,
+      "included": false,
+      "reason": "Workstation configuration supplies these registrations; they are not part of the universal catalogue."
+    }
+  },
   "functions": {
     "abortlistjournal": {
       "kind": "procedure",
@@ -68,7 +76,19 @@
     },
     "abs": {
       "kind": "function",
-      "return_type": "AnyType",
+      "return_type": null,
+      "return_rules": [
+        {
+          "argument": 1,
+          "datatype": "Integer",
+          "return_type": "Integer"
+        },
+        {
+          "argument": 1,
+          "datatype": "Real",
+          "return_type": "Real"
+        }
+      ],
       "precision_scangroup": true,
       "typed": true,
       "parameters": [
@@ -77,7 +97,11 @@
           "datatype": "AnyType",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "permitted_types": [
+            "Integer",
+            "Real"
+          ]
         }
       ]
     },
@@ -1684,7 +1708,8 @@
           "datatype": "QueueObject",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "collection"
         },
         {
           "name": "Status",
@@ -1721,7 +1746,11 @@
           "datatype": "String",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_value",
+            "writes_cursor"
+          ]
         }
       ]
     },
@@ -1904,28 +1933,45 @@
           "datatype": "String",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value",
+            "reads_cursor"
+          ]
         },
         {
           "name": "String2",
           "datatype": "String",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value",
+            "reads_cursor"
+          ]
         },
         {
           "name": "Result",
           "datatype": "String",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "reads_value",
+            "writes_value",
+            "reads_cursor",
+            "writes_cursor"
+          ]
         },
         {
           "name": "Status",
           "datatype": "Integer",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_status"
+          ]
         }
       ]
     },
@@ -2221,21 +2267,31 @@
           "datatype": "String",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "Destination",
           "datatype": "String",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_value",
+            "writes_cursor"
+          ]
         },
         {
           "name": "Status",
           "datatype": "Integer",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_status"
+          ]
         }
       ]
     },
@@ -2250,21 +2306,31 @@
           "datatype": "String",
           "direction": "in var",
           "sorting": "NoS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "Destination",
           "datatype": "String",
           "direction": "out",
           "sorting": "NoS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_value",
+            "writes_cursor"
+          ]
         },
         {
           "name": "Status",
           "datatype": "Integer",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_status"
+          ]
         }
       ]
     },
@@ -2374,28 +2440,32 @@
           "datatype": "ArrayObject",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "collection_role": "collection"
         },
         {
           "name": "FirstIndex",
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "index"
         },
         {
           "name": "LastIndex",
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "index"
         },
         {
           "name": "ArrayElement",
           "datatype": "AnyType",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "element"
         },
         {
           "name": "Status",
@@ -2710,21 +2780,24 @@
           "datatype": "QueueObject",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "collection_role": "collection"
         },
         {
           "name": "Size",
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "count"
         },
         {
           "name": "QueueElement",
           "datatype": "AnyType",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "element"
         },
         {
           "name": "Status",
@@ -2949,7 +3022,8 @@
           "datatype": "QueueObject",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "collection"
         },
         {
           "name": "Status",
@@ -2993,21 +3067,33 @@
           "datatype": "String",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "reads_value",
+            "writes_value",
+            "reads_cursor",
+            "writes_cursor"
+          ]
         },
         {
           "name": "Length",
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "Status",
           "datatype": "Integer",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_status"
+          ]
         }
       ]
     },
@@ -3968,7 +4054,8 @@
           "datatype": "ArrayObject",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "collection_role": "collection"
         },
         {
           "name": "Status",
@@ -4108,7 +4195,8 @@
           "datatype": "QueueObject",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "collection_role": "collection"
         },
         {
           "name": "Status",
@@ -4355,21 +4443,30 @@
           "datatype": "String",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "String2",
           "datatype": "String",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "CaseSensitive",
           "datatype": "Boolean",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         }
       ]
     },
@@ -4623,28 +4720,42 @@
           "datatype": "String",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_value",
+            "writes_cursor"
+          ]
         },
         {
           "name": "String2",
           "datatype": "String",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value",
+            "reads_cursor"
+          ]
         },
         {
           "name": "Length",
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "Status",
           "datatype": "Integer",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_status"
+          ]
         }
       ]
     },
@@ -4884,21 +4995,24 @@
           "datatype": "ArrayObject",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "collection"
         },
         {
           "name": "Index",
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "index"
         },
         {
           "name": "ArrayElement",
           "datatype": "AnyType",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "collection_role": "element"
         },
         {
           "name": "Status",
@@ -4920,14 +5034,22 @@
           "datatype": "String",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value",
+            "reads_cursor",
+            "writes_cursor"
+          ]
         },
         {
           "name": "Status",
           "datatype": "Integer",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_status"
+          ]
         }
       ]
     },
@@ -5438,14 +5560,16 @@
           "datatype": "QueueObject",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "collection"
         },
         {
           "name": "QueueElement",
           "datatype": "AnyType",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "collection_role": "element"
         },
         {
           "name": "Status",
@@ -5597,14 +5721,16 @@
           "datatype": "QueueObject",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "collection"
         },
         {
           "name": "QueueElement",
           "datatype": "AnyType",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "collection_role": "element"
         },
         {
           "name": "Status",
@@ -5700,7 +5826,7 @@
       "return_type": "Boolean",
       "precision_scangroup": false,
       "typed": false,
-      "arity": null,
+      "arity": 0,
       "parameters": []
     },
     "getprograminfo": {
@@ -6346,7 +6472,10 @@
           "direction": "inout",
           "sorting": "NoS",
           "ownership": "NoO",
-          "accepts_const_string": true
+          "accepts_const_string": true,
+          "effects": [
+            "reads_cursor"
+          ]
         }
       ]
     },
@@ -7032,21 +7161,24 @@
           "datatype": "ArrayObject",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "collection"
         },
         {
           "name": "Index",
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "index"
         },
         {
           "name": "ArrayElement",
           "datatype": "AnyType",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "element"
         },
         {
           "name": "Status",
@@ -7068,21 +7200,33 @@
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "Str",
           "datatype": "String",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "reads_value",
+            "writes_value",
+            "reads_cursor",
+            "writes_cursor"
+          ]
         },
         {
           "name": "Status",
           "datatype": "Integer",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_status"
+          ]
         }
       ]
     },
@@ -7097,28 +7241,43 @@
           "datatype": "String",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "reads_value",
+            "writes_value",
+            "reads_cursor",
+            "writes_cursor"
+          ]
         },
         {
           "name": "String2",
           "datatype": "String",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "Length",
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "Status",
           "datatype": "Integer",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_status"
+          ]
         }
       ]
     },
@@ -7278,28 +7437,43 @@
           "datatype": "String",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "reads_value",
+            "writes_value",
+            "reads_cursor",
+            "writes_cursor"
+          ]
         },
         {
           "name": "Value",
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "Width",
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "Status",
           "datatype": "Integer",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_status"
+          ]
         }
       ]
     },
@@ -7582,7 +7756,10 @@
           "datatype": "String",
           "direction": "in var",
           "sorting": "NoS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         }
       ]
     },
@@ -7700,28 +7877,42 @@
           "datatype": "String",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value",
+            "reads_cursor"
+          ]
         },
         {
           "name": "DestinationString",
           "datatype": "String",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_value",
+            "writes_cursor"
+          ]
         },
         {
           "name": "NationCode",
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "Status",
           "datatype": "Integer",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_status"
+          ]
         }
       ]
     },
@@ -7736,28 +7927,42 @@
           "datatype": "String",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value",
+            "reads_cursor"
+          ]
         },
         {
           "name": "DestinationString",
           "datatype": "String",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_value",
+            "writes_cursor"
+          ]
         },
         {
           "name": "NationCode",
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "Status",
           "datatype": "Integer",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_status"
+          ]
         }
       ]
     },
@@ -8705,21 +8910,24 @@
           "datatype": "ArrayObject",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "collection"
         },
         {
           "name": "Index",
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "index"
         },
         {
           "name": "ArrayElement",
           "datatype": "AnyType",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "element"
         },
         {
           "name": "Status",
@@ -8741,21 +8949,33 @@
           "datatype": "String",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "reads_value",
+            "writes_value",
+            "reads_cursor",
+            "writes_cursor"
+          ]
         },
         {
           "name": "NumberOfSpaces",
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "Status",
           "datatype": "Integer",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_status"
+          ]
         }
       ]
     },
@@ -8799,14 +9019,16 @@
           "datatype": "QueueObject",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "collection"
         },
         {
           "name": "QueueElement",
           "datatype": "AnyType",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "element"
         },
         {
           "name": "Status",
@@ -8857,14 +9079,16 @@
           "datatype": "QueueObject",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "collection"
         },
         {
           "name": "QueueElement",
           "datatype": "AnyType",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "element"
         },
         {
           "name": "Status",
@@ -9442,21 +9666,24 @@
           "datatype": "QueueObject",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "collection"
         },
         {
           "name": "Number",
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "index"
         },
         {
           "name": "QueueElement",
           "datatype": "AnyType",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "collection_role": "element"
         },
         {
           "name": "Status",
@@ -9691,35 +9918,53 @@
           "datatype": "String",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "reads_value",
+            "writes_value",
+            "reads_cursor",
+            "writes_cursor"
+          ]
         },
         {
           "name": "Value",
           "datatype": "Real",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "Width",
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "Fraction",
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "Status",
           "datatype": "Integer",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_status"
+          ]
         }
       ]
     },
@@ -9941,7 +10186,7 @@
       "return_type": null,
       "precision_scangroup": false,
       "typed": false,
-      "arity": null,
+      "arity": 0,
       "parameters": []
     },
     "restorevariable": {
@@ -10146,42 +10391,48 @@
           "datatype": "ArrayObject",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "collection"
         },
         {
           "name": "SearchIndex",
           "datatype": "Integer",
           "direction": "inout",
           "sorting": "RS/WS",
-          "ownership": "RO/WO"
+          "ownership": "RO/WO",
+          "collection_role": "index"
         },
         {
           "name": "SearchCount",
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "count"
         },
         {
           "name": "SearchElement",
           "datatype": "AnyType",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "element"
         },
         {
           "name": "SearchComponent",
           "datatype": "AnyType",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "collection_role": "element"
         },
         {
           "name": "FoundElement",
           "datatype": "AnyType",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "collection_role": "element"
         },
         {
           "name": "Status",
@@ -10725,21 +10976,31 @@
           "direction": "inout",
           "sorting": "NoS",
           "ownership": "NoO",
-          "accepts_const_string": true
+          "accepts_const_string": true,
+          "effects": [
+            "reads_cursor",
+            "writes_cursor"
+          ]
         },
         {
           "name": "Position",
           "datatype": "Integer",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "Status",
           "datatype": "Integer",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_status"
+          ]
         }
       ]
     },
@@ -10935,7 +11196,10 @@
           "datatype": "String",
           "direction": "in var",
           "sorting": "NoS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         }
       ]
     },
@@ -10950,28 +11214,42 @@
           "datatype": "String",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "Searchstring",
           "datatype": "String",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value",
+            "reads_cursor",
+            "writes_cursor"
+          ]
         },
         {
           "name": "CaseSensitive",
           "datatype": "Boolean",
           "direction": "in",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value"
+          ]
         },
         {
           "name": "Status",
           "datatype": "Integer",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_status"
+          ]
         }
       ]
     },
@@ -11051,14 +11329,22 @@
           "datatype": "String",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value",
+            "reads_cursor",
+            "writes_cursor"
+          ]
         },
         {
           "name": "Status",
           "datatype": "Integer",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_status"
+          ]
         }
       ]
     },
@@ -11073,14 +11359,22 @@
           "datatype": "String",
           "direction": "in var",
           "sorting": "RS",
-          "ownership": "RO"
+          "ownership": "RO",
+          "effects": [
+            "reads_value",
+            "reads_cursor",
+            "writes_cursor"
+          ]
         },
         {
           "name": "Status",
           "datatype": "Integer",
           "direction": "out",
           "sorting": "WS",
-          "ownership": "WO"
+          "ownership": "WO",
+          "effects": [
+            "writes_status"
+          ]
         }
       ]
     },

@@ -100,7 +100,10 @@ The important import-direction rules:
   `dependencies.py` holds the raw and effective dependency model,
   `unit_names.py` holds the shared bare unit-name rule, and `resolution.py`
   provides the ordered definition selector used by `scope.py`, `reachability.py`,
-  and the project view. The package imports `source_io.parse_source_bytes` and
+  `index.py`, and the project view. `index.py` builds the resolved project index
+  once from the immutable snapshot using that shared resolver and the Wave 3
+  `ScopeBuilder`; `introspection.py` holds the resolved fact and module-tree
+  value types. The package imports `source_io.parse_source_bytes` and
   `validation.validate_basepicture`. It never imports `api`.
 - `api.py` re-exports `source_io`, `errors`, `preprocessing`, and `validation`,
   and owns `parse_and_validate`, the one entry point that composes parsing with
@@ -147,12 +150,20 @@ The important import-direction rules:
 | `src/sattline_parser/preprocessing/` | Coded stream decoding, compressed markers, IDE layout | You change source decoding |
 | `src/sattline_parser/models/` | AST dataclasses and expression nodes | You change the tree |
 | `src/sattline_parser/models/_reflection.py` | Typed dataclass field reflection returning `object` values | You traverse AST nodes structurally |
+| `src/sattline_parser/models/semantics.py` | Versioned semantic fingerprint, presentation field-role registry, and closed expression and statement kinds | You change semantic comparison, field classification, or node kinds |
 | `src/sattline_parser/transformer/` | `SLTransformer` and responsibility mixins | You change tree construction |
-| `src/sattline_parser/validation/` | Strict single-source rules, scopes, typing | You add a rule |
+| `src/sattline_parser/validation/` | Strict single-source rules, immutable scopes, generated SFC declarations, mapping storage and aliases, typing | You add a rule |
+| `src/sattline_parser/validation/scope_builder.py` | Immutable scope construction over a picture and visible definitions or target view | You change scope ownership or module paths |
+| `src/sattline_parser/validation/sequence_declarations.py` | Generated SFC variables and capability-gated field availability | You change SFC status fields |
+| `src/sattline_parser/validation/mapping_storage.py` | Parameter mapping storage, effective bindings, field offsets, `GLOBAL` lookup | You change mapping or alias semantics |
 | `src/sattline_parser/builtins/` | Generated function catalogue and record specs | You change builtin facts |
 | `src/sattline_parser/formatting/` | `__str__`, public expression rendering, and whole-file source formatting | You change rendered output |
 | `src/sattline_parser/serialization.py` | JSON-friendly data for the model | You export AST data |
 | `src/sattline_parser/project/` | Discovery, identity, planning, parsing, assembly, validation scope, graphics, distribution, caches | You change project behaviour |
+| `src/sattline_parser/project/graphics_cursor.py` | Sequential graphics cursor with typed reads and source offsets | You change record positioning |
+| `src/sattline_parser/project/graphics_bindings.py` | Binding scanner, typed literal parsing, expression keyword tokenising, payload position maps | You change binding payloads or expression parsing |
+| `src/sattline_parser/project/graphics_paths.py` | Graphical module navigation grammar, resolver, candidates, and dependency facts | You change module path navigation |
+| `src/sattline_parser/project/graphics_parsing.py` | Sequential graphics companion records and picture targets | You change record parsing |
 | `src/sattline_parser/project/dependencies.py` | Raw dependency entries, effective lookup order, positions, duplicate and normalization facts | You change dependency declaration semantics |
 | `src/sattline_parser/project/unit_names.py` | Shared bare unit-name validation without filesystem checks | You change what a unit name may contain |
 | `src/sattline_parser/project/resolution.py` | Ordered definition selection, privacy status, and direct-visibility lookup maps | You change definition ownership or lookup order |
@@ -161,7 +172,8 @@ The important import-direction rules:
 | `src/sattline_parser/project/assembler.py` | Registry entries, origins, companions | You change what a loaded unit carries |
 | `src/sattline_parser/project/scope.py` | Validation scope, datecode conflicts, module-type recursion | You change a project-level rule |
 | `src/sattline_parser/project/identity.py` | Language and filesystem identity types | You compare a name or a path |
-| `src/sattline_parser/project/index.py` | Project-wide definition and usage index | You answer "who defines X" |
+| `src/sattline_parser/project/index.py` | Resolved project index, definitions, references, calls, target views, ordered merge view, module trees | You answer a project introspection query |
+| `src/sattline_parser/project/introspection.py` | Resolved index fact and module-tree value types | You consume resolved definitions, references, calls, or module nodes |
 | `src/sattline_parser/cli/` | The `sattline` command | You change the interface |
 | `fuzzing/fuzz_harness.py` | Hard-timeout fuzzing and corpus regression | You change fuzzing |
 | `tests/` | Parser, project, CLI, builtins, packaging suites | You verify a change |
@@ -278,3 +290,4 @@ belongs in the consumer and not here.
 | Validation separate from parsing | Consumers choose whether they want language rules; the project loader chooses the scope |
 | Parser-owned caches keyed by grammar fingerprint | A warm cache can never disagree with a cold one after a grammar change |
 | One finding shape in the CLI | Agents branch on exit codes and JSON, not on prose |
+| Versioned semantic fingerprint with no persisted use | Presentation-free canonical bytes compare revisions or parser output without adding another cache format; the grammar and code fingerprints still invalidate caches |

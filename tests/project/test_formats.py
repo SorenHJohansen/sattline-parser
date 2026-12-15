@@ -9,6 +9,7 @@ import pytest
 
 from sattline_parser.project import (
     ArtifactKind,
+    FallbackPolicy,
     LoadDiagnosticKind,
     LoadMode,
     body_mode,
@@ -257,3 +258,36 @@ def test_a_companion_collision_is_silent_without_a_reporting_callback(tmp_path: 
     (tmp_path / "Main.p").write_text("", encoding="utf-8")
 
     assert find_companion_beside(body, (".p",)) == tmp_path / "MAIN.P"
+
+
+@pytest.mark.parametrize(
+    ("mode", "strict", "expected"),
+    [
+        (LoadMode.OFFICIAL, True, (".x",)),
+        (LoadMode.OFFICIAL, False, (".x", ".s")),
+        (LoadMode.DRAFT, True, (".s", ".x")),
+        (LoadMode.DRAFT, False, (".s", ".x")),
+    ],
+)
+def test_code_ext_candidates_fallback_policy(mode: LoadMode, strict: bool, expected: tuple[str, ...]) -> None:
+    assert code_ext_candidates(mode, strict=strict) == expected
+
+
+@pytest.mark.parametrize(
+    ("mode", "strict", "expected"),
+    [
+        (LoadMode.OFFICIAL, True, (".z",)),
+        (LoadMode.OFFICIAL, False, (".z", ".l")),
+        (LoadMode.DRAFT, True, (".l", ".z")),
+        (LoadMode.DRAFT, False, (".l", ".z")),
+    ],
+)
+def test_deps_ext_candidates_fallback_policy(mode: LoadMode, strict: bool, expected: tuple[str, ...]) -> None:
+    assert deps_ext_candidates(mode, strict=strict) == expected
+
+
+def test_fallback_policy_is_separate_from_selection() -> None:
+    assert code_ext_candidates(LoadMode.OFFICIAL, fallback=FallbackPolicy.STRICT) == (".x",)
+    assert code_ext_candidates(LoadMode.OFFICIAL, fallback=FallbackPolicy.TWO_WAY) == (".x", ".s")
+    assert code_ext_candidates(LoadMode.OFFICIAL, strict=True, fallback=FallbackPolicy.TWO_WAY) == (".x", ".s")
+    assert candidate_extensions(ArtifactKind.CODE, LoadMode.OFFICIAL, fallback=FallbackPolicy.TWO_WAY) == (".x", ".s")

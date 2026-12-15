@@ -54,6 +54,22 @@ _DIRECTIONS: Final[frozenset[str]] = frozenset({"in", "in var", "out", "inout"})
 _SORTING: Final[frozenset[str]] = frozenset({"RS", "WS", "RS/WS", "NoS"})
 _OWNERSHIP: Final[frozenset[str]] = frozenset({"RO", "WO", "RO/WO", "NoO"})
 _KINDS: Final[frozenset[str]] = frozenset({"function", "procedure"})
+_EFFECTS: Final[frozenset[str]] = frozenset(
+    {
+        "reads_value",
+        "writes_value",
+        "reads_cursor",
+        "writes_cursor",
+        "writes_status",
+        "reads_collection",
+        "writes_collection",
+        "reads_element",
+        "writes_element",
+    }
+)
+_COLLECTION_ROLES: Final[frozenset[str]] = frozenset(
+    {"none", "collection", "element", "index", "count", "key", "result"}
+)
 
 #: Every datatype a signature may name: a scalar, a declared builtin record, or
 #: the explicit ``AnyType`` wildcard. A name outside this set is a typo or an
@@ -129,6 +145,36 @@ def _validate_arity(value: JsonValue, message: str) -> int | None:
     return value
 
 
+def _validate_string_choices(value: JsonValue | None, choices: frozenset[str], message: str) -> list[str]:
+    items = _require_list(value, message)
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, str) or item not in choices:
+            _fail(f"{message}: unknown value {item!r}")
+        if item in seen:
+            _fail(f"{message}: duplicate value {item!r}")
+        seen.add(item)
+        result.append(item)
+    return result
+
+
+def _validate_permitted_types(owner: str, value: JsonValue | None) -> list[str]:
+    if value is None:
+        return []
+    items = _require_list(value, f"{owner}: permitted_types must be a list")
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        text = _validate_datatype(owner, item, "permitted_types entry")
+        folded = text.casefold()
+        _require(folded not in seen, f"{owner}: duplicate permitted type {text!r}")
+        seen.add(folded)
+        result.append(text)
+    _require(result, f"{owner}: permitted_types must not be empty")
+    return result
+
+
 def _validate_parameter(name: str, parameter: JsonValue) -> JsonObject:
     entry = _require_object(parameter, f"{name}: parameter is not an object")
     param_name = _require_non_empty_string(entry.get("name"), f"{name}: parameter is missing name")
@@ -140,6 +186,18 @@ def _validate_parameter(name: str, parameter: JsonValue) -> JsonObject:
     direction = _require_choice(raw_direction, _DIRECTIONS, f"{name}: unknown direction {raw_direction!r}")
     sorting = _require_choice(raw_sorting, _SORTING, f"{name}: unknown sorting {raw_sorting!r}")
     ownership = _require_choice(raw_ownership, _OWNERSHIP, f"{name}: unknown ownership {raw_ownership!r}")
+    permitted_types = _validate_permitted_types(name, entry.get("permitted_types"))
+    raw_collection_role = entry.get("collection_role", "none")
+    _require(isinstance(raw_collection_role, str), f"{name}: collection_role must be a string")
+    collection_role = _require_choice(
+        raw_collection_role,
+        _COLLECTION_ROLES,
+        f"{name}: unknown collection_role {raw_collection_role!r}",
+    )
+    raw_effects = entry.get("effects")
+    effects = (
+        [] if raw_effects is None else _validate_string_choices(raw_effects, _EFFECTS, f"{name}: parameter effects")
+    )
     optional = _require_bool(entry.get("optional", False), f"{name}: parameter optional must be a boolean")
     accepts_const_string = _require_bool(
         entry.get("accepts_const_string", False),
@@ -152,10 +210,44 @@ def _validate_parameter(name: str, parameter: JsonValue) -> JsonObject:
         "sorting": sorting,
         "ownership": ownership,
     }
+    if permitted_types:
+        validated["permitted_types"] = list(permitted_types)
+    if collection_role != "none":
+        validated["collection_role"] = collection_role
+    if effects:
+        validated["effects"] = list(effects)
     if optional:
         validated["optional"] = True
     if accepts_const_string:
         validated["accepts_const_string"] = True
+    return validated
+
+
+def _validate_return_rules(name: str, raw_rules: JsonValue | None, parameters: list[JsonObject]) -> list[JsonObject]:
+    if raw_rules is None:
+        return []
+    rules = _require_list(raw_rules, f"{name}: return_rules must be a list")
+    validated: list[JsonObject] = []
+    seen: set[tuple[int, str]] = set()
+    for raw_rule in rules:
+        rule = _require_object(raw_rule, f"{name}: return rule is not an object")
+        argument = rule.get("argument")
+        if isinstance(argument, bool) or not isinstance(argument, int):
+            _fail(f"{name}: return rule argument must be a positive integer")
+        _require(1 <= argument <= len(parameters), f"{name}: return rule argument {argument} is out of range")
+        datatype = _validate_datatype(name, rule.get("datatype"), f"return rule argument {argument} datatype")
+        return_type = _validate_datatype(name, rule.get("return_type"), "return rule return_type")
+        key = (argument, datatype.casefold())
+        _require(key not in seen, f"{name}: duplicate return rule for argument {argument} datatype {datatype!r}")
+        seen.add(key)
+        permitted = parameters[argument - 1].get("permitted_types")
+        if isinstance(permitted, list):
+            permitted_folded = {str(item).casefold() for item in permitted}
+            _require(
+                datatype.casefold() in permitted_folded,
+                f"{name}: return rule datatype {datatype!r} is not a permitted type of argument {argument}",
+            )
+        validated.append({"argument": argument, "datatype": datatype, "return_type": return_type})
     return validated
 
 
@@ -173,6 +265,8 @@ def _validate_function(name: str, raw: JsonValue) -> JsonObject:
         entry.get("precision_scangroup"),
         f"{name}: precision_scangroup must be a boolean",
     )
+    if kind == "procedure" and return_type is not None:
+        _fail(f"{name}: a procedure must have a null return_type")
     # An untyped entry has no transcribed parameter list, so it must say what is
     # known about its arity: a non-negative integer, or ``null`` for unknown.
     # Without that evidence the validator cannot tell "no arguments" from "the
@@ -185,6 +279,7 @@ def _validate_function(name: str, raw: JsonValue) -> JsonObject:
         arity = _validate_arity(entry["arity"], f"{name}: arity must be a non-negative integer or null")
     raw_parameters = _require_list(entry.get("parameters"), f"{name}: parameters must be a list")
     validated_parameters = [_validate_parameter(name, parameter) for parameter in raw_parameters]
+    return_rules = _validate_return_rules(name, entry.get("return_rules"), validated_parameters)
     optional_seen = False
     for parameter in validated_parameters:
         if parameter.get("optional") is True:
@@ -197,10 +292,47 @@ def _validate_function(name: str, raw: JsonValue) -> JsonObject:
         "precision_scangroup": precision_scangroup,
         "typed": typed,
     }
+    if return_rules:
+        validated["return_rules"] = list(return_rules)
     if not typed:
         validated["arity"] = arity
     validated["parameters"] = list(validated_parameters)
     return validated
+
+
+def _validate_availability(raw: JsonValue | None) -> JsonObject:
+    availability = _require_object(raw, "availability is missing")
+    universal_complete = _require_bool(
+        availability.get("universal_complete"),
+        "availability.universal_complete must be a boolean",
+    )
+    configuration_bound = _require_object(
+        availability.get("configuration_bound"),
+        "availability.configuration_bound is missing",
+    )
+    count = configuration_bound.get("count")
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        _fail("availability.configuration_bound.count must be a non-negative integer")
+    included = _require_bool(
+        configuration_bound.get("included"),
+        "availability.configuration_bound.included must be a boolean",
+    )
+    _require(
+        not included,
+        "availability.configuration_bound.included must be false; configuration-bound registrations stay out of the universal table",
+    )
+    reason = _require_non_empty_string(
+        configuration_bound.get("reason"),
+        "availability.configuration_bound.reason is missing",
+    )
+    return {
+        "universal_complete": universal_complete,
+        "configuration_bound": {
+            "count": count,
+            "included": included,
+            "reason": reason,
+        },
+    }
 
 
 def build(source: JsonObject) -> JsonObject:
@@ -210,6 +342,7 @@ def build(source: JsonObject) -> JsonObject:
     not_located = _require_list(source.get("not_located", []), "not_located must be a list")
     internal = _require_list(source.get("internal", []), "internal must be a list")
     aliases = _require_object(source.get("aliases", {}), "aliases must be an object")
+    availability = _validate_availability(source.get("availability"))
     functions = _require_object(source.get("functions"), "functions must be an object")
 
     catalogue_functions: JsonObject = {}
@@ -269,6 +402,7 @@ def build(source: JsonObject) -> JsonObject:
             ),
         },
         "aliases": alias_table,
+        "availability": availability,
     }
     return {"meta": meta, "functions": catalogue_functions}
 

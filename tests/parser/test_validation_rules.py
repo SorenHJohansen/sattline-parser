@@ -28,8 +28,16 @@ from sattline_parser.models.expressions import (
     UnaryOp,
     VarRef,
 )
+from sattline_parser.names import fold_identifier
 from sattline_parser.validation import validate_basepicture
-from sattline_parser.validation.code import _temporal_numeric_pair
+from sattline_parser.validation.code import (
+    ValidationContext,
+    _check_generated_sequence_field,
+    _temporal_numeric_pair,
+)
+from sattline_parser.validation.sequence_declarations import GeneratedSequenceDeclaration, SequenceKind
+from sattline_parser.validation.symbols import Scope
+from sattline_parser.validation.type_graph import TypeGraph
 
 
 def _var(name: str, datatype: ScalarDatatype | str) -> Variable:
@@ -106,40 +114,37 @@ def test_ternary_branches_must_be_compatible() -> None:
     ) == ["SL-V044"]
 
 
-def test_equality_rejects_incompatible_operands() -> None:
+def test_equality_rejects_non_numeric_operand() -> None:
     assert _codes(
         _bp(
             Assignment(VarRef("Sink"), Compare(VarRef("Flag"), "==", VarRef("Count"))),
             variables=[_var("Sink", "boolean"), _var("Flag", "boolean"), _var("Count", "integer")],
         )
-    ) == ["SL-V041"]
+    ) == ["SL-V028"]
 
 
-def test_ordering_allows_temporal_against_numeric() -> None:
-    assert (
-        _codes(
-            _bp(
-                Assignment(VarRef("Sink"), Compare(VarRef("Elapsed"), ">", 2.5)),
-                variables=[_var("Sink", "boolean"), _var("Elapsed", "duration")],
-            )
+def test_ordering_rejects_temporal_against_numeric() -> None:
+    assert _codes(
+        _bp(
+            Assignment(VarRef("Sink"), Compare(VarRef("Elapsed"), ">", 2.5)),
+            variables=[_var("Sink", "boolean"), _var("Elapsed", "duration")],
         )
-        == []
-    )
+    ) == ["SL-V028"]
 
 
 def test_builtin_in_var_argument_must_be_a_variable() -> None:
-    call = FuncCallStmt(FuncCall(name="StringLength", args=(5,)))
-    assert _codes(_bp(call, variables=[])) == ["SL-V046"]
+    call = Assignment(VarRef("Sink"), FuncCall(name="StringLength", args=(5,)))
+    assert _codes(_bp(call, variables=[_var("Sink", "integer")])) == ["SL-V046"]
 
 
 def test_builtin_argument_datatype_mismatch() -> None:
-    call = FuncCallStmt(FuncCall(name="StringLength", args=(VarRef("Flag"),)))
-    assert _codes(_bp(call, variables=[_var("Flag", "boolean")])) == ["SL-V047"]
+    call = Assignment(VarRef("Sink"), FuncCall(name="StringLength", args=(VarRef("Flag"),)))
+    assert _codes(_bp(call, variables=[_var("Sink", "integer"), _var("Flag", "boolean")])) == ["SL-V047"]
 
 
 def test_builtin_argument_datatype_match_is_silent() -> None:
-    call = FuncCallStmt(FuncCall(name="StringLength", args=(VarRef("Text"),)))
-    assert _codes(_bp(call, variables=[_var("Text", "string")])) == []
+    call = Assignment(VarRef("Sink"), FuncCall(name="StringLength", args=(VarRef("Text"),)))
+    assert _codes(_bp(call, variables=[_var("Sink", "integer"), _var("Text", "string")])) == []
 
 
 def test_anytype_argument_is_exempt_from_the_builtin_argument_rule() -> None:
@@ -150,8 +155,8 @@ def test_anytype_argument_is_exempt_from_the_builtin_argument_rule() -> None:
 
 def test_string_literal_is_accepted_for_a_documented_in_string_parameter() -> None:
     """A documented ``in`` String parameter names a value, so the literal is legal."""
-    call = FuncCallStmt(FuncCall(name="LoggedIn", args=("operator",)))
-    assert _codes(_bp(call, variables=[])) == []
+    call = Assignment(VarRef("Sink"), FuncCall(name="LoggedIn", args=("operator",)))
+    assert _codes(_bp(call, variables=[_var("Sink", "boolean")])) == []
 
 
 def test_string_literal_is_rejected_for_an_unknown_callee() -> None:
@@ -170,13 +175,13 @@ def test_string_literal_is_rejected_for_a_written_string_parameter() -> None:
 
 def test_string_literal_is_rejected_for_an_in_var_string_parameter() -> None:
     """An ``in var`` parameter names a buffer, so a literal is not a value there."""
-    call = FuncCallStmt(FuncCall(name="StringLength", args=("text",)))
-    codes = _codes(_bp(call, variables=[]))
+    call = Assignment(VarRef("Sink"), FuncCall(name="StringLength", args=("text",)))
+    codes = _codes(_bp(call, variables=[_var("Sink", "integer")]))
     assert "SL-V015" in codes
     assert "SL-V046" in codes
 
 
-def test_step_auto_variable_hold_requires_seqcontrol() -> None:
+def test_step_auto_variable_hold_is_not_in_the_step_record_table() -> None:
     step = SFCStep(kind="init", name="S1", code=SFCCodeBlocks())
     bp = BasePicture(header=_header())
     bp.modulecode = ModuleCode(
@@ -184,7 +189,8 @@ def test_step_auto_variable_hold_requires_seqcontrol() -> None:
         sequences=[_sequence(step, SFCTransition(name="T1", condition=True))],
     )
     bp.localvariables = [_var("Sink", "boolean")]
-    assert "SL-V051" in _codes(bp)
+    assert "SL-V051" not in _codes(bp)
+    assert "SL-V019" in _codes(bp)
 
 
 def test_step_auto_variable_hold_is_allowed_with_seqcontrol() -> None:
@@ -256,8 +262,8 @@ def test_sequence_disable_requires_seqcontrol() -> None:
     assert "SL-V051" in _codes(bp)
 
 
-def test_step_disable_is_an_undefined_reference() -> None:
-    """A step exposes .X/.Hold/.Reset/.T, not .Disable."""
+def test_step_disable_is_a_confirmed_step_field() -> None:
+    """The step record table confirms X, Transit, and Disable."""
     step = SFCStep(kind="init", name="S1", code=SFCCodeBlocks())
     bp = BasePicture(header=_header())
     bp.modulecode = ModuleCode(
@@ -265,7 +271,7 @@ def test_step_disable_is_an_undefined_reference() -> None:
         sequences=[_sequence(step, SFCTransition(name="T1", condition=True), seqcontrol=True)],
     )
     bp.localvariables = [_var("Sink", "boolean")]
-    assert "SL-V019" in _codes(bp)
+    assert "SL-V019" not in _codes(bp)
     assert "SL-V051" not in _codes(bp)
 
 
@@ -342,16 +348,17 @@ def test_identifier_rules_cover_datatypes_modules_and_sequences() -> None:
 
 def test_step_auto_variables_walk_function_calls_and_ternaries() -> None:
     step = SFCStep(kind="init", name="S1", code=SFCCodeBlocks())
-    call = FuncCallStmt(FuncCall(name="StringLength", args=(VarRef("S1.Hold"),)))
+    call = Assignment(VarRef("Count"), FuncCall(name="StringLength", args=(VarRef("S1.Hold"),)))
     ternary = TernaryOp(branches=((True, VarRef("S1.T")),), else_expr=VarRef("Sink"))
     bp = BasePicture(header=_header())
     bp.modulecode = ModuleCode(
         equationblocks=[_equation(call, Assignment(VarRef("Sink"), ternary))],
         sequences=[_sequence(step, SFCTransition(name="T1", condition=True))],
     )
-    bp.localvariables = [_var("Sink", "string")]
+    bp.localvariables = [_var("Count", "integer"), _var("Sink", "string")]
     codes = _codes(bp)
-    assert codes.count("SL-V051") == 2
+    assert codes.count("SL-V051") == 1
+    assert "SL-V019" in codes
 
 
 def test_step_auto_variable_unknown_suffix_is_skipped() -> None:
@@ -419,3 +426,24 @@ def test_allow_unresolved_external_datatypes_suppresses_unknown_names() -> None:
     bp = _bp(variables=[_var("Bad", "NotAType")])
     assert _codes(bp) == ["SL-V020"]
     assert validate_basepicture(bp, allow_unresolved_external_datatypes=True) == ()
+
+
+def test_unproven_generated_sequence_field_is_silent() -> None:
+    declaration = GeneratedSequenceDeclaration(
+        name="Odd",
+        kind=SequenceKind.STEP,
+        variable=_var("Odd", "UnknownStatus"),
+        datatype="UnknownStatus",
+        seqcontrol=False,
+        seqtimer=False,
+        declaration_span=None,
+    )
+    context = ValidationContext(
+        scope=Scope(declarations={fold_identifier("Odd"): declaration.variable}),
+        records={},
+        type_graph=TypeGraph.from_datatypes([]),
+        errors=[],
+        sequence_declarations={fold_identifier("Odd"): declaration},
+    )
+    assert _check_generated_sequence_field(VarRef("Odd.X"), context) is True
+    assert context.errors == []

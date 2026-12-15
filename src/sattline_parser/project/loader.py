@@ -88,6 +88,7 @@ class ProjectLoader:
         validate: LoadValidation = LoadValidation.INVOKED,
         workers: int = 1,
         defer_validation: bool = False,
+        strict: bool = True,
     ) -> None:
         # The whole cache root has to be private: the AST cache stores pickles,
         # and the lookup cache shares the same directory. Fail closed by
@@ -99,7 +100,7 @@ class ProjectLoader:
         self._lookup_cache = FileLookupCache(secure_cache_dir) if secure_cache_dir is not None else None
         self._ast_cache = FileASTCache(secure_cache_dir) if secure_cache_dir is not None else None
         _assert_roots_are_directories(roots)
-        lookup = ProjectLookup(roots, mode, cache=self._lookup_cache, debug=debug)
+        lookup = ProjectLookup(roots, mode, cache=self._lookup_cache, debug=debug, strict=strict)
         #: The parser logs a failure with its traceback. A plain load reports the
         #: problem once as a structured finding, so only a debug run asks for the
         #: parser's own log line and stack.
@@ -128,6 +129,7 @@ class ProjectLoader:
             debug=debug,
             diagnose=self._diagnose,
             companions=self._companions,
+            strict=strict,
         )
         #: Plan key -> the assembled unit. The public view keeps one unit per
         #: folded name; this registry keeps every resolved body.
@@ -162,6 +164,7 @@ class ProjectLoader:
             debug=debug,
             companions=self._companions,
             diagnose=self._diagnose,
+            strict=strict,
         )
         self._executor = ParseExecutor(
             mode=mode,

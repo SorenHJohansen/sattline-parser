@@ -13,7 +13,7 @@ from enum import Enum
 from pathlib import Path
 
 from .identity import UnitIdentity
-from .models import LoadDiagnosticKind, LoadMode
+from .models import FallbackPolicy, LoadDiagnosticKind, LoadMode
 
 
 class ArtifactKind(Enum):
@@ -54,17 +54,51 @@ def distribution_ext(mode: LoadMode) -> str:
     return ".q" if mode is LoadMode.OFFICIAL else ".p"
 
 
-def code_ext_candidates(mode: LoadMode) -> tuple[str, ...]:
+def _strict_policy(strict: bool, fallback: FallbackPolicy | None) -> bool:
+    """Resolve the explicit fallback policy, if supplied, over the boolean."""
+    if fallback is None:
+        return strict
+    return fallback is FallbackPolicy.STRICT
+
+
+def code_ext_candidates(
+    mode: LoadMode,
+    *,
+    strict: bool = True,
+    fallback: FallbackPolicy | None = None,
+) -> tuple[str, ...]:
     """Candidate code extensions, most preferred first.
 
-    Draft falls back from ``.s`` to ``.x``; official only accepts ``.x``.
+    The preferred extension is the mode's source extension (``.s`` draft,
+    ``.x`` official). Draft selection keeps its one-way fallback from ``.s`` to
+    ``.x``. Official selection is strict by default and rejects ``.s``; with
+    ``strict=False`` it falls back from ``.x`` to ``.s``, so the selection
+    routine can fall back in both directions. Fallback policy is separate from
+    the mode itself.
     """
-    return (code_ext(mode),) if mode is LoadMode.OFFICIAL else (code_ext(mode), ".x")
+    strict = _strict_policy(strict, fallback)
+    preferred = code_ext(mode)
+    if mode is LoadMode.DRAFT:
+        return (preferred, ".x")
+    return (preferred,) if strict else (preferred, ".s")
 
 
-def deps_ext_candidates(mode: LoadMode) -> tuple[str, ...]:
-    """Candidate dependency-file extensions: draft falls back ``.l`` → ``.z``."""
-    return (deps_ext(mode),) if mode is LoadMode.OFFICIAL else (deps_ext(mode), ".z")
+def deps_ext_candidates(
+    mode: LoadMode,
+    *,
+    strict: bool = True,
+    fallback: FallbackPolicy | None = None,
+) -> tuple[str, ...]:
+    """Candidate dependency-file extensions, most preferred first.
+
+    Draft keeps its ``.l`` → ``.z`` fallback. Official is strict by default and
+    with ``strict=False`` falls back from ``.z`` to ``.l``.
+    """
+    strict = _strict_policy(strict, fallback)
+    preferred = deps_ext(mode)
+    if mode is LoadMode.DRAFT:
+        return (preferred, ".z")
+    return (preferred,) if strict else (preferred, ".l")
 
 
 def graphics_ext_candidates(mode: LoadMode) -> tuple[str, ...]:
@@ -246,15 +280,26 @@ def preferred_extension(kind: ArtifactKind, mode: LoadMode) -> str:
     return deps_ext(mode)
 
 
-def candidate_extensions(kind: ArtifactKind, mode: LoadMode) -> tuple[str, ...]:
-    """Candidate extensions for ``kind`` in ``mode``, most preferred first."""
+def candidate_extensions(
+    kind: ArtifactKind,
+    mode: LoadMode,
+    *,
+    strict: bool = True,
+    fallback: FallbackPolicy | None = None,
+) -> tuple[str, ...]:
+    """Candidate extensions for ``kind`` in ``mode``, most preferred first.
+
+    *strict* applies to source and dependency sidecar selection through the
+    body-rooted ordered lookup. Graphics and distribution companions are always
+    anchored to the resolved body's own family and never cross families.
+    """
     if kind is ArtifactKind.CODE:
-        return code_ext_candidates(mode)
+        return code_ext_candidates(mode, strict=strict, fallback=fallback)
     if kind is ArtifactKind.GRAPHICS:
         return graphics_ext_candidates(mode)
     if kind is ArtifactKind.DISTRIBUTION:
         return distribution_ext_candidates(mode)
-    return deps_ext_candidates(mode)
+    return deps_ext_candidates(mode, strict=strict, fallback=fallback)
 
 
 __all__ = [

@@ -51,10 +51,19 @@ class SelectionStatus(StrEnum):
 
 
 class DefinitionNamespace(StrEnum):
-    """The declaration namespace a resolver selects from."""
+    """The declaration namespace a resolver selects from.
+
+    The resolver selects record datatypes and module types across units. The
+    additional namespaces label declarations in the resolved project index, so
+    each definition key carries the namespace that owns its declaration.
+    """
 
     DATATYPE = "datatype"
     MODULETYPE = "moduletype"
+    PROGRAM = "program"
+    VARIABLE = "variable"
+    PARAMETER = "parameter"
+    FIELD = "field"
 
 
 @dataclass(frozen=True, slots=True)

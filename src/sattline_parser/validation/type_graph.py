@@ -15,6 +15,10 @@ from sattline_parser.builtins.records import BUILTIN_RECORD_SPECS
 from sattline_parser.models.ast_model import BasePicture, DataType, ScalarDatatype, Variable
 from sattline_parser.names import fold_identifier
 
+type OwnerKey = tuple[str | None, str | None, str | None]
+_LOCAL_OWNER: OwnerKey = ("local", None, None)
+_BUILTIN_OWNER: OwnerKey = ("builtin", None, None)
+
 
 @dataclass(frozen=True, slots=True)
 class FieldDef:
@@ -23,15 +27,34 @@ class FieldDef:
     name: str
     datatype: ScalarDatatype | str
     state: bool | None = False
+    const: bool | None = False
+    variable: Variable | None = None
+
+    @property
+    def datatype_text(self) -> str:
+        """The datatype as text, matching :attr:`Variable.datatype_text`."""
+        return self.datatype.value if isinstance(self.datatype, ScalarDatatype) else str(self.datatype)
 
 
-def _record_def(datatype: DataType) -> RecordDef:
+def _record_def(datatype: DataType, owner: OwnerKey) -> RecordDef:
     """A declared record's fields, keyed by folded field name, with a known shape."""
     fields: dict[str, FieldDef] = {}
     for field in datatype.var_list:
-        definition = FieldDef(name=field.name, datatype=field.datatype, state=field.state)
+        definition = FieldDef(
+            name=field.name,
+            datatype=field.datatype,
+            state=field.state,
+            const=field.const,
+            variable=field,
+        )
         fields[fold_identifier(definition.name)] = definition
-    return RecordDef(name=datatype.name, fields_by_key=fields)
+    return RecordDef(name=datatype.name, fields_by_key=fields, owner=owner)
+
+
+def _datatype_owner(datatype: DataType, *, local: bool) -> OwnerKey:
+    if local:
+        return ("local", datatype.origin_file, datatype.origin_lib)
+    return ("external", datatype.origin_file, datatype.origin_lib)
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,11 +66,16 @@ class RecordDef:
     even when it declares zero fields: every field it omits is provably absent.
     A builtin record spec with no field table is declared but not modelled, so a
     field access through it is unproven rather than a typo.
+
+    ``owner`` identifies the defining unit, so a nested record field resolves
+    its datatype in that unit instead of a same-named record visible at the
+    referencing site.
     """
 
     name: str
     fields_by_key: dict[str, FieldDef]
     shape_known: bool = True
+    owner: OwnerKey = _LOCAL_OWNER
 
 
 class TypeGraph:
@@ -61,12 +89,14 @@ class TypeGraph:
         self,
         records_by_key: dict[str, RecordDef],
         duplicated_names: frozenset[str] = frozenset(),
+        owner_records: dict[tuple[OwnerKey, str], RecordDef] | None = None,
     ) -> None:
         self._records_by_key = records_by_key
         #: Names declared more than once in the same file. Two shapes are two
         #: valid readings, so both a missing field and a field's datatype are
         #: unproven rather than whichever definition happened to be read last.
         self._duplicated_names = duplicated_names
+        self._owner_records = owner_records or {}
 
     @staticmethod
     @cache
@@ -80,7 +110,10 @@ class TypeGraph:
             # An empty builtin spec is a declared name whose shape is not
             # transcribed, so its fields stay unproven.
             records[fold_identifier(datatype_name)] = RecordDef(
-                name=datatype_name, fields_by_key=fields, shape_known=bool(fields)
+                name=datatype_name,
+                fields_by_key=fields,
+                shape_known=bool(fields),
+                owner=_BUILTIN_OWNER,
             )
         return records
 
@@ -106,8 +139,13 @@ class TypeGraph:
         loaded file declares.
         """
         records: dict[str, RecordDef] = dict(cls._builtin_records())
+        owner_records: dict[tuple[OwnerKey, str], RecordDef] = {}
         for datatype in fallback:
-            records[fold_identifier(datatype.name)] = _record_def(datatype)
+            owner = _datatype_owner(datatype, local=False)
+            record = _record_def(datatype, owner)
+            key = fold_identifier(datatype.name)
+            records[key] = record
+            owner_records[(owner, key)] = record
         seen: set[str] = set()
         duplicated: set[str] = set()
         for datatype in datatypes:
@@ -115,8 +153,63 @@ class TypeGraph:
             if key in seen:
                 duplicated.add(key)
             seen.add(key)
-            records[key] = _record_def(datatype)
-        return cls(records, frozenset(duplicated))
+            owner = _datatype_owner(datatype, local=True)
+            record = _record_def(datatype, owner)
+            records[key] = record
+            owner_records[(owner, key)] = record
+        return cls(records, frozenset(duplicated), owner_records)
+
+    def _duplicated_for(self, owner: OwnerKey | None, key: str) -> bool:
+        if key not in self._duplicated_names:
+            return False
+        return owner is None or owner[0] == "local"
+
+    def record_in_context(self, type_name: str, owner: OwnerKey | None = None) -> RecordDef | None:
+        """Resolve a record in its owner unit, or in the visible table at root."""
+        key = fold_identifier(type_name)
+        if self._duplicated_for(owner, key):
+            return None
+        if owner is None:
+            return self._records_by_key.get(key)
+        record = self._owner_records.get((owner, key))
+        if record is not None:
+            return record
+        if owner[0] == "builtin":
+            return self._builtin_records().get(key)
+        builtin = self._builtin_records().get(key)
+        if builtin is not None:
+            return builtin
+        if owner[0] == "local":
+            return self._records_by_key.get(key)
+        visible = self._records_by_key.get(key)
+        if visible is not None and visible.owner[0] != "local":
+            return visible
+        return None
+
+    def resolve_field_path(
+        self,
+        root_type: ScalarDatatype | str,
+        field_names: tuple[str, ...] | list[str],
+    ) -> tuple[FieldDef, ...] | None:
+        """Resolve an entire field path, changing owner context at each record."""
+        if not field_names:
+            return ()
+        current: ScalarDatatype | str = root_type
+        owner: OwnerKey | None = None
+        fields: list[FieldDef] = []
+        for field_name in field_names:
+            if isinstance(current, ScalarDatatype):
+                return None
+            record = self.record_in_context(str(current), owner)
+            if record is None:
+                return None
+            field = record.fields_by_key.get(fold_identifier(field_name))
+            if field is None:
+                return None
+            fields.append(field)
+            current = field.datatype
+            owner = record.owner
+        return tuple(fields)
 
     @classmethod
     def from_basepicture(cls, bp: BasePicture) -> TypeGraph:
@@ -150,10 +243,7 @@ class TypeGraph:
         present in only the last definition is not evidence: the field's
         datatype is unproven and its access cannot be type-checked.
         """
-        key = fold_identifier(record_type)
-        if key in self._duplicated_names:
-            return None
-        record = self._records_by_key.get(key)
+        record = self.record_in_context(record_type)
         if record is None:
             return None
         return record.fields_by_key.get(fold_identifier(field_name))
@@ -173,12 +263,12 @@ class TypeGraph:
             yield ()
             return
 
-        stack: list[tuple[str, tuple[str, ...], frozenset[str]]] = [(root_type, (), frozenset())]
+        stack: list[tuple[str, tuple[str, ...], frozenset[str], OwnerKey | None]] = [(root_type, (), frozenset(), None)]
 
         while stack:
-            type_name, prefix, ancestors = stack.pop()
+            type_name, prefix, ancestors, owner = stack.pop()
             type_key = fold_identifier(type_name)
-            record = self._records_by_key.get(type_key)
+            record = self.record_in_context(type_name, owner)
             if record is None or not record.fields_by_key or type_key in ancestors:
                 yield prefix
                 continue
@@ -189,7 +279,7 @@ class TypeGraph:
                 if isinstance(field.datatype, ScalarDatatype):
                     yield new_prefix
                 else:
-                    stack.append((str(field.datatype), new_prefix, next_ancestors))
+                    stack.append((str(field.datatype), new_prefix, next_ancestors, record.owner))
 
     def iter_all_addressable_paths(self, root_var: Variable) -> Iterator[tuple[str, ...]]:
         """Expand leaf paths for a variable's declared datatype."""

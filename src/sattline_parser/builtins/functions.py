@@ -12,24 +12,31 @@ the public lookups and leave validation on the old table.
 
 from __future__ import annotations
 
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
-from typing import Final, Literal
+from typing import Final, Literal, NoReturn
 
 from sattline_parser._json_types import (
+    JsonShapeError,
     json_bool_field,
     json_choice_field,
     json_field,
+    json_int_field,
     json_list_field,
     json_object_field,
     json_optional_bool_field,
     json_optional_int_field,
     json_string_field,
     load_json_object,
+    require_json_choice,
+    require_json_list,
     require_json_object,
     require_json_optional_string,
     require_json_string,
 )
+from sattline_parser.models.ast_model import ScalarDatatype
 from sattline_parser.models.freeze import FrozenMapping
 from sattline_parser.names import fold_identifier
 
@@ -37,11 +44,43 @@ BuiltinKind = Literal["function", "procedure"]
 BuiltinDirection = Literal["in", "in var", "out", "inout"]
 BuiltinSorting = Literal["RS", "WS", "RS/WS", "NoS"]
 BuiltinOwnership = Literal["RO", "WO", "RO/WO", "NoO"]
+BuiltinArgumentEffect = Literal[
+    "reads_value",
+    "writes_value",
+    "reads_cursor",
+    "writes_cursor",
+    "writes_status",
+    "reads_collection",
+    "writes_collection",
+    "reads_element",
+    "writes_element",
+]
+BuiltinCollectionRole = Literal["none", "collection", "element", "index", "count", "key", "result"]
 
 _BUILTIN_KINDS: tuple[BuiltinKind, ...] = ("function", "procedure")
 _BUILTIN_DIRECTIONS: tuple[BuiltinDirection, ...] = ("in", "in var", "out", "inout")
 _BUILTIN_SORTINGS: tuple[BuiltinSorting, ...] = ("RS", "WS", "RS/WS", "NoS")
 _BUILTIN_OWNERSHIPS: tuple[BuiltinOwnership, ...] = ("RO", "WO", "RO/WO", "NoO")
+_BUILTIN_ARGUMENT_EFFECTS: tuple[BuiltinArgumentEffect, ...] = (
+    "reads_value",
+    "writes_value",
+    "reads_cursor",
+    "writes_cursor",
+    "writes_status",
+    "reads_collection",
+    "writes_collection",
+    "reads_element",
+    "writes_element",
+)
+_BUILTIN_COLLECTION_ROLES: tuple[BuiltinCollectionRole, ...] = (
+    "none",
+    "collection",
+    "element",
+    "index",
+    "count",
+    "key",
+    "result",
+)
 
 _CATALOGUE_PATH: Final[Path] = Path(__file__).with_name("catalogue.json")
 
@@ -55,10 +94,27 @@ class BuiltinParameter:
     direction: BuiltinDirection
     sorting: BuiltinSorting
     ownership: BuiltinOwnership
+    #: Argument datatypes this parameter actually accepts when the declared
+    #: datatype is wider than the operation's contract (for example ``AnyType``).
+    permitted_types: tuple[str, ...] = ()
+    #: Structural role of the argument in a collection operation, if any.
+    collection_role: BuiltinCollectionRole = "none"
+    #: Side effects on the argument, separate from its documented direction.
+    #: Parsed entries always carry the explicit list or the direction default.
+    effects: tuple[BuiltinArgumentEffect, ...] = ()
     #: Trailing parameters documented as optional may be left out of a call.
     optional: bool = False
     #: The parameter is written, but a Const string is still accepted here.
     accepts_const_string: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class BuiltinReturnRule:
+    """Return type selected by the datatype of one call argument."""
+
+    argument: int
+    datatype: str
+    return_type: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,11 +136,32 @@ class BuiltinFunction:
     #: Recorded arity of an untyped entry; ``None`` when it is not known. A
     #: typed entry ignores this field and derives the arity from its parameters.
     documented_arity: int | None = None
+    #: Argument-dependent return rules, in their documented precedence order.
+    return_rules: tuple[BuiltinReturnRule, ...] = ()
 
     @property
     def arity(self) -> int | None:
         """Number of documented parameters, or ``None`` when that is unknown."""
         return len(self.parameters) if self.typed else self.documented_arity
+
+    def resolve_return_type(self, argument_types: Sequence[object]) -> str | None:
+        """Resolve a function result from argument datatypes, or ``None``.
+
+        With no return rules the single documented ``return_type`` applies.
+        With rules, a matching argument datatype selects its return type and an
+        unmatched or unknown argument stays unproven instead of falling back to
+        a convenient type.
+        """
+        if not self.return_rules:
+            return self.return_type
+        for rule in self.return_rules:
+            index = rule.argument - 1
+            if index >= len(argument_types):
+                continue
+            actual = argument_types[index]
+            if actual is not None and _datatype_identity(actual) == _datatype_identity(rule.datatype):
+                return rule.return_type
+        return None
 
     @property
     def out_arg_positions(self) -> frozenset[int]:
@@ -96,16 +173,81 @@ class BuiltinFunction:
         )
 
 
+def _datatype_identity(value: object) -> str:
+    raw = value.value if isinstance(value, ScalarDatatype) else value
+    return fold_identifier(str(raw))
+
+
+def _default_effects(direction: BuiltinDirection) -> tuple[BuiltinArgumentEffect, ...]:
+    if direction == "in":
+        return ("reads_value",)
+    if direction == "in var":
+        return ("reads_value",)
+    if direction == "out":
+        return ("writes_value",)
+    return ("reads_value", "writes_value")
+
+
+def _invalid_choice(value: object, path: str) -> NoReturn:
+    expected = ", ".join(repr(choice) for choice in _BUILTIN_COLLECTION_ROLES)
+    raise JsonShapeError(f"{path}: expected one of {{{expected}}}, got {value!r}")
+
+
 def _parse_parameter(raw: object, *, path: str = "parameter") -> BuiltinParameter:
     entry = require_json_object(raw, path=path)
+    direction: BuiltinDirection = json_choice_field(entry, "direction", _BUILTIN_DIRECTIONS, path=path)
+    raw_permitted = entry.get("permitted_types")
+    permitted: tuple[str, ...]
+    if raw_permitted is None:
+        permitted = ()
+    else:
+        permitted = tuple(
+            require_json_string(item, path=f"{path}.permitted_types[{index}]")
+            for index, item in enumerate(require_json_list(raw_permitted, path=f"{path}.permitted_types"))
+        )
+    raw_role = entry.get("collection_role", "none")
+    collection_role: BuiltinCollectionRole = (
+        require_json_choice(
+            raw_role,
+            _BUILTIN_COLLECTION_ROLES,
+            path=f"{path}.collection_role",
+        )
+        if isinstance(raw_role, str)
+        else _invalid_choice(raw_role, f"{path}.collection_role")
+    )
+    raw_effects = entry.get("effects")
+    effects: tuple[BuiltinArgumentEffect, ...]
+    if raw_effects is None:
+        effects = _default_effects(direction)
+    else:
+        effects = tuple(
+            require_json_choice(
+                item,
+                _BUILTIN_ARGUMENT_EFFECTS,
+                path=f"{path}.effects[{index}]",
+            )
+            for index, item in enumerate(require_json_list(raw_effects, path=f"{path}.effects"))
+        )
     return BuiltinParameter(
         name=json_string_field(entry, "name", path=path),
         datatype=json_string_field(entry, "datatype", path=path),
-        direction=json_choice_field(entry, "direction", _BUILTIN_DIRECTIONS, path=path),
+        direction=direction,
         sorting=json_choice_field(entry, "sorting", _BUILTIN_SORTINGS, path=path),
         ownership=json_choice_field(entry, "ownership", _BUILTIN_OWNERSHIPS, path=path),
+        permitted_types=permitted,
+        collection_role=collection_role,
+        effects=effects,
         optional=json_optional_bool_field(entry, "optional", path=path),
         accepts_const_string=json_optional_bool_field(entry, "accepts_const_string", path=path),
+    )
+
+
+def _parse_return_rule(raw: object, *, path: str) -> BuiltinReturnRule:
+    entry = require_json_object(raw, path=path)
+    return BuiltinReturnRule(
+        argument=json_int_field(entry, "argument", path=path),
+        datatype=json_string_field(entry, "datatype", path=path),
+        return_type=json_string_field(entry, "return_type", path=path),
     )
 
 
@@ -114,6 +256,15 @@ def _parse_function(name: str, raw: object) -> BuiltinFunction:
     entry = require_json_object(raw, path=path)
     parameters = json_list_field(entry, "parameters", path=path)
     return_type = require_json_optional_string(json_field(entry, "return_type", path=path), path=f"{path}.return_type")
+    raw_return_rules = entry.get("return_rules")
+    return_rules: tuple[BuiltinReturnRule, ...]
+    if raw_return_rules is None:
+        return_rules = ()
+    else:
+        return_rules = tuple(
+            _parse_return_rule(rule, path=f"{path}.return_rules[{index}]")
+            for index, rule in enumerate(require_json_list(raw_return_rules, path=f"{path}.return_rules"))
+        )
     return BuiltinFunction(
         name=name,
         kind=json_choice_field(entry, "kind", _BUILTIN_KINDS, path=path),
@@ -125,6 +276,7 @@ def _parse_function(name: str, raw: object) -> BuiltinFunction:
             for index, parameter in enumerate(parameters)
         ),
         documented_arity=json_optional_int_field(entry, "arity", path=path),
+        return_rules=return_rules,
     )
 
 
@@ -142,12 +294,79 @@ def _load_catalogue() -> tuple[dict[str, BuiltinFunction], dict[str, str], dict[
     return parsed, aliases, meta_object
 
 
+@dataclass(frozen=True, slots=True)
+class BuiltinAvailability:
+    """Availability metadata for the universal builtin catalogue."""
+
+    universal_complete: bool = False
+    configuration_bound_count: int = 0
+    configuration_bound_included: bool = False
+    configuration_bound_reason: str = ""
+
+    def is_complete_with(self, configuration_names: Collection[str] = ()) -> bool:
+        """Whether unknown names are definitely unknown for this configuration."""
+        return self.universal_complete and not configuration_names
+
+
+class BuiltinNameStatus(StrEnum):
+    """How a call name relates to the active builtin catalogue."""
+
+    KNOWN = "known"
+    CONFIGURATION_BOUND = "configuration_bound"
+    UNKNOWN = "unknown"
+    UNRESOLVED = "unresolved"
+
+
+@dataclass(frozen=True, slots=True)
+class BuiltinNameResolution:
+    """Result of classifying a call name against the active catalogue."""
+
+    name: str
+    status: BuiltinNameStatus
+    signature: BuiltinFunction | None = None
+
+    @property
+    def is_definitive_missing(self) -> bool:
+        """True only when the active catalogue proves the name absent."""
+        return self.status is BuiltinNameStatus.UNKNOWN
+
+
+def _availability_from_meta(meta: Mapping[str, object]) -> BuiltinAvailability:
+    raw = meta.get("availability")
+    if raw is None:
+        return BuiltinAvailability()
+    entry = require_json_object(raw, path="catalogue.meta.availability")
+    config = require_json_object(
+        entry.get("configuration_bound"),
+        path="catalogue.meta.availability.configuration_bound",
+    )
+    return BuiltinAvailability(
+        universal_complete=json_bool_field(entry, "universal_complete", path="catalogue.meta.availability"),
+        configuration_bound_count=json_int_field(
+            config,
+            "count",
+            path="catalogue.meta.availability.configuration_bound",
+        ),
+        configuration_bound_included=json_bool_field(
+            config,
+            "included",
+            path="catalogue.meta.availability.configuration_bound",
+        ),
+        configuration_bound_reason=json_string_field(
+            config,
+            "reason",
+            path="catalogue.meta.availability.configuration_bound",
+        ),
+    )
+
+
 #: Canonical (casefolded) name -> signature, aliases, and catalogue metadata.
 #: Read-only: the lookup tables below and every consumer share one snapshot.
 _functions, _aliases, _meta = _load_catalogue()
 BUILTIN_FUNCTIONS: Final[FrozenMapping[str, BuiltinFunction]] = FrozenMapping(_functions)
 BUILTIN_ALIASES: Final[FrozenMapping[str, str]] = FrozenMapping(_aliases)
 CATALOGUE_META: Final[FrozenMapping[str, object]] = FrozenMapping(_meta)
+CATALOGUE_AVAILABILITY: Final[BuiltinAvailability] = _availability_from_meta(_meta)
 
 _FOLDED_FUNCTIONS: Final[FrozenMapping[str, BuiltinFunction]] = FrozenMapping(
     {fold_identifier(name): signature for name, signature in BUILTIN_FUNCTIONS.items()}
@@ -172,16 +391,53 @@ def is_builtin_function(name: str) -> bool:
     return key in _FOLDED_FUNCTIONS or key in _FOLDED_ALIASES
 
 
+def classify_builtin_call(
+    name: str,
+    *,
+    configured_names: Collection[str] = (),
+    active_catalogue_complete: bool | None = None,
+) -> BuiltinNameResolution:
+    """Classify *name* without treating an unproven name as definitively unknown.
+
+    A resolved universal name is known. A name supplied by configuration is
+    configuration-bound and carries no universal signature. Otherwise the name
+    is definitively unknown only when the caller states that the active
+    catalogue is complete and no configuration adds names; the shipped
+    catalogue is not complete because configuration supplies registrations, so
+    the default result for an unrecognised name is unresolved.
+    """
+    signature = get_function_signature(name)
+    if signature is not None:
+        return BuiltinNameResolution(name=signature.name, status=BuiltinNameStatus.KNOWN, signature=signature)
+    key = fold_identifier(name)
+    if any(fold_identifier(configured) == key for configured in configured_names):
+        return BuiltinNameResolution(name=name, status=BuiltinNameStatus.CONFIGURATION_BOUND)
+    complete = (
+        CATALOGUE_AVAILABILITY.universal_complete if active_catalogue_complete is None else active_catalogue_complete
+    )
+    if complete and not configured_names:
+        return BuiltinNameResolution(name=name, status=BuiltinNameStatus.UNKNOWN)
+    return BuiltinNameResolution(name=name, status=BuiltinNameStatus.UNRESOLVED)
+
+
 __all__ = [
     "BUILTIN_ALIASES",
     "BUILTIN_FUNCTIONS",
+    "CATALOGUE_AVAILABILITY",
     "CATALOGUE_META",
+    "BuiltinArgumentEffect",
+    "BuiltinAvailability",
+    "BuiltinCollectionRole",
     "BuiltinDirection",
     "BuiltinFunction",
     "BuiltinKind",
+    "BuiltinNameResolution",
+    "BuiltinNameStatus",
     "BuiltinOwnership",
     "BuiltinParameter",
+    "BuiltinReturnRule",
     "BuiltinSorting",
+    "classify_builtin_call",
     "get_function_signature",
     "is_builtin_function",
 ]

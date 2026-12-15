@@ -21,10 +21,9 @@ from sattline_parser.validation.typing import infer_expr_type
 
 def _context() -> ValidationContext:
     return ValidationContext(
-        scope=Scope(parent=None, variables={}),
+        scope=Scope(parent=None, declarations={}),
         records={},
         type_graph=TypeGraph.from_datatypes([]),
-        sfc_names=set(),
         errors=[],
     )
 

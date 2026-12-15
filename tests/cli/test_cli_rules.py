@@ -20,14 +20,15 @@ def test_rules_lists_active_rules_by_default(capsys: pytest.CaptureFixture[str])
 
     assert "SL-V016" in out
     assert "CONSECUTIVE_SEQUENCE_STEPS" in out
-    assert "SL-V001" not in out
+    assert "SL-V001" in out
+    assert "SL-V003" not in out
 
 
 def test_rules_include_retired_flag(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["rules", "--include-retired"]) == ExitCode.OK
     out = capsys.readouterr().out
 
-    assert "SL-V001" in out
+    assert "SL-V003" in out
     assert "retired" in out
 
 
@@ -43,10 +44,10 @@ def test_rules_single_lookup_accepts_id_and_name(capsys: pytest.CaptureFixture[s
 
 
 def test_rules_single_lookup_sees_retired_rules(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["rules", "DUPLICATE_DATATYPE_NAME"]) == ExitCode.OK
+    assert main(["rules", "DUPLICATE_VARIABLE_NAME"]) == ExitCode.OK
     out = capsys.readouterr().out
 
-    assert "SL-V001" in out
+    assert "SL-V003" in out
     assert "retired" in out
     assert "details:" in out
 
@@ -82,7 +83,7 @@ def test_unknown_rule_is_a_usage_error(capsys: pytest.CaptureFixture[str]) -> No
 def test_check_rejects_a_retired_rule(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Valid.s", VALID_SOURCE)
 
-    assert main(["check", str(source), "--rule", "SL-V001"]) == ExitCode.USAGE
+    assert main(["check", str(source), "--rule", "SL-V003"]) == ExitCode.USAGE
     assert "retired" in capsys.readouterr().err
 
 

@@ -511,8 +511,10 @@ def test_invoked_module_keeps_local_record_shapes_and_duplicate_ambiguity(
     # The local Rec wins over the dependency shape and the local BooleanSignal
     # wins over the builtin transcription, so only Local.Value is a mismatch.
     # Ambiguous stays unproven and reports nothing.
-    assert [d.code.value for d in findings] == ["SL-V029"]
-    assert "Local.Value" in findings[0].message
+    expected = ["SL-V001", "SL-V029"] if scope is LoadValidation.FULL else ["SL-V029"]
+    assert [d.code.value for d in findings] == expected
+    mismatch = next(d for d in findings if d.code.value == "SL-V029")
+    assert "Local.Value" in mismatch.message
 
 
 def test_datecode_conflict_is_reported_within_one_unit(tmp_path: Path) -> None:
@@ -589,7 +591,7 @@ def test_datecode_scope_is_unchanged(tmp_path: Path, scope: LoadValidation, expe
 
 
 def test_a_duplicate_datecode_is_not_a_conflict(tmp_path: Path) -> None:
-    """Two declarations of one name at the same datecode are one revision."""
+    """Two declarations at one datecode do not conflict, but duplicates still report."""
     root = tmp_path / "libs"
     root.mkdir()
     record = "   SensorType = RECORD DateCode_ 1\n      RawValue: real := 0.0;\n   ENDDEF\n    (*SensorType*);\n"
@@ -597,7 +599,7 @@ def test_a_duplicate_datecode_is_not_a_conflict(tmp_path: Path) -> None:
 
     program = _load(root, "Main").get("Main")
 
-    assert [d.code.value for d in program.diagnostics] == []
+    assert [d.code.value for d in program.diagnostics] == ["SL-V001"]
 
 
 def test_a_declaration_without_a_datecode_is_not_compared(tmp_path: Path) -> None:
@@ -608,7 +610,7 @@ def test_a_declaration_without_a_datecode_is_not_compared(tmp_path: Path) -> Non
 
     program = _load(root, "Main").get("Main")
 
-    assert [d.code.value for d in program.diagnostics] == []
+    assert [d.code.value for d in program.diagnostics] == ["SL-V001"]
 
 
 def test_invoked_validation_stays_inside_the_referencing_closure(tmp_path: Path) -> None:

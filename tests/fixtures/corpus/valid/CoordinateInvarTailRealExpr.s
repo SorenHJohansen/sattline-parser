@@ -14,7 +14,7 @@ BasePicture Invocation
     ) : MODULEDEFINITION DateCode_ 1
 
 LOCALVARIABLES
-   Target: integer  := 0;
+   Target: real  := 0.0;
    Source: real  := 10.0;
 
 ModuleDef

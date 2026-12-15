@@ -12,16 +12,23 @@ unit is sent to. The file is a small nested structure of named groups::
         ( Name "172.18.0.1"
           Download ShortStopReconfig ) )
 
-The scan is structural, not a search for a keyword: a group is only read as an
-executing system when it sits inside ``ExecutingSystems``. A companion that does
-not match the expected shape raises :class:`DistributionParseError` rather than
-reporting an empty list, because "no executing system" and "could not tell" are
-different answers.
+Parsing is split into two stages. The syntax stage tokenises and reads the
+nested named groups, preserving every section, repeated section, unknown
+section, scalar, and child group exactly as written. The consistency stage
+recognises target roles and kinds, computes written and effective download
+values from the version family and target kind, keeps every owner declaration,
+and records facts for unrecognised or ambiguous content without choosing an
+owner or applying lint policy.
+
+A companion that is not structurally well formed raises
+:class:`DistributionParseError`; an unknown section, repeated section, or
+unrecognised target kind is preserved and reported in ``facts`` instead.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from sattline_parser.source_io import read_text_cp1252
@@ -32,17 +39,46 @@ from .formats import (
     distribution_extensions_for_code,
     find_companion_beside,
 )
-from .models import DistributionData, DistributionTarget, LoadMode
+from .models import (
+    DistributionData,
+    DistributionDownloadSetting,
+    DistributionFact,
+    DistributionFactKind,
+    DistributionGroup,
+    DistributionMessage,
+    DistributionScalar,
+    DistributionSection,
+    DistributionSectionKind,
+    DistributionSystemKind,
+    DistributionTarget,
+    DistributionTargetRole,
+    DistributionVersionFamily,
+    LoadMode,
+)
 
 #: A distribution companion is a small configuration blob, not data. A larger
 #: file is refused before it is read, so a pathological companion cannot become
 #: a memory vector.
 MAX_DISTRIBUTION_COMPANION_BYTES = 1 << 20
 
+#: Native system names are delivered into a fixed 32-byte field.
+MAX_SYSTEM_NAME_BYTES = 32
+
+#: Named settings accepted by the named-settings version family, folded.
+_NAMED_SETTINGS: dict[str, DistributionDownloadSetting] = {
+    setting.value.casefold(): setting for setting in DistributionDownloadSetting
+}
+
+_VERSION_MAJOR_RE = re.compile(r"version\s+(\d+)(?:\.\d+)?", re.IGNORECASE)
+_BOOLEAN_TRUE = frozenset({"true", "1"})
+_BOOLEAN_FALSE = frozenset({"false", "0"})
+
 __all__ = [
     "MAX_DISTRIBUTION_COMPANION_BYTES",
+    "MAX_SYSTEM_NAME_BYTES",
     "DistributionParseError",
     "parse_distribution_file",
+    "parse_distribution_syntax",
     "parse_distribution_text",
     "resolve_distribution_companion_path",
 ]
@@ -152,8 +188,8 @@ def _tokenize(text: str) -> tuple[_Token, ...]:
     return tuple(tokens)
 
 
-#: Companion nesting is two levels deep in every observed file. The cap turns a
-#: pathological input into a structured error instead of a ``RecursionError``.
+#: Companion nesting is capped so a pathological input becomes a structured
+#: error instead of a ``RecursionError``.
 _MAX_NESTING_DEPTH = 32
 
 
@@ -214,40 +250,31 @@ def _parse_items(
     )
 
 
-def _single_section(groups: tuple[_Group, ...], name: str) -> _Group:
-    """The one group named *name*, compared case-insensitively."""
-    matches = [group for group in groups if group.name.casefold() == name.casefold()]
-    if not matches:
-        line = groups[0].line if groups else 1
-        column = groups[0].column if groups else 1
-        raise DistributionParseError(f"missing {name!r} section", line=line, column=column)
-    if len(matches) > 1:
-        extra = matches[1]
-        raise DistributionParseError(f"duplicate {name!r} section", line=extra.line, column=extra.column)
-    return matches[0]
-
-
-def _expect_sections(groups: tuple[_Group, ...], allowed: frozenset[str]) -> None:
-    """Reject a top-level group the format does not define."""
-    for group in groups:
-        if group.name.casefold() not in allowed:
-            raise DistributionParseError(
-                f"unknown distribution section {group.name!r}", line=group.line, column=group.column
+def _to_syntax_group(group: _Group) -> DistributionGroup:
+    """Convert one parsed internal group into its public syntax model."""
+    items: list[DistributionScalar | DistributionGroup] = []
+    for item in group.items:
+        if isinstance(item, _Group):
+            items.append(_to_syntax_group(item))
+        else:
+            items.append(
+                DistributionScalar(
+                    text=item.text,
+                    quoted=item.kind == "string",
+                    line=item.line,
+                    column=item.column,
+                )
             )
+    return DistributionGroup(name=group.name, items=tuple(items), line=group.line, column=group.column)
 
 
-def _parse_targets(section: _Group) -> tuple[DistributionTarget, ...]:
-    """Read one distribution section into its named targets."""
-    targets: list[DistributionTarget] = []
-    for group in section.items:
-        if not isinstance(group, _Group):
-            raise DistributionParseError(
-                f"expected a system group in {section.name!r}, found {group.text!r}",
-                line=group.line,
-                column=group.column,
-            )
-        targets.append(_parse_target(group, section=section.name))
-    return tuple(targets)
+def parse_distribution_syntax(text: str) -> tuple[DistributionGroup, ...]:
+    """Parse *text* into its top-level syntax groups without semantic analysis.
+
+    The syntax stage is independent of consistency: every section, repeated
+    section, unknown section, scalar, and nested group is preserved exactly.
+    """
+    return tuple(_to_syntax_group(group) for group in _parse_groups(_tokenize(text)))
 
 
 def _key_value_pairs(group: _Group) -> tuple[tuple[str, str, _Token], ...]:
@@ -288,7 +315,30 @@ def _key_value_pairs(group: _Group) -> tuple[tuple[str, str, _Token], ...]:
     return tuple(pairs)
 
 
-def _parse_target(group: _Group, *, section: str) -> DistributionTarget:
+def _parse_version(section: _Group) -> str:
+    """Read the single ``Version`` declaration of a ``DistributionData`` section."""
+    pairs = _key_value_pairs(section)
+    version: str | None = None
+    for key, value, token in pairs:
+        if key.casefold() != "version":
+            raise DistributionParseError(f"unknown DistributionData key {key!r}", line=token.line, column=token.column)
+        if version is not None:
+            raise DistributionParseError(
+                "DistributionData must declare exactly one Version",
+                line=token.line,
+                column=token.column,
+            )
+        version = value
+    if version is None:
+        raise DistributionParseError(
+            "DistributionData must declare exactly one Version",
+            line=section.line,
+            column=section.column,
+        )
+    return version
+
+
+def _parse_target(group: _Group, *, section: str, role: DistributionTargetRole) -> DistributionTarget:
     """Read one ``Kind ( Name "..." Attribute Value ... )`` target."""
     pairs = _key_value_pairs(group)
     name: str | None = None
@@ -311,46 +361,408 @@ def _parse_target(group: _Group, *, section: str) -> DistributionTarget:
         raise DistributionParseError(
             f"system {group.name!r} in {section!r} has no Name", line=group.line, column=group.column
         )
-    return DistributionTarget(kind=group.name, name=name, attributes=tuple(attributes))
-
-
-def _parse_version(section: _Group) -> str:
-    pairs = _key_value_pairs(section)
-    version: str | None = None
-    for key, value, token in pairs:
-        if key.casefold() != "version":
-            raise DistributionParseError(f"unknown DistributionData key {key!r}", line=token.line, column=token.column)
-        if version is not None:
-            raise DistributionParseError(
-                "DistributionData must declare exactly one Version",
-                line=token.line,
-                column=token.column,
-            )
-        version = value
-    if version is None:
-        raise DistributionParseError(
-            "DistributionData must declare exactly one Version",
-            line=section.line,
-            column=section.column,
-        )
-    return version
-
-
-def parse_distribution_text(text: str) -> DistributionData:
-    """Parse distribution-companion *text* into a :class:`DistributionData`."""
-    groups = _parse_groups(_tokenize(text))
-    _expect_sections(groups, frozenset({"distributiondata", "sourcecodesystems", "executingsystems"}))
-    header = _single_section(groups, "DistributionData")
-    source_section = _single_section(groups, "SourceCodeSystems")
-    executing_section = _single_section(groups, "ExecutingSystems")
-    return DistributionData(
-        version=_parse_version(header),
-        source_code_systems=_parse_targets(source_section),
-        executing_systems=_parse_targets(executing_section),
+    return DistributionTarget(
+        kind=group.name,
+        name=name,
+        attributes=tuple(attributes),
+        role=role,
+        line=group.line,
+        column=group.column,
     )
 
 
-def parse_distribution_file(path: Path) -> DistributionData:
+def _parse_targets(section: _Group, *, role: DistributionTargetRole) -> tuple[DistributionTarget, ...]:
+    """Read one system section into its named targets, preserving file order."""
+    targets: list[DistributionTarget] = []
+    for item in section.items:
+        if not isinstance(item, _Group):
+            raise DistributionParseError(
+                f"expected a system group in {section.name!r}, found {item.text!r}",
+                line=item.line,
+                column=item.column,
+            )
+        targets.append(_parse_target(item, section=section.name, role=role))
+    return tuple(targets)
+
+
+def _require_section(groups: tuple[_Group, ...], name: str) -> None:
+    """Require at least one section named *name*, compared case-insensitively."""
+    if any(group.name.casefold() == name.casefold() for group in groups):
+        return
+    line = groups[0].line if groups else 1
+    column = groups[0].column if groups else 1
+    raise DistributionParseError(f"missing {name!r} section", line=line, column=column)
+
+
+def _family_from_version(version: str) -> DistributionVersionFamily:
+    """Infer the download-value family from the header version major number."""
+    match = _VERSION_MAJOR_RE.search(version)
+    if match is None:
+        return DistributionVersionFamily.UNKNOWN
+    major = int(match.group(1))
+    if major == 1:
+        return DistributionVersionFamily.NAMED_SETTINGS
+    if major == 2:
+        return DistributionVersionFamily.BOOLEAN
+    return DistributionVersionFamily.UNKNOWN
+
+
+def _resolve_family(
+    version: str,
+    override: DistributionVersionFamily | str | None,
+) -> DistributionVersionFamily:
+    """Resolve an explicit version family or infer it from the version string."""
+    if override is None:
+        return _family_from_version(version)
+    if isinstance(override, DistributionVersionFamily):
+        return override
+    folded = override.casefold()
+    aliases = {
+        "named": DistributionVersionFamily.NAMED_SETTINGS,
+        "named-settings": DistributionVersionFamily.NAMED_SETTINGS,
+        "version-1": DistributionVersionFamily.NAMED_SETTINGS,
+        "1": DistributionVersionFamily.NAMED_SETTINGS,
+        "boolean": DistributionVersionFamily.BOOLEAN,
+        "bool": DistributionVersionFamily.BOOLEAN,
+        "version-2": DistributionVersionFamily.BOOLEAN,
+        "2": DistributionVersionFamily.BOOLEAN,
+        "unknown": DistributionVersionFamily.UNKNOWN,
+    }
+    family = aliases.get(folded)
+    if family is None:
+        raise ValueError(f"unknown distribution version family {override!r}")
+    return family
+
+
+def _no_download_for_kind(kind: DistributionSystemKind) -> DistributionDownloadSetting:
+    """The effective no-download setting for one executing target kind."""
+    if kind is DistributionSystemKind.CONTROLLER:
+        return DistributionDownloadSetting.NO_DOWNLOAD_SHORT_STOP
+    return DistributionDownloadSetting.NO_DOWNLOAD_LOW_MEM
+
+
+_NO_DOWNLOAD_EFFECTIVE: dict[DistributionSystemKind, DistributionDownloadSetting] = {
+    DistributionSystemKind.CONTROLLER: DistributionDownloadSetting.NO_DOWNLOAD_SHORT_STOP,
+    DistributionSystemKind.OP_STATION: DistributionDownloadSetting.NO_DOWNLOAD_LOW_MEM,
+}
+
+
+def _named_effective_setting(
+    kind: DistributionSystemKind,
+    setting: DistributionDownloadSetting,
+) -> DistributionDownloadSetting:
+    """Map one named setting for a target kind.
+
+    The two no-download values are aliases whose effective value depends on the
+    target kind: a Controller uses ``NoDownload_ShortStop`` and an OpStation
+    uses ``NoDownload_LowMem``. The other three named settings are unchanged.
+    """
+    if setting not in {
+        DistributionDownloadSetting.NO_DOWNLOAD_SHORT_STOP,
+        DistributionDownloadSetting.NO_DOWNLOAD_LOW_MEM,
+    }:
+        return setting
+    return _NO_DOWNLOAD_EFFECTIVE.get(kind, setting)
+
+
+def _add_fact(
+    facts: list[DistributionFact],
+    kind: DistributionFactKind,
+    message: str,
+    *,
+    line: int,
+    column: int,
+    section: str | None = None,
+    target: str | None = None,
+) -> None:
+    facts.append(
+        DistributionFact(
+            kind=kind,
+            message=message,
+            line=line,
+            column=column,
+            section=section,
+            target=target,
+        )
+    )
+
+
+def _effective_omitted() -> DistributionDownloadSetting:
+    return DistributionDownloadSetting.NO_DOWNLOAD_SHORT_STOP
+
+
+def _resolve_named_download(
+    target: DistributionTarget,
+    raw: str,
+    kind: DistributionSystemKind,
+    facts: list[DistributionFact],
+) -> DistributionTarget:
+    setting = _NAMED_SETTINGS.get(raw.casefold())
+    if setting is None:
+        _add_fact(
+            facts,
+            DistributionFactKind.UNKNOWN_DOWNLOAD_VALUE,
+            f"unknown named Download value {raw!r} for {target.kind} {target.name!r}",
+            line=target.line,
+            column=target.column,
+            target=target.name,
+        )
+        return target
+    effective = _named_effective_setting(kind, setting)
+    return replace(
+        target,
+        effective_download=effective.value,
+        effective_download_setting=effective,
+    )
+
+
+def _resolve_boolean_download(
+    target: DistributionTarget,
+    raw: str,
+    kind: DistributionSystemKind,
+    facts: list[DistributionFact],
+) -> DistributionTarget:
+    folded = raw.casefold()
+    if folded in _BOOLEAN_TRUE:
+        enabled = True
+    elif folded in _BOOLEAN_FALSE:
+        enabled = False
+    else:
+        _add_fact(
+            facts,
+            DistributionFactKind.UNKNOWN_DOWNLOAD_VALUE,
+            f"unknown Boolean Download value {raw!r} for {target.kind} {target.name!r}",
+            line=target.line,
+            column=target.column,
+            target=target.name,
+        )
+        return target
+    setting = DistributionDownloadSetting.SHORT_STOP_RECONFIG if enabled else _no_download_for_kind(kind)
+    return replace(
+        target,
+        effective_download=enabled,
+        effective_download_setting=setting,
+    )
+
+
+def _resolve_download(
+    target: DistributionTarget,
+    kind: DistributionSystemKind,
+    family: DistributionVersionFamily,
+    facts: list[DistributionFact],
+) -> DistributionTarget:
+    if target.role is not DistributionTargetRole.EXECUTING:
+        return target
+    raw = target.download
+    if raw is None:
+        default_setting = _effective_omitted()
+        effective_value: str | bool = (
+            default_setting.value if family is DistributionVersionFamily.NAMED_SETTINGS else False
+        )
+        if family is DistributionVersionFamily.UNKNOWN:
+            effective_value = default_setting.value
+        return replace(
+            target,
+            effective_download=effective_value,
+            effective_download_setting=default_setting,
+            download_defaulted=True,
+        )
+    if family is DistributionVersionFamily.NAMED_SETTINGS:
+        return _resolve_named_download(target, raw, kind, facts)
+    if family is DistributionVersionFamily.BOOLEAN:
+        return _resolve_boolean_download(target, raw, kind, facts)
+    return target
+
+
+def _analyse_target(
+    target: DistributionTarget,
+    *,
+    family: DistributionVersionFamily,
+    facts: list[DistributionFact],
+) -> DistributionTarget:
+    recognised = target.recognised_kind
+    if recognised is None:
+        role = target.role.value
+        _add_fact(
+            facts,
+            DistributionFactKind.UNRECOGNISED_KIND,
+            f"unrecognised {role} system kind {target.kind!r}",
+            line=target.line,
+            column=target.column,
+            target=target.name,
+        )
+    if not target.name_within_limit:
+        _add_fact(
+            facts,
+            DistributionFactKind.SYSTEM_NAME_TOO_LONG,
+            f"system name for {target.kind} {target.name!r} is {target.name_byte_length} bytes, over the 32-byte limit",
+            line=target.line,
+            column=target.column,
+            target=target.name,
+        )
+    if recognised is None:
+        return target
+    return _resolve_download(target, recognised, family, facts)
+
+
+@dataclass(slots=True)
+class _RawAnalysis:
+    """Intermediate semantic state while the syntax groups are analysed."""
+
+    sections: list[DistributionSection]
+    source_targets: tuple[DistributionTarget, ...]
+    executing_targets: tuple[DistributionTarget, ...]
+    versions: list[str]
+    facts: list[DistributionFact]
+
+
+def _parse_sections(groups: tuple[_Group, ...]) -> _RawAnalysis:
+    """Read every top-level section and its raw targets and versions."""
+    sections: list[DistributionSection] = []
+    source_targets: list[DistributionTarget] = []
+    executing_targets: list[DistributionTarget] = []
+    versions: list[str] = []
+    facts: list[DistributionFact] = []
+    seen: set[DistributionSectionKind] = set()
+    for group in groups:
+        syntax = _to_syntax_group(group)
+        kind = DistributionSectionKind.from_name(group.name)
+        if kind is not DistributionSectionKind.UNKNOWN:
+            if kind in seen:
+                _add_fact(
+                    facts,
+                    DistributionFactKind.DUPLICATE_SECTION,
+                    f"repeated {group.name!r} section is preserved",
+                    line=group.line,
+                    column=group.column,
+                    section=group.name,
+                )
+            seen.add(kind)
+        if kind is DistributionSectionKind.DISTRIBUTION_DATA:
+            versions.append(_parse_version(group))
+            fields = tuple((key, value) for key, value, _token in _key_value_pairs(group))
+            sections.append(DistributionSection(group=syntax, kind=kind, fields=fields))
+            continue
+        if kind is DistributionSectionKind.SOURCE_CODE_SYSTEMS:
+            targets = _parse_targets(group, role=DistributionTargetRole.SOURCE_CODE)
+            source_targets.extend(targets)
+            sections.append(DistributionSection(group=syntax, kind=kind, targets=targets))
+            continue
+        if kind is DistributionSectionKind.EXECUTING_SYSTEMS:
+            targets = _parse_targets(group, role=DistributionTargetRole.EXECUTING)
+            executing_targets.extend(targets)
+            sections.append(DistributionSection(group=syntax, kind=kind, targets=targets))
+            continue
+        _add_fact(
+            facts,
+            DistributionFactKind.UNRECOGNISED_SECTION,
+            f"unknown distribution section {group.name!r} is preserved",
+            line=group.line,
+            column=group.column,
+            section=group.name,
+        )
+        sections.append(DistributionSection(group=syntax, kind=kind))
+    return _RawAnalysis(
+        sections=sections,
+        source_targets=tuple(source_targets),
+        executing_targets=tuple(executing_targets),
+        versions=versions,
+        facts=facts,
+    )
+
+
+def _analyse_targets(
+    raw: _RawAnalysis,
+    *,
+    family: DistributionVersionFamily,
+) -> tuple[tuple[DistributionTarget, ...], tuple[DistributionTarget, ...], list[DistributionSection]]:
+    """Apply consistency and download semantics to every raw target."""
+    facts = raw.facts
+    source_analysed = tuple(_analyse_target(target, family=family, facts=facts) for target in raw.source_targets)
+    executing_analysed = tuple(_analyse_target(target, family=family, facts=facts) for target in raw.executing_targets)
+    source_iter = iter(source_analysed)
+    executing_iter = iter(executing_analysed)
+    sections: list[DistributionSection] = []
+    for section in raw.sections:
+        if section.kind is DistributionSectionKind.SOURCE_CODE_SYSTEMS:
+            targets = tuple(next(source_iter) for _ in section.targets)
+            sections.append(replace(section, targets=targets))
+        elif section.kind is DistributionSectionKind.EXECUTING_SYSTEMS:
+            targets = tuple(next(executing_iter) for _ in section.targets)
+            sections.append(replace(section, targets=targets))
+        else:
+            sections.append(section)
+    return source_analysed, executing_analysed, sections
+
+
+def _record_multiple_owners(
+    owners: tuple[DistributionTarget, ...],
+    facts: list[DistributionFact],
+) -> None:
+    """Record an ambiguity fact when more than one owner is declared."""
+    if len(owners) <= 1:
+        return
+    second = owners[1]
+    names = ", ".join(repr(owner.name) for owner in owners)
+    _add_fact(
+        facts,
+        DistributionFactKind.MULTIPLE_OWNERS,
+        f"multiple Owner declarations are preserved as an ambiguity: {names}",
+        line=second.line,
+        column=second.column,
+        target=second.name,
+    )
+
+
+def parse_distribution_text(
+    text: str,
+    *,
+    version_family: DistributionVersionFamily | str | None = None,
+) -> DistributionData:
+    """Parse distribution-companion *text* into a :class:`DistributionData`.
+
+    *version_family* optionally overrides the family inferred from the header
+    version. The exact version string stays preserved configuration data.
+    """
+    groups = _parse_groups(_tokenize(text))
+    _require_section(groups, "DistributionData")
+    _require_section(groups, "SourceCodeSystems")
+    _require_section(groups, "ExecutingSystems")
+    raw = _parse_sections(groups)
+    version = raw.versions[0]
+    family = _resolve_family(version, version_family)
+    if family is DistributionVersionFamily.UNKNOWN:
+        _add_fact(
+            raw.facts,
+            DistributionFactKind.UNKNOWN_VERSION_FAMILY,
+            f"version {version!r} does not identify a known download-value family",
+            line=1,
+            column=1,
+            section="DistributionData",
+        )
+    source_targets, executing_targets, sections = _analyse_targets(raw, family=family)
+    owners = tuple(target for target in source_targets if target.recognised_kind is DistributionSystemKind.OWNER)
+    _record_multiple_owners(owners, raw.facts)
+    facts = tuple(sorted(raw.facts, key=lambda fact: (fact.line, fact.column)))
+    messages = tuple(DistributionMessage(message=f.message, line=f.line, column=f.column) for f in facts)
+    return DistributionData(
+        version=version,
+        source_code_systems=source_targets,
+        executing_systems=executing_targets,
+        sections=tuple(sections),
+        versions=tuple(raw.versions),
+        version_family=family,
+        owner_declarations=owners,
+        facts=facts,
+        messages=messages,
+    )
+
+
+def parse_distribution_file(
+    path: Path,
+    *,
+    version_family: DistributionVersionFamily | str | None = None,
+) -> DistributionData:
     """Parse the distribution companion at *path*.
 
     A companion larger than :data:`MAX_DISTRIBUTION_COMPANION_BYTES` is reported
@@ -363,7 +775,7 @@ def parse_distribution_file(path: Path) -> DistributionData:
             line=1,
             column=1,
         )
-    return parse_distribution_text(read_text_cp1252(path))
+    return parse_distribution_text(read_text_cp1252(path), version_family=version_family)
 
 
 def resolve_distribution_companion_path(

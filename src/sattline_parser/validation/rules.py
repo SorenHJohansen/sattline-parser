@@ -111,17 +111,21 @@ def _rule(
 RULES: tuple[Rule, ...] = (
     _rule(
         DiagnosticCode.DUPLICATE_DATATYPE_NAME,
-        "A datatype name may be declared twice.",
+        "A datatype name may be declared only once per unit and namespace.",
         scope=RuleScope.DECLARATIONS,
-        status=RuleStatus.RETIRED,
-        details="A datatype name may be declared twice; the source loads and parses.",
+        details=(
+            "Duplicate detection is per owning unit and per namespace, independent of datecodes. "
+            "A same-named declaration in another unit is not a duplicate."
+        ),
     ),
     _rule(
         DiagnosticCode.DUPLICATE_MODULETYPE_NAME,
-        "A module-type name may be declared twice.",
+        "A module-type name may be declared only once per unit and namespace.",
         scope=RuleScope.DECLARATIONS,
-        status=RuleStatus.RETIRED,
-        details="A module-type name may be declared twice; the source loads and parses.",
+        details=(
+            "Duplicate detection is per owning unit and per namespace, independent of datecodes. "
+            "A same-named declaration in another unit is not a duplicate."
+        ),
     ),
     _rule(
         DiagnosticCode.DUPLICATE_VARIABLE_NAME,
@@ -192,15 +196,17 @@ RULES: tuple[Rule, ...] = (
         DiagnosticCode.MALFORMED_DURATION_LITERAL,
         "A duration literal must be well formed.",
         scope=RuleScope.DECLARATIONS,
-        status=RuleStatus.RETIRED,
-        details="An invalid duration literal may load; the editor guard is not a parser rule.",
+        details=(
+            "Components are ordered d, h, m, s, ms; an underscore may separate components, only "
+            "the final component may carry a fraction, and data after a fraction is rejected. A "
+            "standalone number is accepted only when it is zero; other standalone numbers require a unit."
+        ),
     ),
     _rule(
         DiagnosticCode.MALFORMED_TIME_LITERAL,
         "A time literal must be well formed.",
         scope=RuleScope.DECLARATIONS,
-        status=RuleStatus.RETIRED,
-        details="An invalid time literal may load; the editor guard is not a parser rule.",
+        details="The literal must carry a real calendar date and clock time, not only a matching shape.",
     ),
     _rule(
         DiagnosticCode.BUILTIN_WRONG_ARITY,
@@ -363,6 +369,11 @@ RULES: tuple[Rule, ...] = (
         DiagnosticCode.COMPARE_INCOMPATIBLE_OPERANDS,
         "Comparison operators require compatible operand datatypes.",
         scope=RuleScope.CODE,
+        status=RuleStatus.RETIRED,
+        details=(
+            "All six ordinary comparisons require numeric operands, reported by OPERAND_NOT_NUMERIC; "
+            "no separate compatibility rule remains."
+        ),
     ),
     _rule(
         DiagnosticCode.DIVISION_BY_ZERO,
@@ -510,6 +521,32 @@ RULES: tuple[Rule, ...] = (
             "`I = CopyString(S1, S2, I);`, an IF sentence, an arithmetic operand, and a ternary "
             "branch, all of which the catalogue marks as a procedure called for a value. Only a "
             "resolved procedure is reported; an unknown callee stays unproven."
+        ),
+    ),
+    _rule(
+        DiagnosticCode.FUNCTION_IN_STATEMENT_POSITION,
+        "A function call returns a value and cannot form a statement.",
+        scope=RuleScope.CODE,
+        details=(
+            "The builtin catalogue records each call as a function or a procedure; a function "
+            "supplies a value and its result cannot stand alone as a statement. "
+            "`tests/fixtures/corpus/invalid/FunctionAsStatement.s` calls `Abs(I);` as a statement. "
+            "Only a resolved function is reported; an unknown callee stays unresolved because it "
+            "may be a procedure defined elsewhere."
+        ),
+    ),
+    _rule(
+        DiagnosticCode.CONSTANT_FORMAL_PARAMETER,
+        "A formal module parameter cannot be declared Const.",
+        scope=RuleScope.DECLARATIONS,
+    ),
+    _rule(
+        DiagnosticCode.PRIVATE_MODULETYPE_INVOCATION,
+        "A private module type cannot be invoked directly from another unit.",
+        scope=RuleScope.MAPPINGS,
+        details=(
+            "A private module type is invokable only from its defining unit. A public wrapper in "
+            "that unit can invoke and export the private child."
         ),
     ),
 )

@@ -1,47 +1,209 @@
-"""Symbol tables and variable resolution for the strict validation pass.
+"""Typed lexical scopes and variable resolution for the strict validation pass.
 
-Resolution follows SattLine scoping: an inner module definition may reference
-its own locals/parameters, then those of its enclosing definitions, and finally
-the original BasePicture locals. Record field access resolves through the
-top-level ``DATATYPE`` definitions.
+A scope is an immutable declaration frame. It carries its owner, its module
+path, its kind, folded declarations, mapping storage, generated sequence
+capability records, parent link, and origin. Lookup follows the language rules:
+
+* the base picture is the root scope;
+* a single module starts a new boundary and does not inherit enclosing ordinary
+  variables even though its parent link is kept;
+* a frame is transparent, so lookup delegates to its parent and ignores the
+  frame's own variable scope;
+* a module-type definition starts its own scope;
+* a module-type instance exposes its formal declarations, while its caller
+  scope remains available through :attr:`Scope.caller_scope` for mapping
+  sources.
+
+Identifier identity uses the shared CP1252 fold and segment model. A period
+inside a quoted segment is content, not a path separator.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 from sattline_parser.models.ast_model import DataType, Variable
 from sattline_parser.models.expressions import VarRef
+from sattline_parser.models.identifiers import IdentifierSegment, parse_identifier_segments
 from sattline_parser.names import fold_identifier
 
+if TYPE_CHECKING:
+    from sattline_parser.validation.sequence_declarations import GeneratedSequenceDeclaration
+    from sattline_parser.validation.type_graph import TypeGraph
 
-@dataclass
+__all__ = [
+    "Scope",
+    "ScopeKind",
+    "ScopeOrigin",
+    "build_scope",
+    "is_const_reference",
+    "lookup_datatype",
+    "resolve_var",
+    "resolve_var_chain",
+]
+
+
+class ScopeKind(StrEnum):
+    """The lexical role of one immutable scope."""
+
+    BASE_PICTURE = "base_picture"
+    SINGLE_MODULE = "single_module"
+    FRAME = "frame"
+    MODULE_TYPE = "module_type"
+    MODULE_TYPE_INSTANCE = "module_type_instance"
+
+
+class ScopeOrigin(StrEnum):
+    """Where a scope's declarations originate."""
+
+    SOURCE = "source"
+    TARGET_VIEW = "target_view"
+
+
+_BOUNDARY_KINDS = frozenset(
+    {
+        ScopeKind.SINGLE_MODULE,
+        ScopeKind.MODULE_TYPE,
+        ScopeKind.MODULE_TYPE_INSTANCE,
+    }
+)
+
+
+@dataclass(frozen=True, slots=True, init=False)
 class Scope:
-    """A single declaration frame: one module definition's variables and parameters."""
+    """One immutable declaration scope.
 
+    ``declarations`` is an immutable mapping keyed by :func:`fold_identifier`.
+    ``mappings`` holds the mapping-storage records that bind this scope's
+    formals to their caller sources.
+    """
+
+    owner: str
+    module_path: tuple[str, ...]
+    kind: ScopeKind
+    declarations: Mapping[str, Variable]
+    mappings: tuple[object, ...]
     parent: Scope | None
-    variables: dict[str, Variable] = field(default_factory=dict[str, Variable])
+    origin: ScopeOrigin
+    parameters: frozenset[str]
+    sequence_declarations: Mapping[str, GeneratedSequenceDeclaration]
 
-    def lookup(self, name: str) -> Variable | None:
-        key = fold_identifier(name)
+    def __init__(
+        self,
+        parent: Scope | None = None,
+        *,
+        owner: str = "",
+        module_path: tuple[str, ...] = (),
+        kind: ScopeKind = ScopeKind.BASE_PICTURE,
+        declarations: Mapping[str, Variable] | None = None,
+        mappings: Sequence[object] = (),
+        origin: ScopeOrigin = ScopeOrigin.SOURCE,
+        parameters: Sequence[str] = (),
+        sequence_declarations: Mapping[str, GeneratedSequenceDeclaration] | None = None,
+    ) -> None:
+        table: dict[str, Variable] = {}
+        for name, variable in (declarations or {}).items():
+            table.setdefault(fold_identifier(name), variable)
+        object.__setattr__(self, "owner", owner)
+        object.__setattr__(self, "module_path", tuple(module_path))
+        object.__setattr__(self, "kind", kind)
+        object.__setattr__(self, "declarations", MappingProxyType(table))
+        object.__setattr__(self, "mappings", tuple(mappings))
+        object.__setattr__(self, "parent", parent)
+        object.__setattr__(self, "origin", origin)
+        object.__setattr__(self, "parameters", frozenset(fold_identifier(name) for name in parameters))
+        object.__setattr__(
+            self,
+            "sequence_declarations",
+            MappingProxyType(dict(sequence_declarations or {})),
+        )
+
+    @property
+    def caller_scope(self) -> Scope | None:
+        """The invoking scope of a module-type instance, otherwise ``None``."""
+        if self.kind is ScopeKind.MODULE_TYPE_INSTANCE:
+            return self.parent
+        return None
+
+    def lookup_declaration(self, segment: IdentifierSegment | str) -> tuple[Scope, Variable] | None:
+        """Resolve the root declaration and the scope that declares it."""
+        resolved_segment = _first_segment(segment)
+        if resolved_segment is None:
+            return None
+        key = resolved_segment.folded
         current: Scope | None = self
         while current is not None:
-            found = current.variables.get(key)
+            if current.kind is ScopeKind.FRAME:
+                current = current.parent
+                continue
+            found = current.declarations.get(key)
             if found is not None:
-                return found
+                return current, found
+            if current.kind in _BOUNDARY_KINDS:
+                return None
             current = current.parent
         return None
 
+    def lookup_root(self, segment: IdentifierSegment | str) -> Variable | None:
+        """Resolve the root declaration named by one identifier segment."""
+        match = self.lookup_declaration(segment)
+        return match[1] if match is not None else None
 
-def build_scope(parent: Scope | None, variables: list[Variable]) -> Scope:
-    """Flatten a module definition's parameter + local declarations into a scope."""
+    def lookup_segments(
+        self,
+        segments: IdentifierSegment | str | Sequence[IdentifierSegment] | Sequence[str],
+    ) -> Variable | None:
+        """Resolve the root declaration of a segmented identifier path."""
+        if isinstance(segments, (IdentifierSegment, str)):
+            return self.lookup_root(segments)
+        for segment in segments:
+            resolved_segment = _first_segment(segment)
+            if resolved_segment is not None:
+                return self.lookup_root(resolved_segment)
+        return None
+
+    def lookup(self, name: str) -> Variable | None:
+        """Resolve the root declaration of a possibly dotted or quoted name."""
+        return self.lookup_segments(parse_identifier_segments(name))
+
+    def declaration_scopes(self) -> tuple[Scope, ...]:
+        """This scope followed by its parent chain, for ``GLOBAL`` climbs."""
+        scopes: list[Scope] = []
+        current: Scope | None = self
+        while current is not None:
+            scopes.append(current)
+            current = current.parent
+        return tuple(scopes)
+
+
+def _first_segment(value: IdentifierSegment | str) -> IdentifierSegment | None:
+    if isinstance(value, IdentifierSegment):
+        return value if value.spelling else None
+    parsed = parse_identifier_segments(value)
+    for segment in parsed:
+        if segment.spelling:
+            return segment
+    return None
+
+
+def build_scope(parent: Scope | None, variables: Sequence[Variable]) -> Scope:
+    """Flatten declarations into one flat base-picture scope.
+
+    Duplicate folded names keep the first declaration. The recursive builder
+    that constructs typed module scopes is
+    :class:`sattline_parser.validation.scope_builder.ScopeBuilder`.
+    """
     table: dict[str, Variable] = {}
     for variable in variables:
         table.setdefault(fold_identifier(variable.name), variable)
-    return Scope(parent=parent, variables=table)
+    return Scope(parent=parent, declarations=table)
 
 
-def lookup_datatype(records: dict[str, DataType], datatype_text: str) -> DataType | None:
+def lookup_datatype(records: Mapping[str, DataType], datatype_text: str) -> DataType | None:
     """Look a record up in a table keyed by :func:`fold_identifier`.
 
     Identifier identity is the CP1252 byte fold, never full Unicode case
@@ -50,50 +212,88 @@ def lookup_datatype(records: dict[str, DataType], datatype_text: str) -> DataTyp
     return records.get(fold_identifier(datatype_text))
 
 
-def _find_field(record: DataType, name: str) -> Variable | None:
-    key = fold_identifier(name)
+def _find_field(record: DataType, segment: IdentifierSegment | str) -> Variable | None:
+    key = segment.folded if isinstance(segment, IdentifierSegment) else fold_identifier(segment)
     for variable in record.var_list:
         if fold_identifier(variable.name) == key:
             return variable
     return None
 
 
-def resolve_var_chain(ref: VarRef, scope: Scope, records: dict[str, DataType]) -> tuple[Variable, ...]:
+def resolve_var_chain(
+    ref: VarRef,
+    scope: Scope,
+    records: Mapping[str, DataType],
+    type_graph: TypeGraph | None = None,
+) -> tuple[Variable, ...]:
     """Every variable a dotted reference resolves through, root first.
 
     An empty tuple means the reference does not resolve. The chain exists so a
     write rule can see a ``Const`` root: the leaf field of ``Rec.Field`` carries
     its own modifiers, not the root's.
     """
-    parts = tuple(segment.spelling for segment in ref.segments if segment.spelling)
-    if not parts:
+    segments = tuple(segment for segment in ref.segments if segment.spelling)
+    if not segments:
         return ()
-    current = scope.lookup(parts[0])
+    current = scope.lookup_root(segments[0])
     if current is None:
         return ()
+    if type_graph is not None:
+        if len(segments) == 1:
+            return (current,)
+        chain_fields = type_graph.resolve_field_path(
+            current.datatype,
+            tuple(segment.spelling for segment in segments[1:]),
+        )
+        if chain_fields is None:
+            return ()
+        fields: list[Variable] = [current]
+        for definition in chain_fields:
+            if definition.variable is not None:
+                fields.append(definition.variable)
+            else:
+                fields.append(
+                    Variable(
+                        name=definition.name,
+                        datatype=definition.datatype,
+                        state=bool(definition.state),
+                        const=bool(definition.const),
+                    )
+                )
+        return tuple(fields)
     chain = [current]
-    for part in parts[1:]:
+    for segment in segments[1:]:
         record = lookup_datatype(records, current.datatype_text)
         if record is None:
             return ()
-        current = _find_field(record, part)
+        current = _find_field(record, segment)
         if current is None:
             return ()
         chain.append(current)
     return tuple(chain)
 
 
-def resolve_var(ref: VarRef, scope: Scope, records: dict[str, DataType]) -> Variable | None:
+def resolve_var(
+    ref: VarRef,
+    scope: Scope,
+    records: Mapping[str, DataType],
+    type_graph: TypeGraph | None = None,
+) -> Variable | None:
     """Resolve a (possibly dotted, possibly :Old/:New) reference to its Variable.
 
     Returns ``None`` when the reference cannot be resolved to a known variable
     or record field, for example a submodule instance name or an undeclared
     symbol. In that case no rules apply.
     """
-    chain = resolve_var_chain(ref, scope, records)
+    chain = resolve_var_chain(ref, scope, records, type_graph)
     return chain[-1] if chain else None
 
 
-def is_const_reference(ref: VarRef, scope: Scope, records: dict[str, DataType]) -> bool:
+def is_const_reference(
+    ref: VarRef,
+    scope: Scope,
+    records: Mapping[str, DataType],
+    type_graph: TypeGraph | None = None,
+) -> bool:
     """True when any segment of a resolved reference is declared ``Const``."""
-    return any(variable.const for variable in resolve_var_chain(ref, scope, records))
+    return any(variable.const for variable in resolve_var_chain(ref, scope, records, type_graph))
