@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from sattline_parser import SourceTooDeepError, to_jsonable
+from sattline_parser import MAX_SOURCE_DEPTH, SourceTooDeepError, to_jsonable
 from sattline_parser.api import parse_source_text
 from sattline_parser.models.ast_model import BasePicture
 from sattline_parser.project import LoadMode, SattLineProject
@@ -67,7 +67,7 @@ def _largest_accepted_terms() -> int:
 def test_the_accepted_depth_boundary_is_where_the_parser_says_it_is() -> None:
     accepted = _largest_accepted_terms()
 
-    assert accepted >= 249
+    assert accepted >= MAX_SOURCE_DEPTH - 10
     with pytest.raises(SourceTooDeepError):
         _parse(accepted + 1)
 

@@ -54,10 +54,10 @@ from .models import (
     LoadValidation,
     SattLineProgram,
 )
-from .planner import ProjectPlanner, read_dependency_names
+from .planner import ProjectPlanner, read_dependency_declarations, read_dependency_names
 from .scope import ProjectValidator
 
-__all__ = ["LoadedTarget", "ProjectLoader", "read_dependency_names"]
+__all__ = ["LoadedTarget", "ProjectLoader", "read_dependency_declarations", "read_dependency_names"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +136,8 @@ class ProjectLoader:
             validate=validate,
             registry=self._registry,
             resolved_dependencies=self._planner.resolved_dependencies,
+            lookup_dependencies=self._planner.lookup_dependencies,
+            dependency_entries=self._planner.dependency_entries,
             target_plan_keys=self._planner.target_plan_keys,
         )
         #: A batch load defers target-scoped validation until it has split the
@@ -146,6 +148,8 @@ class ProjectLoader:
                 validate=LoadValidation.NONE,
                 registry=self._registry,
                 resolved_dependencies=self._planner.resolved_dependencies,
+                lookup_dependencies=self._planner.lookup_dependencies,
+                dependency_entries=self._planner.dependency_entries,
                 target_plan_keys=set(),
             )
             if defer_validation
@@ -321,10 +325,26 @@ class ProjectLoader:
             key: tuple(dependency for dependency in self._planner.resolved_dependencies[key] if dependency in closure)
             for key in registry
         }
+        lookup_dependencies = {
+            key: tuple(
+                dependency for dependency in self._planner.lookup_dependencies.get(key, ()) if dependency in closure
+            )
+            for key in registry
+        }
+        dependency_entries = {
+            key: {
+                owner: entry
+                for owner, entry in self._planner.dependency_entries.get(key, {}).items()
+                if owner in closure
+            }
+            for key in registry
+        }
         validator = ProjectValidator(
             validate=self._validate,
             registry=registry,
             resolved_dependencies=resolved_dependencies,
+            lookup_dependencies=lookup_dependencies,
+            dependency_entries=dependency_entries,
             target_plan_keys={target_key},
         )
         try:

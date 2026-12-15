@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from ..models._ast_model_support import InitValue
     from ..models.ast_model import CodeItem
 from ..models import ast_model
-from ..models.ast_model import Variable
+from ..models.ast_model import FloatLiteral, IntLiteral, Variable
 from ..models.expressions import (
     Assignment,
     BinOp,
@@ -24,6 +24,7 @@ from ..models.expressions import (
     UnaryOp,
     VarRef,
 )
+from ..models.identifiers import IdentifierSegment
 
 _DEFAULT_INDENT = "    "
 
@@ -161,8 +162,9 @@ def _needs_parentheses(expr: object, parent_precedence: int, parent_op: str | No
         # A chain of one operator is n-ary in the AST. Parentheses are what
         # preserve a deliberately nested same-operator node.
         return True
-    # Comparison is non-associative and the grammar admits only one operator.
-    return isinstance(expr, Compare)
+    # A repeated unary operator at one precedence level requires parentheses
+    # around the inner operand, and comparison is non-associative.
+    return isinstance(expr, (Compare, UnaryOp))
 
 
 def _format_child(expr: object, indent: str, parent_precedence: int, parent_op: str | None) -> str:
@@ -180,12 +182,25 @@ def format_expr(expr: object, indent: str = _DEFAULT_INDENT) -> str:
     return _format_expr(expr, indent, parent_precedence=0, parent_op=None)
 
 
+def _segment_text(segment: IdentifierSegment) -> str:
+    spelling = segment.spelling
+    if segment.quoted and not (len(spelling) >= 2 and spelling.startswith("'") and spelling.endswith("'")):
+        return f"'{spelling}'"
+    return spelling
+
+
+def _var_ref_text(ref: VarRef) -> str:
+    name = ".".join(_segment_text(segment) for segment in ref.segments) if ref.segments else ref.name
+    if ref.state is None:
+        return name
+    return f"{name}:{_STATE_SPELLINGS.get(ref.state, ref.state)}"
+
+
 def _format_expr(expr: object, indent: str, *, parent_precedence: int, parent_op: str | None) -> str:
     # Typed nodes are rendered by their own type; anything unhandled falls back
     # to ``str`` at the end.
     if isinstance(expr, VarRef):
-        state = None if expr.state is None else _STATE_SPELLINGS.get(expr.state, expr.state)
-        return expr.name if state is None else f"{expr.name}:{state}"
+        return _var_ref_text(expr)
 
     if isinstance(expr, Assignment):
         return (
@@ -239,6 +254,12 @@ def _format_expr(expr: object, indent: str, *, parent_precedence: int, parent_op
             indent=indent,
             else_block=None if expr.else_expr is None else [expr.else_expr],
         )
+
+    if isinstance(expr, IntLiteral):
+        return expr.written if expr.written is not None else str(int(expr))
+
+    if isinstance(expr, FloatLiteral):
+        return expr.written if expr.written is not None else str(float(expr))
 
     if isinstance(expr, (int, float, bool, str)):
         return _quote_string(expr) if isinstance(expr, str) else str(expr)

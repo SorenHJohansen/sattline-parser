@@ -33,6 +33,7 @@ from .models import (
     TargetLoadResult,
 )
 from .reachability import invoked_moduletypes as _invoked_moduletypes
+from .resolution import dependency_entries_from_programs, lookup_dependencies_from_programs, moduletype_resolver
 
 
 class SattLineProject:
@@ -367,22 +368,24 @@ class SattLineProject:
         still reaches the body it named.
         """
         selected = tuple(self._programs) if targets is None else tuple(self._view_key(target) for target in targets)
-        edges: dict[str, list[str]] = {}
-        for owner, dependency in self.graph().edges:
-            edges.setdefault(owner, []).append(dependency)
-
-        def closure_of(key: str) -> frozenset[str]:
-            seen: set[str] = set()
-            pending = [key]
-            while pending:
-                current = pending.pop()
-                if current in seen:
-                    continue
-                seen.add(current)
-                pending.extend(edges.get(current, ()))
-            return frozenset(seen)
-
-        reachable = _invoked_moduletypes(self._programs, selected, closure_of=closure_of)
+        lookup_dependencies = lookup_dependencies_from_programs(
+            self._programs,
+            resolve_spelling=self._resolve_view,
+        )
+        dependency_entries = dependency_entries_from_programs(
+            self._programs,
+            resolve_spelling=self._resolve_view,
+        )
+        resolver = moduletype_resolver(
+            self._programs,
+            lookup_dependencies,
+            dependency_entries=dependency_entries,
+        )
+        reachable = _invoked_moduletypes(
+            self._programs,
+            selected,
+            resolver=resolver,
+        )
         result = {key: frozenset(names) for key, names in reachable.items()}
         for key in selected:
             if key in self._programs:

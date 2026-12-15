@@ -143,8 +143,10 @@ def test_a_header_coordinate_tail_is_written_after_its_coordinate() -> None:
     formatted = format_source(picture)
     submodule = next(submodule for submodule in picture.submodules if any(submodule.header.coordinate_tails))
     groups = submodule.header.coordinate_tails
+    invoke_coord = submodule.header.invoke_coord
+    assert invoke_coord is not None
     index = next(position for position, group in enumerate(groups) if group)
-    value = str(float(submodule.header.invoke_coord[index]))
+    value = str(float(invoke_coord[index]))
     tail = groups[index][0]
     assert isinstance(tail, VarTail)
     line = next(line for line in formatted.splitlines() if line.strip().startswith(submodule.header.name))
@@ -182,19 +184,22 @@ def _formatted(source: str) -> str:
     return formatted
 
 
-def test_a_bare_time_value_initializer_keeps_the_keyword() -> None:
-    formatted = _formatted(_round_trip_source("LOCALVARIABLES\n   T: time := Time_Value;\n" + _ROUND_TRIP_MODULE_DEF))
-
-    assert "T: time := Time_Value;" in formatted
-    assert '"Time_Value"' not in formatted
-
-
-def test_a_bare_duration_value_initializer_keeps_the_marker() -> None:
+def test_a_quoted_time_value_initializer_round_trips() -> None:
     formatted = _formatted(
-        _round_trip_source("LOCALVARIABLES\n   D: duration := Duration_Value;\n" + _ROUND_TRIP_MODULE_DEF)
+        _round_trip_source(
+            'LOCALVARIABLES\n   T: time := Time_Value "2026-01-01-00:00:00.000";\n' + _ROUND_TRIP_MODULE_DEF
+        )
     )
 
-    assert "D: duration := Duration_Value;" in formatted
+    assert 'T: time := Time_Value "2026-01-01-00:00:00.000";' in formatted
+
+
+def test_a_quoted_duration_value_initializer_round_trips() -> None:
+    formatted = _formatted(
+        _round_trip_source('LOCALVARIABLES\n   D: duration := Duration_Value "500ms";\n' + _ROUND_TRIP_MODULE_DEF)
+    )
+
+    assert 'D: duration := Duration_Value "500ms";' in formatted
 
 
 def test_an_empty_record_description_is_preserved() -> None:
@@ -359,15 +364,16 @@ def test_a_group_connection_keeps_its_state_suffix() -> None:
     assert "(GroupConn = P:Old)" in formatted
 
 
-def test_a_parameter_mapping_keeps_state_suffixes_on_both_sides() -> None:
+def test_a_parameter_mapping_keeps_a_quoted_target_and_dotted_source_state() -> None:
     formatted = _formatted(
         _round_trip_source(
-            "SUBMODULES\n   Child Invocation ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0 ) : ModType ( P:Old => Q:New );\n"
+            "SUBMODULES\n"
+            "   Child Invocation ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0 ) : ModType ( 'P.Field' => Record.Field:Old );\n"
             + _ROUND_TRIP_MODULE_DEF
         )
     )
 
-    assert "P:Old => Q:New" in formatted
+    assert "'P.Field' => Record.Field:Old" in formatted
 
 
 def test_mixed_colour_blocks_keep_their_written_order() -> None:

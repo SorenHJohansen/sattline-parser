@@ -303,6 +303,8 @@ wheel, and the top-level package does not re-export them. Import
 | --- | --- |
 | Loading | `SattLineProject` (including `from_programs`, `load`, and `load_many`), `ProjectLoader`, `LoadMode`, `LoadValidation`, `TargetLoadResult` |
 | Models | `SattLineProgram`, `DependencyGraph`, `ProgramFormat`, `SidecarState` |
+| Dependencies | `DependencyDeclarations`, `DependencyEntry`, `DependencyNameProblem`, `MAX_DEPENDENCY_NAME_BYTES`, `parse_dependency_text`, `read_dependency_declarations` |
+| Resolution | `DefinitionNamespace`, `DefinitionResolver`, `DefinitionSelection`, `SelectionStatus`, `moduletype_resolver`, `datatype_resolver`, `resolve_program_key`, `lookup_dependencies_from_programs`, `dependency_entries_from_programs`, `dependency_entries_from_pairs` |
 | Identity | `UnitIdentity`, `ArtifactIdentity` |
 | Index | `ProjectIndex`, `DefinitionSite`, `UsageSite`, `SymbolKind`, `invoked_moduletypes` |
 | Diagnostics | `LoadDiagnostic`, `LoadDiagnosticKind` |
@@ -319,6 +321,30 @@ the missing case: `None` when no companion was found. `DistributionParseError`
 is a `ValueError` raised by the parser, not a `ProjectLoadError`; the loader
 wraps it in `ArtifactLoadError` or `DependencyParseError`. See
 [project.md](project.md#distribution-companion).
+
+`SattLineProgram.dependency_declarations` is a `DependencyDeclarations` carrying
+every raw sidecar entry and the effective lookup order. Each `DependencyEntry`
+exposes raw line text, its source span, the extracted logical name, the decoded
+effective name, the delivered name after the 100-byte native destination limit,
+duplicate occurrences, and normalization facts. Blank and space-only lines are
+ignored, ordinary spaces are trimmed, known path prefixes for `:`, `/`, `\`,
+and `%LIBS%` are removed before lookup while preserving original and extracted
+values, and unrecognised legacy separators are not guessed. A line over 100
+bytes is truncated on reading while the original text is preserved and the
+delivered name is reported. The effective list keeps one entry per folded name
+at its first position, a repeated name does not move that position, and lookup
+reads the list in reverse. `parse_dependency_text` builds this model from
+sidecar text. `DefinitionResolver` selects definitions from a requester unit,
+name, namespace, and effective list. It checks an optional system root, the
+requester's own declaration, then ordered external units, returning a
+`DefinitionSelection` with `SelectionStatus` `FOUND`, `MISSING`, or `PRIVATE`,
+the definition, the owning unit key, and the supplying dependency entry. A
+first private match returns a private result without retrying later
+definitions, and multiple dependencies never raise an ambiguity error.
+`moduletype_resolver` and `datatype_resolver` build the shared resolvers;
+`lookup_dependencies_from_programs` derives effective direct dependency keys in
+lookup order; `resolve_program_key` resolves a spelling to the caller's key
+space. See [project.md](project.md#dependencies-and-direct-visibility).
 
 `ProjectLoadError` and its subclasses expose `program`, `dependency`, `path`,
 and `source_line`. `path` is the artifact the failure is about, and
@@ -338,18 +364,23 @@ still reports its structural problems as `GraphicsMessage` values.
 insensitively, with a `DefinitionSite` or `UsageSite` per place. See
 [project.md](project.md#symbol-index).
 
-`invoked_moduletypes(programs, targets, *, closure_of=None)` is the reachability
-walk the loader uses to scope dependency validation. Its keys are the mapping
-keys the caller supplied: the loader passes its plan-key registry, while a
-caller that passes `SattLineProject.programs()` gets folded unit-name keys when
-`closure_of` is omitted. Its values are module-type names folded with
-`fold_identifier`. `closure_of(key)` must answer in the same key space as
-`programs`; mixing the two modes returns an empty result rather than raising.
+`invoked_moduletypes(programs, targets, *, lookup_dependencies=None, resolver=None)`
+is the reachability walk the loader uses to scope dependency validation. Its
+keys are the mapping keys the caller supplied: the loader passes its plan-key
+registry, while a caller that passes `SattLineProject.programs()` gets folded
+unit-name keys. Its values are module-type names folded with `fold_identifier`.
+`lookup_dependencies` maps each program key to its effective direct dependency
+keys in lookup order; when omitted, the default derives them from each
+program's dependency declarations. `resolver` lets the loader share the
+`DefinitionResolver` it uses for validation and cycle analysis. Every reference
+is selected through the ordered direct resolver: optional system root,
+referencing unit, then its effective direct dependency list in lookup order, and
+a private definition is not invoked from another unit.
 `SattLineProject.invoked_moduletypes(targets=None)` runs the same walk over the
 project's own view keys, so a consumer does not have to rebuild that key space.
-It follows resolved dependency edges, including an alias spelling, and every
-selected target appears in the result with an empty set when it reaches no
-module types.
+It follows resolved dependency edges, including an alias spelling, through the
+same direct lookup mapping, and every selected target appears in the result
+with an empty set when it reaches no module types.
 
 `ProjectIndex.definitions_of`, `ProjectIndex.usages_of`, and
 `ProjectIndex.defined_names` accept an optional `kind=SymbolKind` filter, so a

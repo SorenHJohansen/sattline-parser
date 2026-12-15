@@ -65,7 +65,7 @@ def _split_coordinate_items(items: list[TransformerItem]) -> tuple[list[float], 
         elif isinstance(item, CoordinateClipping):
             tails.extend(item.tails)
         elif isinstance(item, (int, float)):
-            values.append(float(item))
+            values.append(item if isinstance(item, float) else float(item))
     return values, tails
 
 
@@ -109,7 +109,7 @@ def _coordinate_clipping_groups(items: list[TransformerItem]) -> tuple[tuple[Nes
 
 
 def _float_values(items: list[TransformerItem]) -> list[float]:
-    return [float(item) for item in items if isinstance(item, (int, float))]
+    return [item if isinstance(item, float) else float(item) for item in items if isinstance(item, (int, float))]
 
 
 def _require_all[T](items: list[TransformerItem], expected: type[T], context: str) -> list[T]:
@@ -225,17 +225,19 @@ class ModuleLayoutMixin:
 
     def clip_value_tailed(self, items: list[TransformerItem]) -> ClipValue:
         """Grammar clip_value_tailed -> a numeric value and its coordinate tail."""
-        value = next((float(item) for item in items if isinstance(item, (int, float))), None)
-        if value is None:
+        raw = next((item for item in items if isinstance(item, (int, float))), None)
+        if not isinstance(raw, (int, float)):
             raise ValueError("clip_value_tailed expected a REAL value")
+        value = raw if isinstance(raw, float) else float(raw)
         tail = next((item.value for item in items if isinstance(item, CoordTail)), None)
         return ClipValue(value, tail)
 
     def clip_value_plain(self, items: list[TransformerItem]) -> ClipValue:
         """Grammar clip_value_plain -> a numeric value without a tail."""
-        value = next((float(item) for item in items if isinstance(item, (int, float))), None)
-        if value is None:
+        raw = next((item for item in items if isinstance(item, (int, float))), None)
+        if not isinstance(raw, (int, float)):
             raise ValueError("clip_value_plain expected a REAL value")
+        value = raw if isinstance(raw, float) else float(raw)
         return ClipValue(value)
 
     def clip_value(self, items: list[TransformerItem]) -> ClipValue:
@@ -285,7 +287,7 @@ class ModuleLayoutMixin:
                 continue
             if isinstance(value, (int, float, str)):
                 try:
-                    nums.append(float(value))
+                    nums.append(value if isinstance(value, float) else float(value))
                 except ValueError as exc:
                     raise ValueError(f"grid expected a numeric value; got {type(value).__name__}: {value!r}") from exc
                 continue

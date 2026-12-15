@@ -16,6 +16,9 @@ from sattline_parser.project import (
     LoadValidation,
     ModuleTypeCycleError,
     SattLineProject,
+    invoked_moduletypes,
+    lookup_dependencies_from_programs,
+    moduletype_resolver,
 )
 from sattline_parser.project import scope as scope_module
 from sattline_parser.project._cycles import cycle_key, dependency_cycles, first_cycle
@@ -37,6 +40,7 @@ def _source(
     typedefs: str = "",
     locals_block: str = "",
     body: str = "",
+    module_code: str = "",
 ) -> str:
     return (
         _HEADER.format(name=name)
@@ -47,7 +51,7 @@ BasePicture Invocation
 {typedefs}{locals_block}{body}
 ModuleDef
 ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
-ENDDEF (*BasePicture*);
+{module_code}ENDDEF (*BasePicture*);
 """
     )
 
@@ -188,13 +192,13 @@ def test_external_typedef_parameter_mapping_target_is_checked(tmp_path: Path) ->
     body = (
         "SUBMODULES\n"
         "   Child Invocation ( 0.1 , 0.1 , 0.0 , 0.4 , 0.4 ) : ChildType (\n"
-        '      Param.Value => "not an integer");\n'
+        '      Param => "not an integer");\n'
     )
     write_file(root, "Main.s", _source("Main", body=body))
     write_file(root, "Main.l", "Dep\n")
     diagnostics = _load(root, "Main").get("Main").diagnostics
     assert [diagnostic.code.value for diagnostic in diagnostics] == ["SL-V050"]
-    assert "Param.Value" in diagnostics[0].message
+    assert "Param" in diagnostics[0].message
 
 
 def test_external_record_fields_belong_to_the_defining_program(tmp_path: Path) -> None:
@@ -217,7 +221,7 @@ def test_external_record_fields_belong_to_the_defining_program(tmp_path: Path) -
         assert "MissingFieldType" in diagnostics[0].message
 
 
-def test_visible_definitions_come_from_the_dependency_closure(tmp_path: Path) -> None:
+def test_visible_definitions_come_from_direct_dependencies(tmp_path: Path) -> None:
     root = tmp_path / "libs"
     root.mkdir()
     hidden_type = (
@@ -737,7 +741,8 @@ def test_official_sidecar_cycle_is_rejected(tmp_path: Path) -> None:
         SattLineProject.load([root], mode=LoadMode.OFFICIAL, targets=("A",))
 
 
-def _moduletype(name: str, *, instantiates: str | None = None) -> str:
+def _moduletype(name: str, *, instantiates: str | None = None, private: bool = False) -> str:
+    marker = "PRIVATE_ " if private else ""
     submodules = ""
     if instantiates is not None:
         submodules = (
@@ -747,7 +752,7 @@ def _moduletype(name: str, *, instantiates: str | None = None) -> str:
             f"          ) : {instantiates};\n"
         )
     return (
-        f"   {name} = MODULEDEFINITION DateCode_ 1\n"
+        f"   {name} = {marker}MODULEDEFINITION DateCode_ 1\n"
         "   LOCALVARIABLES\n"
         "      Value: integer := 0;\n"
         f"{submodules}"
@@ -755,6 +760,26 @@ def _moduletype(name: str, *, instantiates: str | None = None) -> str:
         "   ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
         f"   ENDDEF (*{name}*);\n"
     )
+
+
+def _moduletype_calling(name: str, *children: str) -> str:
+    lines = [f"   {name} = MODULEDEFINITION DateCode_ 1", "   SUBMODULES"]
+    for index, child in enumerate(children):
+        lines.extend(
+            [
+                f"      Child{index} Invocation",
+                "         ( 0.0 , 0.0 , 0.0 , 0.4 , 0.4",
+                f"          ) : {child};",
+            ]
+        )
+    lines.extend(
+        [
+            "   ModuleDef",
+            "   ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )",
+            f"   ENDDEF (*{name}*);",
+        ]
+    )
+    return "\n".join(lines) + "\n"
 
 
 def _typedefinitions(*moduletypes: str) -> str:
@@ -1139,3 +1164,214 @@ def test_a_cycle_keeps_fold_pair_units_distinct(tmp_path: Path) -> None:
         _load(root, "Straße")
 
     assert excinfo.value.cycle == ("STRASSE", "STRAßE", "STRASSE")
+
+
+def _record_type(name: str, field_type: str) -> str:
+    return f"TYPEDEFINITIONS\n   {name} = RECORD DateCode_ 1\n      Value: {field_type};\n   ENDDEF (*{name}*);\n"
+
+
+def test_sidecar_lookup_order_selects_the_last_listed_module_type(tmp_path: Path) -> None:
+    root = tmp_path / "libs"
+    root.mkdir()
+    write_file(root, "First.s", _source("First", typedefs=_typedefinitions(_moduletype("SharedType"))))
+    write_file(root, "Last.s", _source("Last", typedefs=_typedefinitions(_moduletype("SharedType"))))
+    body = "SUBMODULES\n   Child Invocation ( 0.1 , 0.1 , 0.0 , 0.4 , 0.4 ) : SharedType;\n"
+    write_file(root, "Main.s", _source("Main", body=body))
+    write_file(root, "Main.l", "First\nLast\n")
+
+    project = _load(root, "Main", validate=LoadValidation.INVOKED)
+
+    project_result = project.invoked_moduletypes(("Main",))
+    reachability_result = invoked_moduletypes(project.programs(), ["Main"])
+    assert reachability_result == {"last": frozenset({"SHAREDTYPE"})}
+    assert project_result == {**reachability_result, "main": frozenset()}
+
+
+def test_sidecar_lookup_order_selects_the_last_listed_record(tmp_path: Path) -> None:
+    root = tmp_path / "libs"
+    root.mkdir()
+    write_file(root, "First.s", _source("First", typedefs=_record_type("SharedRecord", "boolean")))
+    write_file(root, "Last.s", _source("Last", typedefs=_record_type("SharedRecord", "integer")))
+    locals_block = "LOCALVARIABLES\n   Shared: SharedRecord;\n"
+    module_code = "ModuleCode\nEQUATIONBLOCK Eq COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :\n   Shared.Value = 1;\n"
+    write_file(root, "Main.s", _source("Main", locals_block=locals_block, module_code=module_code))
+    write_file(root, "Main.l", "First\nLast\n")
+
+    assert _load(root, "Main").get("Main").diagnostics == ()
+
+    write_file(root, "Main.l", "Last\nFirst\n")
+    diagnostics = _load(root, "Main").get("Main").diagnostics
+    assert [diagnostic.code.value for diagnostic in diagnostics] == ["SL-V029"]
+    assert "Shared.Value" in diagnostics[0].message
+
+
+def test_sidecar_duplicate_keeps_first_position_for_lookup(tmp_path: Path) -> None:
+    root = tmp_path / "libs"
+    root.mkdir()
+    write_file(root, "First.s", _source("First", typedefs=_typedefinitions(_moduletype("SharedType"))))
+    write_file(root, "Last.s", _source("Last", typedefs=_typedefinitions(_moduletype("SharedType"))))
+    body = "SUBMODULES\n   Child Invocation ( 0.1 , 0.1 , 0.0 , 0.4 , 0.4 ) : SharedType;\n"
+    write_file(root, "Main.s", _source("Main", body=body))
+    write_file(root, "Main.l", "First\nLast\nFirst\n")
+
+    project = _load(root, "Main", validate=LoadValidation.INVOKED)
+
+    assert project.invoked_moduletypes(("Main",)) == {"main": frozenset(), "last": frozenset({"SHAREDTYPE"})}
+
+
+def test_transitive_dependency_is_loaded_but_not_directly_visible(tmp_path: Path) -> None:
+    root = tmp_path / "libs"
+    root.mkdir()
+    write_file(root, "Base.s", _source("Base", typedefs=_record_type("BaseRecord", "integer")))
+    write_file(
+        root,
+        "Mid.s",
+        _source(
+            "Mid",
+            typedefs=_record_type("MidRecord", "integer"),
+            locals_block="LOCALVARIABLES\n   BaseValue: BaseRecord;\n",
+        ),
+    )
+    write_file(root, "Mid.l", "Base\n")
+    write_file(
+        root,
+        "Main.s",
+        _source(
+            "Main",
+            locals_block="LOCALVARIABLES\n   MidValue: MidRecord;\n   BaseValue: BaseRecord;\n",
+        ),
+    )
+    write_file(root, "Main.l", "Mid\n")
+
+    project = _load(root, "Main")
+
+    assert set(project.programs()) == {"base", "main", "mid"}
+    assert project.get("Mid").diagnostics == ()
+    diagnostics = project.get("Main").diagnostics
+    assert [diagnostic.code.value for diagnostic in diagnostics] == ["SL-V020"]
+    assert "BaseRecord" in diagnostics[0].message
+
+
+def test_private_direct_invocation_is_refused_while_wrapper_child_is_reached(tmp_path: Path) -> None:
+    root = tmp_path / "libs"
+    root.mkdir()
+    typedefs = _typedefinitions(
+        _moduletype("SecretType", private=True),
+        _moduletype("WrapperType", instantiates="SecretType"),
+    )
+    write_file(root, "Lib.s", _source("Lib", typedefs=typedefs))
+    wrapper_body = "SUBMODULES\n   Child Invocation ( 0.1 , 0.1 , 0.0 , 0.4 , 0.4 ) : WrapperType;\n"
+    direct_body = "SUBMODULES\n   Child Invocation ( 0.1 , 0.1 , 0.0 , 0.4 , 0.4 ) : SecretType;\n"
+    write_file(root, "Main.s", _source("Main", body=wrapper_body))
+    write_file(root, "Main.l", "Lib\n")
+    write_file(root, "Direct.s", _source("Direct", body=direct_body))
+    write_file(root, "Direct.l", "Lib\n")
+
+    project = SattLineProject.load(
+        [root],
+        mode=LoadMode.DRAFT,
+        targets=("Main", "Direct"),
+        validate=LoadValidation.INVOKED,
+    )
+
+    assert project.invoked_moduletypes(("Main",)) == {
+        "main": frozenset(),
+        "lib": frozenset({"WRAPPERTYPE", "SECRETTYPE"}),
+    }
+    assert project.invoked_moduletypes(("Direct",)) == {"direct": frozenset()}
+
+
+def test_cycle_edges_use_the_selected_owner_and_direct_visibility() -> None:
+    main_code = parse_source_text(
+        _source(
+            "Main",
+            typedefs=_typedefinitions(_moduletype_calling("MainType", "SharedType", "HiddenType")),
+        )
+    )
+    first_code = parse_source_text(_source("First", typedefs=_typedefinitions(_moduletype("SharedType"))))
+    last_code = parse_source_text(_source("Last", typedefs=_typedefinitions(_moduletype("SharedType"))))
+    mid_code = parse_source_text(_source("Mid"))
+    base_code = parse_source_text(_source("Base", typedefs=_typedefinitions(_moduletype("HiddenType"))))
+    programs = {
+        "Main": SattLineProgram(name="Main", code=main_code, dependencies=("First", "Last", "Mid")),
+        "First": SattLineProgram(name="First", code=first_code),
+        "Last": SattLineProgram(name="Last", code=last_code),
+        "Mid": SattLineProgram(name="Mid", code=mid_code, dependencies=("Base",)),
+        "Base": SattLineProgram(name="Base", code=base_code),
+    }
+    resolver = moduletype_resolver(programs, lookup_dependencies_from_programs(programs))
+
+    edges, _, _ = scope_module._moduletype_edges(programs, resolver)
+
+    assert edges["Main"] == (("Main\x00MAINTYPE", "Last\x00SHAREDTYPE"),)
+
+
+def test_visible_plan_keys_are_memoized() -> None:
+    code = parse_source_text(_source("Plain"))
+    program = SattLineProgram(name="Plain", code=code)
+    validator = ProjectValidator(
+        validate=LoadValidation.NONE,
+        registry={"plain": program},
+        resolved_dependencies={"plain": ()},
+        target_plan_keys={"plain"},
+    )
+
+    assert validator.visible_plan_keys("plain") == frozenset({"plain"})
+    assert validator.visible_plan_keys("plain") == frozenset({"plain"})
+
+
+def test_path_prefixed_sidecar_agrees_across_loader_project_and_reachability(tmp_path: Path) -> None:
+    root = tmp_path / "libs"
+    root.mkdir()
+    write_file(root, "PathLib.s", _source("PathLib", typedefs=_typedefinitions(_moduletype("SharedType"))))
+    body = "SUBMODULES\n   Child Invocation ( 0.1 , 0.1 , 0.0 , 0.4 , 0.4 ) : SharedType;\n"
+    write_file(root, "Main.s", _source("Main", body=body))
+    write_file(root, "Main.l", "C:\\Libraries\\PathLib\n")
+
+    project = _load(root, "Main", validate=LoadValidation.INVOKED)
+
+    entry = project.get("Main").dependency_declarations.entries[0]
+    assert entry.text == "C:\\Libraries\\PathLib"
+    assert entry.logical_name == "PathLib"
+    assert entry.effective_name == "PathLib"
+    assert entry.delivered_name == "PathLib"
+    assert entry.path_prefix == "C:\\Libraries\\"
+    assert entry.truncated is False
+    assert project.get("PathLib").source_path == root / "PathLib.s"
+    assert project.dependencies_of("Main") == ("PathLib",)
+    reachability = invoked_moduletypes(project.programs(), ["Main"])
+    assert reachability == {"pathlib": frozenset({"SHAREDTYPE"})}
+    assert project.invoked_moduletypes(("Main",)) == {**reachability, "main": frozenset()}
+
+
+def test_truncated_sidecar_agrees_across_loader_project_and_reachability(tmp_path: Path) -> None:
+    root = tmp_path / "libs"
+    root.mkdir()
+    logical = "T" * 105
+    delivered = "T" * 100
+    write_file(
+        root,
+        f"{delivered}.s",
+        _source(delivered, typedefs=_typedefinitions(_moduletype("SharedType"))),
+    )
+    body = "SUBMODULES\n   Child Invocation ( 0.1 , 0.1 , 0.0 , 0.4 , 0.4 ) : SharedType;\n"
+    write_file(root, "Main.s", _source("Main", body=body))
+    write_file(root, "Main.l", f"{logical}\n")
+
+    project = _load(root, "Main", validate=LoadValidation.INVOKED)
+
+    entry = project.get("Main").dependency_declarations.entries[0]
+    assert entry.text == logical
+    assert entry.logical_name == logical
+    assert entry.effective_name == logical
+    assert entry.delivered_name == delivered
+    assert entry.folded_name == delivered.upper()
+    assert entry.truncated is True
+    assert entry.problem is None
+    assert project.get(delivered).source_path == root / f"{delivered}.s"
+    assert project.get(logical).source_path == root / f"{delivered}.s"
+    assert project.dependencies_of("Main") == (logical,)
+    reachability = invoked_moduletypes(project.programs(), ["Main"])
+    expected = {delivered.casefold(): frozenset({"SHAREDTYPE"})}
+    assert reachability == expected
+    assert project.invoked_moduletypes(("Main",)) == {**expected, "main": frozenset()}

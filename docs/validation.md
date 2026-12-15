@@ -69,11 +69,11 @@ validator does not model a complete system module-type environment.
 The single-file caller may legitimately reference a datatype that lives in
 another file it has not loaded. `allow_unresolved_external_datatypes=True`
 suppresses only unknown-name findings. It does not suppress typo suggestions or
-local rules. The project loader never sets it: a project load has the whole
-closure, or it raises. When the caller does hold the dependency definitions, it
-passes them through `parse_and_validate`, which forwards the same three
-arguments to the validator; it does not have to call `validate_basepicture`
-itself.
+local rules. The project loader never sets it: a project load builds a complete
+registry and resolves direct visibility from it, or it raises. When the caller
+does hold the dependency definitions, it passes them through
+`parse_and_validate`, which forwards the same three arguments to the validator;
+it does not have to call `validate_basepicture` itself.
 
 ### Depth bound
 
@@ -151,7 +151,7 @@ them, not a separate scope.
 | `code.py` | Module code and SFC: expressions, assignments, calls, conditions, `:Old`/`:New`, const writes, sequence structure, fork targets |
 | `sequences.py` | SFC position grammar: S/T/M body shapes for closed, transition, step, and open bodies |
 | `transfers.py` | Parameter-transfer type compatibility for a submodule or a module-type instance whose formals are known |
-| `parameter_mappings.py` | Submodule and module-type instance mappings: field access, literal and variable types |
+| `parameter_mappings.py` | Submodule and module-type instance mappings: targets, literal and variable types |
 | `typing.py` | Scalar families, literal inference, assignment and operand compatibility, datatype typo suggestions |
 | `type_graph.py` | Record field resolution and leaf-path expansion |
 | `symbols.py` | Scope chain and reference resolution |
@@ -168,7 +168,7 @@ typing that needs a validation scope stays in this layer.
 - The grammar rejects `On` and `Off` at a declaration position, so `SL-V034` is
   retired. A constructed AST that reuses one of those spellings, or any other
   reserved keyword, reports `SL-V039` instead.
-- Identifiers must be at most 20 characters and must not be a reserved keyword.
+- Identifiers must be at most 20 bytes including quote delimiters and must not be a reserved keyword.
   This covers parameters, locals, and module-code names in single modules and
   frame modules alike.
 - Sibling submodule instance labels must be unique within their declaration
@@ -307,21 +307,24 @@ reuse the name of an element inside its own body.
 - A repeated target is accepted. The first entry for a target is the one the
   instance uses, so a later entry with the same target is discarded and neither
   its source nor its datatype is checked.
-- Every live mapping is checked for field access, an unknown target field, a
-  source that does not resolve, and literal or variable type mismatch. The
-  checks are the same for a plain submodule as for a module-type instance.
-- A dotted target such as `Settings.Flag` resolves through the record's fields,
-  so the source is compared against the field's datatype rather than the
-  record's. A target field that the type graph cannot resolve is the
-  mapping-target rule's finding, and the transfer rule leaves it alone.
+- Every live mapping is checked for an unknown target, a source that does not
+  resolve, and literal or variable type mismatch. The checks are the same for a
+  plain submodule as for a module-type instance. A mapping target is one formal
+  identifier; a dotted text such as `Settings.Flag` is not a formal identifier
+  and is rejected by grammar. A hand-built model carrying a dotted target still
+  resolves through the record fields, and an unresolved field is the
+  mapping-target rule's finding.
 - An absent mapping target is silent. A formal parameter deleted from a
   definition leaves the instance mapping in place, which is how SattLine works,
   so the clause is inert rather than a local typo. When the target type comes
   from a definition that is not loaded, the formals are unknown and the target
   checks stay silent.
-- A module-type instance whose type is neither declared in the file nor visible
-  from a loaded dependency reports `SL-V058`. The single-file escape hatch
-  suppresses it; a project load always has the whole closure.
+- A module-type instance whose type is neither declared in the file nor directly
+  visible from a loaded dependency reports `SL-V058`. The single-file escape
+  hatch suppresses it; a project load resolves the type through the ordered
+  selector against the optional system root, the containing unit, and its
+  effective direct dependency list in lookup order, while loading still walks
+  the transitive closure.
 - Recursion between module types is a project-layer check. The single-file
   validator follows neither external definitions nor the full instantiation
   graph, so a file that only this file references can recurse without a
@@ -407,7 +410,7 @@ here. `sattline rules` exposes the same data on the command line.
 | `SL-V035` | `OLD_STATE_NOT_WRITABLE` | active | code | The `:Old` state of a State variable is read-only. |
 | `SL-V036` | `SEQUENCE_POSITION_INVALID` | active | sfc | SFC steps, transitions, and structural constructs must occupy valid positions. |
 | `SL-V037` | `SEQUENCE_FORK_TARGET_KIND` | active | sfc | A SEQFORK on a step must target a transition, and the reverse. |
-| `SL-V038` | `IDENTIFIER_TOO_LONG` | active | declarations | A declared identifier may be at most 20 characters. |
+| `SL-V038` | `IDENTIFIER_TOO_LONG` | active | declarations | A declared identifier may be at most 20 bytes including quote delimiters. |
 | `SL-V039` | `RESERVED_KEYWORD_NAME` | active | declarations | A declaration may not use a reserved SattLine keyword as its name. |
 | `SL-V040` | `DATATYPE_TOO_FEW_FIELDS` | retired | declarations | A DATATYPE declaration must declare at least one field. |
 | `SL-V041` | `COMPARE_INCOMPATIBLE_OPERANDS` | active | code | Comparison operators require compatible operand datatypes. |
@@ -417,7 +420,7 @@ here. `sattline rules` exposes the same data on the command line.
 | `SL-V045` | `STRING_ASSIGNMENT_NOT_ALLOWED` | active | code | A string variable is copied with CopyString or CopyVar, not assigned directly. |
 | `SL-V046` | `BUILTIN_ARG_NOT_VARIABLE` | active | code | An `in var` builtin parameter requires a variable reference argument. |
 | `SL-V047` | `BUILTIN_ARG_TYPE_MISMATCH` | active | code | A builtin argument must match its declared parameter datatype. |
-| `SL-V048` | `PARAMETER_MAPPING_TARGET_UNKNOWN` | active | mappings | A mapping target must name a field the resolved parameter exposes. |
+| `SL-V048` | `PARAMETER_MAPPING_TARGET_UNKNOWN` | active | mappings | A mapping target must name a formal parameter the resolved definition exposes. |
 | `SL-V049` | `PARAMETER_MAPPING_DUPLICATE_TARGET` | retired | mappings | A module-type instance may map each parameter target only once. |
 | `SL-V050` | `PARAMETER_MAPPING_TYPE_MISMATCH` | active | mappings | A module-type instance mapping value must match the parameter datatype. |
 | `SL-V051` | `STEP_AUTO_VARIABLE_UNAVAILABLE` | active | code | A step or sequence accessor requires the matching SeqControl or SeqTimer flag. |
@@ -481,14 +484,27 @@ The loader adds findings the single-file validator cannot know:
 
 | Finding | Why it needs the project |
 | --- | --- |
-| `DATECODE_CONFLICT` | The same module type or datatype is declared with different datecodes in the visible closure |
-| `UNKNOWN_MODULETYPE_NAME` | The validator emits it; a project load resolves the type against the visible closure, so the finding is final |
+| `DATECODE_CONFLICT` | The same module type or datatype is declared with different datecodes within one unit |
+| `UNKNOWN_MODULETYPE_NAME` | The validator emits it; a project load resolves the type through the ordered selector against the optional system root, containing unit, and effective direct dependency list in lookup order, so the finding is final |
 | `PARAM_TRANSFER_TYPE_MISMATCH` | The formal parameter is in another file |
 | `PARAMETER_MAPPING_TARGET_UNKNOWN` | The formal parameter is in another file |
 | `PARAMETER_MAPPING_TYPE_MISMATCH` | The formal parameter is in another file |
 
-The loader scopes datecode conflicts to a program's visible closure. Unrelated
+The loader scopes datecode conflicts to the unit that declares them. Unrelated
 programs that happen to declare the same name never conflict with each other.
+Definition selection takes the requester unit, name, namespace, and effective
+dependency list. It checks the optional system root, the requester's own local
+declaration, then ordered external units; loading still walks the transitive
+closure. A successful selection carries the definition, its owning unit, and
+the dependency entry that supplied it. Missing and private results are typed,
+and a first private match returns the private result without retrying later
+definitions. Multiple dependencies do not raise an ambiguity error because
+order chooses one. A private module type is invokable only from its defining
+unit. A public wrapper can invoke and export a private child, so its expansion
+is not pruned. The effective dependency list keeps the first position of each
+folded name and is searched in reverse, so the last listed unique dependency
+has first choice, and loading walks the effective edges from the end of the
+list.
 
 ## What validation deliberately does not do
 
@@ -512,9 +528,7 @@ where the source is merely unproven.
 | --- | --- |
 | Is an `AnyType` coordinate tail legal? | `SL-V032` exempts it, because `AnyType` proves nothing about the value. The tail is unproven rather than accepted. |
 | Does an out-of-range integer literal keep a value, and which one? | The parser normalises it to the 32-bit bound and records `clamped=True` alongside the written text. What the language stores or reports is not established, so no rule claims the stored value is the language's. |
-| Can a dependency expose its `PRIVATE_` module types to another unit? | File-local definitions win over same-named dependency definitions regardless of `PRIVATE_`. Filtering private definitions when importing a dependency is not established. |
-| Which definition wins when multiple dependencies declare the same name? | The validator's dependency order is not established as the bound dependency-list order used by the language resolver. |
-| Can `SL-V048` distinguish a formal deleted from the resolved definition from a misspelled target? | No. The finding names both causes, because the mapping and the definition are separate files and the validator sees only the loaded closure. |
+| Can `SL-V048` distinguish a formal deleted from the resolved definition from a misspelled target? | No. The finding names both causes, because the mapping and the definition are separate files and the validator sees only directly visible definitions. |
 
 ## Adding a rule
 

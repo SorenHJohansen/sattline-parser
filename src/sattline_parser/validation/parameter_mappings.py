@@ -1,8 +1,8 @@
 """Parameter mapping rules for submodule declarations and module-type instances.
 
 A mapping connects an actual source (a variable, a literal, or a global) to a
-formal module parameter. This module checks the target side (field access and
-unknown targets) and the value side (literal and variable datatypes). The same
+formal module parameter. This module checks the target side (unknown targets and hand-built
+field paths) and the value side (literal and variable datatypes). The same
 checks run for a module-type instance, a plain submodule declaration, and a
 module-type definition.
 
@@ -59,7 +59,7 @@ def check_parameter_mappings(
     sfc_names: Collection[str] = frozenset(),
     sfc_accessors: Mapping[str, frozenset[str]] | None = None,
 ) -> None:
-    """Check field access, unknown targets, and value datatypes.
+    """Check targets, hand-built field paths, and value datatypes.
 
     A mapping whose target the known formal list does not declare is a deleted
     formal, not a typo. SattLine keeps the mapping after the parameter is

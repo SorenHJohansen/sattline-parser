@@ -9,6 +9,7 @@ from sattline_parser.models.ast_model import (
     SingleModule,
 )
 from sattline_parser.names import fold_identifier
+from sattline_parser.project import SattLineProject
 from sattline_parser.project.models import SattLineProgram
 from sattline_parser.project.reachability import invoked_moduletypes, iter_moduletype_refs, visible_program_keys
 
@@ -44,11 +45,15 @@ def _program(
     return SattLineProgram(name=name, code=code, dependencies=dependencies)
 
 
+def _invoke(moduletype_name: str, name: str = "Call") -> ModuleTypeInstance:
+    return ModuleTypeInstance(header=_header(name), moduletype_name=moduletype_name)
+
+
 def _invocation(name: str) -> ModuleTypeInstance:
-    return ModuleTypeInstance(header=_header(name), moduletype_name="BType")
+    return _invoke("BType", name)
 
 
-def test_visible_program_keys_returns_loaded_transitive_dependencies() -> None:
+def test_visible_program_keys_returns_the_loading_closure() -> None:
     programs = {
         "a": _program("A", dependencies=("B", "Ghost", "A")),
         "b": _program("B", dependencies=("C",)),
@@ -162,3 +167,91 @@ def test_invoked_moduletypes_does_not_borrow_a_sharp_s_entry_for_a_view_key() ->
     }
 
     assert invoked_moduletypes(programs, ["strasse"]) == {"STRASSE": {fold_identifier("BType")}}
+
+
+def test_invoked_moduletypes_resolves_only_direct_dependencies() -> None:
+    main = _program(
+        "Main",
+        dependencies=("Mid",),
+        submodules=(SingleModule(header=_header("Main"), submodules=[_invoke("BaseType")]),),
+    )
+    programs = {
+        "main": main,
+        "mid": _program("Mid", dependencies=("Base",)),
+        "base": _program("Base", moduletypes=(ModuleTypeDef(name="BaseType"),)),
+    }
+
+    assert invoked_moduletypes(programs, ["main"]) == {}
+    direct = {
+        "main": _program(
+            "Main",
+            dependencies=("Base",),
+            submodules=(SingleModule(header=_header("Main"), submodules=[_invoke("BaseType")]),),
+        ),
+        "base": programs["base"],
+    }
+    assert invoked_moduletypes(direct, ["main"]) == {"base": {fold_identifier("BaseType")}}
+
+
+def test_invoked_moduletypes_refuses_a_private_type_from_another_unit() -> None:
+    secret = ModuleTypeDef(name="SecretType", is_private=True)
+    programs = {
+        "main": _program(
+            "Main",
+            dependencies=("Lib",),
+            submodules=(SingleModule(header=_header("Main"), submodules=[_invoke("SecretType")]),),
+        ),
+        "Lib": _program("Lib", moduletypes=(secret,)),
+    }
+
+    assert invoked_moduletypes(programs, ["main"]) == {}
+
+
+def test_invoked_moduletypes_allows_a_unit_its_own_private_type() -> None:
+    secret = ModuleTypeDef(name="SecretType", is_private=True)
+    library = _program(
+        "Lib",
+        moduletypes=(secret,),
+        submodules=(SingleModule(header=_header("Lib"), submodules=[_invoke("SecretType")]),),
+    )
+
+    assert invoked_moduletypes({"Lib": library}, ["Lib"]) == {"Lib": {fold_identifier("SecretType")}}
+
+
+def test_invoked_moduletypes_reaches_a_private_child_of_a_public_wrapper() -> None:
+    child = ModuleTypeDef(name="ChildType", is_private=True)
+    wrapper = ModuleTypeDef(
+        name="WrapperType",
+        submodules=[_invoke("ChildType", "Child")],
+    )
+    programs = {
+        "Main": _program(
+            "Main",
+            dependencies=("Lib",),
+            submodules=(SingleModule(header=_header("Main"), submodules=[_invoke("WrapperType")]),),
+        ),
+        "Lib": _program("Lib", moduletypes=(child, wrapper)),
+    }
+
+    assert invoked_moduletypes(programs, ["Main"]) == {
+        "Lib": {fold_identifier("WrapperType"), fold_identifier("ChildType")}
+    }
+
+
+def test_project_and_reachability_agree_on_direct_selected_definitions() -> None:
+    programs = {
+        "Main": _program(
+            "Main",
+            dependencies=("First", "Last"),
+            submodules=(SingleModule(header=_header("Main"), submodules=[_invoke("SharedType")]),),
+        ),
+        "First": _program("First", moduletypes=(ModuleTypeDef(name="SharedType"),)),
+        "Last": _program("Last", moduletypes=(ModuleTypeDef(name="SharedType"),)),
+    }
+    project = SattLineProject.from_programs(programs)
+
+    project_result = project.invoked_moduletypes(("Main",))
+    reachability_result = invoked_moduletypes(project.programs(), ["Main"])
+
+    assert reachability_result == {"last": {fold_identifier("SharedType")}}
+    assert project_result == {**reachability_result, "main": frozenset()}

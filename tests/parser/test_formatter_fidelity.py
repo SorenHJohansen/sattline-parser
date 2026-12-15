@@ -16,8 +16,8 @@ Pinned normalisations, all of them documented in ``docs/ast.md``:
 
 * keyword, modifier, and builtin-datatype case is folded through the language
   identifier table, because the model stores the canonical spelling;
-* a numeric token compares by value, because the formatter re-spells
-  ``1.00`` as ``1.0``;
+* a numeric token keeps its written spelling, including underscores and
+  exponent spelling, because the model preserves that spelling;
 * a declaration group is expanded to one declaration per name, because the
   model holds one ``Variable`` per name and the formatter regroups adjacent
   declarations that share a type;
@@ -272,11 +272,8 @@ def _canonical(tokens: list[_Token]) -> list[_Token]:
     for kind, value in tokens:
         if kind in _IGNORED_TOKENS:
             continue
-        if kind in {"SIGNED_INT", "SIGNED_INT_NOTAIL"}:
-            canonical.append(("NUMBER", str(int(value))))
-            continue
-        if kind in {"REAL", "REAL_NOTAIL"}:
-            canonical.append(("NUMBER", repr(float(value))))
+        if kind in {"SIGNED_INT", "SIGNED_INT_NOTAIL", "REAL", "REAL_NOTAIL"}:
+            canonical.append(("NUMBER", value))
             continue
         folded = value.casefold()
         if folded in _TRUE_WORDS:

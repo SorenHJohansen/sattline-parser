@@ -104,8 +104,10 @@ def test_modules_mixin_module_header_collects_argument_metadata() -> None:
     assert tuple_header.invoke_coord == (6.0, 7.0, 8.0, 9.0, 10.0)
     assert tuple_header.invocation_arguments == ("FreeArg",)
 
-    with pytest.raises(ValueError, match="module_header missing invoke_coord"):
-        mixin.module_header(_meta(line=1, column=1), ["BrokenHeader"])
+    bare_header = mixin.module_header(_meta(line=1, column=1), ["BareHeader"])
+    assert bare_header.name == "BareHeader"
+    assert bare_header.invoke_coord is None
+    assert bare_header.arguments == ModuleArguments()
 
 
 def test_modules_mixin_arguments_collect_every_typed_argument_kind() -> None:
@@ -295,10 +297,10 @@ def test_modules_mixin_variable_group_and_mapping_helpers_preserve_modifiers_and
     mapping = mixin.moduletype_par_transfer(
         _meta(line=9, column=3, start_pos=90, end_pos=100),
         [
-            parsed_name,
+            VarRef("Target"),
             GLOBAL_KEYWORD,
             DURATION_VALUE_SENTINEL,
-            VarRef("SourceVar"),
+            parsed_name,
         ],
     )
     variables = mixin.variable_group(
@@ -319,8 +321,8 @@ def test_modules_mixin_variable_group_and_mapping_helpers_preserve_modifiers_and
     scan_group = mixin.scan_group([GLOBAL_KEYWORD, parsed_name])
 
     assert parsed_name == VarRef("Pump.State", state="old", span=SourceSpan(start=90, end=100, line=9, column=3))
-    assert mapping.target == VarRef("Pump.State", state="old", span=SourceSpan(start=90, end=100, line=9, column=3))
-    assert mapping.source == VarRef("SourceVar")
+    assert mapping.target == VarRef("Target")
+    assert mapping.source == parsed_name
     assert mapping.source_type is MappingSource.VARIABLE
     assert mapping.is_duration is True
     assert mapping.is_source_global is True

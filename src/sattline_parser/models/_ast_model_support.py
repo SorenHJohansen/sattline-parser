@@ -15,6 +15,7 @@ if TYPE_CHECKING:
         GraphObject,
         InteractObject,
         ModuleCode,
+        ModuleSection,
         ModuleTypeDef,
         ModuleTypeInstance,
         ParameterMapping,
@@ -69,6 +70,14 @@ def datatype_def_list() -> list[DataType]:
 
 
 def moduletype_def_list() -> list[ModuleTypeDef]:
+    return []
+
+
+def module_declaration_list() -> list[DataType | ModuleTypeDef]:
+    return []
+
+
+def module_section_list() -> list[ModuleSection]:
     return []
 
 

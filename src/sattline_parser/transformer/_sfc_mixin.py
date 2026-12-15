@@ -45,6 +45,8 @@ from sattline_parser.models.expressions import (
 from ._comments_mixin import is_comment_tree
 from ._module_shared import (
     CodeBlockPayload,
+    LayoutPayload,
+    QuotedDescription,
     TransformerItem,
     TransformerTree,
     coord_pair,
@@ -57,21 +59,71 @@ from ._module_shared import (
 
 SfcBody = list[SFCBodyItem]
 
+_SEQUENCE_OPTION_SPELLINGS = frozenset(
+    {
+        const.GRAMMAR_VALUE_SEQCONTROL.casefold(),
+        const.GRAMMAR_VALUE_SEQTIMER.casefold(),
+    }
+)
+
+
+def _seq_control_options(tree: TransformerTree) -> tuple[str, ...]:
+    """Read the sequence option spellings in source order, repetitions kept."""
+    options: list[str] = []
+    stack: list[object] = list(reversed(tree_children(tree)))
+    while stack:
+        child = stack.pop()
+        if isinstance(child, (Token, str)):
+            spelling = str(child)
+        elif is_tree(child):
+            stack.extend(reversed(tree_children(child)))
+            continue
+        else:
+            continue
+        if spelling.casefold() in _SEQUENCE_OPTION_SPELLINGS:
+            options.append(spelling)
+    return tuple(options)
+
 
 def _seq_control_flags(tree: TransformerTree) -> tuple[bool, bool]:
     """Read the optional ``SeqControl``/``SeqTimer`` markers of a sequence."""
-    seqcontrol = False
-    seqtimer = False
+    folded = {option.casefold() for option in _seq_control_options(tree)}
+    return "seqcontrol" in folded, "seqtimer" in folded
+
+
+def _tree_layout(tree: TransformerTree) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """Read an untransformed ``layout`` Tree's two coordinate pairs, when present."""
+    coords: list[tuple[float, float]] = []
     for child in tree_children(tree):
-        if not isinstance(child, Token):
-            continue
-        # Keyword case is folded by the scanner, so compare folded.
-        spelling = str(child.value).casefold()
-        if spelling == const.GRAMMAR_VALUE_SEQCONTROL.casefold():
-            seqcontrol = True
-        elif spelling == const.GRAMMAR_VALUE_SEQTIMER.casefold():
-            seqtimer = True
-    return seqcontrol, seqtimer
+        child_coord = coord_pair(child)
+        if child_coord is not None:
+            coords.append(child_coord)
+    if len(coords) != 2:
+        return None
+    return coords[0], coords[1]
+
+
+def _apply_layout(
+    position: tuple[float, float] | None,
+    size: tuple[float, float] | None,
+    item: TransformerItem,
+) -> tuple[tuple[float, float] | None, tuple[float, float] | None] | None:
+    """Apply a layout payload or coordinate pair, returning ``None`` when none."""
+    if isinstance(item, LayoutPayload):
+        return item.position, item.size
+    coord = coord_pair(item)
+    if coord is not None:
+        if position is None:
+            return coord, size
+        if size is None:
+            return position, coord
+        return position, size
+    if is_tree(item) and item.data == "layout":
+        parsed = _tree_layout(item)
+        if parsed is not None:
+            return parsed
+        return position, size
+    return None
 
 
 def _sequence_code(tree: TransformerTree, rule: str = "sequence") -> list[SFCBodyItem]:
@@ -361,12 +413,39 @@ class SFCMixin:
                 flat.append(item)
         return Tree[object](const.KEY_SEQUENCE_BODY, flat)
 
-    @v_args(meta=True)
-    def sequence(self, meta: Meta, items: list[TransformerItem]) -> Sequence:
-        """Grammar sequence -> Sequence with name, position, size, seqcontrol/seqtimer flags, code."""
-        name: str | None = None
+    def quoted_description(self, items: list[TransformerItem]) -> QuotedDescription:
+        """Grammar quoted_description -> the unquoted description payload."""
+        for item in items:
+            if isinstance(item, Token):
+                continue
+            if isinstance(item, str):
+                return QuotedDescription(item)
+        raise ValueError(f"quoted_description expected a STRING; got: {items!r}")
+
+    def layout(self, items: list[TransformerItem]) -> LayoutPayload:
+        """Grammar layout -> the required coordinate/size pair."""
         position: tuple[float, float] | None = None
         size: tuple[float, float] | None = None
+        for item in items:
+            coord = coord_pair(item)
+            if coord is None:
+                continue
+            if position is None:
+                position = coord
+            elif size is None:
+                size = coord
+        if position is None or size is None:
+            raise ValueError("layout expected codeblock_coord and objsizedef")
+        return LayoutPayload(position=position, size=size)
+
+    @v_args(meta=True)
+    def sequence(self, meta: Meta, items: list[TransformerItem]) -> Sequence:
+        """Grammar sequence -> Sequence with optional description, layout and options."""
+        name: str | None = None
+        description: str | None = None
+        position: tuple[float, float] | None = None
+        size: tuple[float, float] | None = None
+        seq_options: list[str] = []
         seqcontrol = False
         seqtimer = False
         code: list[SFCBodyItem] = []
@@ -381,6 +460,10 @@ class SFCMixin:
                     seqtype = const.GRAMMAR_VALUE_OPENSEQUENCE
                 continue
 
+            if isinstance(item, QuotedDescription):
+                description = item.text
+                continue
+
             if isinstance(item, int) and not isinstance(item, bool):
                 if layer_info is None:
                     layer_info = item
@@ -390,31 +473,29 @@ class SFCMixin:
                 name = item
                 continue
 
-            coord = coord_pair(item)
-            if coord is not None:
-                if position is None:
-                    position = coord
-                elif size is None:
-                    size = coord
+            layout = _apply_layout(position, size, item)
+            if layout is not None:
+                position, size = layout
                 continue
 
             if is_tree(item) and item.data == const.KEY_SEQ_CONTROL_OPS:
-                seqcontrol, seqtimer = _seq_control_flags(item)
+                seq_options.extend(_seq_control_options(item))
+                control, timer = _seq_control_flags(item)
+                seqcontrol = seqcontrol or control
+                seqtimer = seqtimer or timer
                 continue
 
             if is_tree(item) and item.data == const.KEY_SEQUENCE_BODY:
                 code = _sequence_code(item)
 
-        if position is None:
-            raise ValueError("Position can't be None")
-        if size is None:
-            raise ValueError("Size can't be None")
-
+        options_tuple = tuple(seq_options)
         return Sequence(
             name=name,
             type=seqtype,
+            description=description,
             position=position,
             size=size,
+            seq_options=options_tuple,
             seqcontrol=seqcontrol,
             seqtimer=seqtimer,
             code=code,
@@ -424,12 +505,13 @@ class SFCMixin:
 
     @v_args(meta=True)
     def equationblock(self, meta: Meta, items: list[TransformerItem]) -> Equation:
-        """Grammar equationblock -> Equation; name/position/size are optional.
+        """Grammar equationblock -> Equation; name/description/layout are optional.
 
         The form accepts ``EQUATIONBLOCK``/``EQUATIONS`` with no name and no
         coordinate/size metadata, so absence is preserved as ``None``.
         """
         name: str | None = None
+        description: str | None = None
         position: tuple[float, float] | None = None
         size: tuple[float, float] | None = None
         code: list[CodeItem] = []
@@ -442,7 +524,11 @@ class SFCMixin:
                     kind = "equations"
                 continue
 
-            if isinstance(item, int):
+            if isinstance(item, QuotedDescription):
+                description = item.text
+                continue
+
+            if isinstance(item, int) and not isinstance(item, bool):
                 if layer_info is None:
                     layer_info = item
                 continue
@@ -451,12 +537,9 @@ class SFCMixin:
                 name = item
                 continue
 
-            coord = coord_pair(item)
-            if coord is not None:
-                if position is None:
-                    position = coord
-                elif size is None:
-                    size = coord
+            layout = _apply_layout(position, size, item)
+            if layout is not None:
+                position, size = layout
                 continue
 
             if isinstance(item, (Assignment, FuncCallStmt, IfStmt, CodeComment)):
@@ -467,6 +550,7 @@ class SFCMixin:
         return Equation(
             kind=kind,
             name=name,
+            description=description,
             position=position,
             size=size,
             code=code,

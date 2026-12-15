@@ -209,7 +209,52 @@ def test_project_invoked_moduletypes_follows_a_resolved_alias_dependency(tmp_pat
     assert reachable["main"] == frozenset()
 
 
-def test_project_invoked_moduletypes_walks_a_diamond_once() -> None:
+def _moduletype_source(name: str, definitions: tuple[tuple[str, tuple[str, ...]], ...]) -> str:
+    blocks: list[str] = []
+    for type_name, instances in definitions:
+        lines = [
+            f"   {type_name} = MODULEDEFINITION DateCode_ 1",
+            "   LOCALVARIABLES",
+            "      Value: integer := 0;",
+        ]
+        if instances:
+            lines.append("   SUBMODULES")
+            for index, instance in enumerate(instances):
+                lines.extend(
+                    [
+                        f"      Child{index} Invocation",
+                        "         ( 0.0 , 0.0 , 0.0 , 0.4 , 0.4",
+                        f"          ) : {instance};",
+                    ]
+                )
+        lines.extend(
+            [
+                "   ModuleDef",
+                "   ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )",
+                f"   ENDDEF (*{type_name}*);",
+            ]
+        )
+        blocks.append("\n".join(lines) + "\n")
+    typedefs = "TYPEDEFINITIONS\n" + "".join(blocks) if blocks else ""
+    return (
+        f'"Syntax version 2.23, date: 2026-06-19-12:00:00.000 N"\n'
+        f'"Original file date: ---"\n'
+        f'"Program date: 2026-06-19-12:00:00.000, name: {name}"\n'
+        "\n"
+        "BasePicture Invocation\n"
+        "   ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0\n"
+        "    ) : MODULEDEFINITION DateCode_ 1\n"
+        "\n"
+        f"{typedefs}"
+        "\n"
+        "ModuleDef\n"
+        "ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        "\n"
+        "ENDDEF (*BasePicture*);\n"
+    )
+
+
+def test_project_invoked_moduletypes_does_not_borrow_a_transitive_dependency_type() -> None:
     project = SattLineProject.from_programs(
         {
             "Main": SattLineProgram(
@@ -221,7 +266,40 @@ def test_project_invoked_moduletypes_walks_a_diamond_once() -> None:
         }
     )
 
-    assert project.invoked_moduletypes(("Main",))["base"] == frozenset({"PUMPTYPE"})
+    assert project.invoked_moduletypes(("Main",)) == {"main": frozenset()}
+
+
+def test_project_invoked_moduletypes_walks_a_diamond_once_with_direct_references() -> None:
+    project = SattLineProject.from_programs(
+        {
+            "Main": SattLineProgram(
+                name="Main",
+                code=parse_source_text(_moduletype_source("Main", (("MainType", ("LeftType", "RightType")),))),
+                dependencies=("Left", "Right"),
+            ),
+            "Left": SattLineProgram(
+                name="Left",
+                code=parse_source_text(_moduletype_source("Left", (("LeftType", ("BaseType",)),))),
+                dependencies=("Base",),
+            ),
+            "Right": SattLineProgram(
+                name="Right",
+                code=parse_source_text(_moduletype_source("Right", (("RightType", ("BaseType",)),))),
+                dependencies=("Base",),
+            ),
+            "Base": SattLineProgram(
+                name="Base",
+                code=parse_source_text(_moduletype_source("Base", (("BaseType", ()),))),
+            ),
+        }
+    )
+
+    assert project.invoked_moduletypes(("Main",)) == {
+        "main": frozenset(),
+        "left": frozenset({"LEFTTYPE"}),
+        "right": frozenset({"RIGHTTYPE"}),
+        "base": frozenset({"BASETYPE"}),
+    }
 
 
 def test_index_walks_each_ast_once(monkeypatch: pytest.MonkeyPatch) -> None:

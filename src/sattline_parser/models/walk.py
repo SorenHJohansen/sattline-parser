@@ -111,6 +111,7 @@ _NODE_TYPES: tuple[type[object], ...] = (
     m.ModuleCode,
     m.ModuleDef,
     m.ModuleHeader,
+    m.ModuleSection,
     m.ModuleTypeDef,
     m.ModuleTypeInstance,
     m.ParameterMapping,
@@ -182,6 +183,7 @@ _FIELD_SPECS: _FieldSpecs = {
         "trailing_comments": "node",
         "datecode": "leaf",
         "is_frame_module": "leaf",
+        "sections": "node",
     },
     m.CodeComment: {"text": "leaf", "span": "leaf"},
     HeaderInfo: {
@@ -203,6 +205,7 @@ _FIELD_SPECS: _FieldSpecs = {
     m.Equation: {
         "kind": "leaf",
         "name": "leaf",
+        "description": "leaf",
         "position": "leaf",
         "size": "leaf",
         "code": "node",
@@ -219,6 +222,7 @@ _FIELD_SPECS: _FieldSpecs = {
         "modulecode": "node",
         "parametermappings": "node",
         "trailing_comments": "node",
+        "sections": "node",
     },
     m.GraphObject: {"type": "leaf", "properties": "properties", "span": "leaf"},
     m.InteractObject: {"type": "leaf", "properties": "properties", "span": "leaf"},
@@ -245,6 +249,16 @@ _FIELD_SPECS: _FieldSpecs = {
         "coordinate_tails": "leaf",
         "coordinate_clippings": "leaf",
     },
+    m.ModuleSection: {
+        "kind": "leaf",
+        "definitions_kind": "leaf",
+        "declarations": "node",
+        "variables": "node",
+        "submodules": "node",
+        "moduledef": "node",
+        "modulecode": "node",
+        "span": "leaf",
+    },
     m.ModuleTypeDef: {
         "name": "leaf",
         "datecode": "leaf",
@@ -261,6 +275,7 @@ _FIELD_SPECS: _FieldSpecs = {
         "declaration_span": "leaf",
         "description_comments": "node",
         "trailing_comments": "node",
+        "sections": "node",
     },
     m.ModuleTypeInstance: {
         "header": "node",
@@ -293,8 +308,10 @@ _FIELD_SPECS: _FieldSpecs = {
     m.Sequence: {
         "name": "leaf",
         "type": "leaf",
+        "description": "leaf",
         "position": "leaf",
         "size": "leaf",
+        "seq_options": "leaf",
         "seqcontrol": "leaf",
         "seqtimer": "leaf",
         "code": "node",
@@ -311,6 +328,7 @@ _FIELD_SPECS: _FieldSpecs = {
         "modulecode": "node",
         "parametermappings": "node",
         "trailing_comments": "node",
+        "sections": "node",
     },
     m.Variable: {
         "name": "leaf",
@@ -381,10 +399,41 @@ _FIELD_SPECS: _FieldSpecs = {
     TailedClause: {"key": "leaf", "value": "value", "tail": "value", "span": "leaf"},
     TernaryOp: {"branches": "value", "else_expr": "value", "span": "leaf"},
     UnaryOp: {"op": "leaf", "operand": "value", "span": "leaf"},
-    VarRef: {"name": "leaf", "state": "leaf", "span": "leaf"},
+    VarRef: {"name": "leaf", "state": "leaf", "span": "leaf", "segments": "leaf"},
     VarTail: {"direction": "leaf", "value": "value", "span": "leaf"},
     ZoomLimits: {"minimum": "leaf", "maximum": "leaf", "span": "leaf"},
 }
+
+#: Module containers that expose the same body nodes through both ordered
+#: ``sections`` and the flattened aggregate fields.
+_MODULE_SECTION_CONTAINERS: tuple[type[object], ...] = (
+    m.BasePicture,
+    m.SingleModule,
+    m.FrameModule,
+    m.ModuleTypeDef,
+)
+
+#: Aggregate fields on a module container that duplicate its ``sections``.
+_MODULE_AGGREGATE_FIELDS: frozenset[str] = frozenset(
+    {
+        "datatype_defs",
+        "moduletype_defs",
+        "moduleparameters",
+        "localvariables",
+        "submodules",
+        "moduledef",
+        "modulecode",
+    }
+)
+
+
+def _has_module_sections(node: object) -> bool:
+    """True when *node* is a module container carrying ordered sections."""
+    if not isinstance(node, _MODULE_SECTION_CONTAINERS):
+        return False
+    sections = dataclass_field_value(node, "sections")
+    return _is_list_or_tuple(sections) and len(sections) > 0
+
 
 #: Node-bearing keys of ``GraphProperties`` in the order the walker visits them.
 #: The non-node keys stay in the tuple so a property added to the TypedDict
@@ -694,14 +743,25 @@ def _iter_child_entries(node: object) -> Iterator[_Child]:
     specs = _FIELD_SPECS.get(type(node))
     if specs is None:
         return
+    use_sections = _has_module_sections(node)
+    sections_emitted = False
     for name, kind in specs.items():
         if kind == "leaf":
+            continue
+        if use_sections and name in _MODULE_AGGREGATE_FIELDS:
+            if not sections_emitted:
+                sections_emitted = True
+                yield from _descend("sections", dataclass_field_value(node, "sections"), "sections", ())
+            continue
+        if use_sections and name == "sections":
             continue
         value = dataclass_field_value(node, name)
         if kind == "properties":
             yield from _property_entries(cast("m.GraphObject | m.InteractObject", node))
             continue
         yield from _descend(name, value, name, ())
+    if use_sections and not sections_emitted:
+        yield from _descend("sections", dataclass_field_value(node, "sections"), "sections", ())
 
 
 def iter_child_nodes(node: object) -> Iterator[tuple[str, object]]:

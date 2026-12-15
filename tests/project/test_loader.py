@@ -31,6 +31,7 @@ from sattline_parser.project import (
     DependencyNotFoundError,
     DependencyParseError,
     LoadMode,
+    ProjectLoader,
     ProjectLoadError,
     SattLineProject,
     StructuralProjectError,
@@ -237,9 +238,8 @@ def test_load_diamond_dependency_loads_once(tmp_path: Path) -> None:
     write_file(tmp_path, "C.s", _CODE)
     project = _load(tmp_path)
     assert len(project.programs()) == 4
-    # Dependents are spelled the way each dependent declares itself, matching
-    # ``dependencies_of``.
-    assert project.dependents_of("C") == ("A", "B")
+    # Loading walks the effective list from the end, so B is planned before A.
+    assert project.dependents_of("C") == ("B", "A")
     assert project.graph().nodes == ("a", "b", "c", "main")
 
 
@@ -319,6 +319,137 @@ def test_load_missing_dependency_raises(tmp_path: Path) -> None:
         _load(tmp_path)
     assert exc_info.value.program == "Main"
     assert exc_info.value.dependency == "Ghost"
+
+
+def test_load_unsafe_dependency_raises_and_preserves_the_logical_name(tmp_path: Path) -> None:
+    root = tmp_path / "libs"
+    write_file(root, "Main.s", _CODE)
+    write_file(root, "Main.l", "C:\\Libraries\\Bad*Name\n")
+
+    with pytest.raises(DependencyNotFoundError) as exc_info:
+        _load(root)
+
+    assert exc_info.value.program == "Main"
+    assert exc_info.value.dependency == "Bad*Name"
+    assert "unsafe dependency name" in str(exc_info.value)
+    assert "Bad*Name" in str(exc_info.value)
+
+
+def test_load_path_prefixed_dependencies_resolve_extracted_names(tmp_path: Path) -> None:
+    root = tmp_path / "libs"
+    write_file(root, "Main.s", _CODE)
+    write_file(
+        root,
+        "Main.l",
+        "C:\\Libraries\\LibA\nFolder/Other/LibB\n\\server\\share\\LibC\n%LIBS%\\LibD\n",
+    )
+    for name in ("LibA", "LibB", "LibC", "LibD"):
+        write_file(root, f"{name}.s", _source(name))
+
+    project = _load(root)
+
+    assert set(project.programs()) == {"liba", "libb", "libc", "libd", "main"}
+    entries = project.get("Main").dependency_declarations.entries
+    assert [entry.logical_name for entry in entries] == ["LibA", "LibB", "LibC", "LibD"]
+    assert [entry.path_prefix for entry in entries] == [
+        "C:\\Libraries\\",
+        "Folder/Other/",
+        "\\server\\share\\",
+        "%LIBS%\\",
+    ]
+    assert project.dependencies_of("Main") == ("LibA", "LibB", "LibC", "LibD")
+
+
+def test_load_a_21_character_dependency_is_not_truncated(tmp_path: Path) -> None:
+    name = "A" * 21
+    write_file(tmp_path, "Main.s", _CODE)
+    write_file(tmp_path, "Main.l", f"{name}\n")
+    write_file(tmp_path, f"{name}.s", _source(name))
+
+    project = _load(tmp_path)
+
+    assert project.get(name).source_path == tmp_path / f"{name}.s"
+    declarations = project.get("Main").dependency_declarations
+    (entry,) = declarations.entries
+    assert entry.text == name
+    assert entry.logical_name == name
+    assert entry.effective_name == name
+    assert entry.delivered_name == name
+    assert entry.truncated is False
+    assert entry.is_overlong is False
+    assert entry.problem is None
+    assert declarations.effective_names == (name,)
+    assert declarations.lookup_names == (name,)
+
+
+def test_load_truncated_dependency_resolves_the_delivered_name(tmp_path: Path) -> None:
+    logical = "A" * 105
+    delivered = "A" * 100
+    write_file(tmp_path, "Main.s", _CODE)
+    write_file(tmp_path, "Main.l", f"{logical}\n")
+    write_file(tmp_path, f"{delivered}.s", _source(delivered))
+
+    project = _load(tmp_path)
+
+    entry = project.get("Main").dependency_declarations.entries[0]
+    assert entry.text == logical
+    assert entry.logical_name == logical
+    assert entry.effective_name == logical
+    assert entry.delivered_name == delivered
+    assert entry.truncated is True
+    assert entry.problem is None
+    assert project.get(delivered).source_path == tmp_path / f"{delivered}.s"
+    assert project.dependencies_of("Main") == (logical,)
+    assert project.dependents_of(delivered) == ("Main",)
+    assert project.graph().edges == (("main", delivered.casefold()),)
+
+
+def test_load_truncated_missing_dependency_mentions_the_100_byte_limit(tmp_path: Path) -> None:
+    name = "A" * 105
+    write_file(tmp_path, "Main.s", _CODE)
+    write_file(tmp_path, "Main.l", f"{name}\n")
+
+    with pytest.raises(DependencyNotFoundError) as exc_info:
+        _load(tmp_path)
+
+    assert exc_info.value.dependency == name
+    assert "truncated to 100 bytes" in str(exc_info.value)
+
+
+def test_planner_walks_effective_dependency_edges_from_the_end(tmp_path: Path) -> None:
+    write_file(tmp_path, "Main.s", _CODE)
+    write_file(tmp_path, "Main.l", "First\nLast\nFirst\n")
+    write_file(tmp_path, "First.s", _CODE)
+    write_file(tmp_path, "Last.s", _CODE)
+    loader = ProjectLoader(roots=[tmp_path], mode=LoadMode.DRAFT, debug=None, cache_dir=None)
+
+    programs = loader.resolve(("Main",))
+    keys = {program.name.casefold(): key for key, program in loader._registry.items()}
+    expected = (keys["last"], keys["first"])
+
+    assert set(programs) == {"first", "last", "main"}
+    assert loader._planner.resolved_dependencies[keys["main"]] == expected
+    assert loader._planner.lookup_dependencies[keys["main"]] == expected
+    assert [program.name for program in loader._registry.values()] == ["Last", "First", "Main"]
+
+
+def test_planner_lookup_dependencies_excludes_transitive_dependencies(tmp_path: Path) -> None:
+    write_file(tmp_path, "Main.s", _CODE)
+    write_file(tmp_path, "Main.l", "Mid\n")
+    write_file(tmp_path, "Mid.s", _CODE)
+    write_file(tmp_path, "Mid.l", "Base\n")
+    write_file(tmp_path, "Base.s", _CODE)
+    loader = ProjectLoader(roots=[tmp_path], mode=LoadMode.DRAFT, debug=None, cache_dir=None)
+
+    programs = loader.resolve(("Main",))
+    keys = {program.name.casefold(): key for key, program in loader._registry.items()}
+    lookup = loader._planner.lookup_dependencies
+
+    assert set(programs) == {"base", "main", "mid"}
+    assert lookup[keys["main"]] == (keys["mid"],)
+    assert lookup[keys["mid"]] == (keys["base"],)
+    assert lookup[keys["base"]] == ()
+    assert keys["base"] not in lookup[keys["main"]]
 
 
 def test_load_missing_target_raises_without_dependency(tmp_path: Path) -> None:
@@ -1452,7 +1583,7 @@ def test_a_shared_dependency_is_parsed_once(tmp_path: Path, workers: int, monkey
     dispatched = _record_dispatched(monkeypatch) if workers > 1 else []
     project = _load(tmp_path, targets=("Top",), workers=workers)
 
-    assert tuple(project.programs()) == ("base", "left", "right", "top")
+    assert tuple(project.programs()) == ("base", "right", "left", "top")
     if workers > 1:
         names = sorted(Path(path).name for path in dispatched)
         assert names == ["Base.s", "Left.s", "Right.s", "Top.s"]
@@ -2121,8 +2252,9 @@ def test_an_alias_spelling_does_not_answer_for_a_casefold_only_name(tmp_path: Pa
 
     project = _load(tmp_path)
 
-    assert project.get("Straße").name == "Base"
-    assert project.get("straße").name == "Base"
+    assert project.get("Straße").name == "Straße"
+    assert project.get("straße").name == "Straße"
+    assert project.get("Base").name == "Straße"
     with pytest.raises(KeyError, match="no loaded program"):
         project.get("STRASSE")
     assert "STRASSE" not in project
@@ -2142,14 +2274,14 @@ def test_an_alias_dependency_name_resolves_to_the_unit_it_reached(tmp_path: Path
 
     assert project.dependencies_of("Main") == ("Base", "AliasBase")
     for name in project.dependencies_of("Main"):
-        assert project.get(name).name == "Base"
+        assert project.get(name).name == "AliasBase"
     # Both spellings name the same unit, so both answer for its dependents.
     assert project.dependents_of("Base") == ("Main",)
     assert project.dependents_of("AliasBase") == ("Main",)
     graph = project.graph()
-    assert set(graph.nodes) == {"base", "main"}
-    assert set(graph.edges) == {("main", "base")}
-    assert graph.dependents_of("AliasBase") == ()
+    assert set(graph.nodes) == {"aliasbase", "main"}
+    assert set(graph.edges) == {("main", "aliasbase")}
+    assert set(graph.dependents_of("AliasBase")) == {"main"}
 
 
 def test_a_second_visit_to_the_same_body_does_not_report_an_unused_sidecar(tmp_path: Path) -> None:
@@ -2169,9 +2301,33 @@ def test_a_second_visit_to_the_same_body_does_not_report_an_unused_sidecar(tmp_p
     project = _load(tmp_path, targets=("Top", "Left", "Right"))
 
     assert project.dependencies_of("Base") == ("Leaf",)
-    assert project.dependents_of("Base") == ("Left", "Right")
+    assert project.dependents_of("Base") == ("Right", "Left")
     kinds = [diagnostic.kind for diagnostic in project.diagnostics()]
     assert LoadDiagnosticKind.ALIAS_DECLARATIONS_UNUSED not in kinds
+
+
+def test_a_truncated_alias_reaching_a_planned_body_records_every_name(tmp_path: Path) -> None:
+    write_file(tmp_path, "Base.s", _source("Base"))
+    delivered = "A" * 100
+    logical = delivered + "B"
+    try:
+        (tmp_path / f"{delivered}.s").symlink_to(tmp_path / "Base.s")
+    except (OSError, NotImplementedError):
+        pytest.skip("this filesystem cannot create a symlink")
+    write_file(tmp_path, "Main.s", _source("Main"))
+    write_file(tmp_path, "Main.l", f"{logical}\nBase\n")
+
+    project = _load(tmp_path)
+
+    assert set(project.programs()) == {"base", "main"}
+    assert project.get("Base").name == "Base"
+    assert project.get(delivered).name == "Base"
+    assert project.get(logical).name == "Base"
+    assert project.dependencies_of("Main") == (logical, "Base")
+    first = project.get("Main").dependency_declarations.entries[0]
+    assert first.truncated is True
+    assert first.logical_name == logical
+    assert first.delivered_name == delivered
 
 
 def test_an_alias_sidecar_declaration_is_reported_and_not_loaded(tmp_path: Path) -> None:

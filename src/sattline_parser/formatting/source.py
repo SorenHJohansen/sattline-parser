@@ -49,6 +49,7 @@ from sattline_parser.models.ast_model import (
     ModuleCode,
     ModuleDef,
     ModuleHeader,
+    ModuleSection,
     ModuleTypeDef,
     ModuleTypeInstance,
     ParameterMapping,
@@ -209,6 +210,9 @@ def _quoted_header_line(text: str) -> str:
 
 
 def _emit_body(printer: _Printer, picture: BasePicture, level: int) -> None:
+    if picture.sections:
+        _emit_sections(printer, picture.sections, level)
+        return
     _emit_definitions(printer, picture.datatype_defs, picture.moduletype_defs, level)
     _emit_variables(printer, const.GRAMMAR_VALUE_MODULEPARAMETERS, picture.moduleparameters, level)
     _emit_variables(printer, const.GRAMMAR_VALUE_LOCALVARIABLES, picture.localvariables, level)
@@ -220,6 +224,47 @@ def _emit_body(printer: _Printer, picture: BasePicture, level: int) -> None:
         _emit_module_def(printer, picture.moduledef, level)
     if picture.modulecode is not None:
         _emit_module_code(printer, picture.modulecode, level)
+
+
+def _emit_sections(printer: _Printer, sections: list[ModuleSection], level: int) -> None:
+    for section in sections:
+        _emit_module_section(printer, section, level)
+
+
+def _emit_module_section(printer: _Printer, section: ModuleSection, level: int) -> None:
+    kind = section.kind
+    if kind == "definitions":
+        _ = section.definitions_kind
+        printer.emit(level, const.GRAMMAR_VALUE_TYPEDEFINITIONS)
+        for declaration in section.declarations:
+            _emit_declaration(printer, declaration, level + 1)
+    elif kind == "moduleparameters":
+        printer.emit(level, const.GRAMMAR_VALUE_MODULEPARAMETERS)
+        _emit_variable_groups(printer, section.variables, level + 1)
+    elif kind == "localvariables":
+        printer.emit(level, const.GRAMMAR_VALUE_LOCALVARIABLES)
+        _emit_variable_groups(printer, section.variables, level + 1)
+    elif kind == "submodules":
+        printer.emit(level, const.GRAMMAR_VALUE_SUBMODULES)
+        for submodule in section.submodules:
+            _emit_submodule(printer, submodule, level + 1)
+    elif kind == "moduledef":
+        if section.moduledef is not None:
+            _emit_module_def(printer, section.moduledef, level)
+    elif kind == "modulecode":
+        if section.modulecode is not None:
+            _emit_module_code(printer, section.modulecode, level)
+        else:
+            printer.emit(level, const.GRAMMAR_VALUE_MODULECODE)
+    else:
+        raise UnsupportedFormattingError(f"module body section kind {kind!r} is not modelled")
+
+
+def _emit_declaration(printer: _Printer, declaration: DataType | ModuleTypeDef, level: int) -> None:
+    if isinstance(declaration, DataType):
+        _emit_datatype(printer, declaration, level)
+    else:
+        _emit_moduletype(printer, declaration, level)
 
 
 def _emit_scan_group(printer: _Printer, header: ModuleHeader, level: int) -> None:
@@ -269,16 +314,19 @@ def _emit_moduletype(printer: _Printer, moduletype: ModuleTypeDef, level: int) -
         global_keyword = "GLOBAL " if moduletype.groupconn_global else ""
         groupconn = f" (GroupConn = {global_keyword}{format_expr(moduletype.groupconn)})"
     printer.emit(level, f"{moduletype.name}{description_comments} = {private}MODULEDEFINITION{datecode}{groupconn}")
-    _emit_variables(printer, const.GRAMMAR_VALUE_MODULEPARAMETERS, moduletype.moduleparameters, level + 1)
-    _emit_variables(printer, const.GRAMMAR_VALUE_LOCALVARIABLES, moduletype.localvariables, level + 1)
-    if moduletype.submodules:
-        printer.emit(level + 1, const.GRAMMAR_VALUE_SUBMODULES)
-        for submodule in moduletype.submodules:
-            _emit_submodule(printer, submodule, level + 2)
-    if moduletype.moduledef is not None:
-        _emit_module_def(printer, moduletype.moduledef, level + 1)
-    if moduletype.modulecode is not None:
-        _emit_module_code(printer, moduletype.modulecode, level + 1)
+    if moduletype.sections:
+        _emit_sections(printer, moduletype.sections, level + 1)
+    else:
+        _emit_variables(printer, const.GRAMMAR_VALUE_MODULEPARAMETERS, moduletype.moduleparameters, level + 1)
+        _emit_variables(printer, const.GRAMMAR_VALUE_LOCALVARIABLES, moduletype.localvariables, level + 1)
+        if moduletype.submodules:
+            printer.emit(level + 1, const.GRAMMAR_VALUE_SUBMODULES)
+            for submodule in moduletype.submodules:
+                _emit_submodule(printer, submodule, level + 2)
+        if moduletype.moduledef is not None:
+            _emit_module_def(printer, moduletype.moduledef, level + 1)
+        if moduletype.modulecode is not None:
+            _emit_module_code(printer, moduletype.modulecode, level + 1)
     printer.emit(level, _enddef_text(moduletype.trailing_comments))
 
 
@@ -320,11 +368,19 @@ def _same_declaration(left: Variable, right: Variable) -> bool:
         and left.state == right.state
         and left.opsave == right.opsave
         and left.secure == right.secure
-        and left.init_value == right.init_value
+        and _same_init_value(left, right)
         and left.has_explicit_default == right.has_explicit_default
         and left.init_is_duration == right.init_is_duration
         and left.attribute_order == right.attribute_order
     )
+
+
+def _same_init_value(left: Variable, right: Variable) -> bool:
+    left_value = left.init_value
+    right_value = right.init_value
+    if isinstance(left_value, (IntLiteral, FloatLiteral)) or isinstance(right_value, (IntLiteral, FloatLiteral)):
+        return _value_text(left_value) == _value_text(right_value)
+    return left_value == right_value
 
 
 def _variable_group_text(group: list[Variable]) -> str:
@@ -403,16 +459,19 @@ def _emit_submodule(printer: _Printer, submodule: SingleModule | FrameModule | M
     datecode = f" DateCode_ {submodule.datecode}" if submodule.datecode is not None else ""
     scan_group = _scan_group_text(submodule.header)
     printer.emit(level, f"{header} : MODULEDEFINITION{datecode}{frame}{scan_group}")
-    _emit_variables(printer, const.GRAMMAR_VALUE_MODULEPARAMETERS, submodule.moduleparameters, level + 1)
-    _emit_variables(printer, const.GRAMMAR_VALUE_LOCALVARIABLES, submodule.localvariables, level + 1)
-    if submodule.submodules:
-        printer.emit(level + 1, const.GRAMMAR_VALUE_SUBMODULES)
-        for nested in submodule.submodules:
-            _emit_submodule(printer, nested, level + 2)
-    if submodule.moduledef is not None:
-        _emit_module_def(printer, submodule.moduledef, level + 1)
-    if submodule.modulecode is not None:
-        _emit_module_code(printer, submodule.modulecode, level + 1)
+    if submodule.sections:
+        _emit_sections(printer, submodule.sections, level + 1)
+    else:
+        _emit_variables(printer, const.GRAMMAR_VALUE_MODULEPARAMETERS, submodule.moduleparameters, level + 1)
+        _emit_variables(printer, const.GRAMMAR_VALUE_LOCALVARIABLES, submodule.localvariables, level + 1)
+        if submodule.submodules:
+            printer.emit(level + 1, const.GRAMMAR_VALUE_SUBMODULES)
+            for nested in submodule.submodules:
+                _emit_submodule(printer, nested, level + 2)
+        if submodule.moduledef is not None:
+            _emit_module_def(printer, submodule.moduledef, level + 1)
+        if submodule.modulecode is not None:
+            _emit_module_code(printer, submodule.modulecode, level + 1)
     mappings = ", ".join(_mapping_text(mapping) for mapping in submodule.parametermappings)
     tail = f" ({mappings})" if mappings else ""
     printer.emit(level, _enddef_text(submodule.trailing_comments, tail=tail))
@@ -461,6 +520,26 @@ def _emit_clipping(printer: _Printer, clipping: ClippingClause, level: int) -> N
 
 
 def _module_header(header: ModuleHeader) -> str:
+    # The grammar has one description-comment position before ``Invocation`` and
+    # one after it. The model keeps them in one ordered list, so the first one
+    # goes back to the first position and the second to the second; writing both
+    # before ``Invocation`` produced source the grammar rejects.
+    comments = header.description_comments
+    if len(comments) > 2:
+        raise UnsupportedFormattingError(
+            "module header description comments: the grammar has one comment position "
+            "before Invocation and one after it"
+        )
+    before = "".join(f" {comment.text}" for comment in comments[:1])
+    after = "".join(f" {comment.text}" for comment in comments[1:])
+    arguments = _arguments_text(header.arguments)
+    if header.invoke_coord is None:
+        if arguments or header.invoke_coord_tails or header.coordinate_tails or header.coordinate_clippings:
+            raise UnsupportedFormattingError(
+                "module header invocation layout: the header carries arguments or tails without "
+                "coordinates, so the layout cannot be written"
+            )
+        return f"{header.name}{before} Invocation{after}"
     groups = header.coordinate_tails
     grouped = {id(tail) for group in groups for tail in group}
     if any(id(tail) not in grouped for tail in header.invoke_coord_tails):
@@ -474,20 +553,7 @@ def _module_header(header: ModuleHeader) -> str:
         )
         for index, value in enumerate(header.invoke_coord)
     )
-    arguments = _arguments_text(header.arguments)
     inner = f"( {coordinames}" + (f" {arguments}" if arguments else "") + " )"
-    # The grammar has one description-comment position before ``Invocation`` and
-    # one after it. The model keeps them in one ordered list, so the first one
-    # goes back to the first position and the second to the second; writing both
-    # before ``Invocation`` produced source the grammar rejects.
-    comments = header.description_comments
-    if len(comments) > 2:
-        raise UnsupportedFormattingError(
-            "module header description comments: the grammar has one comment position "
-            "before Invocation and one after it"
-        )
-    before = "".join(f" {comment.text}" for comment in comments[:1])
-    after = "".join(f" {comment.text}" for comment in comments[1:])
     return f"{header.name}{before} Invocation{after} {inner}"
 
 
@@ -543,11 +609,26 @@ def _emit_module_code(printer: _Printer, modulecode: ModuleCode, level: int) -> 
 def _emit_equation(printer: _Printer, equation: Equation, level: int) -> None:
     keyword = "EQUATIONBLOCK" if equation.kind == "equationblock" else "EQUATIONS"
     name = f" {equation.name}" if equation.name else ""
-    coord = f" COORD {_real(equation.position[0])}, {_real(equation.position[1])}" if equation.position else ""
-    size = f" OBJSIZE {_real(equation.size[0])}, {_real(equation.size[1])}" if equation.size else ""
+    description = _description_text(equation.description)
+    layout = _layout_text(equation.position, equation.size, "equation")
     layer = f" {_layer_text(equation.layer_info)}" if equation.layer_info is not None else ""
-    printer.emit(level, f"{keyword}{name}{coord}{size}{layer} :")
+    printer.emit(level, f"{keyword}{name}{description}{layout}{layer} :")
     _emit_code_items(printer, equation.code, level + 1)
+
+
+def _description_text(description: str | None) -> str:
+    return "" if description is None else f" {_string(description)}"
+
+
+def _layout_text(position: tuple[float, float] | None, size: tuple[float, float] | None, construct: str) -> str:
+    if position is None and size is None:
+        return ""
+    if position is None or size is None:
+        raise UnsupportedFormattingError(
+            f"{construct}: the model carries only one of position and size, so the "
+            "COORD and OBJSIZE pair cannot be written"
+        )
+    return f" COORD {_real(position[0])}, {_real(position[1])} OBJSIZE {_real(size[0])}, {_real(size[1])}"
 
 
 def _layer_text(layer: int) -> str:
@@ -557,16 +638,19 @@ def _layer_text(layer: int) -> str:
 def _emit_sequence(printer: _Printer, sequence: Sequence, level: int) -> None:
     keyword = "SEQUENCE" if sequence.type == "SEQUENCE" else "OPENSEQUENCE"
     name = f" {sequence.name}" if sequence.name else ""
+    description = _description_text(sequence.description)
     control = ""
-    flags = [
-        flag for flag, enabled in (("SEQCONTROL", sequence.seqcontrol), ("SEQTIMER", sequence.seqtimer)) if enabled
-    ]
-    if flags:
-        control = f" ({', '.join(flags)})"
-    coord = f" COORD {_real(sequence.position[0])}, {_real(sequence.position[1])}"
-    size = f" OBJSIZE {_real(sequence.size[0])}, {_real(sequence.size[1])}"
+    if sequence.seq_options:
+        control = f" ({', '.join(sequence.seq_options)})"
+    else:
+        flags = [
+            flag for flag, enabled in (("SEQCONTROL", sequence.seqcontrol), ("SEQTIMER", sequence.seqtimer)) if enabled
+        ]
+        if flags:
+            control = f" ({', '.join(flags)})"
+    layout = _layout_text(sequence.position, sequence.size, "sequence")
     layer = f" {_layer_text(sequence.layer_info)}" if sequence.layer_info is not None else ""
-    printer.emit(level, f"{keyword}{name}{control}{coord}{size}{layer}")
+    printer.emit(level, f"{keyword}{name}{description}{control}{layout}{layer}")
     _emit_sfc_body(printer, sequence.code, level + 1)
     printer.emit(level, "ENDSEQUENCE" if sequence.type == "SEQUENCE" else "ENDOPENSEQUENCE")
 
@@ -1064,7 +1148,9 @@ def _is_pair(coords: object) -> TypeGuard[tuple[object, object]]:
 
 
 def _as_float(value: object) -> float:
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
+    if isinstance(value, float):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
         return float(value)
     raise UnsupportedFormattingError(f"expected a coordinate number, got {value!r}")
 
@@ -1200,9 +1286,9 @@ def _value_text(value: object) -> str:
     if isinstance(value, bool):
         return _bool(value)
     if isinstance(value, IntLiteral):
-        return str(int(value))
+        return value.written if value.written is not None else str(int(value))
     if isinstance(value, FloatLiteral):
-        return _real(float(value))
+        return value.written if value.written is not None else _real(float(value))
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float):
@@ -1217,6 +1303,8 @@ def _bool(value: bool) -> str:
 
 
 def _real(value: float) -> str:
+    if isinstance(value, FloatLiteral) and value.written is not None:
+        return value.written
     text = repr(float(value))
     return text if "." in text or "e" in text.lower() else f"{text}.0"
 

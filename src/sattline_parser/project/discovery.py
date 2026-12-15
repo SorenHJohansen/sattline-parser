@@ -15,9 +15,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-import regex
-
-from sattline_parser.grammar import constants as grammar_constants
 from sattline_parser.names import fold_identifier
 
 from .errors import ProjectLoadError
@@ -31,6 +28,7 @@ from .formats import (
 from .identity import ArtifactIdentity, UnitIdentity
 from .lookup_cache import FileLookupCache
 from .models import LoadMode
+from .unit_names import is_unit_name as _is_unit_name
 
 
 def _resolved(path: Path | None) -> Path | None:
@@ -118,46 +116,23 @@ def _is_allowed_base(roots: Sequence[Path], base: Path) -> bool:
     return any(_names_configured_root(recorded, root) for root in roots)
 
 
-#: A dependency name is a bare unit name, never a path. The stat fallback and
-#: the sidecar lookup build ``base / f"{name}{ext}"``, so the name is validated
-#: against the language's own identifier character set rather than a short
-#: blacklist. That rejects separators, drive/ADS colons, UNC prefixes, parent
-#: references, control characters, and the Windows-invalid filename characters
-#: in one rule.
-#:
 #: The length of a declared identifier is a language rule reported by
 #: ``SL-V038`` at the declaration, not a resolution rule. Capping it here made a
 #: unit whose name is 21 characters unresolvable, so this guard covers the
 #: character set and the Windows device names only.
-_NAME_CHARSET = grammar_constants.GRAMMAR_CHARSET_NAME
-_UNIT_NAME_RE = regex.compile(rf"[{_NAME_CHARSET}]+\Z")
 _IS_WINDOWS = os.name == "nt"
-_WINDOWS_RESERVED_NAMES = frozenset(
-    {
-        "CON",
-        "PRN",
-        "AUX",
-        "NUL",
-        *(f"COM{number}" for number in range(1, 10)),
-        *(f"LPT{number}" for number in range(1, 10)),
-    }
-)
 
 
 def is_unit_name(name: str) -> bool:
     """Whether *name* is a bare unit name that can resolve inside a lookup base.
 
-    The resolver and default target discovery share this one rule, so a file
-    whose stem cannot be a unit name is never offered as a target. The same
-    predicate refuses separators, drive or alternate-stream colons, UNC
-    prefixes, parent references, control characters, and the Windows-invalid
-    filename characters on every platform.
+    The resolver, the dependency model, and default target discovery share this
+    one rule, so a file whose stem cannot be a unit name is never offered as a
+    target. The same predicate refuses separators, drive or alternate-stream
+    colons, UNC prefixes, parent references, control characters, and the
+    Windows-invalid filename characters on every platform.
     """
-    if _UNIT_NAME_RE.fullmatch(name) is None:
-        return False
-    # Windows reserves device names even when the identifier itself is legal.
-    # A POSIX unit named CON is a normal file and must keep resolving there.
-    return not _IS_WINDOWS or name.upper() not in _WINDOWS_RESERVED_NAMES
+    return _is_unit_name(name, windows=_IS_WINDOWS)
 
 
 @dataclass(frozen=True, slots=True)

@@ -97,7 +97,10 @@ The important import-direction rules:
 - `project/` is layered internally: `planner` resolves, `executor` parses,
   `assembler` registers, `scope` validates. `loader.py` is the orchestrator
   over those four, and `identity.py` names the comparison rules they share.
-  The package imports `source_io.parse_source_bytes` and
+  `dependencies.py` holds the raw and effective dependency model,
+  `unit_names.py` holds the shared bare unit-name rule, and `resolution.py`
+  provides the ordered definition selector used by `scope.py`, `reachability.py`,
+  and the project view. The package imports `source_io.parse_source_bytes` and
   `validation.validate_basepicture`. It never imports `api`.
 - `api.py` re-exports `source_io`, `errors`, `preprocessing`, and `validation`,
   and owns `parse_and_validate`, the one entry point that composes parsing with
@@ -150,6 +153,9 @@ The important import-direction rules:
 | `src/sattline_parser/formatting/` | `__str__`, public expression rendering, and whole-file source formatting | You change rendered output |
 | `src/sattline_parser/serialization.py` | JSON-friendly data for the model | You export AST data |
 | `src/sattline_parser/project/` | Discovery, identity, planning, parsing, assembly, validation scope, graphics, distribution, caches | You change project behaviour |
+| `src/sattline_parser/project/dependencies.py` | Raw dependency entries, effective lookup order, positions, duplicate and normalization facts | You change dependency declaration semantics |
+| `src/sattline_parser/project/unit_names.py` | Shared bare unit-name validation without filesystem checks | You change what a unit name may contain |
+| `src/sattline_parser/project/resolution.py` | Ordered definition selection, privacy status, and direct-visibility lookup maps | You change definition ownership or lookup order |
 | `src/sattline_parser/project/planner.py` | Resolve names into post-order plans; artifact-keyed cycle detection | You change dependency discovery |
 | `src/sattline_parser/project/executor.py` | Parse planned bodies, worker pool, AST cache, failure records | You change parsing or parallelism |
 | `src/sattline_parser/project/assembler.py` | Registry entries, origins, companions | You change what a loaded unit carries |

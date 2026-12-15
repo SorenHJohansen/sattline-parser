@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from sattline_parser.ast import IdentifierSegment, parse_identifier_segments
 from sattline_parser.models.ast_model import (
     BasePicture,
     DataType,
@@ -264,6 +265,41 @@ def test_split_dotted_name() -> None:
     assert split_dotted_name("A.B.C") == ("A", ("B", "C"))
     assert split_dotted_name("A") == ("A", ())
     assert split_dotted_name("") == ("", ())
+
+
+def test_split_dotted_name_keeps_quoted_periods_inside_segments() -> None:
+    assert split_dotted_name("Rec.'x.y'") == ("Rec", ("'x.y'",))
+    assert split_dotted_name("'A.B'.C") == ("'A.B'", ("C",))
+    assert split_dotted_name("'A.B'") == ("'A.B'", ())
+
+
+def test_identifier_segments_preserve_quotes_and_periods() -> None:
+    assert parse_identifier_segments("A.B") == (
+        IdentifierSegment("A", False),
+        IdentifierSegment("B", False),
+    )
+    assert parse_identifier_segments("'A.B'.C") == (
+        IdentifierSegment("'A.B'", True),
+        IdentifierSegment("C", False),
+    )
+    assert VarRef("Rec.'x.y'").segments == (
+        IdentifierSegment("Rec", False),
+        IdentifierSegment("'x.y'", True),
+    )
+    assert VarRef("'A.B'.C").segments == (
+        IdentifierSegment("'A.B'", True),
+        IdentifierSegment("C", False),
+    )
+    assert IdentifierSegment("'A.B'", True).byte_length == 5
+
+
+def test_resolve_ref_datatype_with_quoted_period_segments() -> None:
+    graph = TypeGraph.from_datatypes([_record("Outer", _var("'x.y'", "integer"), _var("C", "integer"))])
+    dotted_scope = build_scope(None, [_var("Rec", "Outer")])
+    quoted_root_scope = build_scope(None, [_var("'A.B'", "Outer")])
+
+    assert resolve_ref_datatype(VarRef("Rec.'x.y'"), dotted_scope, graph) == ScalarDatatype.INTEGER
+    assert resolve_ref_datatype(VarRef("'A.B'.C"), quoted_root_scope, graph) == ScalarDatatype.INTEGER
 
 
 def test_resolve_variable_field_datatype() -> None:
@@ -537,28 +573,33 @@ def test_parameter_mapping_repeated_target_is_accepted() -> None:
     assert errors == []
 
 
-def test_parameter_mapping_field_access_on_non_record() -> None:
+def test_parameter_mapping_quoted_target_is_one_formal_identifier() -> None:
     graph = _graph()
-    expected = {fold_identifier("Flag"): _var("Flag", "boolean")}
+    expected = {fold_identifier("'Flag.Sub'"): _var("'Flag.Sub'", "boolean")}
     errors: list[Diagnostic] = []
-    check_parameter_mappings([_mapping("Flag.Sub")], expected, build_scope(None, []), graph, errors)
-    assert _codes(errors) == ["SL-V048"]
+    check_parameter_mappings([_mapping("'Flag.Sub'")], expected, build_scope(None, []), graph, errors)
+    assert errors == []
 
 
-def test_parameter_mapping_unknown_field_on_record() -> None:
+def test_parameter_mapping_quoted_target_checks_a_literal_match() -> None:
     graph = _graph()
-    expected = {fold_identifier("Root"): _var("Root", "Outer")}
+    expected = {fold_identifier("'Flag.Sub'"): _var("'Flag.Sub'", "boolean")}
     errors: list[Diagnostic] = []
-    check_parameter_mappings([_mapping("Root.Missing")], expected, build_scope(None, []), graph, errors)
-    assert _codes(errors) == ["SL-V048"]
-    assert "resolved definition" in errors[0].message
+    check_parameter_mappings([_mapping("'Flag.Sub'", literal=3)], expected, build_scope(None, []), graph, errors)
+    assert _codes(errors) == ["SL-V050"]
 
 
-def test_parameter_mapping_unknown_field_on_external_record_is_silent() -> None:
-    graph = _graph()
-    expected = {fold_identifier("Ext"): _var("Ext", "ExternalRecord")}
+def test_parameter_mapping_quoted_source_period_resolves_as_one_field() -> None:
+    graph = TypeGraph.from_datatypes([_record("QuotedRec", _var("'x.y'", "integer"))])
+    expected = {fold_identifier("P"): _var("P", "integer")}
     errors: list[Diagnostic] = []
-    check_parameter_mappings([_mapping("Ext.Missing")], expected, build_scope(None, []), graph, errors)
+    check_parameter_mappings(
+        [_mapping("P", source="Root.'x.y'")],
+        expected,
+        build_scope(None, [_var("Root", "QuotedRec")]),
+        graph,
+        errors,
+    )
     assert errors == []
 
 
@@ -656,12 +697,18 @@ def test_parameter_mapping_unknown_target_is_silent_when_formals_are_unknown() -
     assert errors == []
 
 
-def test_parameter_mapping_field_of_an_unmodelled_record_is_silent() -> None:
+def test_parameter_mapping_source_field_of_an_unmodelled_record_is_silent() -> None:
     """A declared record with no field table has an unknown shape, not an empty one."""
     graph = _graph()
-    expected = {fold_identifier("Mess"): _var("Mess", "ComliMessage")}
+    expected = {fold_identifier("Target"): _var("Target", "ComliMessage")}
     errors: list[Diagnostic] = []
-    check_parameter_mappings([_mapping("Mess.Field")], expected, build_scope(None, []), graph, errors)
+    check_parameter_mappings(
+        [_mapping("Target", source="Mess.Field")],
+        expected,
+        build_scope(None, [_var("Mess", "ComliMessage")]),
+        graph,
+        errors,
+    )
     assert errors == []
 
 

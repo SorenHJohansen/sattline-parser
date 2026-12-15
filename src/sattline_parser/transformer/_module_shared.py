@@ -13,7 +13,7 @@ from lark.visitors import v_args as _lark_v_args  # pyright: ignore[reportUnknow
 from sattline_parser._json_types import JsonShapeError, require_json_object
 from sattline_parser.grammar import constants as const
 from sattline_parser.models.ast_model import CodeItem, FrameModule, ModuleTypeInstance, SingleModule, SourceSpan, VarRef
-from sattline_parser.models.clauses import CoordBox, CoordPair, NestedClipping
+from sattline_parser.models.clauses import CoordBox, CoordPair, ModuleArguments, NestedClipping
 from sattline_parser.models.expressions import SLExpression
 from sattline_parser.models.tails import LitStringTail, Tail, VarTail, is_expression_tail
 
@@ -114,6 +114,29 @@ class TextContent:
     span: SourceSpan | None = None
 
 
+@dataclass(frozen=True)
+class QuotedDescription:
+    """The unquoted text of a ``quoted_description`` rule."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class LayoutPayload:
+    """The required coordinate/size pair of a ``layout`` rule."""
+
+    position: CoordPair
+    size: CoordPair
+
+
+@dataclass(frozen=True)
+class ModuleHeaderLayout:
+    """The optional graphical layout of a module header."""
+
+    coords: InterimCoords | None
+    arguments: ModuleArguments
+
+
 def v_args(*args: object, **kwargs: object) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
     """Typed passthrough for Lark's ``v_args`` decorator factory.
 
@@ -175,7 +198,7 @@ def float_tuple(raw: object, size: Literal[2, 5]) -> tuple[float, ...] | None:
     for value in raw[:size]:
         if not isinstance(value, (int, float)):
             return None
-        values.append(float(value))
+        values.append(value if isinstance(value, float) else float(value))
     return tuple(values)
 
 
@@ -288,7 +311,10 @@ __all__ = [
     "GlobalKeyword",
     "GroupConnInfo",
     "InterimCoords",
+    "LayoutPayload",
+    "ModuleHeaderLayout",
     "ModuleInvocation",
+    "QuotedDescription",
     "TransformerItem",
     "TransformerTree",
     "coord_pair",

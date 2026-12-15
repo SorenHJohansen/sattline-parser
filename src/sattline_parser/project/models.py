@@ -8,7 +8,7 @@ behavior in :mod:`sattline_parser.project.loader`.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -17,6 +17,7 @@ from sattline_parser.models.ast_model import BasePicture, GraphicsBinding, Sourc
 from sattline_parser.names import fold_identifier
 from sattline_parser.validation.diagnostics import Diagnostic
 
+from .dependencies import DependencyDeclarations, DependencyEntry, DependencyNameProblem
 from .errors import ProjectLoadError
 from .identity import ArtifactIdentity, UnitIdentity
 
@@ -333,6 +334,8 @@ class SattLineProgram:
     code: BasePicture
     graphics: GraphicsModel | None = None
     dependencies: tuple[str, ...] = ()
+    #: Raw sidecar entries, positions, normalization facts, and effective lookup order.
+    dependency_declarations: DependencyDeclarations = field(default_factory=DependencyDeclarations)
     format: ProgramFormat = ProgramFormat(mode=LoadMode.OFFICIAL)
     source_path: Path | None = None
     #: Resolved dependency sidecar, when one was read at the body prefix.
@@ -349,6 +352,10 @@ class SattLineProgram:
     distribution: DistributionData | None = None
     #: Validation findings for this program, in emission order.
     diagnostics: tuple[Diagnostic, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.dependency_declarations.entries and self.dependencies:
+            object.__setattr__(self, "dependency_declarations", DependencyDeclarations.from_names(self.dependencies))
 
     @property
     def has_executing_system(self) -> bool | None:
@@ -422,7 +429,10 @@ class DependencyGraph:
 __all__ = [
     "CacheDisabledReason",
     "CacheInfo",
+    "DependencyDeclarations",
+    "DependencyEntry",
     "DependencyGraph",
+    "DependencyNameProblem",
     "DistributionData",
     "DistributionTarget",
     "GraphicsBinding",

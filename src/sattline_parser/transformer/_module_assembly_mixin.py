@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
 from copy import deepcopy
+from dataclasses import dataclass
 from typing import Literal, cast
 
 from lark import Token, Tree
@@ -14,19 +16,23 @@ from sattline_parser.models.ast_model import (
     BasePicture,
     CodeComment,
     DataType,
+    Equation,
     FrameModule,
     MappingSource,
     ModuleCode,
     ModuleDef,
     ModuleHeader,
+    ModuleSection,
     ModuleTypeDef,
     ModuleTypeInstance,
     ParameterMapping,
+    Sequence,
     SingleModule,
     SourceSpan,
     Variable,
     VarRef,
 )
+from sattline_parser.models.identifiers import IdentifierSegment
 
 from ._module_shared import (
     GLOBAL_KEYWORD,
@@ -49,16 +55,137 @@ from ._module_shared import (
 from ._tokens_mixin import DEFAULT_INIT, DURATION_VALUE_SENTINEL
 
 
-def _only_one_block[Block: (ModuleDef, ModuleCode)](current: Block | None, new: Block, label: str) -> Block:
-    """Return *new*, rejecting a second block where the grammar allows one.
+@dataclass(frozen=True)
+class _SectionFields:
+    """The flattened fields aggregated from a module's ordered sections."""
 
-    The grammar allows one ``ModuleDef`` and one optional ``ModuleCode`` per
-    module body. This guard turns a future grammar or rule regression into a
-    failure instead of silently overwriting the first block.
-    """
-    if current is not None:
-        raise ValueError(f"module body has more than one {label}")
-    return new
+    datatype_defs: list[DataType]
+    moduletype_defs: list[ModuleTypeDef]
+    moduleparameters: list[Variable]
+    localvariables: list[Variable]
+    submodules: list[ModuleInvocation]
+    moduledef: ModuleDef | None
+    modulecode: ModuleCode | None
+
+
+def _iter_section_entries(items: Iterable[TransformerItem]) -> Iterator[TransformerItem]:
+    """Yield module-body items in order, descending lists and body wrappers."""
+    for item in items:
+        if is_item_list(item):
+            yield from _iter_section_entries(item)
+        elif is_tree(item) and item.data in (
+            const.TREE_TAG_BASE_MODULE_BODY,
+            const.TREE_TAG_MODULE_BODY,
+            const.TREE_TAG_MODULE_SECTIONS,
+        ):
+            yield from _iter_section_entries(tree_children(item))
+        else:
+            yield item
+
+
+def _tree_variables(tree: TransformerTree) -> list[Variable]:
+    return [child for child in tree_children(tree) if isinstance(child, Variable)]
+
+
+def _declarations_kind(declarations: list[DataType | ModuleTypeDef]) -> Literal["record", "moduletype"] | None:
+    """Return the homogeneous alternative a definitions list came from."""
+    if not declarations:
+        return None
+    return "record" if isinstance(declarations[0], DataType) else "moduletype"
+
+
+def _section_from_tree(tree: TransformerTree) -> ModuleSection | None:
+    children = tree_children(tree)
+    if tree.data == const.TREE_TAG_DATATYPE_LIST:
+        record_declarations: list[DataType | ModuleTypeDef] = [
+            child for child in children if isinstance(child, DataType)
+        ]
+        if not record_declarations:
+            return None
+        return ModuleSection(
+            kind="definitions",
+            definitions_kind="record",
+            declarations=record_declarations,
+        )
+    if tree.data == const.TREE_TAG_MODULETYPE_LIST:
+        moduletype_declarations: list[DataType | ModuleTypeDef] = [
+            child for child in children if isinstance(child, ModuleTypeDef)
+        ]
+        if not moduletype_declarations:
+            return None
+        return ModuleSection(
+            kind="definitions",
+            definitions_kind="moduletype",
+            declarations=moduletype_declarations,
+        )
+    if tree.data == const.GRAMMAR_VALUE_MODULEPARAMETERS:
+        return ModuleSection(kind="moduleparameters", variables=_tree_variables(tree))
+    if tree.data == const.GRAMMAR_VALUE_LOCALVARIABLES:
+        return ModuleSection(kind="localvariables", variables=_tree_variables(tree))
+    if tree.data == const.TREE_TAG_SUBMODULES:
+        return ModuleSection(kind="submodules", submodules=submodule_children(children))
+    return None
+
+
+def _aggregate_sections(sections: list[ModuleSection]) -> _SectionFields:
+    datatype_defs: list[DataType] = []
+    moduletype_defs: list[ModuleTypeDef] = []
+    moduleparameters: list[Variable] = []
+    localvariables: list[Variable] = []
+    submodules: list[ModuleInvocation] = []
+    moduledef: ModuleDef | None = None
+    modulecode_sections: list[ModuleCode | None] = []
+
+    for section in sections:
+        if section.kind == "definitions":
+            for declaration in section.declarations:
+                if isinstance(declaration, DataType):
+                    datatype_defs.append(declaration)
+                else:
+                    moduletype_defs.append(declaration)
+        elif section.kind == "moduleparameters":
+            moduleparameters.extend(section.variables)
+        elif section.kind == "localvariables":
+            localvariables.extend(section.variables)
+        elif section.kind == "submodules":
+            submodules.extend(section.submodules)
+        elif section.kind == "moduledef":
+            if moduledef is None and section.moduledef is not None:
+                moduledef = section.moduledef
+        elif section.kind == "modulecode":
+            modulecode_sections.append(section.modulecode)
+
+    modulecode: ModuleCode | None = None
+    if len(modulecode_sections) == 1 and modulecode_sections[0] is not None:
+        modulecode = modulecode_sections[0]
+    elif modulecode_sections:
+        sequences: list[Sequence] = []
+        equations: list[Equation] = []
+        for code in modulecode_sections:
+            if code is None:
+                continue
+            if code.sequences:
+                sequences.extend(code.sequences)
+            if code.equationblocks:
+                equations.extend(code.equationblocks)
+        modulecode = ModuleCode(
+            sequences=sequences if sequences else None,
+            equationblocks=equations if equations else None,
+        )
+
+    return _SectionFields(
+        datatype_defs=datatype_defs,
+        moduletype_defs=moduletype_defs,
+        moduleparameters=moduleparameters,
+        localvariables=localvariables,
+        submodules=submodules,
+        moduledef=moduledef,
+        modulecode=modulecode,
+    )
+
+
+def _is_quoted_identifier(spelling: str) -> bool:
+    return len(spelling) >= 2 and spelling.startswith("'") and spelling.endswith("'")
 
 
 _VARIABLE_MODIFIER_KEYWORDS: dict[str, str] = {
@@ -100,15 +227,133 @@ class ModuleAssemblyMixin:
         return PrivateMarker()
 
     def module_body(self, items: list[TransformerItem]) -> TransformerTree:
-        """Grammar module_body -> Tree (keep structure for collectors)."""
+        """Grammar module_body -> Tree of ordered module sections."""
         return Tree[object](const.TREE_TAG_MODULE_BODY, items)
 
     def base_module_body(self, items: list[TransformerItem]) -> TransformerTree:
-        """Grammar base_module_body -> Tree (keep structure for collectors)."""
+        """Grammar base_module_body -> Tree of ordered module sections."""
         return Tree[object](const.TREE_TAG_BASE_MODULE_BODY, items)
 
+    @v_args(meta=True)
+    def typedefinitions_section(self, meta: Meta, items: list[TransformerItem]) -> ModuleSection:
+        """Grammar typedefinitions_section -> one homogeneous definitions section."""
+        declarations: list[DataType | ModuleTypeDef] = []
+        definitions_kind: Literal["record", "moduletype"] | None = None
+        for item in items:
+            if not is_tree(item):
+                continue
+            if item.data == const.TREE_TAG_DATATYPE_LIST:
+                declarations.extend(child for child in tree_children(item) if isinstance(child, DataType))
+                definitions_kind = "record"
+            elif item.data == const.TREE_TAG_MODULETYPE_LIST:
+                declarations.extend(child for child in tree_children(item) if isinstance(child, ModuleTypeDef))
+                definitions_kind = "moduletype"
+        return ModuleSection(
+            kind="definitions",
+            definitions_kind=definitions_kind,
+            declarations=declarations,
+            span=meta_span(meta),
+        )
+
+    @v_args(meta=True)
+    def module_section(self, meta: Meta, items: list[TransformerItem]) -> ModuleSection:
+        """Grammar module_section -> one ordered ``ModuleSection``."""
+        span = meta_span(meta)
+        for item in items:
+            if isinstance(item, Token):
+                continue
+            if isinstance(item, ModuleSection):
+                return ModuleSection(
+                    kind=item.kind,
+                    definitions_kind=item.definitions_kind,
+                    declarations=item.declarations,
+                    variables=item.variables,
+                    submodules=item.submodules,
+                    moduledef=item.moduledef,
+                    modulecode=item.modulecode,
+                    span=span if span is not None else item.span,
+                )
+            if isinstance(item, ModuleDef):
+                return ModuleSection(kind="moduledef", moduledef=item, span=span)
+            if isinstance(item, ModuleCode):
+                return ModuleSection(kind="modulecode", modulecode=item, span=span)
+            if is_tree(item):
+                if item.data == const.GRAMMAR_VALUE_MODULEPARAMETERS:
+                    return ModuleSection(kind="moduleparameters", variables=_tree_variables(item), span=span)
+                if item.data == const.GRAMMAR_VALUE_LOCALVARIABLES:
+                    return ModuleSection(kind="localvariables", variables=_tree_variables(item), span=span)
+                if item.data == const.TREE_TAG_SUBMODULES:
+                    return ModuleSection(
+                        kind="submodules",
+                        submodules=submodule_children(tree_children(item)),
+                        span=span,
+                    )
+        raise ValueError(f"module_section unexpected item shape: {items!r}")
+
+    def _sections_from_items(self, items: Iterable[TransformerItem]) -> list[ModuleSection]:
+        sections: list[ModuleSection] = []
+        pending_declarations: list[DataType | ModuleTypeDef] = []
+        for item in _iter_section_entries(items):
+            if isinstance(item, ModuleSection):
+                if pending_declarations:
+                    sections.append(
+                        ModuleSection(
+                            kind="definitions",
+                            definitions_kind=_declarations_kind(pending_declarations),
+                            declarations=pending_declarations,
+                        )
+                    )
+                    pending_declarations = []
+                sections.append(item)
+            elif isinstance(item, (DataType, ModuleTypeDef)):
+                pending_declarations.append(item)
+            elif isinstance(item, ModuleDef):
+                if pending_declarations:
+                    sections.append(
+                        ModuleSection(
+                            kind="definitions",
+                            definitions_kind=_declarations_kind(pending_declarations),
+                            declarations=pending_declarations,
+                        )
+                    )
+                    pending_declarations = []
+                sections.append(ModuleSection(kind="moduledef", moduledef=item))
+            elif isinstance(item, ModuleCode):
+                if pending_declarations:
+                    sections.append(
+                        ModuleSection(
+                            kind="definitions",
+                            definitions_kind=_declarations_kind(pending_declarations),
+                            declarations=pending_declarations,
+                        )
+                    )
+                    pending_declarations = []
+                sections.append(ModuleSection(kind="modulecode", modulecode=item))
+            elif is_tree(item):
+                section = _section_from_tree(item)
+                if section is not None:
+                    if pending_declarations:
+                        sections.append(
+                            ModuleSection(
+                                kind="definitions",
+                                definitions_kind=_declarations_kind(pending_declarations),
+                                declarations=pending_declarations,
+                            )
+                        )
+                        pending_declarations = []
+                    sections.append(section)
+        if pending_declarations:
+            sections.append(
+                ModuleSection(
+                    kind="definitions",
+                    definitions_kind=_declarations_kind(pending_declarations),
+                    declarations=pending_declarations,
+                )
+            )
+        return sections
+
     def base_picture_module(self, items: list[TransformerItem]) -> BasePicture:
-        """Grammar base_picture_module -> BasePicture (root module with header + definitions)."""
+        """Grammar base_picture_module -> BasePicture (root module with header + sections)."""
         if not items:
             raise ValueError("No items in base_picture_module")
 
@@ -116,28 +361,13 @@ class ModuleAssemblyMixin:
         if not isinstance(header_item, ModuleHeader):
             raise ValueError("base_picture_module missing ModuleHeader")
         header = header_item
-        datatype_defs: list[DataType] = []
-        moduletype_defs: list[ModuleTypeDef] = []
-        localvariables: list[Variable] = []
-        moduleparameters: list[Variable] = []
-        submodules: list[ModuleInvocation] = []
-        moduledef: ModuleDef | None = None
-        modulecode: ModuleCode | None = None
         scan_group_info: GroupConnInfo | None = None
         trailing_comments: list[CodeComment] = []
         datecode: int | None = None
         is_frame_module = False
 
         for it in flatten_items(items[1:]):
-            if isinstance(it, DataType):
-                datatype_defs.append(it)
-            elif isinstance(it, ModuleTypeDef):
-                moduletype_defs.append(it)
-            elif isinstance(it, ModuleDef):
-                moduledef = _only_one_block(moduledef, it, "ModuleDef")
-            elif isinstance(it, ModuleCode):
-                modulecode = _only_one_block(modulecode, it, "ModuleCode")
-            elif isinstance(it, CodeComment):
+            if isinstance(it, CodeComment):
                 trailing_comments.append(it)
             elif isinstance(it, GroupConnInfo):
                 scan_group_info = it
@@ -147,19 +377,9 @@ class ModuleAssemblyMixin:
                 is_frame_module = True
             elif isinstance(it, int) and not isinstance(it, bool) and datecode is None:
                 datecode = it
-            elif is_tree(it):
-                tree = it
-                if tree.data == const.TREE_TAG_DATATYPE_LIST:
-                    datatype_defs.extend([x for x in tree_children(tree) if isinstance(x, DataType)])
-                elif tree.data == const.TREE_TAG_MODULETYPE_LIST:
-                    moduletype_defs.extend([x for x in tree_children(tree) if isinstance(x, ModuleTypeDef)])
-                elif tree.data == const.GRAMMAR_VALUE_MODULEPARAMETERS:
-                    moduleparameters.extend([x for x in tree_children(tree) if isinstance(x, Variable)])
-                elif tree.data == const.GRAMMAR_VALUE_LOCALVARIABLES:
-                    localvariables.extend([x for x in tree_children(tree) if isinstance(x, Variable)])
-                elif tree.data == const.TREE_TAG_SUBMODULES:
-                    submodules.extend(submodule_children(tree_children(tree)))
 
+        sections = self._sections_from_items(items[1:])
+        fields = _aggregate_sections(sections)
         if scan_group_info:
             header.groupconn = scan_group_info.groupconn
             header.groupconn_global = scan_group_info.is_global
@@ -168,27 +388,23 @@ class ModuleAssemblyMixin:
             header=header,
             name="BasePicture",
             position=header.invoke_coord,
-            datatype_defs=datatype_defs,
-            moduletype_defs=moduletype_defs,
-            moduleparameters=moduleparameters,
-            localvariables=localvariables,
-            submodules=submodules,
-            moduledef=moduledef,
-            modulecode=modulecode,
+            datatype_defs=fields.datatype_defs,
+            moduletype_defs=fields.moduletype_defs,
+            moduleparameters=fields.moduleparameters,
+            localvariables=fields.localvariables,
+            submodules=fields.submodules,
+            moduledef=fields.moduledef,
+            modulecode=fields.modulecode,
             trailing_comments=trailing_comments,
             datecode=datecode,
             is_frame_module=is_frame_module,
+            sections=sections,
         )
 
     def invocation_new_module(self, items: list[TransformerItem]) -> FrameModule | SingleModule:
         """Grammar invocation_new_module -> FrameModule or SingleModule."""
         header: ModuleHeader | None = None
         datecode: int | None = None
-        moduleparameters: list[Variable] = []
-        localvariables: list[Variable] = []
-        submodules: list[ModuleInvocation] = []
-        moduledef: ModuleDef | None = None
-        modulecode: ModuleCode | None = None
         param_mappings: list[ParameterMapping] = []
         scan_group_info: GroupConnInfo | None = None
         trailing_comments: list[CodeComment] = []
@@ -201,26 +417,16 @@ class ModuleAssemblyMixin:
                 trailing_comments.append(item)
             elif isinstance(item, int) and not isinstance(item, bool) and datecode is None:
                 datecode = item
-            elif isinstance(item, ModuleDef):
-                moduledef = _only_one_block(moduledef, item, "ModuleDef")
-            elif isinstance(item, ModuleCode):
-                modulecode = _only_one_block(modulecode, item, "ModuleCode")
             elif isinstance(item, GroupConnInfo):
                 scan_group_info = item
-            elif is_tree(item):
-                tree = item
-                if tree.data == const.GRAMMAR_VALUE_MODULEPARAMETERS:
-                    moduleparameters.extend([x for x in tree_children(tree) if isinstance(x, Variable)])
-                elif tree.data == const.GRAMMAR_VALUE_LOCALVARIABLES:
-                    localvariables.extend([x for x in tree_children(tree) if isinstance(x, Variable)])
-                elif tree.data == const.TREE_TAG_SUBMODULES:
-                    submodules.extend(submodule_children(tree_children(tree)))
-                elif tree.data == const.TREE_TAG_MODULETYPE_PAR_LIST:
-                    param_mappings.extend([x for x in tree_children(tree) if isinstance(x, ParameterMapping)])
+            elif is_tree(item) and item.data == const.TREE_TAG_MODULETYPE_PAR_LIST:
+                param_mappings.extend([x for x in tree_children(item) if isinstance(x, ParameterMapping)])
 
         if not header:
             raise ValueError("Missing module header")
 
+        sections = self._sections_from_items(items)
+        fields = _aggregate_sections(sections)
         if scan_group_info:
             header.groupconn = scan_group_info.groupconn
             header.groupconn_global = scan_group_info.is_global
@@ -229,24 +435,26 @@ class ModuleAssemblyMixin:
             return FrameModule(
                 header=header,
                 datecode=datecode,
-                moduleparameters=moduleparameters,
-                localvariables=localvariables,
-                submodules=submodules,
-                moduledef=moduledef,
-                modulecode=modulecode,
+                moduleparameters=fields.moduleparameters,
+                localvariables=fields.localvariables,
+                submodules=fields.submodules,
+                moduledef=fields.moduledef,
+                modulecode=fields.modulecode,
                 parametermappings=param_mappings,
                 trailing_comments=trailing_comments,
+                sections=sections,
             )
         return SingleModule(
             header=header,
             datecode=datecode,
-            moduleparameters=moduleparameters,
-            localvariables=localvariables,
-            submodules=submodules,
-            moduledef=moduledef,
-            modulecode=modulecode,
+            moduleparameters=fields.moduleparameters,
+            localvariables=fields.localvariables,
+            submodules=fields.submodules,
+            moduledef=fields.moduledef,
+            modulecode=fields.modulecode,
             parametermappings=param_mappings,
             trailing_comments=trailing_comments,
+            sections=sections,
         )
 
     def frame_module(self, _items: list[TransformerItem]) -> Literal[True]:
@@ -284,32 +492,32 @@ class ModuleAssemblyMixin:
 
     @v_args(meta=True)
     def variable_name(self, meta: Meta, children: list[TransformerItem]) -> VarRef:
-        """Grammar variable_name -> VarRef with full dotted path and optional state suffix."""
-        parts: list[str] = []
+        """Grammar variable_name -> VarRef with segments and optional state suffix."""
+        segments: list[IdentifierSegment] = []
         state: str | None = None
 
         for child in children:
             if isinstance(child, Token):
                 if child.type == const.KEY_NAME:
-                    parts.append(child.value)
-                elif child.type == const.KEY_DOT:
-                    parts.append(".")
+                    spelling = str(child)
+                    segments.append(IdentifierSegment(spelling, _is_quoted_identifier(spelling)))
                 elif child.type == const.KEY_STATE_SUFFIX:
                     state = child.value[1:].strip().lower()
             elif isinstance(child, str):
-                parts.append(child)
+                segments.append(IdentifierSegment(child, _is_quoted_identifier(child)))
 
-        return VarRef(name="".join(parts), state=state, span=meta_span(meta))
+        segment_tuple = tuple(segments)
+        return VarRef(
+            name=".".join(segment.spelling for segment in segment_tuple),
+            segments=segment_tuple,
+            state=state,
+            span=meta_span(meta),
+        )
 
     @v_args(meta=True)
     def moduletype_definition(self, meta: Meta, items: list[TransformerItem]) -> ModuleTypeDef:
         """Grammar moduletype_definition -> ModuleTypeDef (named module type with datecode)."""
         datecode: int | None = None
-        moduleparameters: list[Variable] = []
-        localvariables: list[Variable] = []
-        submodules: list[ModuleInvocation] = []
-        moduledef: ModuleDef | None = None
-        modulecode: ModuleCode | None = None
         name: str | None = None
         scan_group_info: GroupConnInfo | None = None
         description_comments: list[CodeComment] = []
@@ -331,39 +539,31 @@ class ModuleAssemblyMixin:
             if isinstance(it, PrivateMarker):
                 is_private = True
                 continue
-            if isinstance(it, str) and name is None:
+            if isinstance(it, str) and not isinstance(it, Token) and name is None:
                 name = it
-            elif isinstance(it, int) and datecode is None:
+            elif isinstance(it, int) and not isinstance(it, bool) and datecode is None:
                 datecode = it
-            elif isinstance(it, ModuleDef):
-                moduledef = _only_one_block(moduledef, it, "ModuleDef")
-            elif isinstance(it, ModuleCode):
-                modulecode = _only_one_block(modulecode, it, "ModuleCode")
             elif isinstance(it, GroupConnInfo):
                 scan_group_info = it
-            elif is_tree(it):
-                if it.data == const.GRAMMAR_VALUE_MODULEPARAMETERS:
-                    moduleparameters.extend([x for x in tree_children(it) if isinstance(x, Variable)])
-                elif it.data == const.GRAMMAR_VALUE_LOCALVARIABLES:
-                    localvariables.extend([x for x in tree_children(it) if isinstance(x, Variable)])
-                elif it.data == const.TREE_TAG_SUBMODULES:
-                    submodules.extend(submodule_children(tree_children(it)))
 
         if name is None:
             raise ValueError("module type definition has no name; the source cannot be transformed")
 
+        sections = self._sections_from_items(items)
+        fields = _aggregate_sections(sections)
         moduletype = ModuleTypeDef(
             name=name,
             datecode=datecode,
             is_private=is_private,
-            moduleparameters=moduleparameters,
-            localvariables=localvariables,
-            submodules=submodules,
-            moduledef=moduledef,
-            modulecode=modulecode,
+            moduleparameters=fields.moduleparameters,
+            localvariables=fields.localvariables,
+            submodules=fields.submodules,
+            moduledef=fields.moduledef,
+            modulecode=fields.modulecode,
             declaration_span=meta_span(meta),
             description_comments=description_comments,
             trailing_comments=trailing_comments,
+            sections=sections,
         )
         if scan_group_info:
             moduletype.groupconn = scan_group_info.groupconn
@@ -384,7 +584,7 @@ class ModuleAssemblyMixin:
 
     @v_args(meta=True)
     def moduletype_par_transfer(self, meta: Meta, items: list[TransformerItem]) -> ParameterMapping:
-        """Grammar moduletype_par_transfer -> ParameterMapping (variable => value)."""
+        """Grammar moduletype_par_transfer -> ParameterMapping (formal => source)."""
         if not items:
             raise ValueError("moduletype_par_transfer received empty items")
 
@@ -394,9 +594,14 @@ class ModuleAssemblyMixin:
 
         if target_raw is None:
             raise ValueError("moduletype_par_transfer missing target variable_name")
-        if not isinstance(target_raw, VarRef):
-            raise ValueError(f"moduletype_par_transfer target must be a VarRef; got: {target_raw!r}")
-        target_val: VarRef = target_raw
+        if isinstance(target_raw, VarRef):
+            target_val: VarRef = target_raw
+        elif isinstance(target_raw, str):
+            target_val = VarRef(str(target_raw))
+            if len(target_val.segments) != 1:
+                raise ValueError(f"moduletype_par_transfer target must be one formal identifier; got: {target_raw!r}")
+        else:
+            raise ValueError(f"moduletype_par_transfer target must be a VarRef or NAME; got: {target_raw!r}")
 
         is_global = False
         if idx < len(items):
@@ -472,7 +677,7 @@ class ModuleAssemblyMixin:
         return (name, desc, meta_span(meta))
 
     def duration_value(self, items: list[TransformerItem]) -> tuple[TransformerItem, bool]:
-        """Grammar duration_value -> (value, is_duration=True) tuple."""
+        """Grammar duration_value -> (quoted content, is_duration=True) tuple."""
         value = items[1] if len(items) > 1 else None
         return (value, True)
 
@@ -486,12 +691,13 @@ class ModuleAssemblyMixin:
         return (init_value, False)
 
     def time_value(self, items: list[TransformerItem]) -> dict[str, str | None]:
-        """Grammar time_value -> dict with the written time string.
+        """Grammar time_value -> dict with the quoted time content.
 
         The ``Time_Value`` keyword is a ``Token`` and subclasses ``str``, so it
         must be skipped explicitly: otherwise the keyword itself becomes the
-        payload text and the formatter writes ``Time_Value "Time_Value"``. A
-        bare ``Time_Value`` keeps ``None``.
+        payload text and the formatter writes ``Time_Value "Time_Value"``.
+        Parsed input always carries the quoted string; the ``None`` fallback is
+        only for direct legacy transformer calls.
         """
         time_string = None
         for it in items:

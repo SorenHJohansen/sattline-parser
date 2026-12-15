@@ -8,7 +8,16 @@ from enum import StrEnum
 from pathlib import Path
 
 from sattline_parser import parse_source_text, to_json, to_jsonable
-from sattline_parser.ast import BasePicture, FloatLiteral, IntLiteral, SourceSpan
+from sattline_parser.ast import (
+    BasePicture,
+    FloatLiteral,
+    IdentifierSegment,
+    IntLiteral,
+    ModuleDef,
+    ModuleSection,
+    SourceSpan,
+    VarRef,
+)
 
 
 class _Colour(StrEnum):
@@ -91,6 +100,23 @@ ModuleCode
         X = 1;
 ENDDEF (*BasePicture*);
 """
+
+
+def test_serializer_covers_wave2_nodes_and_identifier_segments() -> None:
+    assert to_jsonable(IdentifierSegment("'A.B'", True)) == {"spelling": "'A.B'", "quoted": True}
+
+    section_payload = to_jsonable(ModuleSection(kind="moduledef", moduledef=ModuleDef(), span=SourceSpan(0, 3, 1, 1)))
+    assert isinstance(section_payload, dict)
+    assert section_payload["kind"] == "moduledef"
+    assert isinstance(section_payload["moduledef"], dict)
+    assert section_payload["span"] == {"start": 0, "end": 3, "line": 1, "column": 1}
+
+    reference_payload = to_jsonable(VarRef("A.'B.C'"))
+    assert isinstance(reference_payload, dict)
+    assert reference_payload["segments"] == [
+        {"spelling": "A", "quoted": False},
+        {"spelling": "'B.C'", "quoted": True},
+    ]
 
 
 def test_serializer_covers_a_whole_picture() -> None:

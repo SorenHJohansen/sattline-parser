@@ -122,16 +122,35 @@ def test_modules_mixin_reads_one_moduledef_and_modulecode() -> None:
     assert moduletype.modulecode is None
 
 
-def test_a_second_module_block_in_one_body_is_rejected() -> None:
-    """The grammar allows one block; a transformer regression must fail loudly."""
-    mixin = _ModulesHarness()
-    module_def = ModuleDef()
-    module_code = ModuleCode()
+def test_repeated_module_blocks_in_one_body_are_accepted_and_preserved() -> None:
+    source = (
+        '"Syntax version 2.23"\n'
+        '"Original file date: ---"\n'
+        '"Program date: ---, name: RepeatedSections"\n'
+        "BasePicture Invocation (0.0,0.0,0.0,1.0,1.0) : MODULEDEFINITION DateCode_ 1\n"
+        "ModuleDef\n"
+        "ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        "ModuleCode\n"
+        "   EQUATIONBLOCK First :\n"
+        "      Value = 1;\n"
+        "ModuleDef\n"
+        "ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        "ModuleCode\n"
+        "   EQUATIONBLOCK Second :\n"
+        "      Value = 2;\n"
+        "ENDDEF (*BasePicture*);\n"
+    )
 
-    with pytest.raises(ValueError, match="more than one ModuleDef"):
-        mixin.invocation_new_module([True, _module_header("Frm"), module_def, ModuleDef()])
-    with pytest.raises(ValueError, match="more than one ModuleCode"):
-        mixin.invocation_new_module([True, _module_header("Frm"), module_code, ModuleCode()])
+    picture = parser_core_parse_source_text(source)
+
+    assert [section.kind for section in picture.sections] == [
+        "moduledef",
+        "modulecode",
+        "moduledef",
+        "modulecode",
+    ]
+    assert picture.moduledef is not None
+    assert picture.modulecode is not None
 
 
 def test_parse_source_text_reads_the_module_layout_and_code() -> None:
@@ -249,9 +268,9 @@ def test_modules_mixin_transfer_and_variable_helpers_cover_fallback_branches() -
     assert duration_transfer.span == SourceSpan(start=30, end=31, line=3, column=1)
     with pytest.raises(ValueError, match="unexpected source"):
         mixin.moduletype_par_transfer(_meta(line=4, column=1), [VarRef("Target"), object()])
-    with pytest.raises(ValueError, match="target must be a VarRef"):
-        mixin.moduletype_par_transfer(_meta(line=5, column=1), ["TargetLiteral", "SourceLiteral"])
-    with pytest.raises(ValueError, match="target must be a VarRef"):
+    with pytest.raises(ValueError, match="target must be one formal identifier"):
+        mixin.moduletype_par_transfer(_meta(line=5, column=1), ["Target.Field", "SourceLiteral"])
+    with pytest.raises(ValueError, match="target must be a VarRef or NAME"):
         mixin.moduletype_par_transfer(_meta(line=6, column=1), [123, "SourceLiteral"])
     assert mixin.moduletype_par_list([duration_transfer]).data == parser_const.TREE_TAG_MODULETYPE_PAR_LIST
 
@@ -372,25 +391,24 @@ def test_variable_modifier_scan_stops_at_an_unknown_bare_string() -> None:
     assert index == 0
 
 
-def test_a_bare_time_value_keeps_no_keyword_text() -> None:
+def test_a_time_value_keeps_its_quoted_content() -> None:
     mixin = _ModulesHarness()
 
-    assert mixin.time_value([Token("TIME_VALUE", "Time_Value")]) == {parser_const.GRAMMAR_VALUE_TIME_VALUE: None}
     assert mixin.time_value([Token("TIME_VALUE", "Time_Value"), "1h"]) == {parser_const.GRAMMAR_VALUE_TIME_VALUE: "1h"}
 
 
-def test_a_bare_duration_value_initializer_keeps_the_marker() -> None:
+def test_a_duration_value_initializer_keeps_its_quoted_content() -> None:
     mixin = _ModulesHarness()
 
     variables = mixin.variable_group(
         [
             ("D", None, None),
             "duration",
-            (None, True),
+            ("500ms", True),
         ]
     )
 
-    assert variables[0].init_value is None
+    assert variables[0].init_value == "500ms"
     assert variables[0].init_is_duration is True
 
 

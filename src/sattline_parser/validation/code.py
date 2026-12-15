@@ -257,9 +257,10 @@ def check_step_auto_variables(mc: ModuleCode, context: ValidationContext) -> Non
         refs.extend(_iter_sfc_var_refs(sequence.code))
 
     for ref in refs:
-        base_name, field_path = ref.name.partition(".")[0], ref.name.partition(".")[2]
-        if not base_name or not field_path or "." in field_path:
+        parts = tuple(segment.spelling for segment in ref.segments if segment.spelling)
+        if len(parts) != 2:
             continue
+        base_name, field_path = parts
         suffix = field_path.casefold()
         if suffix not in {"x", "hold", "reset", "t", "disable"}:
             continue
@@ -671,7 +672,7 @@ def check_old_new(ref: VarRef, is_state: bool | None, errors: list[Diagnostic]) 
         return
     if is_state is None or is_state:
         return
-    is_field = "." in ref.name
+    is_field = len(tuple(segment for segment in ref.segments if segment.spelling)) > 1
     code = DiagnosticCode.OLD_NEW_ON_NON_STATE_FIELD if is_field else DiagnosticCode.OLD_NEW_ON_NON_STATE_VARIABLE
     kind = "field" if is_field else "variable"
     errors.append(

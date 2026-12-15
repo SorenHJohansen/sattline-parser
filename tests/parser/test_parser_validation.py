@@ -172,8 +172,8 @@ _PARSE_REJECTED_FIXTURES = [
     "FreestandingCommentInModuleCode",
     "GraphObjectsDoubleLayer",
     "GraphObjectsSectionLayer",
+    "DottedMappingFieldMismatch",
     "Malformed",
-    "ModuleCodeWithoutModuleDef",
     "NotSattLine",
     "OversizedInput",
     "ReservedNameVarOff",
@@ -1011,6 +1011,105 @@ def test_identifier_checks_cover_every_equation() -> None:
     assert codes.count(DiagnosticCode.IDENTIFIER_TOO_LONG) == 1
 
 
+def _identifier_program(declarations: str) -> str:
+    return (
+        '"Syntax version 2.23"\n'
+        '"Original file date: ---"\n'
+        '"Program date: ---, name: IdentifierCapacity"\n'
+        "BasePicture Invocation (0.0,0.0,0.0,1.0,1.0) : MODULEDEFINITION DateCode_ 1\n"
+        "LOCALVARIABLES\n"
+        f"{declarations}"
+        "ModuleDef\n"
+        "ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        "ENDDEF (*BasePicture*);\n"
+    )
+
+
+def test_quoted_identifier_capacity_includes_quote_delimiters() -> None:
+    allowed_quoted = "'" + "A" * 18 + "'"
+    rejected_quoted = "'" + "B" * 19 + "'"
+    allowed_plain = "C" * 20
+    _picture, diagnostics = parse_and_validate(
+        _identifier_program(
+            f"   {allowed_quoted}: integer := 0;\n"
+            f"   {rejected_quoted}: integer := 0;\n"
+            f"   {allowed_plain}: integer := 0;\n"
+        )
+    )
+
+    findings = [diagnostic for diagnostic in diagnostics if diagnostic.code is DiagnosticCode.IDENTIFIER_TOO_LONG]
+    assert len(findings) == 1
+    assert rejected_quoted in findings[0].message
+    assert allowed_quoted not in findings[0].message
+    assert allowed_plain not in findings[0].message
+
+
+def test_quoted_period_segments_resolve_as_single_segments() -> None:
+    source = (
+        '"Syntax version 2.23"\n'
+        '"Original file date: ---"\n'
+        '"Program date: ---, name: QuotedSegments"\n'
+        "BasePicture Invocation (0.0,0.0,0.0,1.0,1.0) : MODULEDEFINITION DateCode_ 1\n"
+        "TYPEDEFINITIONS\n"
+        "   Outer = RECORD DateCode_ 1\n"
+        "      'x.y': integer := 0;\n"
+        "      C: integer := 0;\n"
+        "   ENDDEF (*Outer*);\n"
+        "LOCALVARIABLES\n"
+        "   Rec: Outer;\n"
+        "   'A.B': Outer;\n"
+        "   Sink: integer := 0;\n"
+        "ModuleDef\n"
+        "ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        "ModuleCode\n"
+        "   EQUATIONBLOCK Main :\n"
+        "      Sink = Rec.'x.y';\n"
+        "      Sink = 'A.B'.C;\n"
+        "      Rec.'x.y' = Sink;\n"
+        "ENDDEF (*BasePicture*);\n"
+    )
+
+    picture, diagnostics = parse_and_validate(source)
+
+    assert diagnostics == ()
+    assert picture.modulecode is not None
+    assert picture.modulecode.equationblocks is not None
+    assignments = picture.modulecode.equationblocks[0].code
+    assert isinstance(assignments[0], Assignment)
+    assert isinstance(assignments[0].value, VarRef)
+    assert assignments[0].value.name == "Rec.'x.y'"
+    assert [segment.spelling for segment in assignments[0].value.segments] == ["Rec", "'x.y'"]
+    assert isinstance(assignments[1], Assignment)
+    assert isinstance(assignments[1].value, VarRef)
+    assert [segment.spelling for segment in assignments[1].value.segments] == ["'A.B'", "C"]
+
+
+def test_unknown_quoted_period_field_is_reported_as_undefined() -> None:
+    source = (
+        '"Syntax version 2.23"\n'
+        '"Original file date: ---"\n'
+        '"Program date: ---, name: QuotedSegmentsMissing"\n'
+        "BasePicture Invocation (0.0,0.0,0.0,1.0,1.0) : MODULEDEFINITION DateCode_ 1\n"
+        "TYPEDEFINITIONS\n"
+        "   Outer = RECORD DateCode_ 1\n"
+        "      'x.y': integer := 0;\n"
+        "   ENDDEF (*Outer*);\n"
+        "LOCALVARIABLES\n"
+        "   Rec: Outer;\n"
+        "   Sink: integer := 0;\n"
+        "ModuleDef\n"
+        "ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        "ModuleCode\n"
+        "   EQUATIONBLOCK Main :\n"
+        "      Sink = Rec.'x.y.z';\n"
+        "ENDDEF (*BasePicture*);\n"
+    )
+
+    _picture, diagnostics = parse_and_validate(source)
+
+    assert [diagnostic.code.value for diagnostic in diagnostics] == ["SL-V019"]
+
+
 def test_moduletype_and_nested_module_walks() -> None:
     child_type = SingleModule(
         header=_module_header("Child"),
@@ -1181,24 +1280,20 @@ def test_an_unknown_target_type_hides_only_the_target_side() -> None:
     assert [d.code.value for d in validate_basepicture(bp)] == ["SL-V058", "SL-V019"]
 
 
-def test_dotted_mapping_target_compares_the_field_datatype() -> None:
-    """``Settings.Flag => CounterValue`` is a boolean field mapped from an integer."""
-    record = DataType(
-        name="Settings",
-        description=None,
-        datecode=None,
-        var_list=[_var("Flag", "boolean"), _var("Level", "real")],
+def test_single_mapping_target_compares_the_declared_datatype() -> None:
+    """``Flag => CounterValue`` is a boolean formal mapped from an integer."""
+    moduletype = ModuleTypeDef(
+        name="T",
+        moduleparameters=[_var("Flag", "boolean"), _var("Level", "real")],
     )
-    moduletype = ModuleTypeDef(name="T", moduleparameters=[_var("Settings", "Settings")])
     bp = _base_picture()
-    bp.datatype_defs = [record]
     bp.localvariables = [_var("CounterValue", "integer"), _var("GainValue", "real")]
     bp.moduletype_defs = [moduletype]
     bp.submodules = [
         ModuleTypeInstance(
             header=_module_header("Inst"),
             moduletype_name="T",
-            parametermappings=[_transfer("Settings.Flag", "CounterValue"), _transfer("Settings.Level", "GainValue")],
+            parametermappings=[_transfer("Flag", "CounterValue"), _transfer("Level", "GainValue")],
         )
     ]
 
@@ -1244,35 +1339,39 @@ def test_param_transfer_compatibilities_clean() -> None:
     assert diagnostics == ()
 
 
-def test_param_transfer_skips_a_dotted_target_the_type_graph_cannot_resolve() -> None:
-    """An unknown field is the mapping-target rule's finding, not a transfer one."""
-    record = DataType(name="Settings", description=None, datecode=None, var_list=[_var("Flag", "boolean")])
-    moduletype = ModuleTypeDef(name="T", moduleparameters=[_var("Settings", "Settings")])
+def test_quoted_mapping_target_is_one_formal_identifier() -> None:
+    """A quoted target containing a period is one formal identifier, not a field."""
+    moduletype = ModuleTypeDef(
+        name="T",
+        moduleparameters=[_var("'Settings.Flag'", "boolean")],
+    )
     bp = _base_picture()
-    bp.datatype_defs = [record]
     bp.localvariables = [_var("CounterValue", "integer")]
     bp.moduletype_defs = [moduletype]
     bp.submodules = [
         ModuleTypeInstance(
             header=_module_header("Inst"),
             moduletype_name="T",
-            parametermappings=[_transfer("Settings.Missing", "CounterValue")],
+            parametermappings=[_transfer("'Settings.Flag'", "CounterValue")],
         )
     ]
 
-    assert [d.code.value for d in validate_basepicture(bp)] == ["SL-V048"]
+    diagnostics = validate_basepicture(bp)
+
+    assert [d.code.value for d in diagnostics] == ["SL-V027"]
+    assert "boolean" in diagnostics[0].message
 
 
-def test_mapping_source_is_checked_even_when_the_target_field_is_opaque() -> None:
+def test_mapping_source_is_checked_even_when_the_target_is_opaque() -> None:
     """A live source is independent of an unmodelled target shape."""
-    moduletype = ModuleTypeDef(name="T", moduleparameters=[_var("Settings", "ComliMessage")])
+    moduletype = ModuleTypeDef(name="T", moduleparameters=[_var("Target", "ComliMessage")])
     bp = _base_picture()
     bp.moduletype_defs = [moduletype]
     bp.submodules = [
         ModuleTypeInstance(
             header=_module_header("Inst"),
             moduletype_name="T",
-            parametermappings=[_transfer("Settings.Field", "MissingSource")],
+            parametermappings=[_transfer("Target", "MissingSource")],
         )
     ]
 
@@ -2234,9 +2333,8 @@ def test_trailing_enddef_requires_a_semicolon() -> None:
 
     The real tool rejects `... ModuleDef ... ENDDEF` (no `;`) with
     `Error on line 15: >>><<< SemicolonSym Expected`, while ENDDEF absent
-    entirely is fine. Only `base_picture_module` is tightened: RECORD ENDDEFs and
-    ScanGroup ENDDEFs keep their optional `;` (UnCompressedFullGrammar.s uses both
-    and the real tool compiles it cleanly).
+    entirely is fine. A record ENDDEF also requires its semicolon; both rules are
+    pinned in the Wave 2 compatibility tests.
     """
     header = (
         '"Syntax version 2.23, date: 2026-08-19-12:00:00.000 N"\n'
@@ -2289,8 +2387,8 @@ def test_on_off_are_treated_exactly_like_true_false() -> None:
 
     # A record field and a datatype name are declaration positions too.
     for typedefs in (
-        "TYPEDEFINITIONS\n   Rec = RECORD DateCode_ 2\n      On: boolean;\n   ENDDEF\n",
-        "TYPEDEFINITIONS\n   Off = RECORD DateCode_ 2\n      F: boolean;\n   ENDDEF\n",
+        "TYPEDEFINITIONS\n   Rec = RECORD DateCode_ 2\n      On: boolean;\n   ENDDEF;\n",
+        "TYPEDEFINITIONS\n   Off = RECORD DateCode_ 2\n      F: boolean;\n   ENDDEF;\n",
     ):
         with pytest.raises(UnexpectedInput):
             parse_and_validate(header + picture + typedefs + "LOCALVARIABLES\n   Flag: boolean := False;\n" + tail)

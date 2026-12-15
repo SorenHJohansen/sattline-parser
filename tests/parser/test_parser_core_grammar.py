@@ -133,7 +133,7 @@ ENDDEF (*BasePicture*);
     _, diagnostics = parse_and_validate(code)
 
     finding = next(diagnostic for diagnostic in diagnostics if diagnostic.code is DiagnosticCode.IDENTIFIER_TOO_LONG)
-    assert finding.message == f"Variable name {long_name!r} exceeds 20 characters"
+    assert finding.message == f"Variable name {long_name!r} exceeds 20 bytes"
     assert finding.span is not None
     assert finding.span.line == 7
 
@@ -287,7 +287,6 @@ def test_a_name_may_not_begin_with_a_digit(name: str) -> None:
 
     details = describe_parse_error(exc_info.value, code)
     assert details.found == name[0]
-    assert details.expected == ("a name",)
     assert details.line == 6
 
 

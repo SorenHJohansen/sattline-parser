@@ -16,6 +16,8 @@ from ._ast_model_support import (
     datatype_def_list,
     graph_object_list,
     interact_object_list,
+    module_declaration_list,
+    module_section_list,
     moduletype_def_list,
     parameter_mapping_list,
     render_base_picture,
@@ -81,6 +83,7 @@ __all__ = [
     "ModuleCode",
     "ModuleDef",
     "ModuleHeader",
+    "ModuleSection",
     "ModuleTypeDef",
     "ModuleTypeInstance",
     "NotOp",
@@ -435,8 +438,14 @@ class ModuleDef(FrozenNode):
 class Sequence(FrozenNode):
     name: str | None
     type: str
-    position: tuple[float, float] = field(compare=False, metadata={"layout": True})
-    size: tuple[float, float] = field(compare=False, metadata={"layout": True})
+    #: Quoted description that may follow the name, when written. The inner
+    #: string is kept, so an empty description is ``""`` and absence is ``None``.
+    description: str | None = None
+    position: tuple[float, float] | None = field(default=None, compare=False, metadata={"layout": True})
+    size: tuple[float, float] | None = field(default=None, compare=False, metadata={"layout": True})
+    #: Option spellings written in the parenthesised list, in source order and
+    #: including repetitions. ``seqcontrol`` and ``seqtimer`` are derived flags.
+    seq_options: tuple[str, ...] = ()
     seqcontrol: bool = False
     seqtimer: bool = False
     code: list[SFCBodyItem] = field(default_factory=sfc_body_list)
@@ -445,6 +454,13 @@ class Sequence(FrozenNode):
     layer_info: int | None = None
     #: Source span of the sequence declaration, when positions are propagated.
     declaration_span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
+
+    def __post_init__(self) -> None:
+        if not self.seq_options:
+            return
+        folded = {option.casefold() for option in self.seq_options}
+        object.__setattr__(self, "seqcontrol", "seqcontrol" in folded)
+        object.__setattr__(self, "seqtimer", "seqtimer" in folded)
 
     def __str__(self) -> str:
         return render_sequence(self)
@@ -464,6 +480,8 @@ class Equation(FrozenNode):
 
     kind: Literal["equationblock", "equations"] = "equationblock"
     name: str | None = None
+    #: Quoted description that may follow the name, when written.
+    description: str | None = None
     position: tuple[float, float] | None = field(default=None, compare=False, metadata={"layout": True})
     size: tuple[float, float] | None = field(default=None, compare=False, metadata={"layout": True})
     code: list[CodeItem] = field(default_factory=code_item_list)
@@ -487,7 +505,9 @@ class ModuleCode(FrozenNode):
 @dataclass
 class ModuleHeader(FrozenNode):
     name: str
-    invoke_coord: tuple[float, float, float, float, float] = field(compare=False, metadata={"layout": True})
+    invoke_coord: tuple[float, float, float, float, float] | None = field(
+        default=None, compare=False, metadata={"layout": True}
+    )
     declaration_span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
     #: The typed invocation argument list. It is the single source of truth for
     #: the marker, layer, enable, ``Module_In_View``, zoom, and assignment
@@ -562,6 +582,8 @@ class SingleModule(FrozenNode):
     modulecode: ModuleCode | None = None
     parametermappings: list[ParameterMapping] = field(default_factory=parameter_mapping_list)
     trailing_comments: list[CodeComment] = field(default_factory=code_comment_list)
+    #: Body sections in source order, keeping section kind and repetitions.
+    sections: list[ModuleSection] = field(default_factory=module_section_list)
 
     def __str__(self) -> str:
         return render_single_module(self)
@@ -584,6 +606,8 @@ class FrameModule(FrozenNode):
     #: kept rather than dropped.
     parametermappings: list[ParameterMapping] = field(default_factory=parameter_mapping_list)
     trailing_comments: list[CodeComment] = field(default_factory=code_comment_list)
+    #: Body sections in source order, keeping section kind and repetitions.
+    sections: list[ModuleSection] = field(default_factory=module_section_list)
 
     def __str__(self) -> str:
         return render_frame_module(self)
@@ -619,9 +643,33 @@ class ModuleTypeDef(FrozenNode):
     declaration_span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
     description_comments: list[CodeComment] = field(default_factory=code_comment_list)
     trailing_comments: list[CodeComment] = field(default_factory=code_comment_list)
+    #: Body sections in source order, keeping section kind and repetitions.
+    sections: list[ModuleSection] = field(default_factory=module_section_list)
 
     def __str__(self) -> str:
         return render_moduletype_def(self)
+
+
+@dataclass
+class ModuleSection(FrozenNode):
+    """One module-body section in source order.
+
+    The section kind records which construct was written. Only the payload
+    fields that belong to that kind are populated: ``declarations`` for a
+    definitions section with ``definitions_kind`` naming its homogeneous
+    alternative, ``variables`` for parameters or locals,
+    ``submodules`` for submodules, ``moduledef`` for a layout block, and
+    ``modulecode`` for a code section.
+    """
+
+    kind: Literal["definitions", "moduleparameters", "localvariables", "submodules", "moduledef", "modulecode"]
+    definitions_kind: Literal["record", "moduletype"] | None = None
+    declarations: list[DataType | ModuleTypeDef] = field(default_factory=module_declaration_list)
+    variables: list[Variable] = field(default_factory=variable_list)
+    submodules: list[SingleModule | FrameModule | ModuleTypeInstance] = field(default_factory=submodule_list)
+    moduledef: ModuleDef | None = None
+    modulecode: ModuleCode | None = None
+    span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
 @dataclass
@@ -656,6 +704,8 @@ class BasePicture(FrozenNode):
     #: The marker sits after the datecode on the same definition line, so it is
     #: not an invocation argument.
     is_frame_module: bool = False
+    #: Body sections in source order, keeping section kind and repetitions.
+    sections: list[ModuleSection] = field(default_factory=module_section_list)
 
     def __str__(self) -> str:
         return render_base_picture(self)

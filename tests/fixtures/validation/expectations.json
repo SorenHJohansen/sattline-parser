@@ -21,11 +21,13 @@
     "edge_cases/GlobalParameterMapping.s": [],
     "edge_cases/KeywordPrefixedIdentifiers.s": [],
     "edge_cases/MinimalSequence.s": [],
+    "edge_cases/ModuleCodeWithoutModuleDef.s": [],
     "edge_cases/ModuleOptions.s": [],
     "edge_cases/NegativeDurationValue.s": [],
     "edge_cases/OldNewOnDottedStateField.s": [],
     "edge_cases/QuotedIdentifierMaxLength.s": [],
     "edge_cases/RepeatedMappingTarget.s": [],
+    "edge_cases/RepeatedModuleDefBlocks.s": [],
     "edge_cases/ScanGroupClause.s": [],
     "edge_cases/SeqBreak.s": [],
     "edge_cases/SeqForkMultipleTargets.s": [],
@@ -195,10 +197,7 @@
     ],
     "invalid/DottedMappingFieldMismatch.s": [
       {
-        "code": "SL-V027",
-        "column": 7,
-        "length": 29,
-        "line": 43
+        "parse_error": true
       }
     ],
     "invalid/DuplicateDatatypeName.s": [],
@@ -303,11 +302,6 @@
     ],
     "invalid/InitValueTypeMismatch.s": [],
     "invalid/Malformed.s": [
-      {
-        "parse_error": true
-      }
-    ],
-    "invalid/ModuleCodeWithoutModuleDef.s": [
       {
         "parse_error": true
       }
@@ -420,11 +414,6 @@
       }
     ],
     "invalid/PropertyInVarBareName.s": [
-      {
-        "parse_error": true
-      }
-    ],
-    "invalid/RepeatedModuleDefBlocks.s": [
       {
         "parse_error": true
       }

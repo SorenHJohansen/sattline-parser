@@ -469,9 +469,10 @@ def test_compressed_source_decoded_keyword_has_generated_provenance() -> None:
 
 
 def test_compressed_source_parser_error_at_eof_maps_into_original_source() -> None:
-    # Truncate right after the MODULECODE marker ("#84") so the parser expects
-    # equation content but hits EOF.
-    code_pos = _COMPRESSED.index("#84") + len("#84")
+    # Truncate right after the EQUATIONBLOCK marker so the parser expects the
+    # rest of the equation header but hits EOF.
+    marker = next(marker for marker, word in SCANNER_TOKENS.items() if word == "EQUATIONBLOCK")
+    code_pos = _COMPRESSED.index(marker) + len(marker)
     truncated = _COMPRESSED[:code_pos]
     assert truncated
     doc = preprocess_source(truncated)

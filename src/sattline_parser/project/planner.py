@@ -24,13 +24,14 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from sattline_parser.names import fold_identifier
 from sattline_parser.source_io import read_text_cp1252
 
 from ._cycles import canonical_cycle
+from .dependencies import DependencyDeclarations, DependencyEntry, parse_dependency_text
 from .discovery import ProjectLookup
 from .errors import DependencyCycleError, DependencyNotFoundError, DependencyParseError, ProjectLoadError
 from .formats import ALL_DEPS_EXTENSIONS, CompanionIndex, code_ext_candidates, find_companion_beside
@@ -38,35 +39,45 @@ from .identity import ArtifactIdentity
 from .models import LoadDiagnosticKind, LoadMode, SidecarState
 from .plan import Plan, ResolvedArtifact
 
-__all__ = ["ProjectPlanner", "read_dependency_names"]
+__all__ = ["ProjectPlanner", "read_dependency_declarations", "read_dependency_names"]
+
+
+def read_dependency_declarations(deps_path: Path) -> DependencyDeclarations:
+    """Read a ``.l`` / ``.z`` dependency file into raw entries and lookup order.
+
+    Each non-blank line is one dependency name; lines are trimmed, blank lines
+    are ignored, and declaration order is preserved. Raw entries retain source
+    positions, duplicates, and normalization facts.
+    """
+    return parse_dependency_text(read_text_cp1252(deps_path))
 
 
 def read_dependency_names(deps_path: Path) -> tuple[str, ...]:
     """Read a ``.l`` / ``.z`` dependency file into declared dependency names.
 
     Each non-blank line is one dependency name; lines are trimmed, blank lines
-    are ignored, and declaration order is preserved.
+    are ignored, and declaration order is preserved, including duplicates.
     """
-    text = read_text_cp1252(deps_path)
-    return tuple(line.strip() for line in text.splitlines() if line.strip())
+    return read_dependency_declarations(deps_path).spellings
 
 
 @dataclass(slots=True)
 class _Pending:
     """One unit being planned: its artifact and the work still outstanding.
 
-    ``pending`` holds the dependency names not yet visited and ``resolved`` the
-    plan keys of the dependencies already planned, in declaration order. A
-    stack of these replaces recursion, so a long chain cannot exhaust the Python
-    stack.
+    ``pending`` holds the effective dependency entries not yet visited in
+    lookup order and ``resolved`` the plan keys already planned. A stack of
+    these replaces recursion, so a long chain cannot exhaust the Python stack.
     """
 
     name: str
     declared_by: str | None
     artifact: ResolvedArtifact
     identity: ArtifactIdentity
-    pending: deque[str]
+    pending: deque[DependencyEntry]
     resolved: list[str]
+    entry: DependencyEntry | None = None
+    resolved_by_name: dict[str, str] = field(default_factory=dict[str, str])
 
 
 def _cycle_display_names(spellings: Sequence[str]) -> tuple[str, ...]:
@@ -112,8 +123,12 @@ class ProjectPlanner:
         self._companions = companions if companions is not None else CompanionIndex()
         #: Post-order plans: every dependency precedes its consumer.
         self.plans: list[Plan] = []
-        #: Plan key -> the plan keys of its resolved dependencies.
+        #: Plan key -> the plan keys of its resolved effective dependencies in lookup order.
         self.resolved_dependencies: dict[str, tuple[str, ...]] = {}
+        #: Plan key -> its effective direct dependency keys in lookup order.
+        self.lookup_dependencies: dict[str, tuple[str, ...]] = {}
+        #: Plan key -> owning dependency plan key -> the supplying entry.
+        self.dependency_entries: dict[str, dict[str, DependencyEntry]] = {}
         #: The plan keys of the explicitly requested units.
         self.target_plan_keys: set[str] = set()
         #: Every spelling that reached a plan, folded view key -> (spelling, plan
@@ -201,14 +216,16 @@ class ProjectPlanner:
                 frame = stack[-1]
                 if frame.pending:
                     dependency = frame.pending.popleft()
-                    child = self._open(dependency, declared_by=frame.name)
+                    child = self._open(dependency.delivered_name, declared_by=frame.name, entry=dependency)
                     if isinstance(child, str):
                         frame.resolved.append(child)
+                        frame.resolved_by_name[dependency.folded_name] = child
                     else:
+                        frame.resolved_by_name[dependency.folded_name] = child.identity.key
                         stack.append(child)
                     continue
-                stack.pop()
-                key = self._close(frame)
+                finished = stack.pop()
+                key = self._close(finished)
                 if not stack:
                     return key
                 stack[-1].resolved.append(key)
@@ -225,7 +242,7 @@ class ProjectPlanner:
             # a later visit starts from that visit's own root.
             self._loading.clear()
 
-    def _open(self, name: str, *, declared_by: str | None) -> _Pending | str:
+    def _open(self, name: str, *, declared_by: str | None, entry: DependencyEntry | None = None) -> _Pending | str:
         """Resolve *name* and start its frame, or return an existing plan key.
 
         The body is resolved before the sidecar, so a spelling that reaches a
@@ -236,14 +253,25 @@ class ProjectPlanner:
         physical files, because a name that resolves to a file already on the
         active stack is a cycle.
         """
-        program_name = declared_by if declared_by is not None else name
-        dependency = None if declared_by is None else name
-        self._dbg(f"Visiting: {name}")
-        resolved = self._lookup.find_code_with_base(name)
-        if resolved is None:
+        display_name = entry.logical_name if entry is not None else name
+        plan_name = entry.delivered_name if entry is not None else name
+        program_name = declared_by if declared_by is not None else display_name
+        dependency = None if declared_by is None else display_name
+        self._dbg(f"Visiting: {display_name}")
+        if entry is not None and entry.is_unsafe:
             raise DependencyNotFoundError(
                 program_name,
-                f"missing code file for {name!r}",
+                f"unsafe dependency name {display_name!r}: a unit name may not carry a path or invalid characters",
+                dependency=dependency,
+            )
+        resolved = self._lookup.find_code_with_base(plan_name)
+        if resolved is None:
+            detail = f"missing code file for {display_name!r}"
+            if entry is not None and entry.truncated:
+                detail += "; dependency name truncated to 100 bytes"
+            raise DependencyNotFoundError(
+                program_name,
+                detail,
                 dependency=dependency,
             )
         code_path, resolved_base = resolved
@@ -254,14 +282,16 @@ class ProjectPlanner:
             chain = list(self._loading.items())
             start = next(index for index, entry in enumerate(chain) if entry[0] == identity)
             spellings = [spelling for _, spelling in chain[start:]]
-            spellings.append(name)
+            spellings.append(display_name)
             raise DependencyCycleError(canonical_cycle(_cycle_display_names(spellings)))
         if identity in self._planned:
-            self._record_name(name, identity.key, code_path)
-            self._report_unused_alias(name, identity.key, code_path)
+            self._record_name(plan_name, identity.key, code_path)
+            if display_name != plan_name:
+                self._record_name(display_name, identity.key, code_path)
+            self._report_unused_alias(plan_name, identity.key, code_path)
             return identity.key
         artifact = self._artifact_resolver(
-            name,
+            plan_name,
             program_name=program_name,
             dependency=dependency,
             code_path=code_path,
@@ -269,14 +299,15 @@ class ProjectPlanner:
         )
         self._planned.add(identity)
         self._read_sidecars[identity.key] = artifact.deps_path
-        self._loading[identity] = name
+        self._loading[identity] = display_name
         return _Pending(
-            name=name,
+            name=plan_name,
             declared_by=declared_by,
             artifact=artifact,
             identity=identity,
-            pending=deque(artifact.dependencies),
+            pending=deque(artifact.dependency_declarations.lookup_order),
             resolved=[],
+            entry=entry,
         )
 
     def _report_unused_alias(self, name: str, plan_key: str, code_path: Path) -> None:
@@ -321,7 +352,18 @@ class ProjectPlanner:
             )
         )
         self.resolved_dependencies[key] = dependencies
+        lookup_keys: list[str] = []
+        dependency_entries: dict[str, DependencyEntry] = {}
+        for entry in frame.artifact.dependency_declarations.lookup_order:
+            dependency_key = frame.resolved_by_name.get(entry.folded_name)
+            if dependency_key is not None and dependency_key not in dependency_entries:
+                lookup_keys.append(dependency_key)
+                dependency_entries[dependency_key] = entry
+        self.lookup_dependencies[key] = tuple(lookup_keys)
+        self.dependency_entries[key] = dependency_entries
         self._record_name(frame.name, key, frame.artifact.code_path)
+        if frame.entry is not None and frame.entry.logical_name != frame.name:
+            self._record_name(frame.entry.logical_name, key, frame.artifact.code_path)
         del self._loading[frame.identity]
         return key
 
@@ -397,9 +439,10 @@ class ProjectPlanner:
                     f"no dependency sidecar beside {code_path.name!r}",
                     code_path,
                 )
-        dependencies = self._read_deps(name, deps_path, program_name, dependency)
+        declarations = self._read_deps(name, deps_path, program_name, dependency)
+        dependencies = declarations.spellings
         if deps_path is not None:
-            sidecar = SidecarState.PRESENT if dependencies else SidecarState.EMPTY
+            sidecar = SidecarState.PRESENT if declarations.entries else SidecarState.EMPTY
             if sidecar is SidecarState.EMPTY:
                 self._diagnose(
                     LoadDiagnosticKind.SIDECAR_EMPTY,
@@ -414,6 +457,7 @@ class ProjectPlanner:
             deps_path=deps_path,
             sidecar=sidecar,
             dependencies=dependencies,
+            dependency_declarations=declarations,
         )
 
     def _report_collisions(self, name: str, program_name: str, base: Path) -> None:
@@ -433,11 +477,11 @@ class ProjectPlanner:
         deps_path: Path | None,
         program_name: str,
         dependency: str | None,
-    ) -> tuple[str, ...]:
+    ) -> DependencyDeclarations:
         if deps_path is None:
-            return ()
+            return DependencyDeclarations.empty()
         try:
-            return read_dependency_names(deps_path)
+            return read_dependency_declarations(deps_path)
         except (OSError, UnicodeError) as exc:
             raise DependencyParseError(
                 program_name,

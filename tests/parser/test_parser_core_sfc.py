@@ -128,15 +128,24 @@ def test_sfc_mixin_builds_modulecode_sequences_and_equations() -> None:
     nested_equation = Equation(name="EqNested", position=(9, 10), size=(11, 12), code=[])
     modulecode = mixin.modulecode([sequence, equation, nested_sequence, nested_equation])
 
-    assert sequence == Sequence(
-        name="MainSeq",
-        type=parser_const.GRAMMAR_VALUE_OPENSEQUENCE,
-        position=(1.0, 2.0),
-        size=(3.0, 4.0),
-        seqcontrol=True,
-        seqtimer=True,
-        code=[init_step, transition],
+    assert (
+        sequence.name,
+        sequence.type,
+        sequence.position,
+        sequence.size,
+        sequence.seqcontrol,
+        sequence.seqtimer,
+        sequence.code,
+    ) == (
+        "MainSeq",
+        parser_const.GRAMMAR_VALUE_OPENSEQUENCE,
+        (1.0, 2.0),
+        (3.0, 4.0),
+        True,
+        True,
+        [init_step, transition],
     )
+    assert [option.casefold() for option in sequence.seq_options] == ["seqcontrol", "seqtimer"]
     assert anonymous_sequence == Sequence(
         name=None,
         type=parser_const.GRAMMAR_VALUE_SEQUENCE,
@@ -363,12 +372,12 @@ def test_sfc_mixin_rejects_malformed_shapes_and_missing_required_fields() -> Non
         mixin.seqsub([Token("SUBSEQUENCE", "SUBSEQUENCE"), "Sub"])
     with pytest.raises(ValueError, match="seqfork expected"):
         mixin.seqfork([Token("SEQFORK", "SEQFORK")])
-    with pytest.raises(ValueError, match="Position can't be None"):
-        mixin.sequence(Meta(), [Token(parser_const.GRAMMAR_VALUE_SEQUENCE, parser_const.GRAMMAR_VALUE_SEQUENCE), "Seq"])
-    with pytest.raises(ValueError, match="Size can't be None"):
-        mixin.sequence(
-            Meta(), [Token(parser_const.GRAMMAR_VALUE_SEQUENCE, parser_const.GRAMMAR_VALUE_SEQUENCE), "Seq", (1, 2)]
-        )
+    layoutless_sequence = mixin.sequence(
+        Meta(), [Token(parser_const.GRAMMAR_VALUE_SEQUENCE, parser_const.GRAMMAR_VALUE_SEQUENCE), "Seq"]
+    )
+    assert layoutless_sequence.name == "Seq"
+    assert layoutless_sequence.position is None
+    assert layoutless_sequence.size is None
     with pytest.raises(ValueError, match="equationblock unexpected code item"):
         mixin.equationblock(Meta(), [(1, 2), (3, 4), Tree("Statement", ["stmt"])])
     # name, position and size are optional in the reader

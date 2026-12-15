@@ -71,7 +71,7 @@ from sattline_parser.models.ast_model import BasePicture
 from ._atomic import TEMP_SUFFIX, PrivateDirectory
 from ._atomic import temp_file_is_abandoned as _temp_file_is_abandoned
 
-FILE_AST_CACHE_VERSION = 14
+FILE_AST_CACHE_VERSION = 15
 
 _PICKLE_CACHE_MAGIC = b"SATTLINE-PARSER-PICKLE-V2\n"
 _PICKLE_HMAC_KEY_NAME = ".pickle-hmac-key"

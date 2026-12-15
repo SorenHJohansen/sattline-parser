@@ -1,12 +1,10 @@
 "Syntax version 2.23, date: 2026-04-23-12:00:00.000 N"
 "Original file date: ---"
 "Program date: 2026-04-23-12:00:00.000, name: MultiTypedefBlocks"
-(* Covers two separate TYPEDEFINITIONS blocks in one file.
-   The grammar allows an optional first TYPEDEFINITIONS block containing only
-   RECORD types, followed by an optional second TYPEDEFINITIONS block containing
-   only MODULEDEFINITION types (base_module_body = datatype_typedefinitions?
-   moduletype_definitions? module_body). Both can be present simultaneously.
-   Expected: strict syntax-check passes. *)
+(* Covers two separate TYPEDEFINITIONS occurrences in one file.
+   One occurrence contains only RECORD types and the other only
+   MODULEDEFINITION types; declarations of the two kinds are not mixed in one
+   occurrence. Expected: strict syntax-check passes. *)
 
 BasePicture Invocation
    ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0

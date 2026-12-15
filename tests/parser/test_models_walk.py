@@ -81,6 +81,40 @@ def test_walk_reports_nested_relations_and_parents() -> None:
     assert picture in target_event.parents
 
 
+def test_walk_visits_module_sections_in_source_order() -> None:
+    picture = parse_source_text(
+        '"Syntax version 2.23"\n'
+        '"Original file date: ---"\n'
+        '"Program date: ---, name: Sections"\n'
+        "BasePicture Invocation : MODULEDEFINITION DateCode_ 1\n"
+        "LOCALVARIABLES\n"
+        "   Value: integer := 0;\n"
+        "ModuleDef\n"
+        "ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        "ModuleCode\n"
+        "   EQUATIONBLOCK Main :\n"
+        "      Value = 1;\n"
+        "ENDDEF (*BasePicture*);\n"
+    )
+
+    section_events = [event for event in walk(picture) if isinstance(event.node, m.ModuleSection)]
+    kinds: list[str] = []
+    for event in section_events:
+        assert isinstance(event.node, m.ModuleSection)
+        kinds.append(event.node.kind)
+
+    assert kinds == [
+        "localvariables",
+        "moduledef",
+        "modulecode",
+    ]
+    assert [event.relation for event in section_events] == [
+        "sections[0]",
+        "sections[1]",
+        "sections[2]",
+    ]
+
+
 def test_walk_visits_each_node_once_in_pre_order() -> None:
     events = list(walk(_picture()))
     identities = [id(event.node) for event in events]
@@ -108,6 +142,7 @@ def test_walk_covers_every_model_shape() -> None:
         m.ModuleCode,
         m.ModuleDef,
         m.ModuleHeader,
+        m.ModuleSection,
         m.ModuleTypeDef,
         m.ModuleTypeInstance,
         m.ParameterMapping,
@@ -397,8 +432,15 @@ def test_walk_event_field_is_a_declared_child() -> None:
 def test_walk_reports_field_and_indices() -> None:
     events = list(walk(_picture()))
 
-    local = next(event for event in events if event.relation == "localvariables[0]")
-    assert local.field == "localvariables"
+    local = next(
+        event
+        for event in events
+        if event.field == "variables"
+        and event.indices == (0,)
+        and isinstance(event.parents[-1], m.ModuleSection)
+        and event.parents[-1].kind == "localvariables"
+    )
+    assert local.field == "variables"
     assert local.indices == (0,)
 
     branch = next(event for event in events if event.relation.startswith("branches[0][1]["))

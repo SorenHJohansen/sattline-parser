@@ -79,7 +79,7 @@ class TokensMixin:
         raw_text = str(tok)
         overflow = False
         try:
-            raw = int(raw_text)
+            raw = int(raw_text.replace("_", ""))
         except ValueError:
             # CPython limits int() to 4300 digits by default. A longer literal
             # is lexically valid and must clamp like a shorter out-of-range one.
@@ -98,9 +98,10 @@ class TokensMixin:
         Clamps magnitude to the documented REAL_MAX and keeps the token text in
         ``written`` for the same reason as ``SIGNED_INT``.
         """
-        raw = float(str(tok))
+        raw_text = str(tok)
+        raw = float(raw_text.replace("_", ""))
         clamped = max(-const.REAL_MAX, min(const.REAL_MAX, raw)) if raw != 0.0 else raw
-        return FloatLiteral(clamped, self._token_span(tok), clamped=clamped != raw, written=str(tok))
+        return FloatLiteral(clamped, self._token_span(tok), clamped=clamped != raw, written=raw_text)
 
     def REAL_NOTAIL(self, tok: Token) -> FloatLiteral:
         """Grammar REAL_NOTAIL terminal -> FloatLiteral (no trailing coordinates)."""

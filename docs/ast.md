@@ -22,6 +22,7 @@ classDiagram
         submodules: list
         moduledef: ModuleDef | None
         modulecode: ModuleCode | None
+        sections: list[ModuleSection]
         origin_file: str | None
         origin_lib: str | None
         trailing_comments: list[CodeComment]
@@ -38,7 +39,7 @@ classDiagram
 
     class ModuleHeader {
         name: str
-        invoke_coord: tuple
+        invoke_coord: tuple | None
         declaration_span: SourceSpan | None
         arguments: ModuleArguments
         invoke_coord_tails: list[Tail]
@@ -59,6 +60,7 @@ classDiagram
         modulecode: ModuleCode | None
         parametermappings: list[ParameterMapping]
         trailing_comments: list[CodeComment]
+        sections: list[ModuleSection]
     }
 
     class FrameModule {
@@ -71,6 +73,7 @@ classDiagram
         modulecode: ModuleCode | None
         parametermappings: list[ParameterMapping]
         trailing_comments: list[CodeComment]
+        sections: list[ModuleSection]
     }
 
     class ModuleTypeInstance {
@@ -95,6 +98,17 @@ classDiagram
         declaration_span: SourceSpan | None
         description_comments: list[CodeComment]
         trailing_comments: list[CodeComment]
+        sections: list[ModuleSection]
+    }
+
+    class ModuleSection {
+        kind: str
+        declarations: list[DataType | ModuleTypeDef]
+        variables: list[Variable]
+        submodules: list
+        moduledef: ModuleDef | None
+        modulecode: ModuleCode | None
+        span: SourceSpan | None
     }
 
     BasePicture --> ModuleHeader
@@ -103,18 +117,51 @@ classDiagram
     BasePicture --> SingleModule
     BasePicture --> FrameModule
     BasePicture --> ModuleTypeInstance
+    BasePicture --> ModuleSection
     SingleModule --> ModuleHeader
+    SingleModule --> ModuleSection
     FrameModule --> ModuleHeader
+    FrameModule --> ModuleSection
     ModuleTypeInstance --> ModuleHeader
     ModuleTypeDef --> Variable
+    ModuleTypeDef --> ModuleSection
+    ModuleSection --> DataType
+    ModuleSection --> ModuleTypeDef
+    ModuleSection --> Variable
+    ModuleSection --> ModuleDef
+    ModuleSection --> ModuleCode
 ```
 
 A `submodules` list holds `SingleModule`, `FrameModule`, and
 `ModuleTypeInstance` values. `moduledef` and `modulecode` are plain optional
-fields: a parsed module body always carries one `ModuleDef` and may carry one
-`ModuleCode`. The grammar rejects a second block before the closing `ENDDEF`, so
-there is nothing to collect in a list. `None` appears only on a synthetic view
-such as an empty picture or a dependency stub.
+fields: a parsed module body may omit `ModuleDef`, may carry an empty
+`ModuleCode`, and may contain `ModuleCode` without a `ModuleDef`. `None` means
+the section was not written, not only a synthetic view.
+
+Every module container (`BasePicture`, `SingleModule`, `FrameModule`, and
+`ModuleTypeDef`) keeps its body in `sections`, one `ModuleSection` per written
+section in source order. `ModuleSection.kind` names the written construct, and
+only the payload field belonging to that kind is populated:
+
+| `kind` | Payload |
+| --- | --- |
+| `"definitions"` | `declarations` holds either only `DataType` values or only `ModuleTypeDef` values; `definitions_kind` is `"record"` or `"moduletype"` |
+| `"moduleparameters"` | `variables` |
+| `"localvariables"` | `variables` |
+| `"submodules"` | `submodules` |
+| `"moduledef"` | `moduledef` |
+| `"modulecode"` | `modulecode` |
+
+`sections` preserves section kind, order, and repetitions, including repeated
+`ModuleDef` and `ModuleCode` sections and separate homogeneous `TYPEDEFINITIONS`
+occurrences. `ModuleSection.definitions_kind` records which `TYPEDEFINITIONS`
+alternative was written. Flattened fields remain aggregate views over the body
+where a container has them: `BasePicture.datatype_defs` and
+`BasePicture.moduletype_defs` collect definitions from every definitions section
+in source order, the variable
+and submodule lists collect every matching section, and `moduledef` and
+`modulecode` expose a block when one is present. Read `sections` when order or
+repetition matters, because it can matter to later stages.
 
 `BasePicture.is_frame_module` and the `FrameModule` type are the two homes of the
 `(Frame_Module)` marker. The marker belongs to the module definition line, after
@@ -132,12 +179,15 @@ the model cannot say which of the two positions it came from.
 `Enable_`, `Module_In_View`, zoom limits and the `Zoomable` marker, marker
 arguments, and `Name = value` assignments. The singular names `layer_info`,
 `enable`, `enable_tail`, `module_in_view`, `zoom_limits`, `zoomable`, and
-`invocation_arguments` are read-only views over that field. `invoke_coord_tails`
-is the flat list of tails attached to the five invocation coordinates, and
-`coordinate_tails` is the same tails grouped by coordinate (index-aligned with
-`invoke_coord`), so a reader can place each one. A nested `ClippingBounds`
-annotation on one of those values lives in `coordinate_clippings`, under the
-same grouping. The tail views hold the same objects, never copies.
+`invocation_arguments` are read-only views over that field. `invoke_coord` is
+`None` when the invocation omitted the graphical layout; `arguments`,
+`invoke_coord_tails`, `coordinate_tails`, and `coordinate_clippings` are then
+empty. When a layout is present, `invoke_coord_tails` is the flat list of tails
+attached to the five invocation coordinates, and `coordinate_tails` is the same
+tails grouped by coordinate (index-aligned with `invoke_coord`), so a reader
+can place each one. A nested `ClippingBounds` annotation on one of those values
+lives in `coordinate_clippings`, under the same grouping. The tail views hold
+the same objects, never copies.
 
 ## Declarations
 
@@ -196,12 +246,13 @@ name. It returns the enum member's value for a builtin and the string itself for
 a user-defined record, so a consumer compares through `datatype_text` rather
 than against the raw union field.
 
-`Variable.init_is_duration` records the written `Duration_Value` marker. A bare
-`:= Duration_Value` has no payload text, so `init_value` is `None` while
-`init_is_duration` stays `True`; a duration initializer with a payload keeps the
-text in `init_value`. A `Time_Value` initializer is a one-key
-`{"Time_Value": <text or None>}` mapping, and a bare `:= Time_Value` keeps
-`None` as its value.
+`Variable.init_is_duration` records the written `Duration_Value` marker. In
+declarations and mappings, `Time_Value` and `Duration_Value` require quoted
+content: a bare `:= Duration_Value` or `:= Time_Value` is a parse error.
+`Duration_Value "500ms"` stores the text `"500ms"` in `init_value` with
+`init_is_duration` `True`. A `Time_Value "1h"` initializer is a one-key
+`{"Time_Value": "1h"}` mapping. A quoted string literal such as
+`"Duration_Value"` is an ordinary string value, never the keyword.
 
 `ScalarDatatype` is a plain `Enum`, while `MappingSource` is a `StrEnum`. The
 asymmetry is deliberate. `ScalarDatatype` members are language datatypes and
@@ -225,7 +276,14 @@ date as properties. A line it does not recognise keeps its text and yields
 
 `ParameterMapping.source_type` is a `MappingSource` member: `VARIABLE` for a
 variable or dotted field reference, `VALUE` for a literal or a
-`Duration_Value`/`Time_Value` payload.
+`Duration_Value`/`Time_Value` payload. `ParameterMapping.target` is one formal
+identifier only: the grammar accepts one `NAME`, quoted or not, so a dotted
+target or a state suffix in target position is rejected. A quoted target such
+as `'P.Field'` is one segment whose period is content. The source side keeps
+its `VarRef` path, including dotted, quoted, and module-path forms and a
+`:Old`/`:New` state suffix. `is_duration` marks a `Duration_Value` source and
+`source_literal` holds its quoted duration text; a `Time_Value` source stores
+its quoted text in a one-key mapping.
 
 ## Code and sequences
 
@@ -262,8 +320,10 @@ classDiagram
     class Sequence {
         name: str | None
         type: str
-        position: tuple[float, float]
-        size: tuple[float, float]
+        description: str | None
+        position: tuple[float, float] | None
+        size: tuple[float, float] | None
+        seq_options: tuple[str, ...]
         seqcontrol: bool
         seqtimer: bool
         code: list[SFCBodyItem]
@@ -273,6 +333,7 @@ classDiagram
     class Equation {
         kind: str
         name: str | None
+        description: str | None
         position: tuple | None
         size: tuple | None
         code: list[CodeItem]
@@ -291,11 +352,24 @@ same name is the JSON count key. `Equation.kind` is `"equationblock"` or
 kept distinct; their effect is not modelled, so only the spelling is preserved.
 `"equations"` here is a keyword value, not a second field.
 
+A `Sequence` and an `Equation` may omit graphical layout. When layout is
+written, `COORD` and `OBJSIZE` form a required pair; both `position` and `size`
+are present or both are `None`. A quoted description after the optional name is
+kept in `description`, where `""` is a written empty description and `None`
+means absent.
+
+`Sequence.seq_options` keeps the written option spellings in source order,
+including repetitions. `seqcontrol` and `seqtimer` are derived flags: when
+`seq_options` is nonempty, construction recomputes both from the folded option
+spellings. The empty-parentheses, bare-comma, and unseparated option forms are
+rejected by the grammar.
+
 `ModuleCode` keeps sequences and equations in two separate lists, so the written
 interleaving of the two sections is not modelled. A source may write a sequence
 after an equation; the tree records both lists and loses which came first. The
 formatter therefore writes every sequence before every equation, and that
-reordering is a documented normalisation rather than a fidelity bug.
+reordering is a documented normalisation rather than a fidelity bug. Module-body
+section order and repetition are preserved separately by `sections`.
 
 `Sequence.layer_info` and `Equation.layer_info` keep the `Layer_ = <int>` value
 written after the `OBJSIZE` pair. The drawing effect is not modelled, but the
@@ -477,9 +551,10 @@ The same `layout` marker is on the geometry fields: `BasePicture.position`,
 `Sequence.position` and `size`, `Equation.position` and `size`,
 `ModuleHeader.invoke_coord`, and `ClippingClause.bounds`. They are excluded from
 equality too, so a consumer diffing two revisions can drop the marked
-presentation fields. Other layout-adjacent values, such as
-`ModuleDef.zoom_limits`, `ModuleDef.grid`, and `ModuleDef.layer_limit`, remain
-part of the model and still participate in equality.
+presentation fields. Optional geometry is preserved as `None` when omitted.
+Other layout-adjacent values, such as `ModuleDef.zoom_limits`,
+`ModuleDef.grid`, and `ModuleDef.layer_limit`, remain part of the model and
+still participate in equality.
 
 ### Interim transformer payloads
 
@@ -600,6 +675,11 @@ classDiagram
         name: str
         state: str | None
         span: SourceSpan | None
+        segments: tuple[IdentifierSegment, ...]
+    }
+    class IdentifierSegment {
+        spelling: str
+        quoted: bool
     }
     class BoolOp {
         op: str
@@ -653,7 +733,20 @@ classDiagram
     Assignment --> SLExpression
     FuncCallStmt --> FuncCall
     IfStmt --> SLExpression
+    VarRef --> IdentifierSegment
 ```
+
+`VarRef.segments` is the tuple of `IdentifierSegment(spelling, quoted)` values
+for the dotted path. `parse_identifier_segments` splits only on periods outside
+single quotes, so `'A.B'.C` yields `IdentifierSegment("'A.B'", True)` and
+`IdentifierSegment("C", False)`. A quoted segment keeps its quote delimiters in
+`spelling`, and periods inside the quotes remain content of that one segment.
+Each segment exposes `content` without the delimiters, `folded` over the written
+spelling including quotes, and `byte_length` counting the written spelling
+including quote delimiters, matching the 20-byte declaration capacity. A `VarRef`
+built without `segments` derives them from `name`; one built with segments fills
+`name` from their spellings. `IdentifierSegment` and `parse_identifier_segments`
+are exported from `sattline_parser.ast`.
 
 Type aliases:
 
@@ -674,17 +767,18 @@ one, so `IntLiteral(1) == 1` and `IntLiteral(1) == FloatLiteral(1.0)` are both
 true: the written form (`1` versus `1.0`) is not part of equality. Read `span`,
 `written`, or `type(value)` when the spelling matters.
 
-`written` is the token text exactly as the source wrote it. `value` is the value
-the model keeps, and an integer literal outside the 32-bit range is normalised to
-the nearest bound: a written `2147483648` is stored as `2147483647` with
+`written` is the token text exactly as the source wrote it, including numeric
+underscores such as `1_000` or `1_2.3_4e5_6`. `value` is the value the model
+keeps, and an integer literal outside the 32-bit range is normalised to the
+nearest bound: a written `2147483648` is stored as `2147483647` with
 `clamped=True`, while `written` stays `"2147483648"`. That normalisation belongs
 to the parser: it keeps a value inside the declared range and records that it
 had to, and it is not a claim about how the language stores or rejects such a
 literal. A diagnostic quotes `written`, because the stored value is not what the
-source said; the formatter writes `value`, because that is what the model holds.
-A hand-built literal may leave `written` as `None`. The three metadata fields
-are immutable after construction: assigning or deleting `span`, `clamped`, or
-`written` raises `FrozenInstanceError`.
+source said; the formatter writes `written` when present and falls back to
+`value` for a hand-built literal that leaves `written` as `None`. The three
+metadata fields are immutable after construction: assigning or deleting `span`,
+`clamped`, or `written` raises `FrozenInstanceError`.
 
 ## Tails
 
@@ -737,7 +831,9 @@ The AST is plain dataclasses, so it pickles and unpickles without retained
 parser state, and a frozen tree pickles and deep-copies the same way because its
 read-only mappings and tuples support both protocols. The file AST cache is
 versioned. When the model shape changes, `FILE_AST_CACHE_VERSION` is bumped and
-older entries are discarded rather than decoded into the current model.
+older entries are discarded rather than decoded into the current model. The
+module section and identifier segment models bumped the version to 15; older
+entries are not decoded into the current shape.
 
 `sattline_parser.serialization.to_jsonable` emits enum members as their plain
 value, including `StrEnum` and `IntEnum` members, and never as a placeholder at
@@ -895,9 +991,12 @@ collect variable references. Rule-specific validation walks stay in
 debugging. `formatting/source.py` renders a whole file: `format_source` takes a
 `BasePicture` and `format_module` takes one `ModuleDef` block, and their output
 parses back to an equal tree for every round-trip corpus fixture (`valid/` and
-`edge_cases/`; the `invalid/` fixtures fail strict validation by design).
-`UnsupportedFormattingError` marks the few shapes whose written place or spelling
-is not in the model.
+`edge_cases/`; the `invalid/` fixtures fail strict validation by design). The
+formatter preserves module section order and repetition, sequence and equation
+descriptions, omitted layout, original numeric spelling, nested unary and `NOT`
+parentheses, and quoted identifier segment spelling, while canonicalising
+whitespace. `UnsupportedFormattingError` marks the few shapes whose written place
+or spelling is not in the model.
 `sattline_parser.formatting` is a supported import surface for the function
 names and their documented signatures; the exact layout is display output, not a
 serialization contract. Use `sattline_parser.serialization` when you need
@@ -905,22 +1004,28 @@ machine-readable data.
 
 An empty equation body is written as the bare `EQUATIONBLOCK :` header: the
 grammar accepts an empty statement list, so no placeholder comment is invented.
-An empty datatype description is written as `""` and is not confused with an
-absent one. A repeated singular clause is rejected while parsing rather than
-overwritten, so the formatter never has to choose between two written values.
+An empty datatype, sequence, or equation description is written as `""` and is
+not confused with an absent one. A repeated singular clause is rejected while
+parsing rather than overwritten, so the formatter never has to choose between
+two written values. Repeated or reordered module-body sections are not singular
+clauses: `sections` preserves them in source order and the formatter writes them
+there.
 
 `format_expr` renders an expression or statement in source spelling, so the
-output parses back to the same node: a `VarRef` state is written `:Old`/`:New`,
-and a string literal uses double quotes with an inner quote doubled. The SFC
+output parses back to the same node: a `VarRef` keeps its segment spellings and
+state `:Old`/`:New`, and a string literal uses double quotes with an inner quote
+doubled. The SFC
 renderer chooses the closing keyword from the node kind, so a `SUBSEQSTEP`
 renders `Substep ... EndSubstep` while a `SUBSEQUENCE` renders
 `Subsequence ... EndSubsequence`. The SFC labels are display text, not source
 keywords; only `format_expr` output is round-trip parseable.
 
 Every reference that the grammar spells as a `variable_name`, including
-`ModuleHeader.groupconn` and both sides of a `ParameterMapping`, is rendered
-through that same spelling, so a written `:Old`/`:New` suffix survives. A
-header line is written with the inner quote doubled again, and a preserved
+`ModuleHeader.groupconn` and the source side of a `ParameterMapping`, is
+rendered through that same spelling, so a written `:Old`/`:New` suffix
+survives. A mapping target is one formal identifier and is rendered from its
+segment spelling, including a quoted target whose period is content. A header
+line is written with the inner quote doubled again, and a preserved
 `CodeComment` is written with its own line breaks intact, so a second pass
 changes neither.
 
@@ -933,6 +1038,10 @@ renders `- 5`, not `-5`. A sign written directly against a literal lexes as one
 signed literal, so `-5` would reparse as a literal and the `UnaryOp` node would
 disappear. The grammar accepts the separated form, and a source that wrote the
 literal keeps it: a parsed `-5` is an `IntLiteral` and is still written `-5`.
+A nested unary operator or `NOT` is written with parentheses around its inner
+operand, so `UnaryOp("-", UnaryOp("-", VarRef("X")))` and
+`NotOp(NotOp(VarRef("Flag")))` reparse as the same nested nodes instead of a
+rejected repeated operator.
 
 ### Pinned normalisations
 
@@ -943,10 +1052,10 @@ canonical token stream of the source and of the formatted text, not the trees:
 | Written input | Formatted output | Why |
 | --- | --- | --- |
 | keyword, modifier, or datatype in any case | canonical spelling | the model stores the canonical keyword and datatype name |
-| `1.00`, `+1` | `1.0`, `1` | a numeric token is written from its value |
+| numeric token with `written` spelling | preserved written spelling | `written` keeps the source spelling, including underscores; a hand-built literal without `written` uses its value |
 | two adjacent declarations sharing a type | one `A, B: type` group | the model holds one `Variable` per name |
 | any boolean keyword | `True` / `False` | the model holds a plain `bool` |
-| redundant grouping parentheses | removed | grouping is carried by the tree |
+| redundant grouping parentheses | removed | grouping is carried by the tree; parentheses needed by a repeated unary or `NOT` operator stay |
 | statement separator | written only where the grammar needs one | the separator is not modelled |
 | empty `ENTERCODE`/`ACTIVECODE`/`EXITCODE` block | omitted | an absent block is an empty list |
 | text object clause order | fixed clause order | each clause owns its value and tail; the free label text is not modelled |
@@ -996,11 +1105,13 @@ key or write it from its `KEY_*` grammar constant.
 
 | Test | What it protects |
 | --- | --- |
-| `tests/parser/test_parser_core_ast_model.py` | Dataclass defaults, comments, spans, record descriptions, datecodes, per-variable init payloads |
+| `tests/parser/test_parser_core_ast_model.py` | Dataclass defaults, comments, spans, record descriptions, datecodes, per-variable init payloads, and `ModuleSection` payloads |
 | `tests/parser/test_parser_core_expressions.py` | Expression shapes and precedence |
-| `tests/parser/test_parser_core_modules.py` | Module nesting and assembly |
-| `tests/parser/test_parser_core_sfc.py` | SFC node shapes |
-| `tests/parser/test_parser_core_module_definitions.py` | Layout and graphics fields |
+| `tests/parser/test_parser_core_modules.py` | Module nesting and assembly, including omitted invocation layout |
+| `tests/parser/test_parser_core_sfc.py` | SFC node shapes, sequence option order, and omitted layout |
+| `tests/parser/test_parser_core_module_definitions.py` | Layout and graphics fields, repeated module sections, and quoted time and duration values |
+| `tests/parser/test_wave2_grammar_compat.py` | Wave 2 model fields, descriptions, identifier segments, `ModuleSection` order and spans, and round trips |
+| `tests/parser/test_parser_validation.py` | Quoted identifier capacity and quoted period segments in analyzer resolution |
 | `tests/parser/test_models_walk.py` | Field coverage, node order, field and indices, ancestry, pruning, leave events, literal leaves, visitor dispatch |
 | `tests/parser/test_formatter.py` | Expression rendering in source spelling, SFC footers, round-trip parsing |
 | `tests/parser/test_format_source.py` | Whole-file round trip for every round-trip corpus fixture, idempotence, graphics properties |

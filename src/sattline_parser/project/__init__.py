@@ -21,6 +21,13 @@ against the target it affects.
 from __future__ import annotations
 
 from .ast_cache import FILE_AST_CACHE_VERSION, FileASTCache
+from .dependencies import (
+    MAX_DEPENDENCY_NAME_BYTES,
+    DependencyDeclarations,
+    DependencyEntry,
+    DependencyNameProblem,
+    parse_dependency_text,
+)
 from .discovery import ProjectLookup, SourceIndex, ordered_lookup_bases, parse_search_path
 from .distribution import (
     DistributionParseError,
@@ -63,7 +70,7 @@ from .graphics_parsing import (
 )
 from .identity import ArtifactIdentity, UnitIdentity
 from .index import DefinitionSite, ProjectIndex, SymbolKind, UsageSite
-from .loader import ProjectLoader, read_dependency_names
+from .loader import ProjectLoader, read_dependency_declarations, read_dependency_names
 from .lookup_cache import DEFAULT_LOOKUP_CACHE_FLUSH_INTERVAL, LOOKUP_CACHE_VERSION, FileLookupCache
 from .models import (
     CacheDisabledReason,
@@ -88,20 +95,39 @@ from .models import (
 )
 from .project import SattLineProject
 from .reachability import invoked_moduletypes
+from .resolution import (
+    DefinitionNamespace,
+    DefinitionResolver,
+    DefinitionSelection,
+    SelectionStatus,
+    datatype_resolver,
+    dependency_entries_from_pairs,
+    dependency_entries_from_programs,
+    lookup_dependencies_from_programs,
+    moduletype_resolver,
+    resolve_program_key,
+)
 
 __all__ = [
     "DEFAULT_LOOKUP_CACHE_FLUSH_INTERVAL",
     "FILE_AST_CACHE_VERSION",
     "LOOKUP_CACHE_VERSION",
+    "MAX_DEPENDENCY_NAME_BYTES",
     "MAX_GRAPHICS_COMPANION_BYTES",
     "ArtifactIdentity",
     "ArtifactKind",
     "ArtifactLoadError",
     "CacheDisabledReason",
     "CacheInfo",
+    "DefinitionNamespace",
+    "DefinitionResolver",
+    "DefinitionSelection",
     "DefinitionSite",
     "DependencyCycleError",
+    "DependencyDeclarations",
+    "DependencyEntry",
     "DependencyGraph",
+    "DependencyNameProblem",
     "DependencyNotFoundError",
     "DependencyParseError",
     "DistributionData",
@@ -128,6 +154,7 @@ __all__ = [
     "ProjectLookup",
     "SattLineProgram",
     "SattLineProject",
+    "SelectionStatus",
     "SidecarState",
     "SourceIndex",
     "StructuralProjectError",
@@ -139,6 +166,9 @@ __all__ = [
     "candidate_extensions",
     "code_ext",
     "code_ext_candidates",
+    "datatype_resolver",
+    "dependency_entries_from_pairs",
+    "dependency_entries_from_programs",
     "deps_ext",
     "deps_ext_candidates",
     "deps_extensions_for_code",
@@ -149,14 +179,19 @@ __all__ = [
     "graphics_ext",
     "graphics_ext_candidates",
     "invoked_moduletypes",
+    "lookup_dependencies_from_programs",
+    "moduletype_resolver",
     "ordered_lookup_bases",
+    "parse_dependency_text",
     "parse_distribution_file",
     "parse_distribution_text",
     "parse_graphics_file",
     "parse_graphics_text",
     "parse_search_path",
     "preferred_extension",
+    "read_dependency_declarations",
     "read_dependency_names",
     "resolve_distribution_companion_path",
     "resolve_graphics_companion_path",
+    "resolve_program_key",
 ]

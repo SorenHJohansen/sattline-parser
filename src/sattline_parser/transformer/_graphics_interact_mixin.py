@@ -109,7 +109,9 @@ def _require_tailed_clauses(values: tuple[object, ...], context: str) -> tuple[T
 
 
 def _as_float(value: object) -> float:
-    if isinstance(value, (int, float, str)):
+    if isinstance(value, float):
+        return value
+    if isinstance(value, (int, str)):
         return float(value)
     raise ValueError(f"Expected a numeric coordinate value; got {type(value).__name__}")
 

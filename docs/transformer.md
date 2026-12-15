@@ -152,11 +152,20 @@ built:
 
 | Grammar | Python |
 | --- | --- |
-| `SIGNED_INT` | `IntLiteral` (an `int` subclass with a span) |
-| `REAL` | `FloatLiteral` (a `float` subclass with a span) |
+| `SIGNED_INT` | `IntLiteral` (an `int` subclass with a span and the written spelling) |
+| `REAL` | `FloatLiteral` (a `float` subclass with a span and the written spelling) |
 | `STRING` | `str` with doubled quotes unescaped |
 | `BOOL` (`True`, `False`, `On`, `Off`) | `bool` |
 | `STATE_SUFFIX` | `"old"`, `"new"`, or `None` on a `VarRef` |
+
+Numeric literals accept underscores only between digits. The token text,
+including any sign and underscores, is stored unchanged in `IntLiteral.written`
+or `FloatLiteral.written`, so the formatter writes the original spelling back.
+
+`variable_name` builds a `VarRef` from the written `NAME` tokens. `VarRef`
+derives `segments` through `parse_identifier_segments`, so a quoted `NAME`
+keeps its quote delimiters and an inner period stays in one segment; the
+transformer does not split the path on periods itself.
 
 `meta_span(meta)` converts a Lark `Meta` into a `SourceSpan | None`. Position
 rules declare `meta: Meta`, not an untyped value, and `_module_shared.py` reads
@@ -213,6 +222,12 @@ The additive and multiplicative rules share one left-associative fold, and the
 `OR` and `AND` rules share one n-ary chain builder. Only the operator differs,
 so the two rules in each pair delegate to a single helper.
 
+A repeated unary operator or repeated `NOT` at one precedence level is rejected
+by the grammar unless the inner operand is parenthesized. When parentheses are
+present, `unary_expression` and `not_expression` build nested `UnaryOp` or
+`NotOp` nodes, and the span of each operator covers the parenthesized
+expression it produced.
+
 ## SFC
 
 `SFCMixin` maps the sequence grammar:
@@ -236,11 +251,31 @@ independently optional. `seqfork` becomes `SFCFork`, attached to its host step
 or transition. A `Layer_ = <int>` after the `OBJSIZE` pair is stored on
 `Sequence.layer_info`, matching `Equation.layer_info`.
 
+`quoted_description` returns the decoded quoted string. `sequence` stores it on
+`Sequence.description`, and `equationblock` stores it on `Equation.description`;
+an absent description is `None` and a written empty description is `""`.
+
+The shared `layout` rule pairs `codeblock_coord` with `objsizedef`. Both
+coordinate pairs are required when `layout` is written, so a lone `COORD` or a
+lone `OBJSIZE` is rejected by the grammar. When the optional layout is omitted,
+`Sequence.position`, `Sequence.size`, `Equation.position`, and `Equation.size`
+stay `None`.
+
+`seq_control_opt` accepts a nonempty comma-separated list of `SEQCONTROL` and
+`SEQTIMER` in any order, including repetitions. `sequence` stores the written
+option sequence on `Sequence.seq_options`; `seqcontrol` and `seqtimer` are
+derived from it. Empty parentheses, a bare comma, and whitespace without a
+comma are rejected by the grammar. Both `sequence` and `equationblock` attach a
+`declaration_span` covering their header.
+
 ## Module headers and assembly
 
 `ModuleHeaderMixin` builds `ModuleHeader` values:
 
-- name and invocation coordinates;
+- name and optional invocation layout. `module_header_layout` yields the five
+  invocation coordinates; when the optional layout is omitted, `invoke_coord`
+  is `None` and `arguments`, `invoke_coord_tails`, `coordinate_tails`, and
+  `coordinate_clippings` stay empty;
 - `arguments` for arguments such as `Zoomable`, `LayerModule`,
   `SymbolModule`, `Enable_`, `Module_In_View`, layer info, zoom limits, and
   `Name = value` assignments;
@@ -257,12 +292,18 @@ or transition. A `Layer_ = <int>` after the `OBJSIZE` pair is stored on
 The singular header names (`layer_info`, `enable`, `enable_tail`,
 `module_in_view`, `zoom_limits`, `zoomable`, `invocation_arguments`) are
 read-only views over `arguments`, so they can never diverge from the payload.
+The formatter writes no coordinate list when `invoke_coord` is `None`.
 
 `ModuleAssemblyMixin` is the largest mixin. It normalizes module bodies and
 assembles the AST:
 
-- splits a `module_body` into parameters, locals, submodules, `moduledef`, and
-  `modulecode`;
+- walks `module_body` as an ordered sequence of `module_section` entries and
+  builds one `ModuleSection` per written section;
+- `typedefinitions_section` selects one homogeneous alternative and records it
+  in `ModuleSection.definitions_kind`, with its declarations in written order;
+- preserves section kind, order, and repetition in `sections` on
+  `BasePicture`, `SingleModule`, `FrameModule`, and `ModuleTypeDef`, while the
+  flattened fields keep their aggregate views where the container has them;
 - builds `SingleModule`, `FrameModule`, and `ModuleTypeInstance`;
 - marks a `(Frame_Module)` invocation with a marker and excludes booleans from
   the datecode collectors, so the marker can never be read as a datecode;
@@ -272,18 +313,27 @@ assembles the AST:
 - builds `ModuleTypeDef` for `TYPEDEFINITIONS ... MODULEDEFINITION` blocks;
 - builds `BasePicture` for the root, including the root `(Frame_Module)` marker;
 - builds `FrameModule` with the parameter mappings written after its `ENDDEF`;
-- rejects a second `moduledef` or `modulecode` in one body instead of silently
-  overwriting the first;
+- accepts a body with omitted `ModuleDef`, repeated or reordered sections, and
+  `ModuleCode` without `ModuleDef`; an empty `ModuleCode` keeps both `sequences`
+  and `equationblocks` as `None`, and repeated `ModuleDef` or `ModuleCode`
+  sections remain separate entries in `sections` instead of being rejected or
+  overwritten;
 - attaches trailing and description comments to the right field;
 - collects parameter mappings for module-type instances;
 - keeps the `Duration_Value` keyword as an identity sentinel, so a quoted
   `"Duration_Value"` literal is never read as the keyword;
-- keeps a bare `:= Duration_Value` marker (`init_is_duration` stays `True` while
-  `init_value` is `None`) and skips the `Time_Value` keyword token, so the
-  keyword never becomes the payload text.
+- reads the quoted content required by `duration_value` and `time_value`:
+  `Duration_Value "500ms"` stores `"500ms"` with `init_is_duration` `True`, and
+  `Time_Value "1h"` stores `{"Time_Value": "1h"}`. A bare `Time_Value` or
+  `Duration_Value` is rejected by the grammar in declarations and mappings;
+- reads a mapping target as one formal identifier `NAME`, keeping quoted
+  periods inside one segment, while the mapping source keeps its dotted,
+  quoted, module-path, and state-suffix `VarRef` spelling.
 
 The assembly mixin deliberately preserves absence: an optional block that the
 source omitted is `None` or an empty list, never a synthesized default object.
+The grammar rejects a missing final invocation semicolon and a missing record
+semicolon before assembly runs.
 
 ### Repeated singular clauses
 
@@ -293,11 +343,12 @@ object's clause run. A second `Layer_`, `Enable_`, `Module_In_View`,
 `ZoomLimits`, `Width_`, `ColourStyle`, `ValueFraction`, `Format_String_`,
 `ConnectionNode`, or bare `ConnectionNode` marker in one of those positions is
 ambiguous, so the transformer raises `ValueError` naming the clause instead of
-keeping the last one. That matches `_only_one_block` for a second `ModuleDef`.
-Clause keys are compared through `fold_identifier`, so `Width_` and `WIDTH_` are
-one clause. Only the interactor body keeps repeats, because its entries are an
-ordered list. A consumer sees the failure as Lark's `VisitError` around the
-transformer error.
+keeping the last one. Module-body sections are different: repeated or reordered
+sections are preserved on `sections` rather than rejected. Clause keys are
+compared through `fold_identifier`, so `Width_` and `WIDTH_` are one clause.
+Only the interactor body keeps repeats, because its entries are an ordered
+list. A consumer sees the failure as Lark's `VisitError` around the transformer
+error.
 
 A text object can write `ConnectionNode` twice in two roles: as a positioned
 `ConnectionNode (x, y)` clause of its own run, and as the bare marker the shared
@@ -407,6 +458,7 @@ semantically wrong, the finding belongs in `validation/`, not here.
 | `tests/parser/test_transformer.py` | General transformer coverage |
 | `tests/parser/test_parser_core_expressions.py` | Expression building |
 | `tests/parser/test_parser_core_comments.py` | Comment roles |
-| `tests/parser/test_parser_core_sfc.py` | SFC building |
-| `tests/parser/test_parser_core_module_definitions.py` | Layout and graphics |
+| `tests/parser/test_parser_core_sfc.py` | SFC building, sequence option order, and omitted layout |
+| `tests/parser/test_parser_core_module_definitions.py` | Layout and graphics, repeated module sections, and quoted time and duration values |
+| `tests/parser/test_wave2_grammar_compat.py` | Wave 2 grammar transformations, section order and spans, mapping targets, identifier segments, nested unary and NOT, and round trips |
 | `tests/parser/test_format_nested_clipping.py` | Nested `ClippingBounds` values on every coordinate position |

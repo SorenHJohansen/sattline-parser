@@ -94,9 +94,10 @@
 | `SattLineProject` | The loaded registry and derived dependency graph. |
 | `SattLineProgram` | One loaded source artifact with its code, graphics, dependencies, and diagnostics. |
 | `DependencyGraph` | Canonical nodes and declared edges. |
-| Closure | A program plus its transitive dependencies. |
+| Dependency entry | One raw sidecar line with its raw text, source span, extracted logical name, decoded effective name, delivered name after the 100-byte native limit, and duplicate and normalization facts. |
+| Closure | A program plus its transitive dependencies, which loading still walks. |
 | Post-order | Dependencies are registered before their consumers. |
-| Visible definition | A datatype or module type from a program's transitive closure. |
+| Visible definition | A datatype or module type a unit can resolve through ordered selection: the optional system root, its own declarations, then its effective direct dependency list in lookup order. Loading closure is separate and does not by itself make a transitive definition visible. |
 | Reachability | The walk from a target's module tree into the module types it invokes. |
 | Lookup cache | A JSON cache of `(kind, name, mode) -> (base, extension)` resolutions. |
 | AST cache | An HMAC-signed pickle cache of parsed `BasePicture` values. |

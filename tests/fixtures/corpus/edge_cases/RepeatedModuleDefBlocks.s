@@ -1,10 +1,10 @@
 "Syntax version 2.23, date: 2026-08-19-12:00:00.000 N"
 "Original file date: ---"
 "Program date: 2026-08-19-12:00:00.000, name: RepeatedModuleDefBlocks"
-(* A module body has one ModuleDef; a second block before the closing ENDDEF is a
-   syntax error. The second block has its own clipping bounds and equation code,
-   so a parser that silently overwrote the first block would lose them.
-   Expected: the source does not parse. *)
+(* EDGE CASE: a module body may repeat ModuleDef and ModuleCode sections. The
+   sections are kept in source order on the model, including both layout blocks
+   and both code blocks.
+   Expected: strict syntax-check passes. *)
 
 BasePicture Invocation
    ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0

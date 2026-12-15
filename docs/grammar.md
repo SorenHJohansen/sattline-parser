@@ -61,15 +61,19 @@ flowchart TB
     HEADER --> H4["change_description?<br/>comment"]
 
     BASE --> MH["module_header"]
-    BASE --> DTDEF["datatype_typedefinitions?<br/>TYPEDEFINITIONS record+"]
-    BASE --> MTDEF["moduletype_definitions?<br/>TYPEDEFINITIONS moduletype_definition+"]
     BASE --> BODY["module_body"]
 
-    BODY --> MP["moduleparameters?"]
-    BODY --> LV["localvariables?"]
-    BODY --> SUB["submodules?"]
-    BODY --> MD["moduledef"]
-    BODY --> MC["modulecode?"]
+    MH --> HL["module_header_layout?"]
+
+    BODY --> SEC["module_section*"]
+
+    SEC --> RDEF["datatype_typedefinitions<br/>TYPEDEFINITIONS record+"]
+    SEC --> MDEF["moduletype_definitions<br/>TYPEDEFINITIONS moduletype_definition+"]
+    SEC --> MP["moduleparameters"]
+    SEC --> LV["localvariables"]
+    SEC --> SUB["submodules"]
+    SEC --> MD["moduledef"]
+    SEC --> MC["modulecode"]
 
     MC --> SEQ["sequence"]
     MC --> EQ["equationblock"]
@@ -99,35 +103,56 @@ is preserved rather than rejected.
 
 | Rule | What it represents |
 | --- | --- |
-| `module_header` | `Name Invocation (x,y,x,y,x) arguments` |
+| `module_header` | `Name Invocation [ (x,y,x,y,x) arguments ]`; the layout parentheses are optional |
+| `module_header_layout` | `(x,y,x,y,x) arguments`, including coordinate tails and nested clipping annotations |
 | `base_picture_module` | The root module; the trailing `ENDDEF` and its `;` may be omitted together, but a written `ENDDEF` requires its `;` |
-| `invocation_new_module` | A nested module body with its own `MODULEDEFINITION ... ENDDEF` |
-| `invocation_module_type` | A reference to a named module type, with optional parameter transfers |
+| `invocation_new_module` | A nested module body with its own `MODULEDEFINITION ... ENDDEF ;` |
+| `invocation_module_type` | A reference to a named module type, with optional parameter transfers and a required `;` |
 | `frame_module` | `( Frame_Module )`, a pure container |
 | `scan_group` | `( GroupConn = [GLOBAL] name )` |
 | `moduletype_definition` | `Name = [PRIVATE_] MODULEDEFINITION ... ENDDEF ;` |
 
-`module_body` is `moduleparameters? localvariables? submodules? moduledef
-modulecode?`. The `moduledef` is required. The root body's closing `ENDDEF` and
-its `;` may be omitted together; a written `ENDDEF` requires the `;`. A nested
-body still ends at its own `ENDDEF`. A `ModuleCode` without a `ModuleDef` is not accepted, and the
-corpus fixture
-`ModuleCodeWithoutModuleDef.s` pins that. A module body has at most one
-`moduledef`: a second `ModuleDef` before the closing `ENDDEF` is a syntax error,
-and `RepeatedModuleDefBlocks.s` pins that.
+`module_body` is `module_section*`. A section is one of
+`typedefinitions_section`, `moduleparameters`, `localvariables`,
+`submodules`, `moduledef`, or `modulecode`. `typedefinitions_section` chooses
+one homogeneous alternative, `datatype_typedefinitions` or
+`moduletype_definitions`, so one occurrence cannot mix records and module types.
+A body may be empty, omit
+`ModuleDef`, repeat or reorder sections, and contain `ModuleCode` without a
+`ModuleDef`. A `ModuleCode` may also be empty, and repeated `ModuleDef` or
+`ModuleCode` sections are accepted. The transformer keeps each section's kind
+and order on `sections` because repetition and order can matter to later
+stages.
+
+`datatype_typedefinitions` is `TYPEDEFINITIONS record+` and
+`moduletype_definitions` is `TYPEDEFINITIONS moduletype_definition+`. Each
+occurrence selects one alternative and contains declarations of that kind only;
+record declarations and module-type declarations require separate repeated
+`TYPEDEFINITIONS` occurrences. A record is not a standalone module section. A
+record's closing `;` is required, and a missing record semicolon is a parse
+error.
+
+A nested invocation and a module-type invocation end with an invocation tail
+whose `;` is required. A missing final invocation semicolon is a parse error.
+The root body's closing `ENDDEF` and its `;` may still be omitted together; a
+written `ENDDEF` requires the `;`.
 
 ### Data types
 
 ```
+typedefinitions_section:  datatype_typedefinitions | moduletype_definitions
 datatype_typedefinitions: TYPEDEFINITIONS record+
-record:                   NAME STRING? "=" RECORD_KW sl_datecode? variable_list? ENDDEF_KW module_end_comment? ";"?
+moduletype_definitions:   TYPEDEFINITIONS moduletype_definition+
+record:                   NAME STRING? "=" RECORD_KW sl_datecode? variable_list? ENDDEF_KW module_end_comment? ";"
 variable_group:           variable_item ("," variable_item)* ":" GLOBAL_KW? NAME
                           (CONST_KW | STATE_KW | OPSAVE_KW | SECURE_KW)* opt_var_init? ";"
 variable_item:            NAME (STRING | STRING_CRLF)?
+moduletype_definition:    NAME module_typedescription? "=" PRIVATE_KW? MODULEDEFINITION sl_datecode? scan_group? module_body ENDDEF_KW module_end_comment? ";"
 ```
 
 A record is a name, an optional description, `= RECORD`, an optional datecode,
-a field list, and `ENDDEF ;`. A variable group shares a datatype and a set of
+a field list, and `ENDDEF ;`. Records and module-type declarations appear in
+separate homogeneous `TYPEDEFINITIONS` occurrences. A variable group shares a datatype and a set of
 attributes among one or more names. The `variable_item` description accepts
 `STRING_CRLF` because real sources occasionally contain an unterminated string
 in that position.
@@ -156,15 +181,28 @@ additive, multiplicative, unary, term. The transformer folds binary operators
 left-associatively into `BinOp` and flattens `OR`/`AND` chains into `BoolOp`
 with an operand tuple.
 
+Unary operators and `NOT` are single-operator rules at their precedence level:
+`unary_expression` is `(PLUS | MINUS) term` and `not_expression` is
+`NOT comparison_expression`. A repeated operator at the same level therefore
+requires parentheses around the inner operand: `-(-X)` and `NOT (NOT Flag)` are
+accepted, while `--X`, `-+X`, and `NOT NOT Flag` are rejected. The AST records
+the nested `UnaryOp` or `NotOp` when the inner operand is parenthesized.
+
 `variable_name` is `NAME (DOT NAME)* STATE_SUFFIX?`, so `Pump.State`,
-`Record.Field`, and `Counter:Old` are all one reference shape.
+`Record.Field`, and `Counter:Old` are all one reference shape. A quoted `NAME`
+such as `'A.B'` is one segment even when it contains a period; see
+[Identifiers and name folding](#identifiers-and-name-folding).
 
 ### Sequences and SFC
 
 ```
 sequence:       (SEQUENCE _sequence_tail ENDSEQUENCE
                 | OPENSEQUENCE _sequence_tail ENDOPENSEQUENCE)
-_sequence_tail: NAME? seq_control_opt? codeblock_coord objsizedef layer_info? sequence_body
+_sequence_tail: NAME? quoted_description? seq_control_opt? layout? layer_info? sequence_body
+quoted_description: STRING
+layout:         codeblock_coord objsizedef
+seq_control_opt: "(" seq_control_option ("," seq_control_option)* ")"
+seq_control_option: SEQCONTROL | SEQTIMER
 sequence_body:  (code_comment | seq_element)+
 seq_element:    seqinitstep | seqstep | seqtransition | seqtransitionsub
                 | seqsubstep | seqsub | seqalternative | seqparallel
@@ -174,6 +212,21 @@ The opener and the closer must match: `SEQUENCE` ends with `ENDSEQUENCE` and
 `OPENSEQUENCE` ends with `ENDOPENSEQUENCE`. The shared tail is an inlined rule
 (a leading underscore), so the transformer sees the same item order as a single
 rule would give it. `Sequence.type` keeps the opener spelling.
+
+The sequence header is mostly optional: name, quoted description, options,
+layout, and layer. `quoted_description` is a quoted `STRING` that may follow
+the name; the transformer keeps its inner text in `Sequence.description`, with
+an empty description `""` distinct from an absent one (`None`).
+
+`seq_control_opt` requires a nonempty comma-separated list of `SEQCONTROL` and
+`SEQTIMER` options in any order. Repeated options are accepted and enable the
+same flag. Empty parentheses, a bare comma, and whitespace without a comma are
+rejected. `Sequence.seq_options` preserves the written option order and
+repetitions, while `seqcontrol` and `seqtimer` are derived flags.
+
+`layout` is the required `COORD`/`OBJSIZE` pair when present: either half alone
+is rejected. An omitted layout leaves `Sequence.position` and `Sequence.size`
+as `None`.
 
 Every position-bearing element goes through `seq_element`, so one transformer
 hook can attach the element's source span. `SEQFORK` is a suffix of its host
@@ -191,13 +244,17 @@ refused. See [validation.md](validation.md).
 The `equationblock` rule accepts the `EQUATIONBLOCK` and `EQUATIONS` keywords:
 
 ```
-equationblock: (EQUATIONBLOCK | EQUATIONS) NAME? codeblock_coord? objsizedef?
+equationblock: (EQUATIONBLOCK | EQUATIONS) NAME? quoted_description? layout?
                layer_info? ":" (code_comment | statement)*
 ```
 
 Both keywords are accepted and kept distinct in the AST (`Equation.kind`). The
-name, coordinates, size, and layer are optional; only the statement list is
-required.
+name, quoted description, coordinates and size, and layer are optional; only
+the statement list is required and it may be empty. A quoted description after
+the optional name is preserved in `Equation.description`, with `""` distinct
+from `None`. `layout` uses the same required `COORD`/`OBJSIZE` pair as a
+sequence: either half alone is rejected, and an omitted layout leaves
+`Equation.position` and `Equation.size` as `None`.
 
 ### Module definition and graphics objects
 
@@ -211,6 +268,14 @@ have priority 1. `BOOL` accepts `True`, `False`, `On`, and `Off`; `On` and
 `Off` have the same meaning as `True` and `False`.
 
 ### Numeric literals and signs
+
+A numeric literal may use underscores between decimal digits in the integer
+part, fractional part, and exponent: `1_000`, `1_2.3_4e5_6`, and `2_5e1_0` are
+accepted. An underscore is allowed only between digits in a numeric token, so
+`1_`, `1__0`, `1_.0`, `1._0`, `1.0_`, `1_e2`, `1e_2`, `1e2_`, and `1e2__3` are
+rejected as numeric literals; `_1` is a valid identifier name, not a number. The
+literal's written spelling is preserved in `IntLiteral.written` and
+`FloatLiteral.written`, and the formatter writes that spelling back.
 
 A numeric literal may carry a leading `+` or `-` only where a literal may
 start. The terminals use a negative lookbehind: after an identifier character,
@@ -321,18 +386,34 @@ The `NAME` terminal:
 - accepts letters, marks, `_`, `'`, digits after the first character, and every
   printable CP1252 byte;
 - accepts a quoted identifier `'...'`, whose body holds no apostrophe and never
-  spans a line break. The lexer and the compressed-source scanner share this
-  boundary (see [source-provenance.md](source-provenance.md));
+  spans a line break. A period inside the quotes is content and remains part of
+  the same identifier segment. The lexer and the compressed-source scanner
+  share this boundary (see [source-provenance.md](source-provenance.md));
 - accepts an identifier of any length.
 
-The language limits a declared identifier to 20 characters, so a longer spelling
-is a validation finding (`SL-V038`) with the declaration's span, not a lexer
+The language limits a declared identifier to 20 bytes, and a quoted
+identifier's capacity includes both quote delimiters, so a longer spelling is a
+validation finding (`SL-V038`) with the declaration's span rather than a lexer
 error. Keeping the lexer permissive means the source parses and the finding says
 what is wrong, instead of pointing at the twenty-first character as an
-unexpected one. A sidecar dependency name is not length-capped either: it is
-validated against the identifier character set so it cannot carry a path, and a
-body whose declaration exceeds 20 characters is reported by `SL-V038` like any
-other declaration.
+unexpected one.
+
+A sidecar dependency line is not limited by the 20-byte declaration capacity.
+Raw entry extraction removes known path prefixes (`:`, `/`, `\`, and `%LIBS%`)
+before lookup and preserves both the original and extracted values. A line
+beyond the 100-byte native destination is truncated on reading while the
+original text and the delivered name are preserved. The extracted name is
+validated against the identifier character set so it cannot carry a path, and
+an unsafe name is reported while the logical name is preserved. Raw sidecar
+entries keep those facts and positions. A body whose declaration exceeds the
+20-byte capacity is reported by `SL-V038` like any other declaration.
+
+A dotted reference is split into `IdentifierSegment(spelling, quoted)` values by
+`parse_identifier_segments`. Splitting happens only on periods outside single
+quotes, so `'A.B'.C` has two segments and `'A.B'` remains one; each segment
+keeps its original spelling and whether quotes were present. `VarRef.segments`
+holds the parsed tuple, and analyzer splitting uses those segments rather than a
+naive split on `.`.
 
 Identifier comparison is not Unicode case folding. `names.fold_identifier`
 implements the CP1252 byte table used by the language:
@@ -394,6 +475,7 @@ This is a lexical decision, not a grammar one.
 | `tests/parser/test_parser_core_grammar.py` | Grammar resolution, keyword casing, terminal spellings |
 | `tests/parser/test_parser_core_comments.py` | Nested comments, role tagging, comment preservation |
 | `tests/parser/test_parser_core_syntax_forms.py` | Accepted and rejected syntax forms |
-| `tests/parser/test_parser_core_corpus.py` | Every corpus fixture behaves as declared |
+| `tests/parser/test_wave2_grammar_compat.py` | Numeric underscores, sequence options, optional layout and descriptions, module sections, repeated unary and NOT, mapping targets, quoted value rules, and identifier segments |
+| `tests/parser/test_parser_core_corpus.py` | Every corpus fixture behaves as declared, including repeated module sections and `ModuleCode` without `ModuleDef` |
 | `tests/parser/test_parser_core_provenance.py` | Positions after decoding |
 | `tests/parser/test_parser_core_fuzz.py` | No crash or timeout on hostile input |
