@@ -17,6 +17,7 @@ from dataclasses import replace
 
 from sattline_parser.models.ast_model import BasePicture, DataType, ModuleTypeDef, SourceSpan
 from sattline_parser.models.datecode import effective_datecode
+from sattline_parser.models.walk import unit_containers, unit_declarations
 from sattline_parser.names import fold_identifier
 from sattline_parser.validation import validate_basepicture
 from sattline_parser.validation.declarations import check_type_references
@@ -53,6 +54,7 @@ _TYPE_REFERENCE_CODES = frozenset(
         DiagnosticCode.BUILTIN_DATATYPE_TYPO,
         DiagnosticCode.UNKNOWN_DATATYPE_NAME,
         DiagnosticCode.UNKNOWN_MODULETYPE_NAME,
+        DiagnosticCode.PRIVATE_MODULETYPE_INVOCATION,
     }
 )
 
@@ -91,6 +93,8 @@ class ProjectValidator:
         #: check covers. Definition selection uses the ordered direct resolver.
         self._closure_cache: dict[frozenset[str], frozenset[str]] = {}
         self._visible_key_cache: dict[str, frozenset[str]] = {}
+        self._visible_definitions_cache: dict[str, tuple[tuple[DataType, ...], tuple[ModuleTypeDef, ...]]] = {}
+        self._private_moduletype_cache: dict[tuple[str, int], frozenset[str]] = {}
         self._moduletype_resolver: DefinitionResolver[ModuleTypeDef] = moduletype_resolver(
             registry,
             lookup_dependencies,
@@ -104,9 +108,15 @@ class ProjectValidator:
 
     def _private_moduletype_names(self, basepicture: BasePicture, key: str) -> frozenset[str]:
         """Module-type names this unit references that select a foreign private definition."""
-        references = list(iter_moduletype_refs(basepicture.submodules))
-        for moduletype in basepicture.moduletype_defs:
-            references.extend(iter_moduletype_refs(moduletype.submodules))
+        cache_key = (key, id(basepicture))
+        cached = self._private_moduletype_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        references = [
+            reference
+            for container in unit_containers(basepicture)
+            for reference in iter_moduletype_refs(container.submodules)
+        ]
         private: set[str] = set()
         for name in references:
             selection = self._moduletype_resolver.select(
@@ -116,7 +126,9 @@ class ProjectValidator:
             )
             if selection.is_private:
                 private.add(fold_identifier(name))
-        return frozenset(private)
+        result = frozenset(private)
+        self._private_moduletype_cache[cache_key] = result
+        return result
 
     def artifact_diagnostics(
         self,
@@ -218,6 +230,7 @@ class ProjectValidator:
                         external_datatypes=visible_datatypes,
                         external_moduletype_defs=visible_moduletypes,
                         private_moduletypes=tuple(self._private_moduletype_names(program.code, key)),
+                        check_depth=False,
                     )
                     if diagnostic.code not in _TYPE_REFERENCE_CODES
                 )
@@ -296,17 +309,22 @@ class ProjectValidator:
         reads the live registry, so a definition registered later is observed
         rather than frozen from an earlier empty lookup.
         """
+        cached = self._visible_definitions_cache.get(key)
+        if cached is not None:
+            return cached
         datatypes: list[DataType] = []
         for owner in reversed(self._datatype_resolver.owner_order(key)):
             if owner == key:
                 continue
             program = self._registry.get(owner)
             if program is not None:
-                datatypes.extend(program.code.datatype_defs)
+                datatypes.extend(unit_declarations(program.code)[0])
         moduletypes = tuple(
             definition for owner, definition in self._moduletype_resolver.selected_definitions(key) if owner != key
         )
-        return tuple(datatypes), moduletypes
+        result = (tuple(datatypes), moduletypes)
+        self._visible_definitions_cache[key] = result
+        return result
 
     def _validate_code(self, code: BasePicture, *, key: str) -> tuple[Diagnostic, ...]:
         visible_datatypes, visible_moduletypes = self._visible_definitions(key)
@@ -318,6 +336,7 @@ class ProjectValidator:
                 external_datatypes=visible_datatypes,
                 external_moduletype_defs=visible_moduletypes,
                 private_moduletypes=tuple(private_moduletypes),
+                check_depth=False,
             )
             if diagnostic.code not in _TYPE_REFERENCE_CODES
         )
@@ -325,9 +344,8 @@ class ProjectValidator:
     @staticmethod
     def _invoked_view(basepicture: BasePicture, names: set[str]) -> BasePicture:
         """A view for selecting module types and collecting their SFC names."""
-        selected = [
-            moduletype for moduletype in basepicture.moduletype_defs if fold_identifier(moduletype.name) in names
-        ]
+        _datatypes, moduletypes = unit_declarations(basepicture)
+        selected = [moduletype for moduletype in moduletypes if fold_identifier(moduletype.name) in names]
         return replace(
             basepicture,
             datatype_defs=[],
@@ -373,15 +391,16 @@ class ProjectValidator:
         unit's own declarations are compared.
         """
         source_label = f"{library}/{file_name}"
+        local_datatypes, local_moduletypes = unit_declarations(basepicture)
         moduletype_versions: dict[str, dict[int, set[str]]] = {}
-        for moduletype in basepicture.moduletype_defs:
+        for moduletype in local_moduletypes:
             version = effective_datecode(moduletype.datecode)
             if version is not None:
                 moduletype_versions.setdefault(fold_identifier(moduletype.name), {}).setdefault(version, set()).add(
                     source_label
                 )
         datatype_versions: dict[str, dict[int, set[str]]] = {}
-        for datatype in basepicture.datatype_defs:
+        for datatype in local_datatypes:
             version = effective_datecode(datatype.datecode)
             if version is not None:
                 datatype_versions.setdefault(fold_identifier(datatype.name), {}).setdefault(version, set()).add(
@@ -413,7 +432,7 @@ class ProjectValidator:
                 reported.add(key)
                 conflicts.append(conflict)
 
-        for moduletype in basepicture.moduletype_defs:
+        for moduletype in local_moduletypes:
             conflict_for(
                 "moduletype",
                 moduletype.name,
@@ -421,7 +440,7 @@ class ProjectValidator:
                 moduletype_versions,
                 moduletype.declaration_span,
             )
-        for datatype in basepicture.datatype_defs:
+        for datatype in local_datatypes:
             conflict_for(
                 "datatype",
                 datatype.name,

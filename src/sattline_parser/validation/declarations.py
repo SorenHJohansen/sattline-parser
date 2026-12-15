@@ -36,6 +36,7 @@ from sattline_parser.models.ast_model import (
     SourceSpan,
     Variable,
 )
+from sattline_parser.models.walk import unit_containers, unit_declarations
 from sattline_parser.names import fold_identifier
 from sattline_parser.validation.builtins import builtin_datatype_typo
 from sattline_parser.validation.diagnostics import Diagnostic, DiagnosticCode
@@ -93,55 +94,9 @@ def _identifier_length(name: str) -> int:
 def _iter_unit_declarations(
     bp: BasePicture,
 ) -> tuple[list[DataType], list[ModuleTypeDef]]:
-    """Every record and module-type declaration owned by one unit.
-
-    Top-level declarations live on ``BasePicture`` fields and also appear in its
-    section list. Nested notes in later module sections have no flat field, so
-    the section declarations are walked too. Object identity deduplicates the
-    shared top-level nodes while preserving first-seen order.
-    """
-    records: list[DataType] = []
-    moduletypes: list[ModuleTypeDef] = []
-    seen: set[int] = set()
-
-    def add_record(record: DataType) -> None:
-        identity = id(record)
-        if identity in seen:
-            return
-        seen.add(identity)
-        records.append(record)
-
-    def add_moduletype(moduletype: ModuleTypeDef) -> None:
-        identity = id(moduletype)
-        if identity in seen:
-            return
-        seen.add(identity)
-        moduletypes.append(moduletype)
-        visit_container(moduletype)
-
-    def add_sections(declarations: Sequence[DataType | ModuleTypeDef]) -> None:
-        for declaration in declarations:
-            if isinstance(declaration, DataType):
-                add_record(declaration)
-            else:
-                add_moduletype(declaration)
-
-    def visit_container(container: BasePicture | SingleModule | FrameModule | ModuleTypeDef) -> None:
-        if isinstance(container, BasePicture):
-            for declaration in container.datatype_defs:
-                add_record(declaration)
-            for declaration in container.moduletype_defs:
-                add_moduletype(declaration)
-        for section in container.sections:
-            if section.kind == "definitions":
-                add_sections(section.declarations)
-        for submodule in container.submodules:
-            if isinstance(submodule, ModuleTypeInstance):
-                continue
-            visit_container(submodule)
-
-    visit_container(bp)
-    return records, moduletypes
+    """Every record and module-type declaration owned by one unit."""
+    records, moduletypes = unit_declarations(bp)
+    return list(records), list(moduletypes)
 
 
 def check_duplicate_declarations(bp: BasePicture, errors: list[Diagnostic]) -> None:
@@ -468,32 +423,31 @@ def check_type_references(
     private_moduletypes: Sequence[str] = (),
 ) -> None:
     """Check only declaration type bindings owned by this picture."""
+    local_datatypes, local_moduletypes = unit_declarations(bp)
     records = {fold_identifier(record.name): record for record in external_datatypes}
     local_record_keys: set[str] = set()
-    for record in bp.datatype_defs:
+    for record in local_datatypes:
         key = fold_identifier(record.name)
         if key in local_record_keys:
             records.pop(key, None)
         else:
             records[key] = record
         local_record_keys.add(key)
-    moduletypes = {fold_identifier(item.name) for item in (*external_moduletype_defs, *bp.moduletype_defs)}
+    moduletypes = {fold_identifier(item.name) for item in (*external_moduletype_defs, *local_moduletypes)}
     private_names = {fold_identifier(name) for name in private_moduletypes}
 
     def variables(items: list[Variable]) -> None:
         for variable in items:
             _check_datatype_reference(variable, records, errors, declared_datatypes=local_record_keys)
 
-    for record in bp.datatype_defs:
+    for record in local_datatypes:
         variables(record.var_list)
-    variables(bp.moduleparameters)
-    variables(bp.localvariables)
-    for definition in bp.moduletype_defs:
-        variables(definition.moduleparameters)
-        variables(definition.localvariables)
+    for container in unit_containers(bp):
+        variables(container.moduleparameters)
+        variables(container.localvariables)
 
     pending: list[Submodule] = list(reversed(bp.submodules))
-    for definition in reversed(bp.moduletype_defs):
+    for definition in reversed(local_moduletypes):
         pending.extend(reversed(definition.submodules))
     while pending:
         child = pending.pop()
@@ -523,8 +477,6 @@ def check_type_references(
                         )
                     )
         else:
-            variables(child.moduleparameters)
-            variables(child.localvariables)
             pending.extend(reversed(child.submodules))
 
 

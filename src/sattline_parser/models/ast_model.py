@@ -6,7 +6,7 @@ import dataclasses
 import textwrap
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
-from typing import Literal, Self
+from typing import ClassVar, Literal, Self
 
 from ..names import fold_identifier
 from ._ast_model_support import (
@@ -126,6 +126,7 @@ class SourceSpan:
     end: int
     line: int
     column: int
+    _immutable_leaf: ClassVar[bool] = True
 
     def __reduce__(self) -> tuple[type[Self], tuple[int, int, int, int]]:
         return (type(self), (self.start, self.end, self.line, self.column))
@@ -398,6 +399,7 @@ class GraphicsPayloadPosition:
     offset: int
     line: int
     column: int
+    _immutable_leaf: ClassVar[bool] = True
 
 
 @dataclass(frozen=True, slots=True)

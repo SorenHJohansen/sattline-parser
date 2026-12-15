@@ -430,10 +430,9 @@ RULES: tuple[Rule, ...] = (
         DiagnosticCode.PARAMETER_MAPPING_DUPLICATE_TARGET,
         "A module-type instance may map each parameter target only once.",
         scope=RuleScope.MAPPINGS,
-        status=RuleStatus.RETIRED,
         details=(
-            "A module type may accept a repeated mapping target; the source loads and parses, so a "
-            "repeated target is not a defect."
+            "The first occurrence of a folded target is selected. Each later occurrence keeps its "
+            "own duplicate-structure finding while its source never feeds binding checks."
         ),
     ),
     _rule(

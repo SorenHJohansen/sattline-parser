@@ -45,6 +45,7 @@ __all__ = [
     "StringOperationSpec",
     "StringStatusEffect",
     "StringValue",
+    "clear_string",
     "concatenate",
     "copy_string",
     "cp1252_byte_length",
@@ -342,8 +343,7 @@ def clear_string(string: StringValue) -> StringOperationOutcome:
 
 
 def _advance_ascii_cursor(string: StringValue) -> int:
-    limit = max(1, string.capacity)
-    return min(string.cursor + 1, limit)
+    return min(string.cursor + 1, string.max_position)
 
 
 def get_ascii(string: StringValue) -> StringOperationOutcome:

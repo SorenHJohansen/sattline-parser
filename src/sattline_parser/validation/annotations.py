@@ -15,12 +15,14 @@ into findings in the scope that encloses the container:
 
 from __future__ import annotations
 
+from sattline_parser.grammar import constants as const
 from sattline_parser.models import WalkEvent, walk
 from sattline_parser.models import ast_model as m
 from sattline_parser.models.ast_model import SourceSpan
 from sattline_parser.models.clauses import (
     AssignClause,
     ClippingClause,
+    ColourSpec,
     EnableClause,
     FlagClause,
     ModuleInViewClause,
@@ -173,6 +175,86 @@ def _check_enable_condition(
         )
 
 
+def _module_header_may_have_tail(header: m.ModuleHeader) -> bool:
+    """True when walking *header* can reach an expression tail."""
+    if header.invoke_coord_tails:
+        return True
+    arguments = header.arguments
+    if arguments.enable is not None and arguments.enable.tail is not None:
+        return True
+    if arguments.module_in_view is not None and arguments.module_in_view.tail is not None:
+        return True
+    return any(clause.tail is not None for clause in arguments.assigns)
+
+
+def _graph_object_may_have_tail(node: m.GraphObject) -> bool:
+    """True when *node*'s properties can reach an expression tail."""
+    properties = node.properties
+    if properties.get(const.KEY_TAILS):
+        return True
+    if properties.get(const.KEY_ENABLE_TAIL) is not None:
+        return True
+    for clause in (
+        properties.get(const.KEY_WIDTH),
+        properties.get(const.KEY_VALUE_FRACTION),
+        properties.get(const.KEY_FORMAT_STRING),
+    ):
+        if isinstance(clause, TailedClause) and clause.tail is not None:
+            return True
+    for colour in properties.get(const.KEY_COLOURS) or ():
+        if colour.tails:
+            return True
+    for point in properties.get(const.KEY_POINTS) or ():
+        if point.x_tails or point.y_tails:
+            return True
+    connection = properties.get(const.KEY_CONNECTION_NODE)
+    return isinstance(connection, m.GraphObject) and _graph_object_may_have_tail(connection)
+
+
+def _interact_object_may_have_tail(node: m.InteractObject) -> bool:
+    """True when *node*'s properties can reach an expression tail."""
+    properties = node.properties
+    if properties.get(const.KEY_TAILS):
+        return True
+    for clauses in (
+        properties.get(const.KEY_ASSIGNS) or (),
+        properties.get(const.KEY_ENABLES) or (),
+        properties.get(const.KEY_FLAGS) or (),
+    ):
+        for clause in clauses:
+            if clause.tail is not None:
+                return True
+    for colour in properties.get(const.KEY_COLOURS) or ():
+        if colour.tails:
+            return True
+    procedure = properties.get(const.KEY_PROCEDURE)
+    if isinstance(procedure, ProcedureCall) and any(is_expression_tail(arg) for arg in procedure.args):
+        return True
+    for entry in properties.get(const.KEY_BODY) or ():
+        if isinstance(entry, (TailedClause, AssignClause, EnableClause, FlagClause)):
+            if entry.tail is not None:
+                return True
+        elif isinstance(entry, ColourSpec):
+            if entry.tails:
+                return True
+        elif isinstance(entry, ProcedureCall):
+            if any(is_expression_tail(arg) for arg in entry.args):
+                return True
+        elif is_expression_tail(entry) and not isinstance(entry, (bool, int, float, str)):
+            return True
+    return False
+
+
+def _module_def_may_have_tail(module_def: m.ModuleDef) -> bool:
+    """True when walking *module_def* can reach an expression tail."""
+    clipping = module_def.clipping
+    if clipping is not None and (clipping.tails or clipping.corner_tails):
+        return True
+    if any(_graph_object_may_have_tail(graph_object) for graph_object in module_def.graph_objects):
+        return True
+    return any(_interact_object_may_have_tail(interact_object) for interact_object in module_def.interact_objects)
+
+
 def check_annotation_tails(
     container: m.ModuleHeader | m.ModuleDef | m.GraphObject | m.InteractObject,
     scope: Scope,
@@ -186,6 +268,11 @@ def check_annotation_tails(
     names are references, not values, and the parser does not evidence how a
     name resolves.
     """
+    if isinstance(container, m.ModuleHeader):
+        if not _module_header_may_have_tail(container):
+            return
+    elif isinstance(container, m.ModuleDef) and not _module_def_may_have_tail(container):
+        return
     walk_context = ValidationContext(
         scope=scope,
         records=records,

@@ -25,6 +25,7 @@ from sattline_parser.models.ast_model import (
     ScalarDatatype,
     Variable,
 )
+from sattline_parser.names import fold_identifier
 from sattline_parser.validation.code import check_old_new
 from sattline_parser.validation.diagnostics import Diagnostic, DiagnosticCode
 from sattline_parser.validation.mapping_storage import (
@@ -88,8 +89,20 @@ def check_resolved_parameter_mappings(
     resolved: tuple[tuple[MappingStorage, EffectiveBinding], ...],
 ) -> None:
     """Run the mapping checks over bindings already resolved once."""
+    seen_targets: set[str] = set()
     for storage, binding in resolved:
         mapping = mappings[storage.occurrence_index]
+        target_key = fold_identifier(mapping.target.name)
+        if target_key in seen_targets:
+            errors.append(
+                Diagnostic(
+                    code=DiagnosticCode.PARAMETER_MAPPING_DUPLICATE_TARGET,
+                    message=f"Parameter mapping target {mapping.target.name!r} is mapped more than once",
+                    span=mapping.span,
+                )
+            )
+        else:
+            seen_targets.add(target_key)
         if not storage.selected:
             continue
         if storage.formals_known and storage.target is None:

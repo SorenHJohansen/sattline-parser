@@ -17,6 +17,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from sattline_parser.models.ast_model import BasePicture
+from sattline_parser.models.walk import unit_declarations
 
 from .distribution import (
     DistributionParseError,
@@ -314,10 +315,11 @@ def _parse_failure(
 def _set_origin(basepicture: BasePicture, *, file_name: str, library: str) -> None:
     basepicture.origin_file = file_name
     basepicture.origin_lib = library
-    for moduletype in basepicture.moduletype_defs:
+    datatypes, moduletypes = unit_declarations(basepicture)
+    for moduletype in moduletypes:
         moduletype.origin_file = file_name
         moduletype.origin_lib = library
-    for datatype in basepicture.datatype_defs:
+    for datatype in datatypes:
         datatype.origin_file = file_name
         datatype.origin_lib = library
 

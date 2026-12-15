@@ -13,7 +13,7 @@ import pytest
 from sattline_parser import MAX_SOURCE_DEPTH, SourceTooDeepError, parse_source_text
 from sattline_parser.ast import Assignment, BasePicture, BinOp, SLExpression, VarRef
 from sattline_parser.validation import validate_basepicture
-from sattline_parser.validation.validator import MAX_VALIDATED_DEPTH
+from sattline_parser.validation.validator import MAX_VALIDATED_DEPTH, validate_moduletype_definitions
 
 _PROGRAM = (
     '"Syntax version 2.23"\n'
@@ -52,6 +52,7 @@ def test_a_manual_tree_below_the_bound_validates() -> None:
     picture = _picture_with_expression_depth(200)
 
     assert isinstance(validate_basepicture(picture), tuple)
+    assert validate_moduletype_definitions(picture, picture) == ()
 
 
 @pytest.mark.parametrize("depth", [300, 1200])

@@ -110,7 +110,8 @@ def test_coerce_graphics_literal() -> None:
     assert bindings._coerce_graphics_literal("-3") == -3
     assert bindings._coerce_graphics_literal("1.5") == 1.5
     assert bindings._coerce_graphics_literal("1.5e2") == 150.0
-    assert bindings._coerce_graphics_literal("1e3") == "1e3"
+    assert bindings._coerce_graphics_literal("1e3") == 1000.0
+    assert bindings._coerce_graphics_literal("1_0.5") == 10.5
     assert bindings._coerce_graphics_literal("2m") == "2m"
     assert bindings._coerce_graphics_literal("") == ""
 

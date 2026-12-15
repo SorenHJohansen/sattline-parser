@@ -284,7 +284,8 @@ def test_private_foreign_moduletype_invocation_is_reported(tmp_path: Path) -> No
     (root / "Main.s").write_text(main_source, encoding="utf-8")
     (root / "Main.l").write_text("Lib\n", encoding="utf-8")
     project = SattLineProject.load([root], mode=LoadMode.DRAFT, targets=("Main",), cache_dir=None)
-    assert "SL-V063" in [diagnostic.code.value for diagnostic in project.get("Main").diagnostics]
+    codes = [diagnostic.code.value for diagnostic in project.get("Main").diagnostics]
+    assert codes.count("SL-V063") == 1
 
 
 def test_effective_datecode_properties_on_every_container() -> None:

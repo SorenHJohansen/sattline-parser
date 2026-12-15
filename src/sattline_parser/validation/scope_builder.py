@@ -15,7 +15,7 @@ instance only; there is no process-global scope cache.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Protocol
 
@@ -29,6 +29,7 @@ from sattline_parser.models.ast_model import (
     SingleModule,
     Variable,
 )
+from sattline_parser.models.walk import unit_declarations
 from sattline_parser.names import fold_identifier
 from sattline_parser.validation.mapping_storage import MappingStorage, build_mapping_storage
 from sattline_parser.validation.sequence_declarations import (
@@ -59,6 +60,8 @@ class VisibleDefinitions:
 
     datatypes: tuple[DataType, ...]
     moduletypes: tuple[ModuleTypeDef, ...]
+    _datatypes_by_key: dict[str, DataType] = field(init=False, repr=False, compare=False)
+    _moduletypes_by_key: dict[str, ModuleTypeDef] = field(init=False, repr=False, compare=False)
 
     def __init__(
         self,
@@ -67,24 +70,24 @@ class VisibleDefinitions:
     ) -> None:
         datatype_items = tuple(datatypes.values()) if isinstance(datatypes, Mapping) else tuple(datatypes)
         moduletype_items = tuple(moduletypes.values()) if isinstance(moduletypes, Mapping) else tuple(moduletypes)
+        datatypes_by_key: dict[str, DataType] = {}
+        for definition in datatype_items:
+            datatypes_by_key.setdefault(fold_identifier(definition.name), definition)
+        moduletypes_by_key: dict[str, ModuleTypeDef] = {}
+        for definition in moduletype_items:
+            moduletypes_by_key.setdefault(fold_identifier(definition.name), definition)
         object.__setattr__(self, "datatypes", datatype_items)
         object.__setattr__(self, "moduletypes", moduletype_items)
+        object.__setattr__(self, "_datatypes_by_key", datatypes_by_key)
+        object.__setattr__(self, "_moduletypes_by_key", moduletypes_by_key)
 
     def lookup_datatype(self, name: str) -> DataType | None:
         """Return the first visible datatype whose folded name matches."""
-        key = fold_identifier(name)
-        for definition in self.datatypes:
-            if fold_identifier(definition.name) == key:
-                return definition
-        return None
+        return self._datatypes_by_key.get(fold_identifier(name))
 
     def lookup_moduletype(self, name: str) -> ModuleTypeDef | None:
         """Return the first visible module type whose folded name matches."""
-        key = fold_identifier(name)
-        for definition in self.moduletypes:
-            if fold_identifier(definition.name) == key:
-                return definition
-        return None
+        return self._moduletypes_by_key.get(fold_identifier(name))
 
 
 class TargetView(Protocol):
@@ -174,7 +177,8 @@ class ScopeBuilder:
         self._root = root_scope
         self._record_scope(picture, root_scope)
 
-        for moduletype in picture.moduletype_defs:
+        _records, moduletypes = unit_declarations(picture)
+        for moduletype in moduletypes:
             self._build_moduletype(moduletype, generated)
         for child in picture.submodules:
             self._build_submodule(child, root_scope, root_path, generated)
@@ -198,7 +202,8 @@ class ScopeBuilder:
 
         picture = self._picture
         visit(picture, picture)
-        for moduletype in picture.moduletype_defs:
+        _records, moduletypes = unit_declarations(picture)
+        for moduletype in moduletypes:
             visit(moduletype, moduletype)
         return {key: tuple(variables) for key, variables in collected.items()}
 
@@ -348,7 +353,8 @@ class ScopeBuilder:
     def _local_moduletype_map(self) -> Mapping[str, ModuleTypeDef]:
         table = self._local_moduletypes
         if table is None:
-            table = {fold_identifier(definition.name): definition for definition in self._picture.moduletype_defs}
+            _records, moduletypes = unit_declarations(self._picture)
+            table = {fold_identifier(definition.name): definition for definition in moduletypes}
             self._local_moduletypes = table
         return table
 

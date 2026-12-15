@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from sattline_parser.models.ast_model import DataType, ModuleTypeDef
+from sattline_parser.models.walk import unit_declarations
 from sattline_parser.names import fold_identifier
 
 from .dependencies import DependencyEntry
@@ -128,6 +129,7 @@ class DefinitionResolver[T]:
         for definition in self._root_definitions:
             self._root_map.setdefault(fold_identifier(self._name_of(definition)), definition)
         self._definitions_cache: dict[str, dict[str, T]] = {}
+        self._owner_order_cache: dict[str, tuple[str, ...]] = {}
 
     @property
     def namespace(self) -> DefinitionNamespace | None:
@@ -136,6 +138,9 @@ class DefinitionResolver[T]:
 
     def owner_order(self, requester: str) -> tuple[str, ...]:
         """Owners searched for *requester*: itself, then direct dependencies."""
+        cached = self._owner_order_cache.get(requester)
+        if cached is not None:
+            return cached
         ordered: list[str] = []
         seen: set[str] = set()
         for owner in (requester, *self._lookup_dependencies.get(requester, ())):
@@ -143,7 +148,9 @@ class DefinitionResolver[T]:
                 continue
             seen.add(owner)
             ordered.append(owner)
-        return tuple(ordered)
+        result = tuple(ordered)
+        self._owner_order_cache[requester] = result
+        return result
 
     def _definitions_for(self, owner: str) -> dict[str, T]:
         cached = self._definitions_cache.get(owner)
@@ -227,15 +234,19 @@ class DefinitionResolver[T]:
         owning unit key. Names are returned in folded-name order so the result
         is deterministic.
         """
-        names: set[str] = set(self._root_map)
+        selected_by_name: dict[str, tuple[str | None, T]] = {
+            name: (None, definition) for name, definition in self._root_map.items()
+        }
+        decided: set[str] = set(self._root_map)
         for owner in self.owner_order(requester):
-            names.update(self._definitions_for(owner))
-        selected: list[tuple[str | None, T]] = []
-        for name in sorted(names):
-            selection = self.select(requester, name)
-            if selection.found and selection.definition is not None:
-                selected.append((selection.owner, selection.definition))
-        return tuple(selected)
+            for name, definition in self._definitions_for(owner).items():
+                if name in decided:
+                    continue
+                decided.add(name)
+                if owner != requester and self._is_private is not None and self._is_private(definition):
+                    continue
+                selected_by_name[name] = (owner, definition)
+        return tuple(selected_by_name[name] for name in sorted(selected_by_name))
 
 
 def moduletype_resolver(
@@ -248,7 +259,7 @@ def moduletype_resolver(
     return DefinitionResolver(
         programs=programs,
         lookup_dependencies=lookup_dependencies,
-        definitions_of=lambda program: program.code.moduletype_defs,
+        definitions_of=lambda program: unit_declarations(program.code)[1],
         name_of=lambda definition: definition.name,
         is_private=lambda definition: definition.is_private,
         namespace=DefinitionNamespace.MODULETYPE,
@@ -267,7 +278,7 @@ def datatype_resolver(
     return DefinitionResolver(
         programs=programs,
         lookup_dependencies=lookup_dependencies,
-        definitions_of=lambda program: program.code.datatype_defs,
+        definitions_of=lambda program: unit_declarations(program.code)[0],
         name_of=lambda definition: definition.name,
         namespace=DefinitionNamespace.DATATYPE,
         dependency_entries=dependency_entries,

@@ -423,8 +423,7 @@ def test_only_type_bindings_are_unconditional(tmp_path: Path, scope: LoadValidat
     project = _load(root, "Main", validate=scope)
     codes = {d.code.value for d in project.get("Lib").diagnostics}
     if scope is LoadValidation.FULL:
-        # The repeated P target is accepted, so the code rule is the only one.
-        assert codes == {"SL-V031"}
+        assert codes == {"SL-V031", "SL-V049"}
     else:
         assert codes == set()
 

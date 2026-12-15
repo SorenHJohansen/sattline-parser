@@ -47,7 +47,7 @@ from sattline_parser.models.expressions import (
 )
 from sattline_parser.models.identifiers import IdentifierSegment, parse_identifier_segments
 from sattline_parser.models.tails import EXPRESSION_NODE_TYPES
-from sattline_parser.models.walk import WalkEvent, walk
+from sattline_parser.models.walk import WalkEvent, unit_declarations, walk
 from sattline_parser.names import fold_identifier
 from sattline_parser.validation.scope_builder import ScopeBuilder
 from sattline_parser.validation.sequence_declarations import collect_sequence_declarations
@@ -518,7 +518,8 @@ class ProjectIndex:
                 for owner, definition in self._datatype_resolver.selected_definitions(mapping_key)
                 if owner is not None and owner != mapping_key
             )
-            type_graph = TypeGraph.from_datatypes(program.code.datatype_defs, fallback=selected_datatypes)
+            local_datatypes, _local_moduletypes = unit_declarations(program.code)
+            type_graph = TypeGraph.from_datatypes(local_datatypes, fallback=selected_datatypes)
             root = _TreeRecord(
                 kind=ModuleNodeKind.ROOT,
                 name=program.name,
@@ -881,8 +882,17 @@ class ProjectIndex:
                 )
             )
 
+    def _sequence_owner_record(self, ctx: _UnitContext, parents: Sequence[object]) -> _TreeRecord:
+        """The record for the non-frame module that owns sequence variables."""
+        for candidate in reversed(parents):
+            if isinstance(candidate, (BasePicture, SingleModule, ModuleTypeDef)):
+                record = ctx.records_by_id.get(id(candidate))
+                if record is not None:
+                    return record
+        return self._nearest_record(ctx, parents)
+
     def _handle_modulecode(self, ctx: _UnitContext, node: ModuleCode, parents: Sequence[object]) -> None:
-        parent = self._nearest_record(ctx, parents)
+        parent = self._sequence_owner_record(ctx, parents)
         for declaration in collect_sequence_declarations(node):
             folded = fold_identifier(declaration.name)
             key = (parent.path, folded)

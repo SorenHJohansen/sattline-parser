@@ -19,11 +19,13 @@ from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 
 from sattline_parser.models.ast_model import (
+    BasePicture,
     FrameModule,
     ModuleTypeDef,
     ModuleTypeInstance,
     SingleModule,
 )
+from sattline_parser.models.walk import unit_containers
 from sattline_parser.names import fold_identifier
 
 from .identity import UnitIdentity
@@ -127,9 +129,9 @@ def invoked_moduletypes(
         if resolved is None:
             continue
         program = programs[resolved]
-        pending.extend((reference, resolved) for reference in iter_moduletype_refs(program.code.submodules))
-        for moduletype in program.code.moduletype_defs:
-            pending.extend((reference, resolved) for reference in iter_moduletype_refs(moduletype.submodules))
+        for container in unit_containers(program.code):
+            if isinstance(container, (BasePicture, ModuleTypeDef)):
+                pending.extend((reference, resolved) for reference in iter_moduletype_refs(container.submodules))
 
     reachable: dict[str, set[str]] = {}
     seen: set[tuple[str, str]] = set()

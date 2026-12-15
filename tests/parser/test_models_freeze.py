@@ -188,3 +188,9 @@ ENDDEF (*Literal*);
     assert frozen_literal is not literal
     with pytest.raises(dataclasses.FrozenInstanceError):
         frozen_literal.written = "caller mutation"
+
+
+def test_freeze_ast_returns_a_scalar_root_unchanged() -> None:
+    """A scalar root has no children to freeze."""
+    assert freeze_ast(7) == 7
+    assert freeze_ast("text") == "text"

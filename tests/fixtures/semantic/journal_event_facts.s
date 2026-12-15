@@ -50,6 +50,7 @@ LOCALVARIABLES
    ReorderA: ReorderA;
    ReorderB: ReorderB;
    Jch: JChannelType;
+   JournalOp: AsyncOperation;
    Status: integer := 0;
    TimeVal: Time;
    TagIndex: integer := -1;
@@ -109,6 +110,7 @@ InteractObjects :
 ModuleCode
    EQUATIONBLOCK Main COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :
       OpenJournalChannel(Jch, "Node", "Journal", True, Status);
+      WriteJouSingleEntry("Node", "Journal", "SingleTag", TimeVal, DestA, JournalOp, Status);
       WriteJournalEntry(Jch, "LayoutTag", TimeVal, DestA, TagIndex, Status);
       ReadNextJournalEntry(Jch, "LayoutTag", TimeVal, DestB, True, Status);
       WriteJournalEntry(Jch, "LayoutTag2", TimeVal, DestA, TagIndex, Status);

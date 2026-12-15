@@ -168,6 +168,11 @@ def test_insert_ascii_shifts_pads_truncates_and_reports_errors() -> None:
     bad = insert_ascii(StringValue(text="A", cursor=1, capacity=2), ASCII_MAX + 1)
     assert bad.status_code == STRING_STATUS_INVALID
     assert bad.state("Str") == StringValue(text="A", cursor=2, capacity=2)
+    at_max = StringValue(text="AB", cursor=3, capacity=2)
+    assert at_max.cursor == at_max.max_position
+    bad_at_max = insert_ascii(at_max, ASCII_MAX + 1)
+    assert bad_at_max.status_code == STRING_STATUS_INVALID
+    assert bad_at_max.state("Str") == at_max
     assert ASCII_MIN == 0
 
     full = insert_ascii(StringValue(text="AB", cursor=3, capacity=2), ord("X"))

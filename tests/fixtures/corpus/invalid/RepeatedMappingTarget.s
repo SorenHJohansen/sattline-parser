@@ -1,12 +1,12 @@
 "Syntax version 2.23, date: 2026-11-20-12:00:00.000 N"
 "Original file date: ---"
 "Program date: 2026-11-20-12:00:00.000, name: RepeatedMappingTarget"
-(* EDGE: A repeated target keeps its first entry, and an absent target is inert.
+(* INVALID: A repeated target keeps its first entry and reports duplicate structure.
    The first InletY mapping is live and its source is declared. The second
-   InletY entry repeats the target, so it is discarded and its undeclared
-   source is not checked. InletZ is not a formal parameter of the child, so
-   that clause is inert as well.
-   Expected: strict syntax-check passes. *)
+   InletY entry repeats the target, so it reports SL-V049 and is discarded; its
+   undeclared source is not checked. InletZ is not a formal parameter of the
+   child, so that clause is inert as well.
+   Expected: SL-V049. *)
 
 BasePicture Invocation
    ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0

@@ -13,6 +13,7 @@ from functools import cache
 
 from sattline_parser.builtins.records import BUILTIN_RECORD_SPECS
 from sattline_parser.models.ast_model import BasePicture, DataType, ScalarDatatype, Variable
+from sattline_parser.models.walk import unit_declarations
 from sattline_parser.names import fold_identifier
 
 type OwnerKey = tuple[str | None, str | None, str | None]
@@ -213,7 +214,8 @@ class TypeGraph:
 
     @classmethod
     def from_basepicture(cls, bp: BasePicture) -> TypeGraph:
-        return cls.from_datatypes(bp.datatype_defs)
+        records, _moduletypes = unit_declarations(bp)
+        return cls.from_datatypes(records)
 
     def has_record(self, type_name: str) -> bool:
         return fold_identifier(type_name) in self._records_by_key
