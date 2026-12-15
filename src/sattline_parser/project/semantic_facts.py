@@ -1547,7 +1547,6 @@ class _FactBuilder:
             "openjournalchannel",
             "closejournalchannel",
             "writejournalentry",
-            "writejousingleentry",
             "readnextjournalentry",
             "readjournalentryfilt",
         }:

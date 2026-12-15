@@ -725,6 +725,86 @@ def test_graphics_binding_path_row_and_origin_edge_branches() -> None:
     assert index.module_tree("GraphicsOther")
 
 
+def test_frame_sequence_definition_resolves_from_owning_module() -> None:
+    source = (
+        _header("FrameSeq")
+        + "LOCALVARIABLES\n   Output: integer := 0;\n"
+        + "SUBMODULES\n"
+        + "   FrameA Invocation\n"
+        + "      ( 0.1 , 0.1 , 0.0 , 0.4 , 0.4\n"
+        + "       ) : MODULEDEFINITION DateCode_ 2 (Frame_Module)\n"
+        + "   LOCALVARIABLES\n"
+        + "      StartCmd: boolean := False;\n"
+        + "   ModuleDef\n"
+        + "   ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        + "   ModuleCode\n"
+        + "      SEQUENCE FrameSeq (SeqControl) COORD 0.0, 0.0 OBJSIZE 1.0, 1.0\n"
+        + "         SEQINITSTEP Running\n"
+        + "            ENTERCODE\n"
+        + "               StartCmd = False;\n"
+        + "         SEQTRANSITION TrStart WAIT_FOR StartCmd\n"
+        + "      ENDSEQUENCE\n"
+        + "   ENDDEF (*FrameA*);\n"
+        + "ModuleDef\nClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        + "ModuleCode\n"
+        + "   EQUATIONBLOCK Main COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :\n"
+        + "      Output = Running;\n"
+        + "ENDDEF (*BasePicture*);\n"
+    )
+    project = SattLineProject.from_programs(
+        {"FrameSeq": SattLineProgram(name="FrameSeq", code=parse_source_text(source, log_failures=False))}
+    )
+    index = project.index
+    generated = index.definitions_of("Running")
+    assert len(generated) == 1
+    assert generated[0].module_path == ("FrameSeq",)
+    references = index.usages_of("Running")
+    assert references
+    assert references[0].target_key == generated[0].key
+    assert references[0].unresolved_reason is None
+
+
+def test_nested_typedefinitions_are_unit_declarations() -> None:
+    source = (
+        _header("NestedTypes")
+        + "SUBMODULES\n"
+        + "   Child Invocation\n"
+        + "      ( 0.1 , 0.1 , 0.0 , 0.4 , 0.4\n"
+        + "       ) : MODULEDEFINITION DateCode_ 2\n"
+        + "   TYPEDEFINITIONS\n"
+        + "      LocalRec = RECORD DateCode_ 1\n"
+        + "         Value: integer;\n"
+        + "      ENDDEF (*LocalRec*);\n"
+        + "   TYPEDEFINITIONS\n"
+        + "      LocalType = MODULEDEFINITION DateCode_ 1\n"
+        + "      MODULEPARAMETERS\n"
+        + "         P: integer;\n"
+        + "      ModuleDef\n"
+        + "      ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        + "      ENDDEF (*LocalType*);\n"
+        + "   LOCALVARIABLES\n"
+        + "      Holder: LocalRec;\n"
+        + "      Sink: integer;\n"
+        + "   ModuleDef\n"
+        + "   ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        + "   ModuleCode\n"
+        + "      EQUATIONBLOCK Work COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :\n"
+        + "         Sink = Holder.Value;\n"
+        + "   ENDDEF (*Child*);\n"
+        + "ModuleDef\nClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        + "ENDDEF (*BasePicture*);\n"
+    )
+    picture = parse_source_text(source, log_failures=False)
+    project = SattLineProject.from_programs({"NestedTypes": SattLineProgram(name="NestedTypes", code=picture)})
+    index = project.index
+    assert index.definitions_of("LocalRec")
+    assert index.definitions_of("LocalType")
+    usages = index.usages_of("Holder.Value")
+    assert usages
+    assert usages[0].target_key is not None
+    assert usages[0].unresolved_reason is None
+
+
 def test_generated_sequences_and_duplicate_ast_nodes(tmp_path: Path) -> None:
     sequence_source = """\
 "Syntax version 2.23, date: 2026-06-19-12:00:00.000 N"
@@ -923,6 +1003,8 @@ def test_private_helper_branches_cover_context_scope_and_tree_edges() -> None:
     ctx = _private_context(program, unit_key="FACTS", mapping_key="Facts")
 
     assert index._nearest_record(ctx, ()) is ctx.root
+    assert index._sequence_owner_record(ctx, ()) is ctx.root
+    assert index._sequence_owner_record(ctx, (SingleModule(header=ModuleHeader(name="Unbuilt")),)) is ctx.root
     index._record_scope(ctx, object(), ())
     varref = VarRef(name="Data")
     index._handle_varref(ctx, varref, ())

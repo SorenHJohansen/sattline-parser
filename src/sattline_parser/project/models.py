@@ -493,7 +493,6 @@ class GraphicsPictureDisplayRecord:
     y: float | None = None
     width: float | None = None
     height: float | None = None
-    layer: int | None = None
     frame_colour: int | None = None
     integer_index_binding: GraphicsFieldBinding | None = None
     display_colour_binding: GraphicsFieldBinding | None = None
@@ -505,6 +504,11 @@ class GraphicsPictureDisplayRecord:
     keep_shape_present: bool = False
     syntax_version: str | None = None
     raw_lines: tuple[GraphicsRawLine, ...] = ()
+
+    @property
+    def layer(self) -> int | None:
+        """Alias for the single leading colour/layer wire integer."""
+        return self.frame_colour
 
     @property
     def entries(self) -> tuple[GraphicsPictureEntry, ...]:

@@ -302,7 +302,7 @@ def test_walk_emits_sections_fallback_when_aggregate_fields_are_absent(
     picture = _manual_picture(sections=[ModuleSection(kind="modulecode", modulecode=ModuleCode())])
     empty_aggregate_fields: frozenset[str] = frozenset()
     walk_module = import_module("sattline_parser.models.walk")
-    monkeypatch.setattr(walk_module, "_MODULE_AGGREGATE_FIELDS", empty_aggregate_fields)
+    monkeypatch.setattr(walk_module, "MODULE_AGGREGATE_FIELDS", empty_aggregate_fields)
 
     children = list(iter_child_nodes(picture))
 

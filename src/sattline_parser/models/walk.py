@@ -53,7 +53,7 @@ from enum import Enum
 from typing import Literal, TypeGuard, cast, overload
 
 from . import ast_model as m
-from ._reflection import dataclass_field_items, dataclass_field_value, is_dataclass_instance
+from ._reflection import dataclass_field_items, dataclass_field_value, is_dataclass_instance, is_immutable_leaf
 from .clauses import (
     Alignment,
     AssignClause,
@@ -87,7 +87,85 @@ from .expressions import (
 from .header import HeaderInfo
 from .tails import LitStringTail, VarTail, is_expression_tail
 
-__all__ = ["LiteralLeaf", "NodeVisitor", "WalkEvent", "iter_child_nodes", "iter_literal_leaves", "walk"]
+__all__ = [
+    "MODULE_AGGREGATE_FIELDS",
+    "LiteralLeaf",
+    "NodeVisitor",
+    "WalkEvent",
+    "has_module_sections",
+    "iter_child_nodes",
+    "iter_literal_leaves",
+    "unit_containers",
+    "unit_declarations",
+    "walk",
+]
+
+
+def unit_containers(
+    picture: m.BasePicture,
+) -> tuple[m.BasePicture | m.SingleModule | m.FrameModule | m.ModuleTypeDef, ...]:
+    """Every module container in one unit, including nested definitions.
+
+    Containers are returned in pre-order: the base picture, then definitions
+    from its body sections, then its submodules. The same module-type node is
+    yielded once even when the flat ``moduletype_defs`` field and the ordered
+    ``sections`` field both hold it.
+    """
+    containers: list[m.BasePicture | m.SingleModule | m.FrameModule | m.ModuleTypeDef] = []
+    seen: set[int] = set()
+
+    def add(container: m.BasePicture | m.SingleModule | m.FrameModule | m.ModuleTypeDef) -> None:
+        identity = id(container)
+        if identity in seen:
+            return
+        seen.add(identity)
+        containers.append(container)
+        for section in container.sections:
+            if section.kind != "definitions":
+                continue
+            for declaration in section.declarations:
+                if isinstance(declaration, m.ModuleTypeDef):
+                    add(declaration)
+        for submodule in container.submodules:
+            if isinstance(submodule, m.ModuleTypeInstance):
+                continue
+            add(submodule)
+
+    add(picture)
+    return tuple(containers)
+
+
+def unit_declarations(
+    picture: m.BasePicture,
+) -> tuple[tuple[m.DataType, ...], tuple[m.ModuleTypeDef, ...]]:
+    """Every record and module-type declaration owned by one unit.
+
+    Definitions in nested module bodies are unit declarations too. Object
+    identity deduplicates the flat base-picture fields and their section view
+    while preserving first-seen order.
+    """
+    records: list[m.DataType] = []
+    moduletypes: list[m.ModuleTypeDef] = []
+    seen: set[int] = set()
+    for container in unit_containers(picture):
+        if isinstance(container, m.BasePicture):
+            fields: tuple[m.DataType | m.ModuleTypeDef, ...] = (*container.datatype_defs, *container.moduletype_defs)
+        else:
+            fields = ()
+        declarations: list[m.DataType | m.ModuleTypeDef] = list(fields)
+        for section in container.sections:
+            if section.kind == "definitions":
+                declarations.extend(section.declarations)
+        for declaration in declarations:
+            identity = id(declaration)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            if isinstance(declaration, m.DataType):
+                records.append(declaration)
+            else:
+                moduletypes.append(declaration)
+    return tuple(records), tuple(moduletypes)
 
 
 def _is_list_or_tuple(value: object) -> TypeGuard[list[object] | tuple[object, ...]]:
@@ -414,7 +492,7 @@ _MODULE_SECTION_CONTAINERS: tuple[type[object], ...] = (
 )
 
 #: Aggregate fields on a module container that duplicate its ``sections``.
-_MODULE_AGGREGATE_FIELDS: frozenset[str] = frozenset(
+MODULE_AGGREGATE_FIELDS: frozenset[str] = frozenset(
     {
         "datatype_defs",
         "moduletype_defs",
@@ -427,7 +505,7 @@ _MODULE_AGGREGATE_FIELDS: frozenset[str] = frozenset(
 )
 
 
-def _has_module_sections(node: object) -> bool:
+def has_module_sections(node: object) -> bool:
     """True when *node* is a module container carrying ordered sections."""
     if not isinstance(node, _MODULE_SECTION_CONTAINERS):
         return False
@@ -628,6 +706,10 @@ def _collect_tail_ids(value: object, into: set[int]) -> None:
     Used to keep the flat ``properties["tails"]`` view from emitting a tail a
     second time when the same object is owned by a typed clause.
     """
+    if value is None or isinstance(value, (bool, int, float, str, bytes)):
+        return
+    if is_immutable_leaf(value):
+        return
     if _is_tail_value(value):
         into.add(id(value))
         return
@@ -743,12 +825,12 @@ def _iter_child_entries(node: object) -> Iterator[_Child]:
     specs = _FIELD_SPECS.get(type(node))
     if specs is None:
         return
-    use_sections = _has_module_sections(node)
+    use_sections = has_module_sections(node)
     sections_emitted = False
     for name, kind in specs.items():
         if kind == "leaf":
             continue
-        if use_sections and name in _MODULE_AGGREGATE_FIELDS:
+        if use_sections and name in MODULE_AGGREGATE_FIELDS:
             if not sections_emitted:
                 sections_emitted = True
                 yield from _descend("sections", dataclass_field_value(node, "sections"), "sections", ())

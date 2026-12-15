@@ -555,12 +555,12 @@ def _resolve_download(
         return target
     raw = target.download
     if raw is None:
+        if family is DistributionVersionFamily.UNKNOWN:
+            return target
         default_setting = _effective_omitted()
         effective_value: str | bool = (
             default_setting.value if family is DistributionVersionFamily.NAMED_SETTINGS else False
         )
-        if family is DistributionVersionFamily.UNKNOWN:
-            effective_value = default_setting.value
         return replace(
             target,
             effective_download=effective_value,

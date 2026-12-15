@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import ClassVar
 
 from ..names import fold_identifier
 
@@ -38,6 +39,7 @@ class IdentifierSegment:
 
     spelling: str
     quoted: bool = False
+    _immutable_leaf: ClassVar[bool] = True
 
     @property
     def content(self) -> str:

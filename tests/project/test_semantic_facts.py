@@ -252,6 +252,21 @@ def test_channel_status_and_explicit_status_are_separate_effects(index: ProjectI
     assert any(effect.kind.value == "status-write" and effect.on_failure for effect in effects)
 
 
+def test_single_entry_write_is_not_a_journal_channel_operation(index: ProjectIndex) -> None:
+    actions = [fact for fact in index.journal_facts.actions if fact.call.target == "writejousingleentry"]
+    assert len(actions) == 1
+    action = actions[0]
+    assert action.action is JournalAction.WRITE
+    assert action.tag is not None and action.tag.text == "SingleTag"
+    assert action.destination_argument_position == 5
+    assert not any(fact.call is action.call for fact in index.journal_facts.channel_effects)
+    effects = [effect for effect in index.journal_facts.effects if effect.call is action.call]
+    assert any(effect.kind.value == "write" and effect.argument_position == 5 for effect in effects)
+    assert any(effect.kind.value == "status-write" and effect.argument_position == 7 for effect in effects)
+    layout = next(fact for fact in index.journal_facts.layouts if fact.call is action.call)
+    assert layout.layout.record_name == "LayoutA"
+
+
 def test_dictionary_tag_is_a_distinct_action(index: ProjectIndex) -> None:
     dictionary_actions = [fact for fact in index.journal_facts.actions if fact.dictionary_tag]
     assert len(dictionary_actions) == 3

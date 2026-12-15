@@ -499,6 +499,19 @@ def test_explicit_version_family_overrides_header_inference_and_exact_version_is
     assert explicit.executing_systems[0].effective_download is True
 
 
+def test_unknown_version_family_preserves_omitted_download_without_effective_value() -> None:
+    text = _header_body(version="Workstation release 2026.7", executing='Controller ( Name "c" )')
+    distribution = parse_distribution_text(text)
+
+    target = distribution.executing_systems[0]
+    assert target.written_download is None
+    assert target.download_present is False
+    assert target.download_defaulted is False
+    assert target.effective_download is None
+    assert target.effective_download_setting is None
+    assert DistributionFactKind.UNKNOWN_VERSION_FAMILY in [fact.kind for fact in distribution.facts]
+
+
 def test_unknown_download_value_preserves_written_and_reports_fact() -> None:
     text = _header_body(executing='Controller ( Name "c" Download Surprise )')
     distribution = parse_distribution_text(text)

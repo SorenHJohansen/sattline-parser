@@ -81,7 +81,8 @@ pytest-cov combines the worker reports before both coverage gates run.
 
 `benchmarks/test_bench_project.py` covers generated deep, wide, diamond, and
 module-type dependency graphs, and compares uncached, cold-cache, and warm-cache
-loads. It measures behaviour, not a pass/fail budget.
+loads. `benchmarks/test_bench_introspection.py` measures resolved-index build
+and query paths. They measure behaviour, not a pass/fail budget.
 
 `benchmarks/` is outside `testpaths`, so the coverage gate never depends on it.
 The benchmark job uploads `benchmark.json` as a CI artifact. It is observational

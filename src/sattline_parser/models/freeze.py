@@ -23,7 +23,7 @@ import dataclasses
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, TypeGuard
 
-from ._reflection import dataclass_field_items, dataclass_field_values, is_dataclass_instance
+from ._reflection import dataclass_field_items, dataclass_field_values, is_dataclass_instance, is_immutable_leaf
 
 if TYPE_CHECKING:
     from .ast_model import FloatLiteral, IntLiteral
@@ -111,7 +111,7 @@ def freeze_ast(value: object) -> object:
     identity of the parsed root is preserved. It is idempotent: freezing an
     already frozen tree is a no-op.
     """
-    return _freeze(value)
+    return _freeze(value, {})
 
 
 def copy_frozen_ast(value: object) -> object:
@@ -210,32 +210,51 @@ def _rebuild(value: object, memo: dict[int, object]) -> object:
     return copy
 
 
-def _freeze(value: object) -> object:
+def _freeze(value: object, memo: dict[int, object]) -> object:
     if type(value) in _SCALAR_TYPES:
         return value
+    if is_immutable_leaf(value):
+        return value
+    identity = id(value)
+    memo_hit = memo.get(identity)
+    if memo_hit is not None:
+        return memo_hit
     if _is_literal(value):
-        return _copy_literal(value)
+        copied = _copy_literal(value)
+        memo[identity] = copied
+        return copied
     if isinstance(value, FrozenNode):
+        if value.__dict__.get("_frozen", False):
+            memo[identity] = value
+            return value
+        memo[identity] = value
         for name, item in dataclass_field_items(value):
             if type(item) in _SCALAR_TYPES:
                 continue
-            object.__setattr__(value, name, _freeze(item))
+            object.__setattr__(value, name, _freeze(item, memo))
         object.__setattr__(value, "_frozen", True)
         return value
     if _is_object_list(value):
-        return tuple(item if type(item) in _SCALAR_TYPES else _freeze(item) for item in value)
+        frozen = tuple(item if type(item) in _SCALAR_TYPES else _freeze(item, memo) for item in value)
+        memo[identity] = frozen
+        return frozen
     if _is_object_tuple(value):
-        return tuple(item if type(item) in _SCALAR_TYPES else _freeze(item) for item in value)
+        frozen = tuple(item if type(item) in _SCALAR_TYPES else _freeze(item, memo) for item in value)
+        memo[identity] = frozen
+        return frozen
     if _is_object_dict(value):
-        return FrozenMapping(
-            {key: item if type(item) in _SCALAR_TYPES else _freeze(item) for key, item in value.items()}
+        mapping = FrozenMapping(
+            {key: item if type(item) in _SCALAR_TYPES else _freeze(item, memo) for key, item in value.items()}
         )
+        memo[identity] = mapping
+        return mapping
     if is_dataclass_instance(value):
         # Frozen dataclasses from the model layer still contain containers that
         # need the same treatment, but they cannot be locked again.
+        memo[identity] = value
         for name, item in dataclass_field_items(value):
             if type(item) in _SCALAR_TYPES:
                 continue
-            object.__setattr__(value, name, _freeze(item))
+            object.__setattr__(value, name, _freeze(item, memo))
         return value
     return value

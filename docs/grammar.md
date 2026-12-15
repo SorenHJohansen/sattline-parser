@@ -111,7 +111,7 @@ is preserved rather than rejected.
 | `module_options` | A parenthesised option group containing one or more `Frame_Module` or `GroupConn = [GLOBAL] name` options, comma or whitespace separated |
 | `frame_module` | `Frame_Module`, a pure container option |
 | `scan_group` | `GroupConn = [GLOBAL] name` |
-| `moduletype_definition` | `Name = [PRIVATE_] MODULEDEFINITION ... ENDDEF ;` |
+| `moduletype_definition` | `Name = [PRIVATE_] MODULEDEFINITION ... moduletype_options? ... ENDDEF ;` |
 
 `module_body` is `module_section*`. A section is one of
 `typedefinitions_section`, `moduleparameters`, `localvariables`,
@@ -148,7 +148,7 @@ record:                   NAME STRING? "=" RECORD_KW sl_datecode? variable_list?
 variable_group:           variable_item ("," variable_item)* ":" GLOBAL_KW? NAME
                           (CONST_KW | STATE_KW | OPSAVE_KW | SECURE_KW)* opt_var_init? ";"
 variable_item:            NAME (STRING | STRING_CRLF)?
-moduletype_definition:    NAME module_typedescription? "=" PRIVATE_KW? MODULEDEFINITION sl_datecode? scan_group? module_body ENDDEF_KW module_end_comment? ";"
+moduletype_definition:    NAME module_typedescription? "=" PRIVATE_KW? MODULEDEFINITION sl_datecode? moduletype_options? module_body ENDDEF_KW module_end_comment? ";"
 ```
 
 A record is a name, an optional description, `= RECORD`, an optional datecode,

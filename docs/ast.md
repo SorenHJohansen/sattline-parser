@@ -161,7 +161,9 @@ where a container has them: `BasePicture.datatype_defs` and
 in source order, the variable
 and submodule lists collect every matching section, and `moduledef` and
 `modulecode` expose a block when one is present. Read `sections` when order or
-repetition matters, because it can matter to later stages.
+repetition matters, because it can matter to later stages. Definitions written
+in a non-root module body are still unit declarations: validation, scopes,
+resolution, and the project index collect them with the top-level definitions.
 
 `BasePicture.is_frame_module` and the `FrameModule` type are the two homes of the
 `(Frame_Module)` marker. The marker belongs to the module definition line, after

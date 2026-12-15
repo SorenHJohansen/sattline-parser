@@ -42,6 +42,8 @@ validate_basepicture(
     external_datatypes=(),
     external_moduletype_defs=(),
     allow_unresolved_external_datatypes=False,
+    private_moduletypes=(),
+    check_depth=True,
 ) -> tuple[Diagnostic, ...]
 ```
 
@@ -84,7 +86,9 @@ exceeds `MAX_VALIDATED_DEPTH` (256, the same bound as the parser's
 bound, because the parser rejects an over-deep source before validation runs.
 The guard exists for a hand-built or mutated tree, such as a test fixture that
 builds a deep expression directly: the caller gets the documented nesting error
-instead of a bare `RecursionError` from inside a rule.
+instead of a bare `RecursionError` from inside a rule. The project loader passes
+`check_depth=False` because the parser has already enforced the same bound on
+every loaded body; that avoids a second full tree walk per unit.
 
 ## Walk
 
@@ -205,6 +209,9 @@ typing that needs a validation scope stays in this layer.
   zero; and other standalone numbers require a unit. Time payloads are validated
   as declaration initializers (`SL-V012`) with a real calendar date and clock
   range, not only by regular-expression shape.
+- Record and module-type declarations in nested module bodies belong to the
+  unit and take part in duplicate checks, type binding, scopes, and resolution
+  with the top-level declarations.
 - Declaration modifiers are checked in source order. `Const` must appear alone;
   `State` may appear before `Secure` or `OpSave`; and at most one of `Secure`
   and `OpSave` is allowed. `OpSave State`, `OpSave Const`, `Const State`,
@@ -394,9 +401,9 @@ reuse the name of an element inside its own body.
   literal binding uses literal conversion rules, so an Integer literal may bind
   a Real formal but a Real literal cannot bind an Integer formal. A write
   through an effective alias to a Const storage reports the const-write rule.
-- A repeated target is accepted. The first entry for a target is the one the
-  instance uses; later entries are inert and never feed binding checks, though
-  duplicate-structure facts remain visible.
+- A repeated target keeps its own `PARAMETER_MAPPING_DUPLICATE_TARGET`
+  finding. The first entry for a target is the one the instance uses; later
+  entries are inert and never feed binding checks.
 - `GLOBAL` starts at the module containing the parameter and climbs declaration
   scopes one module level at a time, selecting the first declaration. A found
   root stops the climb even when its field is unknown. `GLOBAL` does not follow
@@ -525,7 +532,7 @@ here. `sattline rules` exposes the same data on the command line.
 | `SL-V046` | `BUILTIN_ARG_NOT_VARIABLE` | active | code | An `in var` builtin parameter requires a variable reference argument. |
 | `SL-V047` | `BUILTIN_ARG_TYPE_MISMATCH` | active | code | A builtin argument must match its declared parameter datatype. |
 | `SL-V048` | `PARAMETER_MAPPING_TARGET_UNKNOWN` | active | mappings | A mapping target must name a formal parameter the resolved definition exposes. |
-| `SL-V049` | `PARAMETER_MAPPING_DUPLICATE_TARGET` | retired | mappings | A module-type instance may map each parameter target only once. |
+| `SL-V049` | `PARAMETER_MAPPING_DUPLICATE_TARGET` | active | mappings | A module-type instance may map each parameter target only once. |
 | `SL-V050` | `PARAMETER_MAPPING_TYPE_MISMATCH` | active | mappings | A module-type instance mapping value must match the parameter datatype. |
 | `SL-V051` | `STEP_AUTO_VARIABLE_UNAVAILABLE` | active | code | A step or sequence accessor requires the matching SeqControl or SeqTimer flag. |
 | `SL-V052` | `SEQUENCE_TRANSITION_AFTER_TRANSITION` | retired | sfc | A transition may not directly follow another transition. |

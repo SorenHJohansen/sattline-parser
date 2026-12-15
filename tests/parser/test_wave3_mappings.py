@@ -206,7 +206,7 @@ def test_first_occurrence_selected_later_duplicate_inert_and_source_not_resolved
     errors: list[Diagnostic] = []
     expected = {fold_identifier("Flag"): formals[0]}
     check_parameter_mappings(mappings, expected, scope, graph, errors)
-    assert errors == []
+    assert [diagnostic.code.value for diagnostic in errors] == ["SL-V049"]
 
 
 def test_stale_target_is_inert_and_source_is_not_resolved() -> None:

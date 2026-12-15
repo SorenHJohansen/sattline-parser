@@ -270,7 +270,9 @@ otherwise returns the separate default.
 
 `GraphicsPictureDisplayRecord` holds enable, coordinates, layer, frame colour,
 integer index binding, display colour binding, the picture table, the separate
-otherwise path, zoom-in Boolean, and keep-shape. Keep-shape retains both its
+otherwise path, zoom-in Boolean, and keep-shape. The confirmed wire layout has
+one leading integer, stored as `frame_colour` and exposed under `layer` as an
+alias; no separate layer wire field is confirmed. Keep-shape retains both its
 value and whether the field was present, because its presence depends on the
 syntax version.
 

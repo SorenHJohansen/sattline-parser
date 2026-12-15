@@ -26,7 +26,6 @@
     "edge_cases/NegativeDurationValue.s": [],
     "edge_cases/OldNewOnDottedStateField.s": [],
     "edge_cases/QuotedIdentifierMaxLength.s": [],
-    "edge_cases/RepeatedMappingTarget.s": [],
     "edge_cases/RepeatedModuleDefBlocks.s": [],
     "edge_cases/ScanGroupClause.s": [],
     "edge_cases/SeqBreak.s": [],
@@ -393,6 +392,12 @@
         "column": 23,
         "length": 13,
         "line": 25
+      },
+      {
+        "code": "SL-V049",
+        "column": 38,
+        "length": 14,
+        "line": 25
       }
     ],
     "invalid/FreestandingCommentInModuleCode.s": [
@@ -578,6 +583,14 @@
     "invalid/PropertyInVarBareName.s": [
       {
         "parse_error": true
+      }
+    ],
+    "invalid/RepeatedMappingTarget.s": [
+      {
+        "code": "SL-V049",
+        "column": 7,
+        "length": 16,
+        "line": 39
       }
     ],
     "invalid/ReservedNameVarOff.s": [

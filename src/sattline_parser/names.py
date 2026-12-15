@@ -20,6 +20,8 @@ is the platform's own rule rather than this table.
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 __all__ = ["fold_identifier", "identifiers_equal"]
 
 
@@ -53,6 +55,7 @@ def _fold_char(char: str) -> str:
     return bytes((folded,)).decode("cp1252")
 
 
+@lru_cache(maxsize=65536)
 def fold_identifier(name: str) -> str:
     """Return the folded identity key for an identifier."""
     if name.isascii():

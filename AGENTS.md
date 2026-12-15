@@ -44,15 +44,15 @@
 | `src/sattline_parser/serialization.py` | Public AST serializer (`to_jsonable`, `to_json`) |
 | `src/sattline_parser/formatting/source.py` | Whole-file formatter (`format_source`, `format_module`) |
 | `src/sattline_parser/grammar/` | Lark grammar (`sattline.lark`), `constants.py`, `sattline_lexer.py` |
-| `src/sattline_parser/models/` | AST models (`ast_model.py`) and typed dataclass reflection (`_reflection.py`) |
+| `src/sattline_parser/models/` | AST models (`ast_model.py`), typed dataclass reflection (`_reflection.py`), identifier segments, datecodes, and semantic fingerprints |
 | `src/sattline_parser/_json_types.py` | Recursive JSON value types and validation helpers |
 | `src/sattline_parser/_lark_errors.py` | Typed extraction and position/context writes for Lark parse failures |
 | `src/sattline_parser/transformer/` | Transformer mixins, `SLTransformer`, and the interim `_payloads.py` |
 | `fuzzing/fuzz_harness.py` | Standalone fuzz harness |
 | `src/sattline_parser/cli/` | `sattline` command line (never edits a source tree): one module per subcommand in `cli/cmds/` |
-| `src/sattline_parser/project/` | Project layer: discovery, resolution, `.g`/`.y` graphics and `.p`/`.q` distribution companions, per-program validation, provenance, caches, `SattLineProject` |
-| `src/sattline_parser/builtins/` | Builtin function signatures and record field specs (generated catalogue) |
-| `src/sattline_parser/validation/` | Validator rules, diagnostics, type graph, builtin call checks |
+| `src/sattline_parser/project/` | Project layer: discovery, resolution, `.g`/`.y` graphics and `.p`/`.q` distribution companions, per-program validation, provenance, caches, resolved index, semantic facts, `SattLineProject` |
+| `src/sattline_parser/builtins/` | Builtin function signatures, record field specs, and native string operation facts |
+| `src/sattline_parser/validation/` | Validator rules, diagnostics, immutable scopes, mapping storage, type graph, builtin call checks |
 | `src/sattline_parser/source_document.py` | Source provenance: original/normalized text + source map, span remapping |
 | `tests/` | Full suite: `tests/parser/`, `tests/project/`, `tests/cli/`, `tests/builtins/`, packaging tests |
 | `benchmarks/` | pytest-benchmark timings for parse, validation, and traversal |

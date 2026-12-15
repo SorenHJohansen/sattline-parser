@@ -1429,7 +1429,7 @@ def test_single_module_parameter_mappings_are_checked() -> None:
     assert "Child" in diagnostics[0].message
 
 
-def test_single_module_repeated_mapping_target_is_accepted() -> None:
+def test_single_module_repeated_mapping_target_reports_duplicate_structure() -> None:
     child = _single_module(
         "Child",
         [_var("Gain", "real")],
@@ -1439,7 +1439,7 @@ def test_single_module_repeated_mapping_target_is_accepted() -> None:
     bp.localvariables = [_var("SpeedRef", "real")]
     bp.submodules = [child]
 
-    assert validate_basepicture(bp) == ()
+    assert [d.code.value for d in validate_basepicture(bp)] == ["SL-V049"]
 
 
 def test_single_module_unknown_mapping_target_is_silent() -> None:
@@ -1451,8 +1451,8 @@ def test_single_module_unknown_mapping_target_is_silent() -> None:
     assert validate_basepicture(bp) == ()
 
 
-def test_unknown_moduletype_reports_only_the_unknown_name() -> None:
-    """An unknown type hides the formals; a repeated target is still accepted."""
+def test_unknown_moduletype_reports_unknown_name_and_duplicate_target() -> None:
+    """An unknown type hides the formals; a repeated mapping target still reports."""
     bp = _base_picture()
     bp.localvariables = [_var("SpeedRef", "real")]
     bp.submodules = [
@@ -1463,7 +1463,7 @@ def test_unknown_moduletype_reports_only_the_unknown_name() -> None:
         )
     ]
 
-    assert [d.code.value for d in validate_basepicture(bp)] == ["SL-V058"]
+    assert sorted(d.code.value for d in validate_basepicture(bp)) == ["SL-V049", "SL-V058"]
 
 
 def test_unknown_moduletype_name_reports_a_span_and_can_be_suppressed() -> None:

@@ -57,7 +57,7 @@ _GRAPHICS_EXPR_KEYWORDS = {
     "false": "False",
 }
 _INTEGER_RE = re.compile(r"[+-]?\d(?:_?\d)*\Z")
-_REAL_RE = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?\Z")
+_REAL_RE = re.compile(r"[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[Ee][+-]?\d(?:_?\d)*)?\Z")
 
 type _RebaseContainer = dict[object, object] | list[object] | tuple[object, ...] | Tree[object]
 
@@ -182,29 +182,33 @@ def _coerce_graphics_literal(payload: str) -> object:
         return True
     if lowered == "false":
         return False
-    if re.fullmatch(r"[+-]?\d+", payload):
-        return int(payload)
-    if re.fullmatch(r"[+-]?(?:\d+\.\d*|\d*\.\d+)(?:[Ee][+-]?\d+)?", payload):
-        return float(payload)
+    if _INTEGER_RE.fullmatch(payload):
+        return int(payload.replace("_", ""))
+    if _REAL_RE.fullmatch(payload):
+        return float(payload.replace("_", ""))
     return payload
 
 
-def encode_payload_bytes(text: str) -> bytes:
+def _encode_payload_with_codec(text: str) -> tuple[bytes, str]:
     try:
-        return text.encode("cp1252")
+        return text.encode("cp1252"), "cp1252"
     except UnicodeEncodeError:
-        return text.encode("utf-8")
+        return text.encode("utf-8"), "utf-8"
+
+
+def encode_payload_bytes(text: str) -> bytes:
+    raw, _codec = _encode_payload_with_codec(text)
+    return raw
 
 
 def effective_native_text(payload: str) -> str:
-    raw = encode_payload_bytes(payload)
+    raw, codec = _encode_payload_with_codec(payload)
     if len(raw) <= MAX_GRAPHICS_BINDING_TEXT_BYTES:
         return payload
     prefix = raw[:MAX_GRAPHICS_BINDING_TEXT_BYTES]
-    try:
+    if codec == "cp1252":
         return prefix.decode("cp1252")
-    except UnicodeDecodeError:
-        return prefix.decode("utf-8", errors="ignore")
+    return prefix.decode("utf-8", errors="ignore")
 
 
 def datatype_name(datatype: ScalarDatatype | str | None) -> str | None:

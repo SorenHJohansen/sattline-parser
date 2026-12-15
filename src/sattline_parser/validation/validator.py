@@ -19,7 +19,7 @@ from typing import TypeGuard
 from sattline_parser.builtins.records import BUILTIN_RECORD_SPECS
 from sattline_parser.errors import SourceTooDeepError
 from sattline_parser.models import walk
-from sattline_parser.models._reflection import dataclass_field_values, is_dataclass_instance
+from sattline_parser.models._reflection import dataclass_field_values, is_dataclass_instance, is_immutable_leaf
 from sattline_parser.models.ast_model import (
     BasePicture,
     DataType,
@@ -34,6 +34,7 @@ from sattline_parser.models.ast_model import (
     SingleModule,
     Variable,
 )
+from sattline_parser.models.walk import unit_declarations
 from sattline_parser.names import fold_identifier
 from sattline_parser.validation.annotations import check_annotation_tails
 from sattline_parser.validation.code import (
@@ -152,6 +153,8 @@ def _check_parameter_contract(
     ``scope`` is the scope the mapping sources resolve in: the invoking scope for
     a submodule, the file scope for a module-type definition.
     """
+    if not mappings and not storages:
+        return
     expected = {fold_identifier(parameter.name): parameter for parameter in parameters}
     resolved = resolve_mapping_bindings(
         mappings,
@@ -169,38 +172,46 @@ def _check_parameter_contract(
     check_resolved_parameter_mappings(mappings, expected, scope, context.type_graph, errors, resolved)
 
 
+_PLAIN_SCALAR_TYPES: frozenset[type] = frozenset({bool, int, float, str, bytes, type(None)})
+
+
 def _check_numeric_literal_ranges(root: object, errors: list[Diagnostic]) -> None:
     """Report a literal the transformer had to clamp to the language range."""
     stack: list[object] = [root]
     seen: set[int] = set()
     while stack:
         value = stack.pop()
-        if isinstance(value, (IntLiteral, FloatLiteral)) and value.clamped:
-            # ``value`` holds the clamped number, so the sentence quotes the text
-            # the source wrote instead. A hand-built literal may carry no written
-            # text; then the stored value is the only spelling there is.
-            written = value.written if value.written is not None else str(value)
-            errors.append(
-                Diagnostic(
-                    code=DiagnosticCode.NUMERIC_LITERAL_OUT_OF_RANGE,
-                    message=(
-                        f"The numeric literal {written} is outside the supported "
-                        "32-bit integer or real range and was clamped"
-                    ),
-                    span=value.span,
+        if isinstance(value, (IntLiteral, FloatLiteral)):
+            if value.clamped:
+                # ``value`` holds the clamped number, so the sentence quotes the text
+                # the source wrote instead. A hand-built literal may carry no written
+                # text; then the stored value is the only spelling there is.
+                written = value.written if value.written is not None else str(value)
+                errors.append(
+                    Diagnostic(
+                        code=DiagnosticCode.NUMERIC_LITERAL_OUT_OF_RANGE,
+                        message=(
+                            f"The numeric literal {written} is outside the supported "
+                            "32-bit integer or real range and was clamped"
+                        ),
+                        span=value.span,
+                    )
                 )
-            )
             continue
-        if is_dataclass_instance(value):
+        if type(value) in _PLAIN_SCALAR_TYPES or is_immutable_leaf(value):
+            continue
+        if _is_object_mapping(value):
+            stack.extend(value.values())
+        elif _is_list_or_tuple(value):
+            stack.extend(value)
+        elif is_dataclass_instance(value):
             identity = id(value)
             if identity in seen:
                 continue
             seen.add(identity)
-            stack.extend(dataclass_field_values(value))
-        elif _is_object_mapping(value):
-            stack.extend(value.values())
-        elif _is_list_or_tuple(value):
-            stack.extend(value)
+            for child in dataclass_field_values(value):
+                if child is not None and type(child) not in _PLAIN_SCALAR_TYPES and not is_immutable_leaf(child):
+                    stack.append(child)
 
 
 def _reject_over_deep_tree(bp: BasePicture) -> None:
@@ -226,12 +237,13 @@ def _validation_context(
     # dependency definition, and both win over the builtin fallback. A local
     # duplicate is malformed and removed from binding rather than falling back
     # to a same-named dependency definition.
+    local_datatypes, local_moduletypes = unit_declarations(bp)
     records = {fold_identifier(datatype.name): datatype for datatype in _builtin_record_datatypes()}
     for datatype in external_datatypes:
         records[fold_identifier(datatype.name)] = datatype
     local_record_keys: set[str] = set()
     duplicate_record_keys: set[str] = set()
-    for datatype in bp.datatype_defs:
+    for datatype in local_datatypes:
         key = fold_identifier(datatype.name)
         if key in local_record_keys:
             duplicate_record_keys.add(key)
@@ -245,7 +257,7 @@ def _validation_context(
         moduletypes[fold_identifier(moduletype.name)] = moduletype
     local_moduletype_keys: set[str] = set()
     duplicate_moduletype_keys: set[str] = set()
-    for moduletype in bp.moduletype_defs:
+    for moduletype in local_moduletypes:
         key = fold_identifier(moduletype.name)
         if key in local_moduletype_keys:
             duplicate_moduletype_keys.add(key)
@@ -261,7 +273,7 @@ def _validation_context(
     return _ValidationContext(
         records=records,
         moduletypes=moduletypes,
-        type_graph=TypeGraph.from_datatypes(bp.datatype_defs, fallback=external_datatypes),
+        type_graph=TypeGraph.from_datatypes(local_datatypes, fallback=external_datatypes),
         allow_unresolved_external_datatypes=allow_unresolved_external_datatypes,
         scopes=scopes,
         private_moduletypes=frozenset(fold_identifier(name) for name in private_moduletypes),
@@ -277,6 +289,7 @@ def validate_basepicture(
     external_moduletype_defs: Sequence[ModuleTypeDef] = (),
     allow_unresolved_external_datatypes: bool = False,
     private_moduletypes: Collection[str] = (),
+    check_depth: bool = True,
 ) -> tuple[Diagnostic, ...]:
     """Validate a transformed BasePicture; returns all findings (empty when valid).
 
@@ -293,10 +306,14 @@ def validate_basepicture(
     Raises :class:`~sattline_parser.errors.SourceTooDeepError` when the node
     nesting is deeper than :data:`MAX_VALIDATED_DEPTH`. Parsed input never
     reaches that bound, because the parser rejects it first; a hand-built tree
-    does, and the recursive expression rules cannot visit it safely.
+    does, and the recursive expression rules cannot visit it safely. A caller
+    that already ran the parser's own depth check, such as the project loader,
+    can pass ``check_depth=False`` to skip the second full traversal.
     """
-    _reject_over_deep_tree(bp)
+    if check_depth:
+        _reject_over_deep_tree(bp)
     errors: list[Diagnostic] = []
+    local_datatypes, local_moduletypes = unit_declarations(bp)
     context = _validation_context(
         bp,
         external_datatypes,
@@ -320,7 +337,7 @@ def validate_basepicture(
     check_record_fields(
         context.records,
         errors,
-        owned_records=bp.datatype_defs,
+        owned_records=list(local_datatypes),
         allow_unresolved_external_datatypes=allow_unresolved_external_datatypes,
         declared_datatypes=tuple(context.declared_datatypes),
     )
@@ -336,7 +353,7 @@ def validate_basepicture(
         )
     for child in bp.submodules:
         _walk_submodule(child, base_scope, context, errors)
-    for moduletype in bp.moduletype_defs:
+    for moduletype in local_moduletypes:
         _walk_moduletype_def(moduletype, context, errors)
 
     return tuple(errors)
@@ -349,9 +366,11 @@ def validate_moduletype_definitions(
     external_datatypes: Sequence[DataType] = (),
     external_moduletype_defs: Sequence[ModuleTypeDef] = (),
     private_moduletypes: Collection[str] = (),
+    check_depth: bool = True,
 ) -> tuple[Diagnostic, ...]:
     """Validate selected module types using the containing picture's type shapes."""
-    _reject_over_deep_tree(bp)
+    if check_depth:
+        _reject_over_deep_tree(bp)
     context = _validation_context(
         bp,
         external_datatypes,
@@ -408,24 +427,25 @@ def _walk_submodule(
                 )
             # The formals are unknown, so the target side needs the formal
             # list and stays silent; a live source is still checked.
-            resolved = resolve_mapping_bindings(
-                child.parametermappings,
-                None,
-                parent,
-                context.records,
-                context.type_graph,
-                declaring_module=f"Submodule {child.header.name}",
-                caller_module=parent.owner,
-                storages=storages or None,
-            )
-            check_resolved_parameter_mappings(
-                child.parametermappings,
-                None,
-                parent,
-                context.type_graph,
-                errors,
-                resolved,
-            )
+            if child.parametermappings or storages:
+                resolved = resolve_mapping_bindings(
+                    child.parametermappings,
+                    None,
+                    parent,
+                    context.records,
+                    context.type_graph,
+                    declaring_module=f"Submodule {child.header.name}",
+                    caller_module=parent.owner,
+                    storages=storages or None,
+                )
+                check_resolved_parameter_mappings(
+                    child.parametermappings,
+                    None,
+                    parent,
+                    context.type_graph,
+                    errors,
+                    resolved,
+                )
             return
         _check_parameter_contract(
             child.parametermappings,

@@ -69,6 +69,7 @@ flowchart TB
     VALIDATION --> MODELS
     VALIDATION --> BUILTINS
     VALIDATION --> NAMES
+    BUILTINS --> MODELS
     BUILTINS --> NAMES
     FORMAT["sattline_parser.formatting"] --> MODELS
     SERIAL["sattline_parser.serialization"] --> MODELS
@@ -150,13 +151,17 @@ The important import-direction rules:
 | `src/sattline_parser/preprocessing/` | Coded stream decoding, compressed markers, IDE layout | You change source decoding |
 | `src/sattline_parser/models/` | AST dataclasses and expression nodes | You change the tree |
 | `src/sattline_parser/models/_reflection.py` | Typed dataclass field reflection returning `object` values | You traverse AST nodes structurally |
+| `src/sattline_parser/models/datecode.py` | Written and effective reduced datecode helper | You change datecode semantics |
+| `src/sattline_parser/models/identifiers.py` | Identifier segments, folded segment paths, and quoted-segment parsing | You change dotted name structure |
 | `src/sattline_parser/models/semantics.py` | Versioned semantic fingerprint, presentation field-role registry, and closed expression and statement kinds | You change semantic comparison, field classification, or node kinds |
 | `src/sattline_parser/transformer/` | `SLTransformer` and responsibility mixins | You change tree construction |
 | `src/sattline_parser/validation/` | Strict single-source rules, immutable scopes, generated SFC declarations, mapping storage and aliases, typing | You add a rule |
 | `src/sattline_parser/validation/scope_builder.py` | Immutable scope construction over a picture and visible definitions or target view | You change scope ownership or module paths |
 | `src/sattline_parser/validation/sequence_declarations.py` | Generated SFC variables and capability-gated field availability | You change SFC status fields |
 | `src/sattline_parser/validation/mapping_storage.py` | Parameter mapping storage, effective bindings, field offsets, `GLOBAL` lookup | You change mapping or alias semantics |
+| `src/sattline_parser/validation/type_rules.py` | Operation-specific assignment, comparison, and conditional type rules | You change expression type policy |
 | `src/sattline_parser/builtins/` | Generated function catalogue and record specs | You change builtin facts |
+| `src/sattline_parser/builtins/strings.py` | Native string operation specs, effects, and bounded values | You change string operation facts |
 | `src/sattline_parser/formatting/` | `__str__`, public expression rendering, and whole-file source formatting | You change rendered output |
 | `src/sattline_parser/serialization.py` | JSON-friendly data for the model | You export AST data |
 | `src/sattline_parser/project/` | Discovery, identity, planning, parsing, assembly, validation scope, graphics, distribution, caches | You change project behaviour |
@@ -174,6 +179,7 @@ The important import-direction rules:
 | `src/sattline_parser/project/identity.py` | Language and filesystem identity types | You compare a name or a path |
 | `src/sattline_parser/project/index.py` | Resolved project index, definitions, references, calls, target views, ordered merge view, module trees | You answer a project introspection query |
 | `src/sattline_parser/project/introspection.py` | Resolved index fact and module-tree value types | You consume resolved definitions, references, calls, or module nodes |
+| `src/sattline_parser/project/semantic_facts.py` | Journal and event semantic call relationships over resolved records, offsets, and aliases | You change journal or event facts |
 | `src/sattline_parser/cli/` | The `sattline` command | You change the interface |
 | `fuzzing/fuzz_harness.py` | Hard-timeout fuzzing and corpus regression | You change fuzzing |
 | `tests/` | Parser, project, CLI, builtins, packaging suites | You verify a change |

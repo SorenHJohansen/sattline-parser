@@ -24,8 +24,14 @@ from lark import Lark, Token, Tree
 from lark import __version__ as lark_version
 from lark.exceptions import UnexpectedInput, VisitError
 
-from sattline_parser.models._reflection import dataclass_field_names, dataclass_field_value, is_dataclass_instance
+from sattline_parser.models._reflection import (
+    dataclass_field_items,
+    dataclass_field_value,
+    is_dataclass_instance,
+    is_immutable_leaf,
+)
 from sattline_parser.models.ast_model import BasePicture
+from sattline_parser.models.walk import MODULE_AGGREGATE_FIELDS, has_module_sections
 from sattline_parser.source_document import (
     SourceDocument,
     mark_remapped,
@@ -90,10 +96,21 @@ def _first_too_deep_structure(root: object, limit: int) -> object | None:
         seen[identity] = depth
 
         if is_dataclass_instance(current) and not isinstance(current, Tree):
-            for name in reversed(dataclass_field_names(current)):
-                child = dataclass_field_value(current, name)
-                if child is not None and not isinstance(child, atomic):
-                    stack.append((child, depth + 1))
+            use_sections = has_module_sections(current)
+            sections_emitted = False
+            children: list[object] = []
+            for name, child in dataclass_field_items(current):
+                if use_sections and name in MODULE_AGGREGATE_FIELDS:
+                    if not sections_emitted:
+                        sections_emitted = True
+                        children.append(dataclass_field_value(current, "sections"))
+                    continue
+                if use_sections and name == "sections":
+                    continue
+                if child is not None and not isinstance(child, atomic) and not is_immutable_leaf(child):
+                    children.append(child)
+            for child in reversed(children):
+                stack.append((child, depth + 1))
             continue
 
         if isinstance(current, Tree):

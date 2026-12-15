@@ -131,6 +131,8 @@ def test_literal_payload_parsing_uses_expected_datatype() -> None:
     assert parse_graphics_literal_payload("1.5", "integer") == (None, "unparsed")
     assert parse_graphics_literal_payload(" 1.5e2 ", ScalarDatatype.REAL) == (150.0, "real")
     assert parse_graphics_literal_payload("1.5", "real") == (1.5, "real")
+    assert parse_graphics_literal_payload("1_0.5", "real") == (10.5, "real")
+    assert parse_graphics_literal_payload("1e1_0", ScalarDatatype.REAL) == (1e10, "real")
     assert parse_graphics_literal_payload("abc", "real") == (None, "unparsed")
     for datatype in ("string", "IdentString", "TagString", "LineString", "MaxString"):
         assert parse_graphics_literal_payload("Hello World", datatype) == ("Hello World", "string")
@@ -315,6 +317,30 @@ def test_record_multiline_binding_position_map_and_cursor_advance() -> None:
     assert position_map.line_column(6) == (11, 1)
     assert selector.display_colour_binding.payload == "OnC"
     assert selector.entries == ()
+
+
+def test_bound_picture_path_row_without_position_map_uses_binding_span() -> None:
+    text = _picture_with_targets(("1 1 None True",))
+    model = parse_graphics_text(text)
+    assert model.position_lost is False
+    row = model.picture_display_records[0].path_rows[0]
+    assert row.raw_text == " None True"
+    assert row.span.start == text.index(" None True")
+    assert row.span.end == text.index(" None True") + len(" None True")
+
+
+def test_bound_picture_path_row_span_uses_original_multiline_positions() -> None:
+    payload = "PathOne\r\nPathTwo"
+    text = _picture_with_targets((f"1 1 Var Invalid {len(payload)} {payload}",))
+    model = parse_graphics_text(text)
+    assert model.position_lost is False
+    picture = model.picture_display_records[0]
+    row = picture.path_rows[0]
+    assert row.raw_text == "PathOne PathTwo"
+    assert row.span.start == text.index("PathOne")
+    assert row.span.end == text.index("PathTwo") + len("PathTwo")
+    assert row.span.line == 7
+    assert row.span.column == text.splitlines()[6].index("PathOne") + 1
 
 
 def test_cursor_at_end_distinguishes_middle_and_partial_last_lines() -> None:

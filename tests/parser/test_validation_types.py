@@ -595,13 +595,13 @@ def _codes(errors: list[Diagnostic]) -> list[str]:
     return [error.code.value for error in errors]
 
 
-def test_parameter_mapping_repeated_target_is_accepted() -> None:
-    """The language accepts a repeated target; each entry is still checked."""
+def test_parameter_mapping_repeated_target_reports_duplicate_structure() -> None:
+    """A repeated target keeps its own duplicate-structure finding."""
     graph = _graph()
     expected = {fold_identifier("Flag"): _var("Flag", "boolean")}
     errors: list[Diagnostic] = []
     check_parameter_mappings([_mapping("Flag"), _mapping("flag")], expected, build_scope(None, []), graph, errors)
-    assert errors == []
+    assert _codes(errors) == ["SL-V049"]
 
 
 def test_parameter_mapping_quoted_target_is_one_formal_identifier() -> None:
@@ -673,7 +673,7 @@ def test_parameter_mapping_unresolved_source_is_reported() -> None:
 
 
 def test_parameter_mapping_repeated_target_keeps_the_first_entry() -> None:
-    """A later entry with the same target is discarded without checking it."""
+    """A later entry with the same target is inert but still reports duplicate structure."""
     graph = _graph()
     expected = {fold_identifier("Flag"): _var("Flag", "boolean")}
     errors: list[Diagnostic] = []
@@ -684,7 +684,7 @@ def test_parameter_mapping_repeated_target_keeps_the_first_entry() -> None:
         graph,
         errors,
     )
-    assert errors == []
+    assert _codes(errors) == ["SL-V049"]
 
 
 def test_parameter_mapping_sfc_accessor_source_resolves_in_module_scope() -> None:

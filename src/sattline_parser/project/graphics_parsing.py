@@ -868,8 +868,18 @@ def _read_picture_entry(
             binding=binding,
         )
         payload_text = target.raw_text
-        payload_column = entry_line_text.find(payload_text, max(0, binding_start.column - 1)) + 1
-        payload_offset = binding.span.end - len(payload_text)
+        position_map = binding.position_map
+        if position_map is not None:
+            row_span = position_map.span(0, len(payload_text))
+        else:
+            payload_column = entry_line_text.find(payload_text, max(0, binding_start.column - 1)) + 1
+            payload_offset = binding.span.end - len(payload_text)
+            row_span = SourceSpan(
+                start=payload_offset,
+                end=payload_offset + len(payload_text),
+                line=entry_line_no,
+                column=payload_column,
+            )
     else:
         rest_start = cursor.column - 1
         raw_target = cursor.read_rest_of_line().strip()
@@ -879,6 +889,12 @@ def _read_picture_entry(
         found = entry_line_text.find(payload_text, rest_start) if payload_text else -1
         payload_column = found + 1 if found >= 0 else rest_start + 1
         payload_offset = entry_line_offset + (found if found >= 0 else rest_start)
+        row_span = SourceSpan(
+            start=payload_offset,
+            end=payload_offset + len(payload_text),
+            line=entry_line_no,
+            column=payload_column,
+        )
     entry = GraphicsPictureEntry(index=index, target=target, line=entry_line_no)
     binding = target.binding
     if binding is not None and binding.kind == "var":
@@ -893,12 +909,7 @@ def _read_picture_entry(
         index_value=index,
         kind=row_kind,
         raw_text=payload_text,
-        span=SourceSpan(
-            start=payload_offset,
-            end=payload_offset + len(payload_text),
-            line=entry_line_no,
-            column=payload_column,
-        ),
+        span=row_span,
     )
     return entry, row
 
@@ -1010,7 +1021,6 @@ def _parse_picture_display(
         y=y,
         width=width,
         height=height,
-        layer=frame_colour,
         frame_colour=frame_colour,
         integer_index_binding=integer_index_binding,
         display_colour_binding=display_colour_binding,
