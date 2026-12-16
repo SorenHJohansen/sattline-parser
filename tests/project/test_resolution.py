@@ -21,6 +21,7 @@ from sattline_parser.project import (
 )
 from sattline_parser.project.resolution import (
     DefinitionNamespace,
+    DefinitionResolver,
     dependency_entries_from_pairs,
     dependency_entries_from_programs,
 )
@@ -153,7 +154,7 @@ def test_root_definitions_win_before_requester_local_and_dependencies() -> None:
     assert selected == ((None, root_type),)
 
 
-def test_first_private_match_does_not_retry_a_later_public_definition() -> None:
+def test_private_marker_does_not_hide_the_first_dependency_selection() -> None:
     private_type = ModuleTypeDef(name="SharedType", is_private=True)
     public_type = ModuleTypeDef(name="SharedType")
     last = _program("Last", moduletypes=(private_type,))
@@ -166,9 +167,9 @@ def test_first_private_match_does_not_retry_a_later_public_definition() -> None:
 
     selection = resolver.select("Main", "SharedType")
 
-    assert selection.status is SelectionStatus.PRIVATE
-    assert selection.is_private is True
-    assert selection.found is False
+    assert selection.status is SelectionStatus.FOUND
+    assert selection.is_private is False
+    assert selection.found is True
     assert selection.owner == "Last"
     assert selection.definition is private_type
     assert selection.dependency is entries["Main"]["Last"]
@@ -215,7 +216,7 @@ def test_direct_lookup_does_not_borrow_a_transitive_definition() -> None:
     assert resolver.select("Main", "BaseType") == DefinitionSelection(SelectionStatus.MISSING)
 
 
-def test_resolver_reports_missing_and_private_selections() -> None:
+def test_resolver_reports_missing_and_resolves_private_marker() -> None:
     secret = ModuleTypeDef(name="SecretType", is_private=True)
     public = ModuleTypeDef(name="PublicType")
     lib = _program("Lib", moduletypes=(secret, public))
@@ -229,9 +230,9 @@ def test_resolver_reports_missing_and_private_selections() -> None:
     assert missing == DefinitionSelection(SelectionStatus.MISSING)
     assert missing.found is False
     assert missing.is_private is False
-    assert private.status is SelectionStatus.PRIVATE
-    assert private.found is False
-    assert private.is_private is True
+    assert private.status is SelectionStatus.FOUND
+    assert private.found is True
+    assert private.is_private is False
     assert private.owner == "lib"
     assert private.definition is secret
     assert visible.status is SelectionStatus.FOUND
@@ -309,7 +310,7 @@ def test_selected_definitions_reports_one_winner_per_visible_name() -> None:
     assert all(definition is not last_shared for _, definition in selected)
 
 
-def test_selected_definitions_omits_a_private_dependency_type_but_keeps_its_own() -> None:
+def test_selected_definitions_includes_private_marked_dependency_type() -> None:
     own_secret = ModuleTypeDef(name="OwnSecret", is_private=True)
     secret = ModuleTypeDef(name="SecretType", is_private=True)
     public = ModuleTypeDef(name="PublicType")
@@ -319,7 +320,7 @@ def test_selected_definitions_omits_a_private_dependency_type_but_keeps_its_own(
 
     selected = resolver.selected_definitions("main")
 
-    assert selected == (("main", own_secret), ("lib", public))
+    assert selected == (("main", own_secret), ("lib", public), ("lib", secret))
 
 
 def test_lookup_dependencies_resolves_names_in_the_callers_key_space() -> None:
@@ -380,6 +381,30 @@ def test_resolve_program_key_accepts_an_exact_mapping_key_as_written() -> None:
 
 def _entry(name: str) -> DependencyEntry:
     return parse_dependency_text(f"{name}\n").entries[0]
+
+
+def test_custom_private_predicate_covers_select_and_selected_definitions() -> None:
+    shared = ModuleTypeDef(name="SharedType")
+    programs = {
+        "Main": _program("Main"),
+        "Lib": _program("Lib", moduletypes=(shared,)),
+    }
+    lookup = {"Main": ("Lib",), "Lib": ()}
+
+    entries = dependency_entries_from_programs(programs)
+    private_resolver = DefinitionResolver(
+        programs=programs,
+        lookup_dependencies=lookup,
+        definitions_of=lambda program: (shared,) if program.name == "Lib" else (),
+        name_of=lambda definition: definition.name,
+        is_private=lambda _definition: True,
+        namespace=DefinitionNamespace.MODULETYPE,
+        dependency_entries=entries,
+    )
+    selected = private_resolver.select("Main", "SharedType")
+    assert selected.is_private
+    assert selected.definition is shared
+    assert private_resolver.selected_definitions("Main") == ()
 
 
 def test_dependency_for_mapping_handles_missing_requester_and_sequence_entries() -> None:

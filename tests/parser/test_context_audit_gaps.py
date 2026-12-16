@@ -298,6 +298,25 @@ def test_type_graph_owner_context_fallback_paths() -> None:
     assert graph.resolve_field_path("LocalRec", ()) == ()
 
 
+def test_declared_external_record_wins_over_builtin_in_foreign_owner_context() -> None:
+    """The builtin transcription is a fallback, not an override for a loaded record."""
+    external_record = DataType(
+        name="ColoursType",
+        description=None,
+        datecode=None,
+        var_list=[Variable(name="CustomColour", datatype="integer")],
+        origin_file="Colours.s",
+        origin_lib="Lib",
+    )
+    graph = TypeGraph.from_datatypes([], fallback=[external_record])
+
+    resolved = graph.record_in_context("ColoursType", ("external", "Other.s", "Other"))
+
+    assert resolved is not None
+    assert resolved.owner == ("external", "Colours.s", "Lib")
+    assert "CUSTOMCOLOUR" in resolved.fields_by_key
+
+
 def test_custom_field_graph_typing_helpers() -> None:
     graph = _field_graph(("Rec", "Value", FieldDef(name="Value", datatype=ScalarDatatype.INTEGER, state=True)))
     root = Variable(name="Root", datatype="Rec")

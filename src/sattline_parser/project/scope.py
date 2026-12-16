@@ -12,16 +12,17 @@ The validator never creates or removes entries.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 
 from sattline_parser.models.ast_model import BasePicture, DataType, ModuleTypeDef, SourceSpan
 from sattline_parser.models.datecode import effective_datecode
-from sattline_parser.models.walk import unit_containers, unit_declarations
+from sattline_parser.models.walk import unit_declarations
 from sattline_parser.names import fold_identifier
 from sattline_parser.validation import validate_basepicture
 from sattline_parser.validation.declarations import check_type_references
 from sattline_parser.validation.diagnostics import Diagnostic, DiagnosticCode
+from sattline_parser.validation.type_graph import OwnerKey, RecordDef, RecordResolver, make_record_def
 from sattline_parser.validation.validator import validate_moduletype_definitions
 
 from ._cycles import first_cycle
@@ -54,7 +55,6 @@ _TYPE_REFERENCE_CODES = frozenset(
         DiagnosticCode.BUILTIN_DATATYPE_TYPO,
         DiagnosticCode.UNKNOWN_DATATYPE_NAME,
         DiagnosticCode.UNKNOWN_MODULETYPE_NAME,
-        DiagnosticCode.PRIVATE_MODULETYPE_INVOCATION,
     }
 )
 
@@ -95,7 +95,7 @@ class ProjectValidator:
         self._reachable_from_cache: dict[str, frozenset[str]] = {}
         self._visible_key_cache: dict[str, frozenset[str]] = {}
         self._visible_definitions_cache: dict[str, tuple[tuple[DataType, ...], tuple[ModuleTypeDef, ...]]] = {}
-        self._private_moduletype_cache: dict[tuple[str, int], frozenset[str]] = {}
+        self._record_defs_cache: dict[tuple[OwnerKey, str], RecordDef] = {}
         self._moduletype_resolver: DefinitionResolver[ModuleTypeDef] = moduletype_resolver(
             registry,
             lookup_dependencies,
@@ -107,30 +107,6 @@ class ProjectValidator:
             dependency_entries=dependency_entries,
         )
 
-    def _private_moduletype_names(self, basepicture: BasePicture, key: str) -> frozenset[str]:
-        """Module-type names this unit references that select a foreign private definition."""
-        cache_key = (key, id(basepicture))
-        cached = self._private_moduletype_cache.get(cache_key)
-        if cached is not None:
-            return cached
-        references = [
-            reference
-            for container in unit_containers(basepicture)
-            for reference in iter_moduletype_refs(container.submodules)
-        ]
-        private: set[str] = set()
-        for name in references:
-            selection = self._moduletype_resolver.select(
-                key,
-                name,
-                namespace=DefinitionNamespace.MODULETYPE,
-            )
-            if selection.is_private:
-                private.add(fold_identifier(name))
-        result = frozenset(private)
-        self._private_moduletype_cache[cache_key] = result
-        return result
-
     def artifact_diagnostics(
         self,
         basepicture: BasePicture,
@@ -139,14 +115,12 @@ class ProjectValidator:
         artifact: ResolvedArtifact,
     ) -> tuple[Diagnostic, ...]:
         datatypes, moduletypes = self._visible_definitions(key)
-        private_moduletypes = self._private_moduletype_names(basepicture, key)
         binding_diagnostics: list[Diagnostic] = []
         check_type_references(
             basepicture,
             binding_diagnostics,
             external_datatypes=datatypes,
             external_moduletype_defs=moduletypes,
-            private_moduletypes=tuple(private_moduletypes),
         )
         if self._validate is not LoadValidation.INVOKED:
             return (
@@ -223,6 +197,7 @@ class ProjectValidator:
                 if not names:
                     continue
                 visible_datatypes, visible_moduletypes = self._visible_definitions(key)
+                owner_of, record_resolver = self._validation_owner_hooks(key)
                 module_diagnostics = tuple(
                     diagnostic
                     for diagnostic in validate_moduletype_definitions(
@@ -230,8 +205,9 @@ class ProjectValidator:
                         self._invoked_view(program.code, names),
                         external_datatypes=visible_datatypes,
                         external_moduletype_defs=visible_moduletypes,
-                        private_moduletypes=tuple(self._private_moduletype_names(program.code, key)),
                         check_depth=False,
+                        owner_of=owner_of,
+                        record_resolver=record_resolver,
                     )
                     if diagnostic.code not in _TYPE_REFERENCE_CODES
                 )
@@ -338,17 +314,64 @@ class ProjectValidator:
         self._visible_definitions_cache[key] = result
         return result
 
+    def _validation_owner_hooks(
+        self,
+        key: str,
+    ) -> tuple[Callable[[DataType, bool], OwnerKey], RecordResolver]:
+        """Owner-aware type-graph inputs for validating one unit."""
+        origin_keys: dict[tuple[str | None, str | None], str] = {}
+        for plan_key, program in self._registry.items():
+            file_name = program.code.origin_file
+            if file_name is None and program.source_path is not None:
+                file_name = program.source_path.name
+            library = program.library if program.library is not None else program.code.origin_lib
+            if file_name is not None:
+                origin_keys[(file_name, library)] = plan_key
+
+        def owner_of(datatype: DataType, local: bool) -> OwnerKey:
+            if local:
+                return ("unit", key, None)
+            mapped = origin_keys.get((datatype.origin_file, datatype.origin_lib))
+            if mapped is not None:
+                return ("unit", mapped, None)
+            return ("external", datatype.origin_file, datatype.origin_lib)
+
+        return owner_of, self._project_record_resolver
+
+    def _project_record_resolver(self, type_name: str, owner: OwnerKey) -> RecordDef | None:
+        """Resolve a record in the defining unit's ordered direct visibility."""
+        if owner[0] != "unit" or owner[1] is None:
+            return None
+        requester = owner[1]
+        selection = self._datatype_resolver.select(
+            requester,
+            type_name,
+            namespace=DefinitionNamespace.DATATYPE,
+        )
+        if not selection.found or selection.definition is None:
+            return None
+        selected_owner = selection.owner if selection.owner is not None else requester
+        owner_key: OwnerKey = ("unit", selected_owner, None)
+        cache_key = (owner_key, fold_identifier(type_name))
+        cached = self._record_defs_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        record = make_record_def(selection.definition, owner_key)
+        self._record_defs_cache[cache_key] = record
+        return record
+
     def _validate_code(self, code: BasePicture, *, key: str) -> tuple[Diagnostic, ...]:
         visible_datatypes, visible_moduletypes = self._visible_definitions(key)
-        private_moduletypes = self._private_moduletype_names(code, key)
+        owner_of, record_resolver = self._validation_owner_hooks(key)
         return tuple(
             diagnostic
             for diagnostic in validate_basepicture(
                 code,
                 external_datatypes=visible_datatypes,
                 external_moduletype_defs=visible_moduletypes,
-                private_moduletypes=tuple(private_moduletypes),
                 check_depth=False,
+                owner_of=owner_of,
+                record_resolver=record_resolver,
             )
             if diagnostic.code not in _TYPE_REFERENCE_CODES
         )

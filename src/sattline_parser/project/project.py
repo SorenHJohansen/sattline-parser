@@ -21,6 +21,7 @@ from ._cycles import dependency_cycles
 from .errors import ProjectLoadError, clone_load_error
 from .identity import UnitIdentity
 from .index import ProjectIndex
+from .instantiation import ModuleInstantiationGraph
 from .loader import ProjectLoader
 from .models import (
     CacheDisabledReason,
@@ -35,6 +36,7 @@ from .models import (
 from .reachability import invoked_moduletypes as _invoked_moduletypes
 from .resolution import dependency_entries_from_programs, lookup_dependencies_from_programs, moduletype_resolver
 from .semantic_facts import SemanticFacts
+from .storage import ResolvedParameterBinding, StorageBudget
 
 
 class SattLineProject:
@@ -470,6 +472,58 @@ class SattLineProject:
     def semantic_facts(self) -> SemanticFacts:
         """Journal and event semantic facts over the resolved project calls."""
         return self.index.semantic_facts
+
+    def semantic_facts_for(
+        self,
+        unit: str | None = None,
+        *,
+        budget: StorageBudget | None = None,
+    ) -> SemanticFacts:
+        """Semantic facts scoped to one loaded unit and its loading closure."""
+        return self.index.semantic_facts_for(unit, budget=budget)
+
+    def instantiation_graph(
+        self,
+        unit: str | None = None,
+        *,
+        budget: StorageBudget | None = None,
+    ) -> ModuleInstantiationGraph:
+        """Concrete expanded module instantiation graph."""
+        return self.index.instantiation_graph(unit, budget=budget)
+
+    def module_instantiation_graph(
+        self,
+        unit: str | None = None,
+        *,
+        budget: StorageBudget | None = None,
+    ) -> ModuleInstantiationGraph:
+        """Alias for :meth:`instantiation_graph`, the expanded concrete graph."""
+        return self.index.module_instantiation_graph(unit, budget=budget)
+
+    def moduletype_instantiation_graph(
+        self,
+        unit: str | None = None,
+    ) -> ModuleInstantiationGraph:
+        """Static module-type instantiation graph over program/type definitions."""
+        return self.index.moduletype_instantiation_graph(unit)
+
+    def parameter_bindings(
+        self,
+        unit: str | None = None,
+        *,
+        instance_path: tuple[str, ...] | None = None,
+        formal: str | None = None,
+        unresolved_only: bool = False,
+        budget: StorageBudget | None = None,
+    ) -> tuple[ResolvedParameterBinding, ...]:
+        """Formal parameter bindings from expanded module instances."""
+        return self.index.parameter_bindings(
+            unit,
+            instance_path=instance_path,
+            formal=formal,
+            unresolved_only=unresolved_only,
+            budget=budget,
+        )
 
 
 __all__ = ["SattLineProject"]

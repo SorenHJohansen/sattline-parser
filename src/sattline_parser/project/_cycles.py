@@ -130,6 +130,18 @@ def _walk_cycles(
         iterators.append(iter(adjacency.get(neighbour, ())))
 
 
+def cycle_members(edges: Sequence[tuple[str, str]]) -> frozenset[str]:
+    """Every node that participates in at least one directed cycle."""
+    adjacency: dict[str, list[str]] = {}
+    for source, target in edges:
+        adjacency.setdefault(source, []).append(target)
+    members: set[str] = set()
+    for component in _strongly_connected_components(adjacency):
+        if len(component) > 1 or component[0] in adjacency.get(component[0], ()):
+            members.update(component)
+    return frozenset(members)
+
+
 def _strongly_connected_components(adjacency: Mapping[str, Sequence[str]]) -> list[list[str]]:
     """Tarjan's algorithm, iterative so a deep graph cannot exhaust the stack."""
     index: dict[str, int] = {}

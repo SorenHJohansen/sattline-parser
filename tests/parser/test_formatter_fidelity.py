@@ -29,11 +29,9 @@ Pinned normalisations, all of them documented in ``docs/ast.md``:
 * a boolean keyword compares as ``TRUE``/``FALSE``, because ``On``/``Off`` and
   ``True``/``False`` are one value in the model.
 
-Two shapes are pinned per fixture, because the model genuinely reorders or
-normalises them:
+One shape is pinned per fixture, because the model genuinely reorders or
+normalises it:
 
-* ``ModuleCode`` keeps sequences and equations in two lists, so their written
-  interleaving is not modelled (the formatter writes sequences first);
 * a text object's clauses are written in the formatter's fixed clause order,
   and its free label text is not modelled at all.
 
@@ -118,17 +116,12 @@ class _PinnedNormalisation:
     formatted_only: tuple[_Token, ...] = ()
 
 
-_MODULE_CODE_SECTIONS = (
-    "ModuleCode stores sequences and equations in two sections, so the formatter "
-    "writes every sequence before every equation instead of the written interleaving"
-)
 _TEXT_OBJECT_CLAUSES = (
     "a text object's clauses are written in the formatter's clause order, and its free label text is not modelled"
 )
 
 #: The fixtures whose written text the model genuinely reorders or normalises.
 _PINNED: dict[str, _PinnedNormalisation] = {
-    "CommentInsideEquation.s": _PinnedNormalisation(summary=_MODULE_CODE_SECTIONS, compare_order=False),
     "GraphicsObjects.s": _PinnedNormalisation(summary=_TEXT_OBJECT_CLAUSES, compare_order=False),
     "GraphObjectGeometry.s": _PinnedNormalisation(summary=_TEXT_OBJECT_CLAUSES, compare_order=False),
     "GraphObjectEnableTails.s": _PinnedNormalisation(
@@ -816,8 +809,8 @@ def test_a_unary_sign_over_a_literal_survives_the_format_pass() -> None:
     assert reparsed == picture
 
 
-def test_module_code_sections_are_written_sequences_first() -> None:
-    """The model keeps two sections, so the written interleaving is normalised."""
+def test_module_code_sections_preserve_written_interleaving() -> None:
+    """The module code keeps every sequence and equation in written order."""
     source = (
         '"Syntax version 2.23"\n'
         '"Original file date: ---"\n'
@@ -849,5 +842,5 @@ def test_module_code_sections_are_written_sequences_first() -> None:
 
     formed = format_source(picture)
 
-    assert formed.index("SEQUENCE First") < formed.index("SEQUENCE Second") < formed.index("EQUATIONBLOCK Calc")
+    assert formed.index("SEQUENCE First") < formed.index("EQUATIONBLOCK Calc") < formed.index("SEQUENCE Second")
     assert parse_source_text(formed, log_failures=False) == picture

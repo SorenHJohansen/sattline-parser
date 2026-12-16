@@ -152,19 +152,20 @@ class _QueryVisitor(NodeVisitor):
             self.visit(tail)
 
     def visit_ModuleCode(self, module_code: m.ModuleCode) -> None:
-        for sequence in module_code.sequences or ():
-            self.rows.append(
-                QueryRow.at(
-                    "sequences",
-                    sequence.name or "",
-                    span=sequence.declaration_span,
-                    detail=f"{sequence.type}, {len(sequence.code)} element(s)",
-                    module=self._module_path(),
+        for item in module_code.items or ():
+            if isinstance(item, m.Sequence):
+                self.rows.append(
+                    QueryRow.at(
+                        "sequences",
+                        item.name or "",
+                        span=item.declaration_span,
+                        detail=f"{item.type}, {len(item.code)} element(s)",
+                        module=self._module_path(),
+                    )
                 )
-            )
-            self.visit(sequence)
-        for equation in module_code.equationblocks or ():
-            self.visit(equation)
+                self.visit(item)
+            else:
+                self.visit(item)
 
     def visit_Sequence(self, sequence: m.Sequence) -> None:
         for item in sequence.code:

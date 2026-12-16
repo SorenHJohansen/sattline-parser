@@ -495,10 +495,6 @@ def _variable_compatibility(
     outcome = mapped_variable_outcome(expected_norm, actual_norm)
     if outcome in {TypeOutcome.ACCEPT, TypeOutcome.UNPROVEN}:
         return _Compatibility(BindingStatus.RESOLVED, BindingReason.NONE, actual)
-    if actual_norm is ScalarDatatype.STRING and expected_norm is ScalarDatatype.IDENTSTRING:
-        # A plain String source mapped to an IdentString formal keeps its
-        # String effective type.
-        return _Compatibility(BindingStatus.RESOLVED, BindingReason.NONE, actual)
     return _Compatibility(BindingStatus.TYPE_MISMATCH, BindingReason.TYPE_MISMATCH, actual)
 
 

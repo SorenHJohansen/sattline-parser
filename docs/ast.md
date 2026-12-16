@@ -319,6 +319,7 @@ classDiagram
     }
 
     class ModuleCode {
+        items: list[Sequence | Equation] | None
         sequences: list[Sequence] | None
         equationblocks: list[Equation] | None
     }
@@ -370,12 +371,18 @@ including repetitions. `seqcontrol` and `seqtimer` are derived flags: when
 spellings. The empty-parentheses, bare-comma, and unseparated option forms are
 rejected by the grammar.
 
-`ModuleCode` keeps sequences and equations in two separate lists, so the written
-interleaving of the two sections is not modelled. A source may write a sequence
-after an equation; the tree records both lists and loses which came first. The
-formatter therefore writes every sequence before every equation, and that
-reordering is a documented normalisation rather than a fidelity bug. Module-body
-section order and repetition are preserved separately by `sections`.
+`ModuleCode.items` holds every written `Sequence` and `Equation` in source order,
+so a source that writes a sequence after an equation keeps that interleaving.
+`ModuleCode.sequences` and `ModuleCode.equationblocks` are per-kind aggregate
+views over the same nodes, in their written relative order; `body` is a read-only
+alias for `items`. An empty `ModuleCode` leaves `items`, `sequences`, and
+`equationblocks` all `None`. Construction fills the missing representation when a
+caller supplies only one side: `items` given and both aggregates `None` derives
+the two aggregate lists, and `items` absent with aggregate lists derives `items`
+as sequences followed by equations. The formatter writes `items` in order and
+falls back to the two aggregates for a model that carries only those. Module-body
+section order and repetition are preserved separately by `sections`, and repeated
+`ModuleCode` sections merge into the aggregate `ModuleCode` in section order.
 
 `Sequence.layer_info` and `Equation.layer_info` keep the `Layer_ = <int>` value
 written after the `OBJSIZE` pair. The drawing effect is not modelled, but the
@@ -841,8 +848,9 @@ parser state, and a frozen tree pickles and deep-copies the same way because its
 read-only mappings and tuples support both protocols. The file AST cache is
 versioned. When the model shape changes, `FILE_AST_CACHE_VERSION` is bumped and
 older entries are discarded rather than decoded into the current model. The
-module section and identifier segment models bumped the version to 15; older
-entries are not decoded into the current shape.
+module section and identifier segment models bumped the version to 15, and the
+`ModuleCode` ordered-item model bumped the version to 16; older entries are not
+decoded into the current shape.
 
 `sattline_parser.serialization.to_jsonable` emits enum members as their plain
 value, including `StrEnum` and `IntEnum` members, and never as a placeholder at
@@ -891,6 +899,14 @@ instance and returns `FieldRole.SEMANTIC` or `FieldRole.PRESENTATION`. The
 registry covers every dataclass field of every model class and raises
 `ValueError` for an unclassified field, `TypeError` for a non-dataclass owner,
 and `AttributeError` for an undeclared field.
+
+The parser-core module `sattline_parser.diff` builds on this fingerprint.
+`module_snapshots(picture)` returns one snapshot per module-tree node with a
+deterministic module path, kind, node, and fingerprint; `module_fingerprints`
+returns the path-to-fingerprint mapping; and `semantic_diff(old, new)` reports
+added, removed, changed, and unchanged paths in sorted order. A parent
+snapshot's fingerprint includes its children, and duplicate paths are
+disambiguated with a numeric suffix.
 
 The presentation categories are:
 
@@ -1140,7 +1156,6 @@ canonical token stream of the source and of the formatted text, not the trees:
 | statement separator | written only where the grammar needs one | the separator is not modelled |
 | empty `ENTERCODE`/`ACTIVECODE`/`EXITCODE` block | omitted | an absent block is an empty list |
 | text object clause order | fixed clause order | each clause owns its value and tail; the free label text is not modelled |
-| sequences interleaved with equations | sequences first | `ModuleCode` holds two sections |
 
 A construct the model does not keep cannot be preserved by the formatter, and a
 construct the model keeps must appear in the output. The fidelity test fails with

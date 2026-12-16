@@ -143,7 +143,7 @@ def _moduletype(name: str, datecode: int, *, private: bool = False) -> str:
     )
 
 
-def test_private_moduletypes_are_excluded_from_visible_merge_definitions() -> None:
+def test_private_marked_moduletypes_remain_visible_in_merge_definitions() -> None:
     project = SattLineProject.from_programs(
         {
             "Last": SattLineProgram(
@@ -175,10 +175,10 @@ def test_private_moduletypes_are_excluded_from_visible_merge_definitions() -> No
     main_view = index.target_view("Main")
     main_merge = index.ordered_merge_view("Main")
 
-    assert main_view.lookup_moduletype("SharedType") is None
+    assert main_view.lookup_moduletype("SharedType") is not None
     assert main_view.lookup_moduletype("OwnHidden") is not None
     assert main_view.lookup_moduletype("PublicType") is not None
-    assert {definition.name for definition in main_view.moduletypes} == {"OwnHidden", "PublicType"}
+    assert {definition.name for definition in main_view.moduletypes} == {"OwnHidden", "PublicType", "SharedType"}
 
     shared_entries = [
         entry
@@ -186,18 +186,22 @@ def test_private_moduletypes_are_excluded_from_visible_merge_definitions() -> No
         if entry.definition.kind is SymbolKind.MODULETYPE and entry.definition.name == "SharedType"
     ]
     assert [entry.owner for entry in shared_entries] == ["LAST", "FIRST"]
-    assert [entry.selected for entry in shared_entries] == [False, False]
+    assert [entry.selected for entry in shared_entries] == [True, False]
     assert shared_entries[1].shadowed_by == shared_entries[0].definition.key
-    assert all(definition.name != "SharedType" for definition in main_view.visible_definitions)
+    assert any(definition.name == "SharedType" for definition in main_view.visible_definitions)
     assert index.target_visible_definitions("Main") == main_view.visible_definitions
-    assert {definition.name for definition in main_view.visible_definitions} >= {"OwnHidden", "PublicType"}
+    assert {definition.name for definition in main_view.visible_definitions} >= {
+        "OwnHidden",
+        "PublicType",
+        "SharedType",
+    }
     assert {definition.owner for definition in index.definitions_of("SharedType", kind=SymbolKind.MODULETYPE)} == {
         "FIRST",
         "LAST",
     }
 
     selected_moduletype_names = {definition.name for definition in main_view.moduletypes}
-    assert selected_moduletype_names == {"OwnHidden", "PublicType"}
+    assert selected_moduletype_names == {"OwnHidden", "PublicType", "SharedType"}
     assert {
         definition.name for definition in main_merge.selected if definition.kind is SymbolKind.MODULETYPE
     } == selected_moduletype_names

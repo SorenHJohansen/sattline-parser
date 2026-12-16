@@ -334,14 +334,13 @@ cycle edges, and validation. Selection takes the requester unit, name,
 namespace, and effective list. It checks the optional system root, the
 requester's own local declaration, then ordered external units, and returns the
 definition, its owning unit, and the dependency entry that supplied it. Results
-are typed `SelectionStatus` values: `FOUND`, `MISSING`, or `PRIVATE`. If the
-first match is private to another file, selection returns the private result
-without retrying later definitions. Multiple dependencies never raise an
-ambiguity error because order chooses one. Privacy filters direct references:
-another unit cannot invoke a private module type directly, while the defining
-unit can. A public wrapper can invoke and export a private child, so wrapper
-expansion is not pruned. Module-type recursion edges use the selected owner from
-the same resolver under direct visibility, not the transitive closure.
+are typed `SelectionStatus` values: `FOUND`, `MISSING`, or `PRIVATE` when a
+caller supplies a privacy predicate. The built-in module-type resolver does not
+filter the `PRIVATE_` declaration marker, so a marked definition resolves
+through ordered direct visibility like any other. Multiple dependencies never
+raise an ambiguity error because order chooses one. Module-type recursion edges
+use the selected owner from the same resolver under direct visibility, not the
+transitive closure.
 
 ## Identity
 
@@ -476,9 +475,8 @@ A reference binds to what its own file can directly see. Selection checks the
 optional system root, the referencing file's own definition, then the
 referencing unit's effective direct dependency list in lookup order, never
 through a transitive dependency and never to a definition the referencing unit
-cannot resolve. A private definition is visible only from its defining unit, and
-the first private match returns a private result without retrying later
-definitions. Module-type recursion edges use the selected owner from the same
+cannot resolve. The `PRIVATE_` marker does not hide a module type from that
+selection. Module-type recursion edges use the selected owner from the same
 ordered resolver. A wrapper that defines `Motor` around a dependency's `Valve`
 therefore cannot capture the dependency's `Valve -> Motor` reference, even
 though the wrapper is the unit being checked. Only a cycle whose definitions
@@ -553,8 +551,7 @@ walks the target's module tree, follows every `ModuleTypeInstance` reference
 into loaded definitions, and continues through their submodules. Each reference
 is selected through the same ordered direct resolver: the optional system root,
 the referencing unit itself, then its effective direct dependency list in lookup
-order. A private definition cannot be invoked from another unit, and a first
-private match is not retried against later definitions. Only reached dependency
+order. `PRIVATE_` does not filter that selection. Only reached dependency
 module types receive the additional checks. Their containing files'
 record definitions still supply their local type shapes, but unrelated record
 declarations and base parameters do not receive additional checks merely because
@@ -902,12 +899,18 @@ source changed.
 ## Resolved introspection
 
 `SattLineProject.index` is a resolved `ProjectIndex` over the immutable snapshot.
-It builds every definition, reference, call, target view, and module tree once on
-first access and caches the result for the lifetime of the project. Rebuilding an
-index from the same snapshot yields the same declaration keys and ordered fact
-tuples, and reading `project.index` again returns the same object. The index
-shares the ordered `DefinitionResolver` pair and `ScopeBuilder`; it has no
-second resolver and no process-global cache.
+It builds definition, reference, call, module tree, access, storage, semantic,
+and instantiation families lazily on first access and caches each family for the
+lifetime of the project. `IndexFamily` names the families and
+`ProjectIndex.ensure_family(family, unit=...)` selects one; scoped accessors
+`definitions_for(unit)`, `references_for(unit)`, `calls_for(unit)`,
+`accesses_for(unit)`, and `module_trees()` restrict a query to one unit or
+return every unit's tree. Accessing the index or definitions never expands
+storage or computes semantic facts. Rebuilding an index from the same snapshot
+yields the same declaration keys and ordered fact tuples, and reading
+`project.index` again returns the same object. The index shares the ordered
+`DefinitionResolver` pair and `ScopeBuilder`; it has no second resolver and no
+process-global cache.
 
 ```mermaid
 flowchart LR
@@ -947,8 +950,8 @@ A `ResolvedReference` carries the source identity (`source`, plus `file` and
 `library`), original-source `line`, `column`, and `length`, written `text`, the
 optional `state` suffix, `module_path` and `module_context`, and either a
 selected `target_key` or a typed `UnresolvedReason`. Reasons distinguish no
-selected owner, a private first match, unknown field, unknown datatype, and an
-unknown call rule. Ordered lookup never creates an ambiguous result: two
+selected owner, unknown field, unknown datatype, and an unknown call rule.
+Ordered lookup never creates an ambiguous result: two
 dependencies with the same definition name keep the order winner. References
 come from every `VarRef`, datatype reference, and `ModuleTypeInstance`. Graphics
 references and calls from parsed graphics expressions join only when the binding
@@ -1000,10 +1003,9 @@ target, and `ProjectIndex.ordered_merge_view(unit)` returns an `OrderedMergeView
 over the target's own definitions followed by record and module-type definitions
 from each direct dependency in lookup order. A later declaration with the same
 namespace and folded name stays in the view as a shadowed entry carrying the
-winning key in `shadowed_by`. A foreign private module type is never selected
-and still blocks later same-name candidates from other units; the owning unit
-keeps its own private definitions. `OrderedMergeView.selected` returns winners
-only, matching `DefinitionResolver` privacy rules.
+winning key in `shadowed_by`. The `PRIVATE_` marker is preserved as definition
+metadata and does not hide a module type from the merge. `OrderedMergeView.selected`
+returns winners only, matching the ordered resolver.
 
 Record-field traversal keeps the resolved declaration and its owning unit
 throughout nested records. When a field's datatype names a record, that name is
@@ -1023,6 +1025,49 @@ Record and module-type definitions use synthetic `TypeDef:<name>` path segments,
 so a record field path is distinct from a runtime module path. Instances are
 `INSTANCE` nodes, not definitions, and project runtime navigation paths are not
 treated as ordinary declarations.
+
+### Resolved access roles
+
+`ResolvedReference` carries an `access_role` and derived `role` and `mode`
+properties. `ProjectIndex.accesses` exposes the same occurrences as
+`ResolvedAccess` values with owner, program, source identity, location,
+module path, kind, written text, optional state suffix, `AccessRole`,
+`AccessMode`, target key or unresolved reason, and origin. `AccessRole` values
+are `READ`, `WRITE`, `READ_WRITE`, `OUTPUT_ARGUMENT`, `MAPPING_TARGET`,
+`MAPPING_SOURCE`, `STATE_READ`, and `GRAPHICS_REFERENCE`; `AccessMode` is
+`READ`, `WRITE`, or `READ_WRITE`. Assignment targets are writes, direct
+arguments of builtin `out` or `inout` parameters are output arguments, mapping
+targets and sources keep their binding role, a state-suffixed read is a state
+read, and authoritative graphics references are graphics references. Output
+arguments use write mode for `out` and read-write mode for `inout`. Queries are
+`accesses_for(unit)`, `accesses_to(key)`, `accesses_by_role(role)`,
+`accesses_by_file(file_key)`, `accesses_at(file_key, line, column=None)`,
+`writes_for(key)`, and `reads_for(key)`; results sort deterministically and
+unknown units raise `KeyError` like the other scoped queries.
+
+### Module instantiation graphs and parameter bindings
+
+`ProjectIndex.moduletype_instantiation_graph(unit=None)` returns the static
+`ModuleInstantiationGraph` over loaded program roots and module-type
+definitions. Its `ModuleInstantiationNode` values identify a root or module type
+with a stable key, kind, owning unit, program, definition key, module path, and
+source span. `ModuleInstantiationEdge` values record every written module-type
+instance reference with its source and target keys, instance and module-type
+names, module path, display path, resolved flag, `InstantiationStatus`, typed
+`UnresolvedReason`, cycle marker, and span. Missing and cyclic references
+remain in the graph with their reason instead of disappearing; a
+unit scope restricts the graph to that unit's root and the definitions reachable
+from its resolved instances. `ProjectIndex.instantiation_graph(unit=None,
+budget=None)` and its `module_instantiation_graph` alias return the concrete
+expanded graph derived from storage expansion, with one node per program,
+module, frame, or module-type instance and edges from parent paths to child
+paths, including expanded unresolved facts and bindings.
+`ProjectIndex.parameter_bindings(unit=None, instance_path=None, formal=None,
+unresolved_only=False, budget=None)` returns `ResolvedParameterBinding` values
+from expanded instances, preserving expansion order and exposing status, reason,
+and `unresolved_reason` for every binding. `SattLineProject` forwards
+`instantiation_graph`, `moduletype_instantiation_graph`, `parameter_bindings`,
+and `semantic_facts_for`.
 
 `invoked_moduletypes(programs, targets, *, lookup_dependencies=None, resolver=None)`
 is exported from `sattline_parser.project`. It returns the module types each
@@ -1102,14 +1147,25 @@ layouts, tags, and destination datatypes. The ordinary `ProjectIndex.calls`
 keeps the declaration-site call once for source introspection.
 
 `ProjectIndex.storage_inventory` exposes expanded storage facts over the same
-snapshot:
+snapshot. `StorageBudget` carries validated `max_depth`, `max_instances`,
+`max_locations`, `max_calls`, `max_assignments`, and `max_code_blocks` limits,
+with `DEFAULT_STORAGE_BUDGET` as the default. `build_storage_expansion` and
+`build_storage_inventory` accept `targets` (unit keys or mapping keys) so only
+those roots expand, plus a `budget`, and `StorageExpansion.budget_exhausted`
+reports whether any limit fired. `ProjectIndex.storage_expansion(unit=None,
+budget=None)` returns the full expansion, scoped to one unit or all units;
+`storage_inventory_for`, `expanded_module_instances`, `storage_locations`, and
+`unresolved_storage` accept the same optional budget and scope. A target-scoped
+expansion spends its own budget instead of sharing one global budget with every
+loaded unit, and each exhausted limit emits an explicit `expansion-limit`
+unresolved fact.
 
 | Type or query | Meaning |
 | --- | --- |
 | `ExpandedModuleInstance` | One concrete program, single-module, frame, or module-type invocation, with its fully qualified `path`, `kind`, resolved `moduletype_name`, target status, parameter bindings, and source span |
 | `ResolvedParameterBinding` | One selected mapping formal resolved through caller aliases, with formal datatype, source kind and text, final source storage, effective datatype, literal value, status, reason, and alias depth |
 | `StorageLocation` | One unique effective leaf storage location, keyed by its `StorageIdentity`, with unit and program keys, library, fully qualified path, root variable path, field path, datatype, effective modifiers, `const`, `state`, declaration key, and every qualified alias path. `opsave`, `identity`, `display_path`, and `field_offset` are derived properties (`opsave` is true when `opsave` is in `modifiers`) |
-| `StorageUnresolvedFact` | One explicit coverage gap: an unknown or private module type, module-type or record cycle, unresolved parameter or source, unknown datatype or field, an unmodeled record shape, or an expansion budget limit |
+| `StorageUnresolvedFact` | One explicit coverage gap: an unknown module type, module-type or record cycle, unresolved parameter or source, unknown datatype or field, an unmodeled record shape, or an expansion budget limit |
 | `StorageInventory` | The ordered `instances`, `locations`, and `unresolved` tuples plus `opsave_locations` |
 | `storage_inventory_for(unit)`, `expanded_module_instances(unit)`, `storage_locations(unit)`, `unresolved_storage(unit)` | The same facts restricted to one loaded unit, raising `KeyError` for an unknown unit |
 
@@ -1633,7 +1689,7 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | --- | --- |
 | `tests/project/test_discovery.py` | Ordered lookup and path-list notation |
 | `tests/project/test_dependencies.py` | Raw dependency entries, spans, extraction, truncation, folding, and duplicates |
-| `tests/project/test_resolution.py` | Ordered definition selection, direct visibility, and private selections |
+| `tests/project/test_resolution.py` | Ordered definition selection and direct visibility, including the `PRIVATE_` marker |
 | `tests/project/test_formats.py` | Extension selection and companion pairing |
 | `tests/project/test_loader.py` | Recursive loading and post-order |
 | `tests/project/test_load_many.py` | Partial-success multi-target loading and shared closures |

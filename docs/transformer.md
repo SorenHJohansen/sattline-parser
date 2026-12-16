@@ -316,10 +316,14 @@ assembles the AST:
 - builds `BasePicture` for the root, including the root `(Frame_Module)` marker;
 - builds `FrameModule` with the parameter mappings written after its `ENDDEF`;
 - accepts a body with omitted `ModuleDef`, repeated or reordered sections, and
-  `ModuleCode` without `ModuleDef`; an empty `ModuleCode` keeps both `sequences`
-  and `equationblocks` as `None`, and repeated `ModuleDef` or `ModuleCode`
-  sections remain separate entries in `sections` instead of being rejected or
-  overwritten;
+  `ModuleCode` without `ModuleDef`; an empty `ModuleCode` keeps `items`,
+  `sequences`, and `equationblocks` as `None`, and repeated `ModuleDef` or
+  `ModuleCode` sections remain separate entries in `sections` instead of being
+  rejected or overwritten;
+- records the written order of sequences and equation blocks in
+  `ModuleCode.items`, keeps `sequences` and `equationblocks` as the per-kind
+  aggregates, and merges repeated `ModuleCode` sections into the aggregate
+  `ModuleCode` in section order;
 - attaches trailing and description comments to the right field;
 - collects parameter mappings for module-type instances;
 - keeps the `Duration_Value` keyword as an identity sentinel, so a quoted

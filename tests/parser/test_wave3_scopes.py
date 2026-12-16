@@ -327,7 +327,8 @@ def test_module_type_definition_starts_its_own_scope() -> None:
     inner = builder.scope_for(moduletype.submodules[0])
 
     assert scope is not None
-    assert scope.parent is None
+    assert scope.parent is root
+    assert scope.declaration_scopes() == (scope, root)
     assert scope.lookup("Speed") is not None
     assert scope.lookup("Hidden") is not None
     assert scope.lookup("RootLocal") is None

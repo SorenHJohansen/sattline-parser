@@ -36,7 +36,7 @@ from sattline_parser.validation.mapping_storage import (
     MappingStorage,
     resolve_mapping_bindings,
 )
-from sattline_parser.validation.symbols import Scope
+from sattline_parser.validation.symbols import Scope, ScopeKind
 from sattline_parser.validation.type_graph import TypeGraph
 from sattline_parser.validation.typing import (
     extract_time_literal,
@@ -110,7 +110,6 @@ def check_resolved_parameter_mappings(
         _check_source(storage, mapping, binding, scope, type_graph, errors)
         if expected_parameters is None or storage.target is None:
             continue
-        _check_const_binding(mapping, binding, errors)
         target_datatype = _check_target_field(storage, mapping, type_graph, errors)
         if target_datatype is None:
             continue
@@ -140,7 +139,11 @@ def _check_source(
     if mapping.source is None:
         return
     if storage.source_kind is MappingSourceKind.GLOBAL:
-        if binding.status is BindingStatus.UNRESOLVED and binding.reason in _GLOBAL_SOURCE_DEFECT_REASONS:
+        if (
+            binding.status is BindingStatus.UNRESOLVED
+            and binding.reason in _GLOBAL_SOURCE_DEFECT_REASONS
+            and not _in_moduletype_declaration(scope)
+        ):
             errors.append(
                 Diagnostic(
                     code=DiagnosticCode.UNDEFINED_VARIABLE,
@@ -265,21 +268,14 @@ def _literal_mismatch_message(
     )
 
 
-def _check_const_binding(
-    mapping: ParameterMapping,
-    binding: EffectiveBinding,
-    errors: list[Diagnostic],
-) -> None:
-    if not binding.source_const or binding.source_storage is None:
-        return
-    source_name = binding.source_name or (mapping.source.name if mapping.source is not None else "value")
-    errors.append(
-        Diagnostic(
-            code=DiagnosticCode.WRITE_TO_CONST_VARIABLE,
-            message=(f"Cannot write through parameter mapping {mapping.target.name!r} to Const variable {source_name}"),
-            span=mapping.span,
-        )
-    )
+def _in_moduletype_declaration(scope: Scope) -> bool:
+    """Whether *scope* is a module-type definition or nested inside one.
+
+    A module-type definition is reusable, so its runtime caller supplies
+    enclosing global declarations. An unresolved ``GLOBAL`` source there is
+    unproven rather than a missing declaration in the defining file.
+    """
+    return any(level.kind is ScopeKind.MODULE_TYPE for level in scope.declaration_scopes())
 
 
 __all__ = ["check_parameter_mappings", "check_resolved_parameter_mappings"]

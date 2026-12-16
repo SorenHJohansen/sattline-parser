@@ -179,7 +179,7 @@ _FIELD_ROLES: dict[type[object], dict[str, FieldRole]] = {
     m.GraphicsPayloadPosition: {"offset": _P, "line": _P, "column": _P},
     m.GraphicsPayloadPositionMap: {"normalized_text": _P, "positions": _P, "end": _P},
     m.InteractObject: {"type": _S, "properties": _S, "span": _P},
-    m.ModuleCode: {"sequences": _S, "equationblocks": _S},
+    m.ModuleCode: {"items": _S, "sequences": _S, "equationblocks": _S},
     m.ModuleDef: {
         "clipping": _S,
         "zoom_limits": _S,

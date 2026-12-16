@@ -1,0 +1,1 @@
+- **Project-aware inspection.** `sattline project --inspect` reports module trees, definitions, references, instances, mappings, accesses, and the module instantiation graph from the loaded project snapshot, with selectors for unit, name, module path, and row limit.

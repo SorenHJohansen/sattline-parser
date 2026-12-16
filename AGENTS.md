@@ -42,7 +42,7 @@
 | `.github/workflows/ci.yml` | Lint, typecheck, tests, coverage, fuzzing, security, docs, packaging, compatibility |
 | `.github/workflows/publish.yml` | Tag validation and PyPI trusted publishing |
 | `.github/workflows/docs.yml` | Docs CI: links, prose, and Mermaid rendering |
-| `src/sattline_parser/api.py` | Public parser-core façade: re-exports the parse pipeline from `source_io`, `PARSE_FAILURES`, `ParseErrorDetails`, `SourceTooDeepError`, `source_line_at`, `split_source_lines`, `build_lark_parser`, `decode_source_bytes`, `load_source_text`, `read_text_cp1252`, `source_text_for_parse`, `render_ide_text`, `semantic_fingerprint`, `validate_basepicture`, and owns `parse_and_validate` |
+| `src/sattline_parser/api.py` | Public parser-core façade: re-exports the parse pipeline from `source_io`, `diff`, `PARSE_FAILURES`, `ParseErrorDetails`, `SourceTooDeepError`, `source_line_at`, `split_source_lines`, `build_lark_parser`, `decode_source_bytes`, `load_source_text`, `read_text_cp1252`, `source_text_for_parse`, `render_ide_text`, `semantic_fingerprint`, `semantic_diff`, `validate_basepicture`, and owns `parse_and_validate` |
 | `src/sattline_parser/ast.py` | Supported AST surface: every node, clause, tail, `SourceSpan`, and the walker |
 | `src/sattline_parser/source_io.py` | Parser cache, source decoding, and the source→`BasePicture` pipeline |
 | `src/sattline_parser/names.py` | Identifier identity: the CP1252 fold table used by every layer |
@@ -50,13 +50,15 @@
 | `src/sattline_parser/formatting/source.py` | Whole-file formatter (`format_source`, `format_module`) |
 | `src/sattline_parser/grammar/` | Lark grammar (`sattline.lark`), `constants.py`, `sattline_lexer.py` |
 | `src/sattline_parser/models/` | AST models (`ast_model.py`), typed dataclass reflection (`_reflection.py`), identifier segments, datecodes, and semantic fingerprints |
+| `src/sattline_parser/diff.py` | Module-path semantic snapshots and diff over `semantic_fingerprint` |
 | `src/sattline_parser/_json_types.py` | Recursive JSON value types and validation helpers |
 | `src/sattline_parser/_lark_errors.py` | Typed extraction and position/context writes for Lark parse failures |
 | `src/sattline_parser/transformer/` | Transformer mixins, `SLTransformer`, and the interim `_payloads.py` |
 | `fuzzing/fuzz_harness.py` | Standalone fuzz harness |
 | `src/sattline_parser/cli/` | `sattline` command line (never edits a source tree): one module per subcommand in `cli/cmds/` |
 | `src/sattline_parser/project/` | Project layer: discovery, resolution, `.g`/`.y` graphics and `.p`/`.q` distribution companions, per-program validation, provenance, caches, resolved index, semantic facts, `SattLineProject` |
-| `src/sattline_parser/project/storage.py` | Expanded module instances, recursive record storage, effective storage identities/modifiers, aliases, unresolved storage |
+| `src/sattline_parser/project/storage.py` | Expanded module instances, recursive record storage, effective storage identities/modifiers, aliases, unresolved storage, target scopes and `StorageBudget` |
+| `src/sattline_parser/project/instantiation.py` | Static module-type and concrete expanded instantiation graph types and builders |
 | `src/sattline_parser/project/instance_semantics.py` | Instance-aware call specialization through module-type parameter mappings |
 | `src/sattline_parser/builtins/` | Builtin function signatures, record field specs, and native string operation facts |
 | `src/sattline_parser/validation/` | Validator rules, diagnostics, immutable scopes, mapping storage, type graph, builtin call checks |

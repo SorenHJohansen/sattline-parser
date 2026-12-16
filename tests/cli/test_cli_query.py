@@ -225,6 +225,36 @@ def test_sequences_report_the_sfc_structure(tmp_path: Path, capsys: pytest.Captu
     assert "4 element(s)" in out
 
 
+def test_writers_follow_written_module_code_order(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    source_text = (
+        '"Syntax version 2.23"\n'
+        '"Original file date: ---"\n'
+        '"Program date: ---, name: Ordered"\n'
+        "BasePicture Invocation ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0 ) : MODULEDEFINITION DateCode_ 1\n"
+        "LOCALVARIABLES\n"
+        "   Flag: boolean := False;\n"
+        "ModuleDef\n"
+        "ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        "ModuleCode\n"
+        "   EQUATIONBLOCK FirstEq COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :\n"
+        "      FirstWrite = True;\n"
+        "   SEQUENCE Flow COORD 0.0, 1.0 OBJSIZE 1.0, 1.0\n"
+        "      SEQINITSTEP Init\n"
+        "      ENTERCODE\n"
+        "         SecondWrite = Flag;\n"
+        "   ENDSEQUENCE\n"
+        "   EQUATIONBLOCK SecondEq COORD 0.0, 2.0 OBJSIZE 1.0, 1.0 :\n"
+        "      ThirdWrite = False;\n"
+        "ENDDEF (*BasePicture*);\n"
+    )
+    source = write_source(tmp_path, "Ordered.s", source_text)
+
+    assert main(["query", str(source), "--what", "writers", "--json"]) == ExitCode.OK
+
+    rows = json.loads(capsys.readouterr().out)["rows"]
+    assert [row["name"] for row in rows] == ["FirstWrite", "SecondWrite", "ThirdWrite"]
+
+
 def test_symbols_returns_declarations_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Query.s", _MODULE_SOURCE)
 

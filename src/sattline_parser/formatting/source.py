@@ -31,7 +31,7 @@ particular editor's layout, and it is not a supported interchange format.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TypeGuard, cast
 
@@ -600,10 +600,15 @@ def _assign_text(clause: AssignClause) -> str:
 
 def _emit_module_code(printer: _Printer, modulecode: ModuleCode, level: int) -> None:
     printer.emit(level, const.GRAMMAR_VALUE_MODULECODE)
-    for sequence in modulecode.sequences or ():
-        _emit_sequence(printer, sequence, level)
-    for equation in modulecode.equationblocks or ():
-        _emit_equation(printer, equation, level)
+    if modulecode.items:
+        ordered: Iterable[Sequence | Equation] = modulecode.items
+    else:
+        ordered = [*(modulecode.sequences or ()), *(modulecode.equationblocks or ())]
+    for item in ordered:
+        if isinstance(item, Sequence):
+            _emit_sequence(printer, item, level)
+        else:
+            _emit_equation(printer, item, level)
 
 
 def _emit_equation(printer: _Printer, equation: Equation, level: int) -> None:

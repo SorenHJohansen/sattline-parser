@@ -165,6 +165,7 @@ def test_sfc_mixin_builds_modulecode_sequences_and_equations() -> None:
         size=(8.0, 9.0),
         code=[Assignment(VarRef("Y"), IntLiteral(2))],
     )
+    assert modulecode.items == [sequence, equation, nested_sequence, nested_equation]
     assert modulecode.sequences == [sequence, nested_sequence]
     assert modulecode.equationblocks == [equation, nested_equation]
 
