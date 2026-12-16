@@ -15,6 +15,7 @@ for fuzzer in $(find "$SRC/sattline-parser/fuzzing" -name '*_fuzzer.py'); do
     --onefile \
     --name "$fuzzer_package" \
     --collect-data=sattline_parser \
+    --hidden-import=atheris \
     --hidden-import=sattline_parser.models._ast_model_support \
     "$fuzzer"
 
