@@ -32,10 +32,10 @@ directory named like a companion is not one. See
 ```mermaid
 flowchart TB
     F["companion text"] --> H["header line"]
-    F --> L["binding line scanner"]
-    F --> C["GraphicsCursor<br/>sequential record reader"]
-    L --> BM["GraphicsBinding values"]
-    L --> MM["GraphicsMessage values"]
+    F --> L["independent binding line scanner"]
+    F --> C["GraphicsCursor<br/>sequential reader"]
+    L --> IB["inspection_bindings<br/>uncertain candidates only"]
+    C --> AB["authoritative bindings<br/>top-level lines and record fields"]
     C --> HG["HistoryGraph records"]
     C --> BG["BarGraph records"]
     C --> AL["AlarmList records"]
@@ -43,19 +43,23 @@ flowchart TB
     C --> PD["PictureDisplay records"]
     C --> RR["raw records and raw subrecords"]
     C --> RM["GraphicsMessage values"]
-    BM --> M["GraphicsModel"]
-    MM --> M
+    AB --> M["GraphicsModel.bindings"]
+    RM --> M
+    IB -.->|"inspection only"| M
     HG --> M
     BG --> M
     AL --> M
     SS --> M
     PD --> M
     RR --> M
-    RM --> M
 ```
 
-`parse_graphics_text` scans every line for bindings, then reads records
-sequentially with `GraphicsCursor`. `parse_graphics_file` stats the file first,
+`parse_graphics_text` reads bindings and records sequentially with
+`GraphicsCursor`. Authoritative `GraphicsModel.bindings` come only from that
+reader: genuine top-level binding lines and fields inside parsed records before
+positioning is lost. A separate regex scanner still offers candidates for
+inspection, but its results live only in `GraphicsModel.inspection_bindings` and
+never make a variable reference. `parse_graphics_file` stats the file first,
 reads it as cp1252, and delegates.
 
 `GraphicsCursor` is the positioning primitive. It tracks source offset, line,
@@ -103,11 +107,16 @@ Lit  <stored value> <declared length><separator><payload> ...
 None <stored value>
 ```
 
-The line scanner is `BINDING_LINE_RE` in `project/graphics_bindings.py`. It reads
-the written kind, stored value, declared payload length, separator, exact
-payload bytes, and conversion separately. `GraphicsBinding` keeps all of those
-fields for top-level bindings; `GraphicsFieldBinding` keeps the same fields for
-record bindings and also keeps the wire `raw_text` and source span.
+The authoritative reader consumes bindings from the cursor, both on genuine
+top-level binding lines and on fields inside parsed records. `GraphicsBinding`
+keeps the fields for top-level and record bindings; `GraphicsFieldBinding`
+keeps the same fields for record fields and also keeps the wire `raw_text` and
+source span. A declared length greater than the available payload bytes is an
+error, not a shortened binding. Display text or any line after positioning is
+lost is never promoted to `GraphicsModel.bindings`; the independent
+`BINDING_LINE_RE` scanner in `project/graphics_bindings.py` keeps such matches
+only as `GraphicsModel.inspection_bindings`, marked as uncertain inspection
+results.
 
 Every binding separates these values:
 
@@ -357,6 +366,7 @@ class GraphicsPathRow:
 classDiagram
     class GraphicsModel {
         bindings: tuple[GraphicsBinding, ...]
+        inspection_bindings: tuple[GraphicsBinding, ...]
         messages: tuple[GraphicsMessage, ...]
         module_dependencies: tuple[GraphicsModuleDependency, ...]
         composite_records: tuple[GraphicsCompositeRecord, ...]
@@ -442,7 +452,8 @@ classDiagram
 ```
 
 `GraphicsModel.errors` and `GraphicsModel.warnings` filter `messages` by
-severity while preserving parse order.
+severity while preserving parse order. `bindings` is authoritative;
+`inspection_bindings` is inspection-only and never resolves a code variable.
 
 `GraphicsBinding` and the rest of the graphics model are exported by
 `sattline_parser.project`. A binding is a project graphics value, not an AST

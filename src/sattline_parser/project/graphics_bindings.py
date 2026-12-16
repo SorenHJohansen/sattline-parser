@@ -493,6 +493,21 @@ def _build_binding(
     )
 
 
+def _payload_length_overflow_message(
+    *,
+    declared_length: int,
+    available: int,
+    line: int,
+    column: int,
+) -> GraphicsMessage:
+    return GraphicsMessage(
+        severity="error",
+        message=f"declared binding payload length {declared_length} exceeds the {available} available bytes",
+        line=line,
+        column=column,
+    )
+
+
 def parse_graphics_binding_match(
     row_text: str,
     *,
@@ -512,7 +527,16 @@ def parse_graphics_binding_match(
         return None, ()
 
     tail = row_text[match.end() :]
-    raw_payload = tail[:raw_length] if raw_length <= len(tail) else tail
+    if raw_length > len(tail):
+        return None, (
+            _payload_length_overflow_message(
+                declared_length=raw_length,
+                available=len(tail),
+                line=line,
+                column=match.end() + 1,
+            ),
+        )
+    raw_payload = tail[:raw_length]
     payload_column = match.end() + 1
     payload_start = line_start_offset + match.end()
     return _build_binding(
@@ -561,7 +585,7 @@ def parse_graphics_bindings_text(
     bindings: list[GraphicsBinding] = []
     messages: list[GraphicsMessage] = []
     position = 0
-    while position <= len(text):
+    while position < len(text):
         match = BINDING_LINE_RE.search(text, position)
         if match is None:
             break
@@ -574,8 +598,19 @@ def parse_graphics_bindings_text(
             continue
         payload_start = match.end()
         tail = text[payload_start:]
-        raw_payload = tail[:raw_length] if raw_length <= len(tail) else tail
         line, column = _offset_position(payload_start, line_starts)
+        if raw_length > len(tail):
+            messages.append(
+                _payload_length_overflow_message(
+                    declared_length=raw_length,
+                    available=len(tail),
+                    line=line,
+                    column=column,
+                )
+            )
+            position = payload_start
+            continue
+        raw_payload = tail[:raw_length]
         binding, binding_messages = _build_binding(
             kind=kind,
             stored_value=stored_value,

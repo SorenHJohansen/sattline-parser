@@ -13,7 +13,7 @@ keeps no process-global cache.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Final, overload
 
@@ -31,9 +31,22 @@ from sattline_parser.models.ast_model import (
     SingleModule,
     SourceSpan,
 )
-from sattline_parser.models.expressions import Assignment, UnaryOp, VarRef
+from sattline_parser.models.expressions import (
+    Assignment,
+    BinOp,
+    BoolOp,
+    CodeComment,
+    Compare,
+    FuncCall,
+    FuncCallStmt,
+    IfStmt,
+    NotOp,
+    TernaryOp,
+    UnaryOp,
+    VarRef,
+)
 from sattline_parser.models.interactor_properties import typed_interactor_properties
-from sattline_parser.models.walk import walk
+from sattline_parser.models.walk import iter_child_nodes, walk
 from sattline_parser.names import fold_identifier
 from sattline_parser.validation.mapping_storage import (
     FieldPath,
@@ -90,6 +103,8 @@ __all__ = [
     "InteractorEventPropertyFact",
     "JournalAction",
     "JournalActionFact",
+    "JournalAssociation",
+    "JournalAssociationStatus",
     "JournalCallLayoutFact",
     "JournalChannelEffectFact",
     "JournalChannelOperation",
@@ -98,6 +113,7 @@ __all__ = [
     "JournalEffectKind",
     "JournalFacts",
     "JournalFilteredReadFact",
+    "JournalIdentity",
     "JournalLayoutComparisonFact",
     "JournalLayoutCompatibility",
     "JournalLayoutComponent",
@@ -309,29 +325,6 @@ class JournalLayoutCompatibility:
 
 
 @dataclass(frozen=True, slots=True)
-class JournalCallLayoutFact:
-    """The resolved layout of one journal call record argument."""
-
-    call: ResolvedCall
-    argument_position: int
-    parameter: str
-    role: JournalLayoutRole
-    layout: JournalRecordLayout
-
-
-@dataclass(frozen=True, slots=True)
-class JournalLayoutComparisonFact:
-    """Layout compatibility between a write call and a read destination call."""
-
-    write_call: ResolvedCall
-    read_call: ResolvedCall
-    write_argument_position: int
-    read_argument_position: int
-    tag: JournalTag | None
-    compatibility: JournalLayoutCompatibility
-
-
-@dataclass(frozen=True, slots=True)
 class JournalTag:
     """Case-sensitive journal tag identity with a 32-byte padded key."""
 
@@ -345,6 +338,88 @@ class JournalTag:
     def matches(self, other: JournalTag) -> bool:
         """Compare two tags case-sensitively by their padded key."""
         return self.key == other.key
+
+
+@dataclass(frozen=True, slots=True)
+class JournalIdentity:
+    """Resolved journal identity components for one journal call.
+
+    A call reaches its journal through a ``JournalChannel`` variable, through
+    explicit ``JournalNode`` / ``Jname`` arguments, or through both. Each
+    component is kept separately so comparison never equates one selector
+    kind with another by guessing.
+    """
+
+    channel_storage: StorageIdentity | None = None
+    channel_reference_key: str | None = None
+    journal_node: str | None = None
+    journal_name: str | None = None
+
+    @property
+    def has_journal_name(self) -> bool:
+        """Whether both explicit journal-name components are resolved."""
+        return self.journal_node is not None and self.journal_name is not None
+
+    @property
+    def known(self) -> bool:
+        """Whether any selector kind was resolved to a value."""
+        return self.channel_storage is not None or self.has_journal_name
+
+
+class JournalAssociationStatus(StrEnum):
+    """Whether two journal calls are known to address the same journal."""
+
+    SAME = "same-journal"
+    DIFFERENT = "different-journal"
+    UNRESOLVED = "unresolved"
+
+
+@dataclass(frozen=True, slots=True)
+class JournalAssociation:
+    """Resolved journal identity association between a write and a read call."""
+
+    status: JournalAssociationStatus
+    write_journal: JournalIdentity = field(default_factory=JournalIdentity)
+    read_journal: JournalIdentity = field(default_factory=JournalIdentity)
+    tag: JournalTag | None = None
+
+    @property
+    def same_journal(self) -> bool | None:
+        """True when same, False when different, None when unresolved."""
+        if self.status is JournalAssociationStatus.SAME:
+            return True
+        if self.status is JournalAssociationStatus.DIFFERENT:
+            return False
+        return None
+
+
+@dataclass(frozen=True, slots=True)
+class JournalCallLayoutFact:
+    """The resolved layout of one journal call record argument."""
+
+    call: ResolvedCall
+    argument_position: int
+    parameter: str
+    role: JournalLayoutRole
+    layout: JournalRecordLayout
+    journal: JournalIdentity = field(default_factory=JournalIdentity)
+
+
+def _unresolved_journal_association() -> JournalAssociation:
+    return JournalAssociation(status=JournalAssociationStatus.UNRESOLVED)
+
+
+@dataclass(frozen=True, slots=True)
+class JournalLayoutComparisonFact:
+    """Layout compatibility between a write call and a read destination call."""
+
+    write_call: ResolvedCall
+    read_call: ResolvedCall
+    write_argument_position: int
+    read_argument_position: int
+    tag: JournalTag | None
+    compatibility: JournalLayoutCompatibility
+    association: JournalAssociation = field(default_factory=_unresolved_journal_association)
 
 
 @dataclass(frozen=True, slots=True)
@@ -904,6 +979,7 @@ class SemanticFacts:
     journal: JournalFacts = field(default_factory=JournalFacts)
     event: EventFacts = field(default_factory=EventFacts)
     relationships: tuple[SemanticCallRelationship, ...] = ()
+    instance_calls: tuple[ResolvedCall, ...] = ()
 
     @property
     def call_relationships(self) -> tuple[SemanticCallRelationship, ...]:
@@ -1087,6 +1163,27 @@ def compare_journal_layouts(left: JournalRecordLayout, right: JournalRecordLayou
     )
 
 
+def _associate_journals(
+    write: JournalIdentity,
+    read: JournalIdentity,
+    tag: JournalTag,
+) -> JournalAssociation:
+    if write.has_journal_name and read.has_journal_name:
+        same = (write.journal_node, write.journal_name) == (read.journal_node, read.journal_name)
+        status = JournalAssociationStatus.SAME if same else JournalAssociationStatus.DIFFERENT
+    elif write.channel_storage is not None and read.channel_storage is not None:
+        same = write.channel_storage == read.channel_storage
+        status = JournalAssociationStatus.SAME if same else JournalAssociationStatus.DIFFERENT
+    else:
+        status = JournalAssociationStatus.UNRESOLVED
+    return JournalAssociation(
+        status=status,
+        write_journal=write,
+        read_journal=read,
+        tag=tag,
+    )
+
+
 def _event_queue_components() -> tuple[EventQueueLayoutComponent, ...]:
     components: list[EventQueueLayoutComponent] = []
     fields = BUILTIN_RECORD_SPECS.get("EventQueueItem", ())
@@ -1136,7 +1233,8 @@ class _AssignmentLiteral:
     module_path: tuple[str, ...]
     name_key: str
     offset: int
-    value: InitValue
+    value: InitValue | None
+    active_until: int | None = None
 
 
 def _unwrap_literal(value: object) -> InitValue | None:
@@ -1172,24 +1270,224 @@ def _module_path_for_parents(parents: Sequence[object], program_name: str) -> tu
     return tuple(path)
 
 
-def _collect_assignments(picture: BasePicture, program_name: str) -> tuple[_AssignmentLiteral, ...]:
-    collected: list[_AssignmentLiteral] = []
-    for event in walk(picture):
-        node = event.node
-        if not isinstance(node, Assignment) or node.span is None:
-            continue
-        value = _unwrap_literal(node.value)
-        if value is None:
-            continue
-        collected.append(
+_SPAN_BEARING_NODES = (
+    Assignment,
+    BinOp,
+    BoolOp,
+    CodeComment,
+    Compare,
+    FloatLiteral,
+    FuncCall,
+    FuncCallStmt,
+    IfStmt,
+    IntLiteral,
+    NotOp,
+    TernaryOp,
+    UnaryOp,
+    VarRef,
+)
+
+
+def _span_of(node: object) -> SourceSpan | None:
+    if not isinstance(node, _SPAN_BEARING_NODES):
+        return None
+    return node.span if isinstance(node.span, SourceSpan) else None
+
+
+def _first_span_start(nodes: Sequence[object]) -> int | None:
+    starts = [span.start for node in nodes if (span := _span_of(node)) is not None]
+    return min(starts) if starts else None
+
+
+def _if_end_offset(statement: IfStmt) -> int | None:
+    own = _span_of(statement)
+    if own is not None:
+        return own.end
+    ends: list[int] = []
+    for condition, body in statement.branches:
+        condition_span = _span_of(condition)
+        if condition_span is not None:
+            ends.append(condition_span.end)
+        ends.extend(span.end for item in body if (span := _span_of(item)) is not None)
+    for item in statement.else_block or ():
+        span = _span_of(item)
+        if span is not None:
+            ends.append(span.end)
+    return max(ends) if ends else None
+
+
+type _AssignmentState = dict[str, InitValue | None]
+
+
+def _same_assignment_value(left: InitValue | None, right: InitValue | None) -> bool:
+    return type(left) is type(right) and left == right
+
+
+class _AssignmentCollector:
+    """Deterministic control-flow collector for assignment facts."""
+
+    def __init__(self, program_name: str) -> None:
+        self.program_name = program_name
+        self.collected: list[_AssignmentLiteral] = []
+
+    def collect(self, picture: BasePicture) -> tuple[_AssignmentLiteral, ...]:
+        self.visit(picture, (), {}, None)
+        return tuple(self.collected)
+
+    def record(
+        self,
+        module_path: tuple[str, ...],
+        name_key: str,
+        offset: int,
+        value: InitValue | None,
+        active_until: int | None,
+    ) -> None:
+        self.collected.append(
             _AssignmentLiteral(
-                module_path=_module_path_for_parents(event.parents, program_name),
-                name_key=fold_identifier(node.target.name),
-                offset=node.span.start,
+                module_path=module_path,
+                name_key=name_key,
+                offset=offset,
                 value=value,
+                active_until=active_until,
             )
         )
-    return tuple(collected)
+
+    def visit_sequence(
+        self,
+        items: Sequence[object],
+        module_path: tuple[str, ...],
+        state: _AssignmentState,
+        active_until: int | None,
+    ) -> None:
+        for item in items:
+            self.visit(item, module_path, state, active_until)
+
+    @staticmethod
+    def _branch_starts(statement: IfStmt, if_end: int) -> tuple[list[int | None], int | None]:
+        branch_starts: list[int | None] = []
+        for condition, body in statement.branches:
+            condition_span = _span_of(condition)
+            branch_starts.append(condition_span.start if condition_span is not None else _first_span_start(body))
+        else_block = statement.else_block
+        else_start = _first_span_start(else_block) if else_block else None
+        next_known = else_start if else_start is not None else if_end
+        for index in range(len(branch_starts) - 1, -1, -1):
+            start = branch_starts[index]
+            if start is None:
+                branch_starts[index] = next_known
+            else:
+                next_known = start
+        return branch_starts, else_start
+
+    def _merge_paths(
+        self,
+        state: _AssignmentState,
+        path_states: Sequence[_AssignmentState],
+        module_path: tuple[str, ...],
+        offset: int,
+        active_until: int | None,
+    ) -> _AssignmentState:
+        keys = sorted({key for path_state in path_states for key in path_state})
+        merged = dict(state)
+        for key in keys:
+            known: list[InitValue] = []
+            complete = True
+            for path_state in path_states:
+                if key not in path_state:
+                    complete = False
+                    break
+                value = path_state[key]
+                if value is None:
+                    complete = False
+                    break
+                known.append(value)
+            merged_value: InitValue | None = (
+                known[0] if complete and all(value == known[0] for value in known) else None
+            )
+            if key in state and _same_assignment_value(state[key], merged_value):
+                continue
+            merged[key] = merged_value
+            self.record(module_path, key, offset, merged_value, active_until)
+        return merged
+
+    def visit_if(
+        self,
+        statement: IfStmt,
+        module_path: tuple[str, ...],
+        state: _AssignmentState,
+        active_until: int | None,
+    ) -> None:
+        if_end = _if_end_offset(statement)
+        if if_end is None:
+            return
+        branch_starts, else_start = self._branch_starts(statement, if_end)
+        path_states: list[_AssignmentState] = []
+        for index, (_condition, body) in enumerate(statement.branches):
+            next_start = branch_starts[index + 1] if index + 1 < len(branch_starts) else else_start
+            branch_end = next_start if next_start is not None else if_end
+            branch_state = dict(state)
+            self.visit_sequence(body, module_path, branch_state, branch_end)
+            path_states.append(branch_state)
+        else_block = statement.else_block
+        if else_block is not None:
+            else_state = dict(state)
+            self.visit_sequence(else_block, module_path, else_state, if_end)
+            path_states.append(else_state)
+        else:
+            path_states.append(dict(state))
+        merged = self._merge_paths(state, path_states, module_path, if_end, active_until)
+        state.clear()
+        state.update(merged)
+
+    def visit(
+        self,
+        node: object,
+        module_path: tuple[str, ...],
+        state: _AssignmentState,
+        active_until: int | None,
+    ) -> None:
+        path = module_path
+        resets_scope = False
+        if isinstance(node, BasePicture):
+            path = (self.program_name,)
+            resets_scope = True
+        elif isinstance(node, (SingleModule, FrameModule)):
+            path = (*module_path, node.header.name)
+            resets_scope = True
+        elif isinstance(node, ModuleTypeDef):
+            path = (*module_path, f"TypeDef:{node.name}")
+            resets_scope = True
+        elif isinstance(node, ModuleTypeInstance):
+            path = (*module_path, node.header.name)
+            resets_scope = True
+        if resets_scope:
+            state = {}
+        if isinstance(node, IfStmt):
+            self.visit_if(node, path, state, active_until)
+            return
+        if isinstance(node, Assignment):
+            span = _span_of(node)
+            if span is not None:
+                name_key = fold_identifier(node.target.name)
+                value = _unwrap_literal(node.value)
+                state[name_key] = value
+                self.record(path, name_key, span.start, value, active_until)
+            return
+        for _relation, child in iter_child_nodes(node):
+            self.visit(child, path, state, active_until)
+
+
+def _collect_assignments(picture: BasePicture, program_name: str) -> tuple[_AssignmentLiteral, ...]:
+    """Collect ordered assignment facts with conservative control-flow state.
+
+    The walker follows the AST's structural child order. An assignment whose
+    value is not a literal is recorded with ``value=None`` so it invalidates
+    any earlier literal instead of leaving it current. ``IfStmt`` branches are
+    evaluated from the same incoming state; branch-local assignments expire at
+    the branch boundary, and a merge event after the statement records a value
+    only when every reachable path agrees on one known literal.
+    """
+    return _AssignmentCollector(program_name).collect(picture)
 
 
 def _storage_contains(
@@ -1240,8 +1538,12 @@ class _FactBuilder:
     event_queue_outputs: list[EventQueueOutputLayoutFact] = field(default_factory=list[EventQueueOutputLayoutFact])
     relationships: list[SemanticCallRelationship] = field(default_factory=list[SemanticCallRelationship])
     definitions_list: tuple[ResolvedDefinition, ...] = ()
-    tag_by_call: dict[tuple[str, str, int, str], JournalTag] = field(
-        default_factory=dict[tuple[str, str, int, str], JournalTag]
+    tag_by_call: dict[tuple[str, str, int, str, tuple[str, ...]], JournalTag] = field(
+        default_factory=dict[tuple[str, str, int, str, tuple[str, ...]], JournalTag]
+    )
+    instance_calls: list[ResolvedCall] = field(default_factory=list[ResolvedCall])
+    channel_journal_names: dict[StorageIdentity, tuple[str | None, str | None]] = field(
+        default_factory=dict[StorageIdentity, tuple[str | None, str | None]]
     )
 
     @classmethod
@@ -1315,9 +1617,12 @@ class _FactBuilder:
             return direct
         if not isinstance(raw, VarRef):
             return None
-        assignment = self.latest_assignment(site, raw.name)
+        assignment = self._latest_assignment_record(site, raw.name)
         if assignment is not None:
-            return assignment
+            return assignment.value
+        storage = self.argument_storage(site, position)
+        if storage is not None and storage.literal_value is not None:
+            return storage.literal_value
         fact = self.argument_fact(site, position)
         if fact is None or fact.reference_key is None:
             return None
@@ -1326,7 +1631,7 @@ class _FactBuilder:
             return None
         return _unwrap_literal(definition.initializer)
 
-    def latest_assignment(self, site: SemanticCallSite, name: str) -> InitValue | None:
+    def _latest_assignment_record(self, site: SemanticCallSite, name: str) -> _AssignmentLiteral | None:
         call = site.call
         if call.offset < 0:
             return None
@@ -1335,11 +1640,18 @@ class _FactBuilder:
         candidates = [
             item
             for item in self.assignments.get(call.owner, ())
-            if item.name_key == folded and item.module_path == module_path and item.offset < call.offset
+            if item.name_key == folded
+            and item.module_path == module_path
+            and item.offset < call.offset
+            and (item.active_until is None or call.offset < item.active_until)
         ]
         if not candidates:
             return None
-        return max(candidates, key=lambda item: item.offset).value
+        return max(candidates, key=lambda item: item.offset)
+
+    def latest_assignment(self, site: SemanticCallSite, name: str) -> InitValue | None:
+        assignment = self._latest_assignment_record(site, name)
+        return None if assignment is None else assignment.value
 
     def argument_storage(self, site: SemanticCallSite, position: int) -> ResolvedVariableStorage | None:
         raw = self.raw_argument(site, position)
@@ -1436,19 +1748,41 @@ class _FactBuilder:
         position: int,
         parameter: str,
         role: JournalLayoutRole,
+        journal: JournalIdentity | None = None,
     ) -> None:
         layout = self.make_layout(graph, datatype, call.owner)
         if layout is None:
             return
         fact = JournalCallLayoutFact(
-            call=call, argument_position=position, parameter=parameter, role=role, layout=layout
+            call=call,
+            argument_position=position,
+            parameter=parameter,
+            role=role,
+            layout=layout,
+            journal=journal if journal is not None else JournalIdentity(),
         )
         self.journal_layouts.append(fact)
+
+    def _record_owner_unit_key(self, record: RecordDef, fallback: str) -> str:
+        owner = record.owner
+        if owner[0] != "unit" or owner[1] is None:
+            return fallback
+        folded_mapping = fold_identifier(owner[1])
+        folded_record = fold_identifier(record.name)
+        for definition in self.definitions_list:
+            if definition.kind is not SymbolKind.DATATYPE:
+                continue
+            if fold_identifier(definition.name) != folded_record:
+                continue
+            if fold_identifier(definition.owner) == folded_mapping:
+                return definition.owner
+        return fallback
 
     def make_layout(self, graph: TypeGraph, datatype: str, owner: str) -> JournalRecordLayout | None:
         record = graph.record_in_context(datatype)
         if record is not None:
-            record_key = self.record_definition_key_for(record.name, owner)
+            record_owner = self._record_owner_unit_key(record, owner)
+            record_key = self.record_definition_key_for(record.name, record_owner)
             if not record.shape_known:
                 return JournalRecordLayout(
                     record_name=record.name,
@@ -1497,6 +1831,7 @@ class _FactBuilder:
             return True
         next_ancestors = ancestors | {record_key}
         complete = True
+        record_owner = self._record_owner_unit_key(record, owner)
         for field_def in record.fields_by_key.values():
             name_path = (*prefix, field_def.name)
             folded_path = (*folded_prefix, fold_identifier(field_def.name))
@@ -1506,7 +1841,7 @@ class _FactBuilder:
                         position=len(components) + 1,
                         name=".".join(name_path),
                         datatype=field_def.datatype.value,
-                        definition_key=self.field_definition_key_for(record.name, field_def.name, owner),
+                        definition_key=self.field_definition_key_for(record.name, field_def.name, record_owner),
                         field_offset=folded_path,
                     )
                 )
@@ -1518,7 +1853,7 @@ class _FactBuilder:
                         position=len(components) + 1,
                         name=".".join(name_path),
                         datatype=str(field_def.datatype),
-                        definition_key=self.field_definition_key_for(record.name, field_def.name, owner),
+                        definition_key=self.field_definition_key_for(record.name, field_def.name, record_owner),
                         field_offset=folded_path,
                     )
                 )
@@ -1558,6 +1893,7 @@ class _FactBuilder:
             self._build_tag_index_fact(site, tag_index_position)
         if target == "readjournalentryfilt":
             self._build_filtered_read_fact(site)
+        journal_identity = self._resolve_journal_identity(site)
         if target in {"writejournalentry", "writejousingleentry"}:
             variable_position = self.parameter_position(call, "Variable", 4 if target == "writejournalentry" else 5)
             datatype = self.argument_datatype(site, variable_position)
@@ -1569,6 +1905,7 @@ class _FactBuilder:
                     position=variable_position,
                     parameter="Variable",
                     role=JournalLayoutRole.WRITE_ENTRY,
+                    journal=journal_identity,
                 )
         if target in {"readnextjournalentry", "readjournalentryfilt"}:
             variable_position = self.parameter_position(call, "Variable", 4)
@@ -1586,9 +1923,57 @@ class _FactBuilder:
                     position=variable_position,
                     parameter="Variable",
                     role=role,
+                    journal=journal_identity,
                 )
         if target in {"writejournalentry", "writejousingleentry", "readnextjournalentry", "readjournalentryfilt"}:
             self._build_journal_data_effects(site, target, status_position)
+
+    def _resolve_journal_identity(self, site: SemanticCallSite) -> JournalIdentity:
+        call = site.call
+        channel_position = self.parameter_position(call, "JournalChannel")
+        channel_storage: StorageIdentity | None = None
+        channel_reference_key: str | None = None
+        if channel_position is not None:
+            storage = self.argument_storage(site, channel_position)
+            channel_storage = None if storage is None else storage.identity
+            channel_reference_key = self.argument_reference_key(site, channel_position)
+        journal_node: str | None = None
+        node_position = self.parameter_position(call, "JournalNode")
+        if node_position is not None:
+            node_value = self.resolve_argument_value(site, node_position)
+            if isinstance(node_value, str):
+                journal_node = node_value
+        journal_name: str | None = None
+        name_position = self.parameter_position(call, "Jname")
+        if name_position is not None:
+            name_value = self.resolve_argument_value(site, name_position)
+            if isinstance(name_value, str):
+                journal_name = name_value
+        identity = JournalIdentity(
+            channel_storage=channel_storage,
+            channel_reference_key=channel_reference_key,
+            journal_node=journal_node,
+            journal_name=journal_name,
+        )
+        if channel_storage is not None and (journal_node is not None or journal_name is not None):
+            previous = self.channel_journal_names.get(channel_storage, (None, None))
+            self.channel_journal_names[channel_storage] = (
+                journal_node if journal_node is not None else previous[0],
+                journal_name if journal_name is not None else previous[1],
+            )
+        return identity
+
+    def _canonical_journal_identity(self, identity: JournalIdentity) -> JournalIdentity:
+        if identity.channel_storage is None:
+            return identity
+        mapped = self.channel_journal_names.get(identity.channel_storage)
+        if mapped is None:
+            return identity
+        node = identity.journal_node if identity.journal_node is not None else mapped[0]
+        name = identity.journal_name if identity.journal_name is not None else mapped[1]
+        if node == identity.journal_node and name == identity.journal_name:
+            return identity
+        return replace(identity, journal_node=node, journal_name=name)
 
     def _build_journal_channel_facts(
         self,
@@ -1704,7 +2089,7 @@ class _FactBuilder:
         )
         self.journal_tags.append(fact)
         if tag is not None:
-            self.tag_by_call[(call.owner, call.source, call.offset, call.name)] = tag
+            self.tag_by_call[(call.owner, call.source, call.offset, call.name, call.instance_path)] = tag
             if tag.beyond_limit:
                 self.add_relationship(
                     call=call,
@@ -2694,11 +3079,18 @@ class _FactBuilder:
         object_key: str | None,
         object_storage: StorageIdentity | None,
     ) -> EventDefinitionFact | None:
-        for definition in self.event_definitions:
-            if object_key is not None and definition.event_object_reference_key == object_key:
-                return definition
-            if object_storage is not None and definition.event_object_storage == object_storage:
-                return definition
+        if object_storage is not None:
+            for definition in self.event_definitions:
+                if definition.event_object_storage == object_storage:
+                    return definition
+            return None
+        if object_key is None:
+            return None
+        matches = [
+            definition for definition in self.event_definitions if definition.event_object_reference_key == object_key
+        ]
+        if len(matches) == 1:
+            return matches[0]
         return None
 
     @staticmethod
@@ -2814,16 +3206,43 @@ class _FactBuilder:
             if fact.role in {JournalLayoutRole.READ_DESTINATION, JournalLayoutRole.FILTERED_DESTINATION}
         ]
         for write in writes:
-            write_key = (write.call.owner, write.call.source, write.call.offset, write.call.name)
+            write_key = (
+                write.call.owner,
+                write.call.source,
+                write.call.offset,
+                write.call.name,
+                write.call.instance_path,
+            )
             tag = self.tag_by_call.get(write_key)
+            if tag is None:
+                continue
             for read in reads:
-                if read.call.owner != write.call.owner:
-                    continue
-                read_key = (read.call.owner, read.call.source, read.call.offset, read.call.name)
+                read_key = (
+                    read.call.owner,
+                    read.call.source,
+                    read.call.offset,
+                    read.call.name,
+                    read.call.instance_path,
+                )
                 read_tag = self.tag_by_call.get(read_key)
-                if tag is None or read_tag is None or not tag.matches(read_tag):
+                if read_tag is None or not tag.matches(read_tag):
                     continue
-                compatibility = compare_journal_layouts(write.layout, read.layout)
+                association = _associate_journals(
+                    self._canonical_journal_identity(write.journal),
+                    self._canonical_journal_identity(read.journal),
+                    tag,
+                )
+                if association.status is JournalAssociationStatus.DIFFERENT:
+                    continue
+                if association.status is JournalAssociationStatus.UNRESOLVED:
+                    compatibility = JournalLayoutCompatibility(
+                        left=write.layout,
+                        right=read.layout,
+                        status=JournalLayoutStatus.UNRESOLVED,
+                        mismatch=JournalLayoutMismatch.UNRESOLVED,
+                    )
+                else:
+                    compatibility = compare_journal_layouts(write.layout, read.layout)
                 self.journal_layout_comparisons.append(
                     JournalLayoutComparisonFact(
                         write_call=write.call,
@@ -2832,6 +3251,7 @@ class _FactBuilder:
                         read_argument_position=read.argument_position,
                         tag=tag,
                         compatibility=compatibility,
+                        association=association,
                     )
                 )
 
@@ -2868,6 +3288,7 @@ class _FactBuilder:
                 relationship.call.source,
                 relationship.call.offset,
                 relationship.call.name,
+                relationship.call.instance_path,
                 relationship.domain,
                 relationship.kind.value,
                 relationship.operation,
@@ -2883,6 +3304,7 @@ class _FactBuilder:
                 key=lambda relationship: (
                     relationship.call.owner,
                     relationship.call.offset,
+                    relationship.call.instance_path,
                     relationship.domain,
                     relationship.kind.value,
                     relationship.operation,
@@ -2892,7 +3314,12 @@ class _FactBuilder:
                 ),
             )
         )
-        return SemanticFacts(journal=journal, event=event, relationships=ordered)
+        return SemanticFacts(
+            journal=journal,
+            event=event,
+            relationships=ordered,
+            instance_calls=tuple(self.instance_calls),
+        )
 
 
 def _classify_trigger_action(raw: int | None) -> tuple[EventTriggerAction, bool | None, EventMissingBehavior]:
@@ -2912,12 +3339,20 @@ def build_semantic_facts(
     units: Sequence[SemanticUnitContext],
     call_sites: Sequence[SemanticCallSite],
     definitions: Sequence[ResolvedDefinition],
+    instance_calls: Sequence[ResolvedCall] = (),
 ) -> SemanticFacts:
     """Build all journal and event facts from resolved call sites."""
     builder = _FactBuilder.create(units, definitions)
+    builder.instance_calls.extend(instance_calls)
     ordered_sites = sorted(
         call_sites,
-        key=lambda site: (site.call.owner, site.call.offset, site.call.name, site.call.source),
+        key=lambda site: (
+            site.call.owner,
+            site.call.offset,
+            site.call.name,
+            site.call.source,
+            site.call.instance_path,
+        ),
     )
     for site in ordered_sites:
         builder.build_journal(site)

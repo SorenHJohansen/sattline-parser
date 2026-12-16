@@ -839,7 +839,16 @@ ENDDEF (*BasePicture*);
     assert len(generated) == 1
     assert generated[0].modifiers == ("generated",)
     field_ref = seq_index.usages_of("Running.X")[0]
-    assert field_ref.unresolved_reason is UnresolvedReason.UNKNOWN_DATATYPE
+    assert field_ref.unresolved_reason is None
+    assert field_ref.target_key is not None
+    field_definition = seq_index.definition(field_ref.target_key)
+    assert field_definition is not None
+    assert field_definition.kind is SymbolKind.FIELD
+    assert field_definition.name == "X"
+    assert field_definition.datatype == "boolean"
+    assert field_definition in seq_index.definitions_of("X")
+    assert field_definition in seq_index.definitions
+    assert "X" in seq_index.defined_names(kind=SymbolKind.FIELD)
 
     record = DataType(name="Rec", description=None, datecode=1, var_list=[Variable("Field", "integer")])
     moduletype = ModuleTypeDef(name="MT", moduleparameters=[Variable("P", "real")])
@@ -1139,3 +1148,19 @@ def test_private_datatype_selection_private_reason(monkeypatch: pytest.MonkeyPat
         (IdentifierSegment("Field"),),
     )
     assert result == (None, UnresolvedReason.PRIVATE_DEFINITION)
+
+    def fake_found_without_definition(
+        requester: str,
+        name: str,
+        namespace: DefinitionNamespace | str | None = None,
+    ) -> DefinitionSelection[DataType]:
+        del requester, name, namespace
+        return DefinitionSelection[DataType](SelectionStatus.FOUND)
+
+    monkeypatch.setattr(index._datatype_resolver, "select", fake_found_without_definition)
+    assert index._resolve_field_chain(
+        ctx,
+        "ghost",
+        Variable(name="Data", datatype="MissingRec"),
+        (IdentifierSegment("Field"),),
+    ) == (None, UnresolvedReason.UNKNOWN_DATATYPE)

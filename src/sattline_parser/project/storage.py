@@ -1,0 +1,1195 @@
+"""Expanded module-instance storage facts over a resolved project snapshot.
+
+The declaration index answers where a declaration lives. This view answers
+where each concrete piece of stored data lives after module invocations and
+parameter mappings are expanded: expanded module instances, recursive record
+field storage, effective storage identities and modifiers, fully qualified
+paths, and explicit unresolved coverage gaps.
+
+Aliases resolve to the same :class:`StorageIdentity` and are merged into one
+location with every qualified alias path preserved, so an inventory never
+counts one stored value twice because two formals name it. Facts are pure
+values built once from the immutable project snapshot.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+from sattline_parser.models._ast_model_support import InitValue
+from sattline_parser.models.ast_model import (
+    BasePicture,
+    FrameModule,
+    ModuleCode,
+    ModuleTypeDef,
+    ModuleTypeInstance,
+    ParameterMapping,
+    ScalarDatatype,
+    SingleModule,
+    SourceSpan,
+    Variable,
+)
+from sattline_parser.models.expressions import Assignment, FuncCall
+from sattline_parser.models.walk import walk
+from sattline_parser.names import fold_identifier
+from sattline_parser.validation.mapping_storage import (
+    BindingReason,
+    BindingStatus,
+    FieldPath,
+    MappingSourceKind,
+    MappingStorage,
+    StorageIdentity,
+    build_mapping_storage,
+    resolve_source_binding,
+    resolve_variable_storage,
+)
+from sattline_parser.validation.sequence_declarations import (
+    GeneratedSequenceDeclaration,
+    collect_sequence_declarations,
+)
+from sattline_parser.validation.symbols import Scope, ScopeKind
+from sattline_parser.validation.type_graph import (
+    FieldDef,
+    OwnerKey,
+    RecordDef,
+    TypeGraph,
+)
+from sattline_parser.validation.typing import format_datatype, normalize_builtin_datatype
+
+from .models import SattLineProgram
+from .resolution import DefinitionNamespace, DefinitionResolver
+
+__all__ = [
+    "ExpandedAssignmentOccurrence",
+    "ExpandedCallOccurrence",
+    "ExpandedModuleInstance",
+    "ResolvedParameterBinding",
+    "StorageExpansion",
+    "StorageInstanceKind",
+    "StorageInstanceStatus",
+    "StorageInventory",
+    "StorageLocation",
+    "StorageUnitInput",
+    "StorageUnresolvedFact",
+    "StorageUnresolvedReason",
+    "build_storage_expansion",
+    "build_storage_inventory",
+]
+
+
+class StorageInstanceKind(StrEnum):
+    """The kind of concrete module invocation a storage path runs through."""
+
+    PROGRAM = "program"
+    MODULE = "module"
+    FRAME = "frame"
+    MODULE_TYPE = "module_type"
+
+
+class StorageInstanceStatus(StrEnum):
+    """Whether a module invocation expanded to a concrete definition."""
+
+    RESOLVED = "resolved"
+    UNKNOWN_MODULE_TYPE = "unknown-module-type"
+    PRIVATE_MODULE_TYPE = "private-module-type"
+    MODULE_TYPE_CYCLE = "module-type-cycle"
+
+
+class StorageUnresolvedReason(StrEnum):
+    """Why one storage path or instance cannot be expanded completely."""
+
+    UNKNOWN_MODULE_TYPE = "unknown-module-type"
+    PRIVATE_MODULE_TYPE = "private-module-type"
+    MODULE_TYPE_CYCLE = "module-type-cycle"
+    PARAMETER_UNRESOLVED = "parameter-unresolved"
+    SOURCE_UNRESOLVED = "source-unresolved"
+    UNKNOWN_DATATYPE = "unknown-datatype"
+    UNKNOWN_FIELD = "unknown-field"
+    RECORD_CYCLE = "record-cycle"
+    UNMODELED_RECORD = "unmodeled-record"
+
+
+@dataclass(frozen=True, slots=True)
+class StorageUnitInput:
+    """One loaded unit's parsed snapshot and resolved type graph."""
+
+    mapping_key: str
+    unit_key: str
+    program: SattLineProgram
+    type_graph: TypeGraph
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedParameterBinding:
+    """One selected module parameter mapping resolved through caller aliases."""
+
+    instance_path: tuple[str, ...]
+    formal_name: str
+    formal_datatype: str | None
+    position: int
+    source_kind: MappingSourceKind
+    source_text: str | None
+    source_storage: StorageIdentity | None
+    source_datatype: str | None
+    literal_value: InitValue | None
+    status: BindingStatus
+    reason: BindingReason
+    alias_depth: int
+
+    @property
+    def resolved(self) -> bool:
+        """Whether the mapping reached variable storage or a valid literal."""
+        return self.status in {BindingStatus.RESOLVED, BindingStatus.LITERAL_CONVERSION}
+
+
+@dataclass(frozen=True, slots=True)
+class ExpandedModuleInstance:
+    """One concrete module invocation in the expanded program tree."""
+
+    unit: str
+    program: str
+    library: str | None
+    file: str | None
+    source: str
+    path: tuple[str, ...]
+    kind: StorageInstanceKind
+    name: str
+    parent_path: tuple[str, ...] | None = None
+    moduletype_name: str | None = None
+    moduletype_key: str | None = None
+    moduletype_owner: str | None = None
+    status: StorageInstanceStatus = StorageInstanceStatus.RESOLVED
+    unresolved_reason: StorageUnresolvedReason | None = None
+    parameter_bindings: tuple[ResolvedParameterBinding, ...] = ()
+    span: SourceSpan | None = None
+
+    @property
+    def resolved(self) -> bool:
+        """Whether this invocation reached a concrete module or type body."""
+        return self.status is StorageInstanceStatus.RESOLVED
+
+    @property
+    def display_path(self) -> str:
+        """The fully qualified invocation path joined for display."""
+        return ".".join(self.path)
+
+
+@dataclass(frozen=True, slots=True)
+class StorageLocation:
+    """One concrete leaf storage location after alias and record expansion."""
+
+    unit: str
+    program: str
+    library: str | None
+    storage: StorageIdentity
+    qualified_path: tuple[str, ...]
+    module_path: tuple[str, ...]
+    variable_path: tuple[str, ...]
+    field_path: tuple[str, ...]
+    datatype: str
+    modifiers: tuple[str, ...]
+    const: bool
+    state: bool | None
+    definition_key: str | None
+    alias_paths: tuple[tuple[str, ...], ...] = ()
+
+    @property
+    def identity(self) -> StorageIdentity:
+        """The effective storage identity of this location."""
+        return self.storage
+
+    @property
+    def field_offset(self) -> FieldPath:
+        """The folded record-field offset below the storage root."""
+        return self.storage.field_offset
+
+    @property
+    def opsave(self) -> bool:
+        """Whether the effective modifiers persist this location across restarts."""
+        return "opsave" in self.modifiers
+
+    @property
+    def display_path(self) -> str:
+        """The canonical fully qualified path joined for display."""
+        return ".".join(self.qualified_path)
+
+    @property
+    def all_paths(self) -> tuple[tuple[str, ...], ...]:
+        """Canonical path followed by every alias path for this identity."""
+        return (self.qualified_path, *self.alias_paths)
+
+
+@dataclass(frozen=True, slots=True)
+class StorageUnresolvedFact:
+    """One explicit gap in expanded storage coverage."""
+
+    unit: str
+    program: str
+    path: tuple[str, ...]
+    kind: str
+    reason: StorageUnresolvedReason
+    detail: str | None = None
+    span: SourceSpan | None = None
+
+    @property
+    def display_path(self) -> str:
+        """The unresolved path joined for display."""
+        return ".".join(self.path)
+
+
+@dataclass(frozen=True, slots=True)
+class StorageInventory:
+    """Expanded module instances, unique storage locations, and coverage gaps."""
+
+    instances: tuple[ExpandedModuleInstance, ...]
+    locations: tuple[StorageLocation, ...]
+    unresolved: tuple[StorageUnresolvedFact, ...]
+
+    @property
+    def opsave_locations(self) -> tuple[StorageLocation, ...]:
+        """Every effective leaf location whose modifiers include ``OpSave``."""
+        return tuple(location for location in self.locations if location.opsave)
+
+
+@dataclass(frozen=True, slots=True)
+class ExpandedCallOccurrence:
+    """One call AST node visited under a concrete runtime scope."""
+
+    instance_path: tuple[str, ...]
+    module_path: tuple[str, ...]
+    call: FuncCall
+    scope: Scope
+    type_graph: TypeGraph
+    runtime_unit: StorageUnitInput
+    ast_unit: StorageUnitInput
+    inside_moduletype: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ExpandedAssignmentOccurrence:
+    """One assignment AST node visited under a concrete runtime scope."""
+
+    instance_path: tuple[str, ...]
+    module_path: tuple[str, ...]
+    assignment: Assignment
+    scope: Scope
+    type_graph: TypeGraph
+    runtime_unit: StorageUnitInput
+    ast_unit: StorageUnitInput
+
+
+@dataclass(frozen=True, slots=True)
+class StorageExpansion:
+    """Storage inventory plus the expanded call and assignment occurrences."""
+
+    inventory: StorageInventory
+    calls: tuple[ExpandedCallOccurrence, ...]
+    assignments: tuple[ExpandedAssignmentOccurrence, ...]
+
+
+@dataclass(slots=True)
+class _LocationAccumulator:
+    unit: str
+    program: str
+    library: str | None
+    storage: StorageIdentity
+    qualified_path: tuple[str, ...]
+    module_path: tuple[str, ...]
+    variable_path: tuple[str, ...]
+    field_path: tuple[str, ...]
+    datatype: str
+    modifiers: tuple[str, ...]
+    const: bool
+    state: bool | None
+    definition_key: str | None
+    alias_paths: list[tuple[str, ...]] = field(default_factory=list[tuple[str, ...]])
+
+
+@dataclass(frozen=True, slots=True)
+class _RuntimeScope:
+    scope: Scope
+    graph: TypeGraph
+    ast_unit: StorageUnitInput
+    runtime_unit: StorageUnitInput
+    inside_moduletype: bool = False
+
+
+class _InventoryBuilder:
+    def __init__(
+        self,
+        units: Sequence[StorageUnitInput],
+        *,
+        moduletype_resolver: DefinitionResolver[ModuleTypeDef],
+        definition_key_for_location: Callable[[str, tuple[str, ...], str], str | None] | None,
+        definition_key_for_node: Mapping[int, str] | None,
+    ) -> None:
+        self._units = tuple(sorted(units, key=lambda unit: (unit.unit_key, unit.mapping_key)))
+        self._units_by_mapping = {unit.mapping_key: unit for unit in self._units}
+        self._moduletype_resolver = moduletype_resolver
+        self._definition_key_for_location = definition_key_for_location
+        self._definition_key_for_node = definition_key_for_node
+        self._instances: list[ExpandedModuleInstance] = []
+        self._locations: dict[StorageIdentity, _LocationAccumulator] = {}
+        self._unresolved: list[StorageUnresolvedFact] = []
+        self._unresolved_keys: set[tuple[object, ...]] = set()
+        self._calls: list[ExpandedCallOccurrence] = []
+        self._assignments: list[ExpandedAssignmentOccurrence] = []
+
+    def build(self) -> StorageExpansion:
+        for unit in self._units:
+            self._build_unit(unit)
+        instances = tuple(self._instances)
+        locations = tuple(
+            StorageLocation(
+                unit=item.unit,
+                program=item.program,
+                library=item.library,
+                storage=item.storage,
+                qualified_path=item.qualified_path,
+                module_path=item.module_path,
+                variable_path=item.variable_path,
+                field_path=item.field_path,
+                datatype=item.datatype,
+                modifiers=item.modifiers,
+                const=item.const,
+                state=item.state,
+                definition_key=item.definition_key,
+                alias_paths=tuple(item.alias_paths),
+            )
+            for item in sorted(
+                self._locations.values(),
+                key=lambda location: (
+                    location.unit,
+                    location.qualified_path,
+                    location.storage.module_path,
+                    location.storage.folded_segments,
+                ),
+            )
+        )
+        return StorageExpansion(
+            inventory=StorageInventory(
+                instances=instances,
+                locations=locations,
+                unresolved=tuple(self._unresolved),
+            ),
+            calls=tuple(self._calls),
+            assignments=tuple(self._assignments),
+        )
+
+    def _build_unit(self, unit: StorageUnitInput) -> None:
+        picture = unit.program.code
+        path = (unit.program.name,)
+        generated = _container_generated(picture)
+        root_scope = Scope(
+            parent=None,
+            owner=unit.unit_key,
+            module_path=path,
+            kind=ScopeKind.BASE_PICTURE,
+            declarations=_scope_declarations(
+                picture.moduleparameters,
+                picture.localvariables,
+                _generated_variables(generated),
+            ),
+            mappings=(),
+            parameters=_parameter_names(picture.moduleparameters),
+            sequence_declarations=_sequence_map(generated),
+        )
+        root = _RuntimeScope(scope=root_scope, graph=unit.type_graph, ast_unit=unit, runtime_unit=unit)
+        self._add_instance(
+            root,
+            path=path,
+            parent_path=None,
+            kind=StorageInstanceKind.PROGRAM,
+            name=unit.program.name,
+            span=None,
+        )
+        self._process_declarations(root)
+        self._collect_code(root, picture.modulecode, path)
+        self._process_submodules(
+            root,
+            picture.submodules,
+            path_prefix=path,
+            active_moduletypes=frozenset(),
+        )
+
+    def _add_instance(
+        self,
+        runtime: _RuntimeScope,
+        *,
+        path: tuple[str, ...],
+        parent_path: tuple[str, ...] | None,
+        kind: StorageInstanceKind,
+        name: str,
+        moduletype_name: str | None = None,
+        moduletype_key: str | None = None,
+        moduletype_owner: str | None = None,
+        status: StorageInstanceStatus = StorageInstanceStatus.RESOLVED,
+        unresolved_reason: StorageUnresolvedReason | None = None,
+        parameter_bindings: tuple[ResolvedParameterBinding, ...] = (),
+        span: SourceSpan | None = None,
+    ) -> ExpandedModuleInstance:
+        program = runtime.runtime_unit.program
+        fact = ExpandedModuleInstance(
+            unit=runtime.runtime_unit.unit_key,
+            program=program.name,
+            library=program.library if program.library is not None else program.code.origin_lib,
+            file=None if program.source_path is None else program.source_path.name,
+            source=runtime.runtime_unit.mapping_key,
+            path=path,
+            kind=kind,
+            name=name,
+            parent_path=parent_path,
+            moduletype_name=moduletype_name,
+            moduletype_key=moduletype_key,
+            moduletype_owner=moduletype_owner,
+            status=status,
+            unresolved_reason=unresolved_reason,
+            parameter_bindings=parameter_bindings,
+            span=span,
+        )
+        self._instances.append(fact)
+        return fact
+
+    def _add_unresolved(
+        self,
+        runtime: _RuntimeScope,
+        *,
+        path: tuple[str, ...],
+        kind: str,
+        reason: StorageUnresolvedReason,
+        detail: str | None,
+        span: SourceSpan | None,
+    ) -> None:
+        key: tuple[object, ...] = (runtime.runtime_unit.unit_key, path, kind, reason, detail)
+        if key in self._unresolved_keys:
+            return
+        self._unresolved_keys.add(key)
+        self._unresolved.append(
+            StorageUnresolvedFact(
+                unit=runtime.runtime_unit.unit_key,
+                program=runtime.runtime_unit.program.name,
+                path=path,
+                kind=kind,
+                reason=reason,
+                detail=detail,
+                span=span,
+            )
+        )
+
+    def _process_submodules(
+        self,
+        runtime: _RuntimeScope,
+        submodules: Sequence[SingleModule | FrameModule | ModuleTypeInstance],
+        *,
+        path_prefix: tuple[str, ...],
+        active_moduletypes: frozenset[int],
+    ) -> None:
+        for child in submodules:
+            if isinstance(child, FrameModule):
+                self._process_frame(
+                    runtime,
+                    child,
+                    path_prefix=path_prefix,
+                    active_moduletypes=active_moduletypes,
+                )
+            elif isinstance(child, ModuleTypeInstance):
+                self._process_instance(
+                    runtime,
+                    child,
+                    path_prefix=path_prefix,
+                    active_moduletypes=active_moduletypes,
+                )
+            else:
+                self._process_single_module(
+                    runtime,
+                    child,
+                    path_prefix=path_prefix,
+                    active_moduletypes=active_moduletypes,
+                )
+
+    def _process_frame(
+        self,
+        runtime: _RuntimeScope,
+        child: FrameModule,
+        *,
+        path_prefix: tuple[str, ...],
+        active_moduletypes: frozenset[int],
+    ) -> None:
+        path = (*path_prefix, child.header.name)
+        mappings = _build_mappings(
+            child.parametermappings,
+            child.moduleparameters,
+            declaring_path=path,
+            caller_path=runtime.scope.module_path,
+        )
+        bindings = self._parameter_bindings(
+            runtime,
+            path=path,
+            mappings=child.parametermappings,
+            storages=mappings,
+            caller_scope=runtime.scope,
+            caller_graph=runtime.graph,
+        )
+        self._add_instance(
+            runtime,
+            path=path,
+            parent_path=path_prefix,
+            kind=StorageInstanceKind.FRAME,
+            name=child.header.name,
+            parameter_bindings=bindings,
+            span=child.header.declaration_span,
+        )
+        self._process_submodules(
+            runtime,
+            child.submodules,
+            path_prefix=path,
+            active_moduletypes=active_moduletypes,
+        )
+
+    def _process_single_module(
+        self,
+        runtime: _RuntimeScope,
+        child: SingleModule,
+        *,
+        path_prefix: tuple[str, ...],
+        active_moduletypes: frozenset[int],
+    ) -> None:
+        path = (*path_prefix, child.header.name)
+        mappings = _build_mappings(
+            child.parametermappings,
+            child.moduleparameters,
+            declaring_path=path,
+            caller_path=runtime.scope.module_path,
+        )
+        generated = _container_generated(child)
+        scope = Scope(
+            parent=runtime.scope,
+            owner=runtime.scope.owner,
+            module_path=path,
+            kind=ScopeKind.SINGLE_MODULE,
+            declarations=_scope_declarations(
+                child.moduleparameters,
+                child.localvariables,
+                _generated_variables(generated),
+            ),
+            mappings=mappings,
+            parameters=_parameter_names(child.moduleparameters),
+            sequence_declarations=_sequence_map(generated),
+        )
+        child_runtime = _RuntimeScope(
+            scope=scope,
+            graph=runtime.graph,
+            ast_unit=runtime.ast_unit,
+            runtime_unit=runtime.runtime_unit,
+            inside_moduletype=runtime.inside_moduletype,
+        )
+        bindings = self._parameter_bindings(
+            runtime,
+            path=path,
+            mappings=child.parametermappings,
+            storages=mappings,
+            caller_scope=runtime.scope,
+            caller_graph=runtime.graph,
+        )
+        self._add_instance(
+            runtime,
+            path=path,
+            parent_path=path_prefix,
+            kind=StorageInstanceKind.MODULE,
+            name=child.header.name,
+            parameter_bindings=bindings,
+            span=child.header.declaration_span,
+        )
+        self._process_declarations(child_runtime)
+        self._collect_code(child_runtime, child.modulecode, path)
+        self._process_submodules(
+            child_runtime,
+            child.submodules,
+            path_prefix=path,
+            active_moduletypes=active_moduletypes,
+        )
+
+    def _process_instance(
+        self,
+        runtime: _RuntimeScope,
+        child: ModuleTypeInstance,
+        *,
+        path_prefix: tuple[str, ...],
+        active_moduletypes: frozenset[int],
+    ) -> None:
+        path = (*path_prefix, child.header.name)
+        selection = self._moduletype_resolver.select(
+            runtime.ast_unit.mapping_key,
+            child.moduletype_name,
+            namespace=DefinitionNamespace.MODULETYPE,
+        )
+        if not selection.found or selection.definition is None:
+            status = (
+                StorageInstanceStatus.PRIVATE_MODULE_TYPE
+                if selection.is_private
+                else StorageInstanceStatus.UNKNOWN_MODULE_TYPE
+            )
+            reason = (
+                StorageUnresolvedReason.PRIVATE_MODULE_TYPE
+                if selection.is_private
+                else StorageUnresolvedReason.UNKNOWN_MODULE_TYPE
+            )
+            self._add_instance(
+                runtime,
+                path=path,
+                parent_path=path_prefix,
+                kind=StorageInstanceKind.MODULE_TYPE,
+                name=child.header.name,
+                moduletype_name=child.moduletype_name,
+                status=status,
+                unresolved_reason=reason,
+                span=child.header.declaration_span,
+            )
+            self._add_unresolved(
+                runtime,
+                path=path,
+                kind="module-instance",
+                reason=reason,
+                detail=f"module type {child.moduletype_name!r} is not available",
+                span=child.header.declaration_span,
+            )
+            return
+        moduletype = selection.definition
+        if id(moduletype) in active_moduletypes:
+            self._add_instance(
+                runtime,
+                path=path,
+                parent_path=path_prefix,
+                kind=StorageInstanceKind.MODULE_TYPE,
+                name=child.header.name,
+                moduletype_name=moduletype.name,
+                moduletype_owner=selection.owner,
+                status=StorageInstanceStatus.MODULE_TYPE_CYCLE,
+                unresolved_reason=StorageUnresolvedReason.MODULE_TYPE_CYCLE,
+                span=child.header.declaration_span,
+            )
+            self._add_unresolved(
+                runtime,
+                path=path,
+                kind="module-instance",
+                reason=StorageUnresolvedReason.MODULE_TYPE_CYCLE,
+                detail=f"module type {moduletype.name!r} instantiates itself",
+                span=child.header.declaration_span,
+            )
+            return
+        ast_unit = self._units_by_mapping.get(selection.owner or runtime.ast_unit.mapping_key, runtime.ast_unit)
+        mappings = _build_mappings(
+            child.parametermappings,
+            moduletype.moduleparameters,
+            declaring_path=path,
+            caller_path=runtime.scope.module_path,
+        )
+        generated = _container_generated(moduletype)
+        scope = Scope(
+            parent=runtime.scope,
+            owner=runtime.runtime_unit.unit_key,
+            module_path=path,
+            kind=ScopeKind.MODULE_TYPE_INSTANCE,
+            declarations=_scope_declarations(
+                moduletype.moduleparameters,
+                moduletype.localvariables,
+                _generated_variables(generated),
+            ),
+            mappings=mappings,
+            parameters=_parameter_names(moduletype.moduleparameters),
+            sequence_declarations=_sequence_map(generated),
+        )
+        bindings = self._parameter_bindings(
+            runtime,
+            path=path,
+            mappings=child.parametermappings,
+            storages=mappings,
+            caller_scope=runtime.scope,
+            caller_graph=runtime.graph,
+        )
+        moduletype_key = None
+        if self._definition_key_for_node is not None:
+            moduletype_key = self._definition_key_for_node.get(id(moduletype))
+        self._add_instance(
+            runtime,
+            path=path,
+            parent_path=path_prefix,
+            kind=StorageInstanceKind.MODULE_TYPE,
+            name=child.header.name,
+            moduletype_name=moduletype.name,
+            moduletype_key=moduletype_key,
+            moduletype_owner=selection.owner,
+            parameter_bindings=bindings,
+            span=child.header.declaration_span,
+        )
+        instance_graph = ast_unit.type_graph
+        if ast_unit.mapping_key != runtime.runtime_unit.mapping_key:
+            instance_graph = instance_graph.with_context_owners((_runtime_owner_key(runtime.runtime_unit.mapping_key),))
+        instance_runtime = _RuntimeScope(
+            scope=scope,
+            graph=instance_graph,
+            ast_unit=ast_unit,
+            runtime_unit=runtime.runtime_unit,
+            inside_moduletype=True,
+        )
+        self._process_declarations(instance_runtime)
+        self._collect_code(instance_runtime, moduletype.modulecode, path)
+        self._process_submodules(
+            instance_runtime,
+            moduletype.submodules,
+            path_prefix=path,
+            active_moduletypes=active_moduletypes | {id(moduletype)},
+        )
+
+    def _collect_code(
+        self,
+        runtime: _RuntimeScope,
+        modulecode: ModuleCode | None,
+        path: tuple[str, ...],
+    ) -> None:
+        if not runtime.inside_moduletype or modulecode is None:
+            return
+        for event in walk(modulecode):
+            node = event.node
+            if isinstance(node, FuncCall):
+                self._calls.append(
+                    ExpandedCallOccurrence(
+                        instance_path=path,
+                        module_path=path,
+                        call=node,
+                        scope=runtime.scope,
+                        type_graph=runtime.graph,
+                        runtime_unit=runtime.runtime_unit,
+                        ast_unit=runtime.ast_unit,
+                        inside_moduletype=True,
+                    )
+                )
+            elif isinstance(node, Assignment):
+                self._assignments.append(
+                    ExpandedAssignmentOccurrence(
+                        instance_path=path,
+                        module_path=path,
+                        assignment=node,
+                        scope=runtime.scope,
+                        type_graph=runtime.graph,
+                        runtime_unit=runtime.runtime_unit,
+                        ast_unit=runtime.ast_unit,
+                    )
+                )
+
+    def _process_declarations(self, runtime: _RuntimeScope) -> None:
+        for variable in runtime.scope.declarations.values():
+            self._process_variable_declaration(runtime, variable)
+
+    def _process_variable_declaration(self, runtime: _RuntimeScope, variable: Variable) -> None:
+        resolved = resolve_variable_storage(variable.name, runtime.scope, None, runtime.graph)
+        if resolved.identity is None:
+            if resolved.literal_value is not None:
+                return
+            self._add_unresolved(
+                runtime,
+                path=(*runtime.scope.module_path, variable.name),
+                kind="variable",
+                reason=_unresolved_reason(resolved.reason),
+                detail=f"{resolved.status.value}: {resolved.reason.value}",
+                span=variable.declaration_span,
+            )
+            return
+        if resolved.datatype is None:
+            self._add_unresolved(
+                runtime,
+                path=(*runtime.scope.module_path, variable.name),
+                kind="variable",
+                reason=StorageUnresolvedReason.UNKNOWN_DATATYPE,
+                detail=f"storage {variable.name!r} has no resolved datatype",
+                span=variable.declaration_span,
+            )
+            return
+        base_modifiers = _variable_modifiers(variable)
+        definition_key = self._variable_definition_key(runtime, variable)
+        self._expand_storage(
+            runtime,
+            identity=resolved.identity,
+            current_type=resolved.datatype,
+            qualified_path=(*runtime.scope.module_path, variable.name),
+            module_path=runtime.scope.module_path,
+            variable_path=(variable.name,),
+            field_path=(),
+            modifiers=base_modifiers,
+            const=resolved.const,
+            state=resolved.state,
+            definition_key=definition_key,
+            ancestors=frozenset(),
+            owner=None,
+        )
+
+    def _expand_storage(
+        self,
+        runtime: _RuntimeScope,
+        *,
+        identity: StorageIdentity,
+        current_type: ScalarDatatype | str,
+        qualified_path: tuple[str, ...],
+        module_path: tuple[str, ...],
+        variable_path: tuple[str, ...],
+        field_path: tuple[str, ...],
+        modifiers: tuple[str, ...],
+        const: bool,
+        state: bool | None,
+        definition_key: str | None,
+        ancestors: frozenset[str],
+        owner: OwnerKey | None,
+    ) -> None:
+        scalar = _scalar_type(current_type)
+        if scalar is not None:
+            self._record_location(
+                runtime,
+                identity=identity,
+                qualified_path=qualified_path,
+                module_path=module_path,
+                variable_path=variable_path,
+                field_path=field_path,
+                datatype=scalar.value,
+                modifiers=modifiers,
+                const=const,
+                state=state,
+                definition_key=definition_key,
+            )
+            return
+        record = runtime.graph.record_in_context(str(current_type), owner)
+        if record is None:
+            self._add_unresolved(
+                runtime,
+                path=qualified_path,
+                kind="field",
+                reason=StorageUnresolvedReason.UNKNOWN_DATATYPE,
+                detail=f"unknown record datatype {current_type!s}",
+                span=None,
+            )
+            return
+        if not record.shape_known:
+            self._add_unresolved(
+                runtime,
+                path=qualified_path,
+                kind="field",
+                reason=StorageUnresolvedReason.UNMODELED_RECORD,
+                detail=f"record shape for {record.name!r} is not modelled",
+                span=None,
+            )
+            return
+        record_key = fold_identifier(record.name)
+        if record_key in ancestors:
+            self._add_unresolved(
+                runtime,
+                path=qualified_path,
+                kind="field",
+                reason=StorageUnresolvedReason.RECORD_CYCLE,
+                detail=f"record cycle through {record.name!r}",
+                span=None,
+            )
+            return
+        next_ancestors = ancestors | {record_key}
+        for field_def in record.fields_by_key.values():
+            field_modifiers = _field_modifiers(field_def)
+            field_key = self._field_definition_key(runtime, record, field_def)
+            self._expand_storage(
+                runtime,
+                identity=identity.append_fields((fold_identifier(field_def.name),)),
+                current_type=field_def.datatype,
+                qualified_path=(*qualified_path, field_def.name),
+                module_path=module_path,
+                variable_path=(*variable_path, field_def.name),
+                field_path=(*field_path, field_def.name),
+                modifiers=_merge_modifiers(modifiers, field_modifiers),
+                const=const or bool(field_def.const),
+                state=bool(field_def.state),
+                definition_key=field_key,
+                ancestors=next_ancestors,
+                owner=record.owner,
+            )
+
+    def _record_location(
+        self,
+        runtime: _RuntimeScope,
+        *,
+        identity: StorageIdentity,
+        qualified_path: tuple[str, ...],
+        module_path: tuple[str, ...],
+        variable_path: tuple[str, ...],
+        field_path: tuple[str, ...],
+        datatype: str,
+        modifiers: tuple[str, ...],
+        const: bool,
+        state: bool | None,
+        definition_key: str | None,
+    ) -> None:
+        existing = self._locations.get(identity)
+        if existing is None:
+            self._locations[identity] = _LocationAccumulator(
+                unit=runtime.runtime_unit.unit_key,
+                program=runtime.runtime_unit.program.name,
+                library=(
+                    runtime.runtime_unit.program.library
+                    if runtime.runtime_unit.program.library is not None
+                    else runtime.runtime_unit.program.code.origin_lib
+                ),
+                storage=identity,
+                qualified_path=qualified_path,
+                module_path=module_path,
+                variable_path=variable_path,
+                field_path=field_path,
+                datatype=datatype,
+                modifiers=modifiers,
+                const=const,
+                state=state,
+                definition_key=definition_key,
+            )
+            return
+        if qualified_path != existing.qualified_path and qualified_path not in existing.alias_paths:
+            existing.alias_paths.append(qualified_path)
+        existing.modifiers = _merge_modifiers(existing.modifiers, modifiers)
+
+    def _parameter_bindings(
+        self,
+        runtime: _RuntimeScope,
+        *,
+        path: tuple[str, ...],
+        mappings: Sequence[ParameterMapping],
+        storages: Sequence[MappingStorage],
+        caller_scope: Scope,
+        caller_graph: TypeGraph,
+    ) -> tuple[ResolvedParameterBinding, ...]:
+        facts: list[ResolvedParameterBinding] = []
+        for storage in storages:
+            if not storage.selected:
+                continue
+            binding = resolve_source_binding(storage, caller_scope, None, caller_graph)
+            formal_datatype = None if storage.target is None else format_datatype(storage.target.datatype)
+            span = _mapping_span(mappings, storage.occurrence_index)
+            facts.append(
+                ResolvedParameterBinding(
+                    instance_path=path,
+                    formal_name=storage.target_name,
+                    formal_datatype=formal_datatype,
+                    position=storage.occurrence_index + 1,
+                    source_kind=storage.source_kind,
+                    source_text=_mapping_source_text(storage),
+                    source_storage=binding.source_storage,
+                    source_datatype=(
+                        None if binding.effective_datatype is None else format_datatype(binding.effective_datatype)
+                    ),
+                    literal_value=binding.literal_value,
+                    status=binding.status,
+                    reason=binding.reason,
+                    alias_depth=len(binding.alias_chain),
+                )
+            )
+            if not binding.resolved:
+                self._add_unresolved(
+                    runtime,
+                    path=(*path, storage.target_name),
+                    kind="parameter",
+                    reason=StorageUnresolvedReason.PARAMETER_UNRESOLVED,
+                    detail=f"parameter mapping {storage.target_name!r}: {binding.status.value} ({binding.reason.value})",
+                    span=span,
+                )
+        return tuple(facts)
+
+    def _variable_definition_key(self, runtime: _RuntimeScope, variable: Variable) -> str | None:
+        if self._definition_key_for_node is not None:
+            found = self._definition_key_for_node.get(id(variable))
+            if found is not None:
+                return found
+        if self._definition_key_for_location is None:
+            return None
+        if runtime.ast_unit.unit_key != runtime.runtime_unit.unit_key:
+            return None
+        return self._definition_key_for_location(
+            runtime.ast_unit.unit_key,
+            runtime.scope.module_path,
+            variable.name,
+        )
+
+    def _field_definition_key(
+        self,
+        runtime: _RuntimeScope,
+        record: RecordDef,
+        field_def: FieldDef,
+    ) -> str | None:
+        del runtime, record
+        if field_def.variable is None or self._definition_key_for_node is None:
+            return None
+        return self._definition_key_for_node.get(id(field_def.variable))
+
+
+def _runtime_owner_key(mapping_key: str) -> OwnerKey:
+    return ("unit", mapping_key, None)
+
+
+def _scalar_type(datatype: ScalarDatatype | str) -> ScalarDatatype | None:
+    if isinstance(datatype, ScalarDatatype):
+        return datatype
+    normalized = normalize_builtin_datatype(str(datatype))
+    return normalized if isinstance(normalized, ScalarDatatype) else None
+
+
+def _unresolved_reason(reason: BindingReason) -> StorageUnresolvedReason:
+    if reason is BindingReason.UNKNOWN_DATATYPE:
+        return StorageUnresolvedReason.UNKNOWN_DATATYPE
+    if reason in {BindingReason.FIELD_UNKNOWN, BindingReason.FIELD_UNRESOLVED}:
+        return StorageUnresolvedReason.UNKNOWN_FIELD
+    return StorageUnresolvedReason.SOURCE_UNRESOLVED
+
+
+def _variable_modifiers(variable: Variable) -> tuple[str, ...]:
+    active: list[str] = []
+    if variable.global_var:
+        active.append("global")
+    for attribute in variable.attribute_order:
+        if attribute not in active:
+            active.append(attribute)
+    flags = (
+        ("const", variable.const),
+        ("state", variable.state),
+        ("opsave", variable.opsave),
+        ("secure", variable.secure),
+    )
+    for name, enabled in flags:
+        if enabled and name not in active:
+            active.append(name)
+    return tuple(active)
+
+
+def _field_modifiers(field_def: FieldDef) -> tuple[str, ...]:
+    if field_def.variable is not None:
+        return _variable_modifiers(field_def.variable)
+    active: list[str] = []
+    if field_def.const:
+        active.append("const")
+    if field_def.state:
+        active.append("state")
+    return tuple(active)
+
+
+def _merge_modifiers(base: tuple[str, ...], extra: tuple[str, ...]) -> tuple[str, ...]:
+    merged = list(base)
+    for modifier in extra:
+        if modifier not in merged:
+            merged.append(modifier)
+    return tuple(merged)
+
+
+def _build_mappings(
+    mappings: Sequence[ParameterMapping],
+    formals: Sequence[Variable],
+    *,
+    declaring_path: tuple[str, ...],
+    caller_path: tuple[str, ...],
+) -> tuple[MappingStorage, ...]:
+    if not mappings:
+        return ()
+    return build_mapping_storage(
+        mappings,
+        formals,
+        declaring_module=".".join(declaring_path),
+        caller_module=".".join(caller_path),
+    )
+
+
+def _scope_declarations(*groups: Sequence[Variable]) -> dict[str, Variable]:
+    table: dict[str, Variable] = {}
+    for group in groups:
+        for variable in group:
+            table.setdefault(fold_identifier(variable.name), variable)
+    return table
+
+
+def _parameter_names(parameters: Sequence[Variable]) -> tuple[str, ...]:
+    return tuple(fold_identifier(parameter.name) for parameter in parameters)
+
+
+def _generated_variables(
+    declarations: Sequence[GeneratedSequenceDeclaration],
+) -> tuple[Variable, ...]:
+    return tuple(declaration.variable for declaration in declarations)
+
+
+def _sequence_map(
+    declarations: Sequence[GeneratedSequenceDeclaration],
+) -> dict[str, GeneratedSequenceDeclaration]:
+    return {fold_identifier(declaration.name): declaration for declaration in declarations}
+
+
+def _container_generated(
+    container: BasePicture | SingleModule | ModuleTypeDef,
+) -> tuple[GeneratedSequenceDeclaration, ...]:
+    collected: list[GeneratedSequenceDeclaration] = []
+
+    def visit(node: BasePicture | SingleModule | ModuleTypeDef | FrameModule) -> None:
+        modulecode: ModuleCode | None = node.modulecode
+        if modulecode is not None:
+            collected.extend(collect_sequence_declarations(modulecode))
+        for child in node.submodules:
+            if isinstance(child, FrameModule):
+                visit(child)
+
+    visit(container)
+    return tuple(collected)
+
+
+def _mapping_source_text(storage: MappingStorage) -> str | None:
+    if storage.source_kind is MappingSourceKind.LITERAL:
+        return repr(storage.source_literal)
+    if not storage.source_segments:
+        return None
+    text = ".".join(segment.spelling for segment in storage.source_segments)
+    if storage.source_kind is MappingSourceKind.GLOBAL:
+        return f"GLOBAL {text}"
+    return text
+
+
+def _mapping_span(mappings: Sequence[ParameterMapping], index: int) -> SourceSpan | None:
+    if not 0 <= index < len(mappings):
+        return None
+    return mappings[index].span
+
+
+def build_storage_expansion(
+    units: Sequence[StorageUnitInput],
+    *,
+    moduletype_resolver: DefinitionResolver[ModuleTypeDef],
+    definition_key_for_location: Callable[[str, tuple[str, ...], str], str | None] | None = None,
+    definition_key_for_node: Mapping[int, str] | None = None,
+) -> StorageExpansion:
+    """Build the expanded storage inventory and runtime code occurrences."""
+    builder = _InventoryBuilder(
+        units,
+        moduletype_resolver=moduletype_resolver,
+        definition_key_for_location=definition_key_for_location,
+        definition_key_for_node=definition_key_for_node,
+    )
+    return builder.build()
+
+
+def build_storage_inventory(
+    units: Sequence[StorageUnitInput],
+    *,
+    moduletype_resolver: DefinitionResolver[ModuleTypeDef],
+    definition_key_for_location: Callable[[str, tuple[str, ...], str], str | None] | None = None,
+    definition_key_for_node: Mapping[int, str] | None = None,
+) -> StorageInventory:
+    """Build the expanded storage inventory for *units*.
+
+    ``mapping_key`` names each unit in the resolvers' key space while
+    ``unit_key`` names its project identity. ``definition_key_for_location``
+    and ``definition_key_for_node`` optionally connect expanded locations back
+    to resolved declaration keys.
+    """
+    return build_storage_expansion(
+        units,
+        moduletype_resolver=moduletype_resolver,
+        definition_key_for_location=definition_key_for_location,
+        definition_key_for_node=definition_key_for_node,
+    ).inventory

@@ -31,7 +31,7 @@ Draft is `.s`, `.l`, `.g`, `.p`; official is `.x`, `.z`, `.y`, `.q`. See
 | Scalar type facts and literal inference | `validation/typing.py`, `types.py` | `sattline_parser.types` |
 | Cell rendering and whole-file formatting | `formatting/` | `format_expr`, `format_source` |
 | JSON-friendly model data | `serialization.py` | `to_jsonable`, `to_json` |
-| Resolved project introspection: definitions, references, calls, target views, module trees | `project/index.py`, `project/introspection.py` | `SattLineProject.index` |
+| Resolved project introspection: definitions, references, calls, target views, module trees, instance-aware calls, expanded storage inventory | `project/index.py`, `project/introspection.py`, `project/semantic_facts.py`, `project/storage.py`, `project/instance_semantics.py` | `SattLineProject.index` |
 | Generic parser and project introspection | `cli/` | the `sattline` command |
 
 `preprocess_source` and `SourceDocument` are both importable from

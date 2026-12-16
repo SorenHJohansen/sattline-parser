@@ -189,9 +189,10 @@ def test_parse_graphics_binding_match_length_overflow_and_empty() -> None:
     binding, messages = bindings.parse_graphics_binding_match(
         overflow_match.string, line=1, match=overflow_match, line_start_offset=0
     )
-    assert messages == ()
-    assert binding is not None
-    assert binding.raw_text == "x"
+    assert binding is None
+    assert len(messages) == 1
+    assert messages[0].severity == "error"
+    assert "99" in messages[0].message
 
     empty_match = bindings.BINDING_LINE_RE.search("  Lit  True  0  ")
     assert empty_match is not None
@@ -350,7 +351,8 @@ def test_parse_graphics_text_reports_a_bad_expression_as_a_warning() -> None:
 
 def test_parse_graphics_text_reports_an_over_deep_expression_as_a_warning() -> None:
     """A recursion failure becomes a message instead of escaping the parser."""
-    model = parse_graphics_text(" Expr True 99999 " + "not " * 5000 + "x\r\n")
+    payload = "not " * 5000 + "x"
+    model = parse_graphics_text(f" Expr True {len(payload)} {payload}\r\n")
 
     assert len(model.bindings) == 1
     assert isinstance(model.bindings[0].value, str)

@@ -181,7 +181,7 @@ def test_binding_scanner_keeps_quoted_identifiers_byte_identical() -> None:
     assert bindings._normalize_graphics_expression("'Café and' and x") == "'Café and' AND x"
     assert bindings._normalize_graphics_expression("'unterminated and x") == "'unterminated and x"
     assert bindings._normalize_graphics_expression("not(and,other)") == "NOT(AND,other)"
-    model = parse_graphics_text(" Expr  True  17 'not' and Flag\n")
+    model = parse_graphics_text(" Expr  True  14 'not' and Flag\n")
     value = assert_isinstance(model.bindings[0].value, BoolOp)
     first = assert_isinstance(value.operands[0], VarRef)
     assert first.name == "'not'"
@@ -227,8 +227,10 @@ def test_binding_scanner_line_edge_cases() -> None:
     assert messages == ()
     assert parsed == ()
     overflow, overflow_messages = parse_graphics_bindings_text(" Var  True  99 x")
-    assert overflow_messages == ()
-    assert [(binding.kind, binding.raw_text) for binding in overflow] == [("var", "x")]
+    assert overflow == ()
+    assert len(overflow_messages) == 1
+    assert overflow_messages[0].severity == "error"
+    assert "99" in overflow_messages[0].message
     assert bindings._line_start_offsets("") == (0,)
 
 

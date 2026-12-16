@@ -107,6 +107,7 @@ _CAPACITY_BY_FOLDED: Final[dict[str, int]] = {
 _SPACE = 0x20
 _POSITION_ERROR = STRING_STATUS_INVALID
 _TRUNCATED = STRING_STATUS_TRUNCATED
+_UNSUPPORTED_CP1252_BYTES: Final[frozenset[int]] = frozenset({0x81, 0x8D, 0x8F, 0x90, 0x9D})
 
 
 def cp1252_encode(text: str) -> bytes:
@@ -204,17 +205,29 @@ class StringStatusEffect:
 
 @dataclass(frozen=True, slots=True)
 class StringOperationOutcome:
-    """Separate result, status effect, and argument effects of one operation."""
+    """Separate result, status effect, and argument effects of one operation.
+
+    ``unsupported_ascii_code`` is ``None`` for normal operations and holds the
+    requested byte value when an operation explicitly refuses a CP1252
+    undefined byte. Such an outcome preserves its argument state unchanged and
+    does not report success.
+    """
 
     operation: str
     result: int | float | bool | None = None
     status: StringStatusEffect | None = None
     effects: tuple[StringArgumentEffect, ...] = ()
+    unsupported_ascii_code: int | None = None
 
     @property
     def status_code(self) -> int | None:
         """Written status code, or ``None`` when the operation has no status."""
         return None if self.status is None else self.status.code
+
+    @property
+    def is_unsupported_ascii_byte(self) -> bool:
+        """Whether this outcome explicitly refused an unsupported byte."""
+        return self.unsupported_ascii_code is not None
 
     def state(self, parameter: str) -> StringValue | None:
         """Final state of a named string argument, if it was an argument."""
@@ -289,6 +302,7 @@ def _outcome(
     status: int = STRING_STATUS_SUCCESS,
     result: int | float | bool | None = None,
     effects: Sequence[tuple[str, StringValue]] = (),
+    unsupported_ascii_code: int | None = None,
 ) -> StringOperationOutcome:
     status_effect = None if status_parameter is None else StringStatusEffect(parameter=status_parameter, code=status)
     argument_effects = tuple(StringArgumentEffect(parameter=name, value=value) for name, value in effects)
@@ -297,6 +311,7 @@ def _outcome(
         result=result,
         status=status_effect,
         effects=argument_effects,
+        unsupported_ascii_code=unsupported_ascii_code,
     )
 
 
@@ -377,6 +392,14 @@ def insert_ascii(string: StringValue, ascii_code: int) -> StringOperationOutcome
             status_parameter="Status",
             status=_POSITION_ERROR,
             effects=(("Str", updated),),
+        )
+    if ascii_code in _UNSUPPORTED_CP1252_BYTES:
+        return _outcome(
+            "insert_ascii",
+            status_parameter="Status",
+            status=_POSITION_ERROR,
+            effects=(("Str", string),),
+            unsupported_ascii_code=ascii_code,
         )
     if string.cursor > string.capacity:
         return _outcome(

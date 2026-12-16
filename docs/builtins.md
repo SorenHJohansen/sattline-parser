@@ -183,7 +183,7 @@ This keeps status and argument effects independent of parsed expressions.
 | Length/capacity get | `StringLength`, `MaxStringLength` | Preserve the cursor and take no status argument |
 | Clear | `ClearString` | Empty text, cursor 1, capacity unchanged |
 | ASCII read | `GetASCII` | Byte at cursor advances except at capacity; out of range returns space and error |
-| ASCII insert | `InsertASCII` | Byte 0 to 255; shifts or pads; error advances cursor while text stays unchanged |
+| ASCII insert | `InsertASCII` | Byte 0 to 255; shifts or pads; error advances cursor while text stays unchanged; the five CP1252-undefined bytes (`0x81`, `0x8D`, `0x8F`, `0x90`, `0x9D`) return an explicit unsupported-byte outcome that preserves the argument unchanged |
 | Blank insert | `PutBlanks` | Negative or overflow fails before edit; success advances; zero count can pad to cursor |
 | String insert | `InsertString` | Reads source from position 1, preserves source cursor; success advances destination; truncation can leave cursor at the original position |
 | Cut | `CutString` | Removes from cursor, shifts tail, keeps cut position; zero count at end succeeds |
@@ -195,6 +195,12 @@ This keeps status and argument effects independent of parsed expressions.
 | Match | `StringMatch` | Pattern supports `*`; search reads from cursor and can update it on match; known size rejection |
 | Equal | `EqualString` | Full byte length and optional case-insensitive comparison; preserves cursors |
 | National case conversion | `NationalLowerCase`, `NationalUpperCase` | Destination cursor clamps source position to result length; nation code and truncation are checked |
+
+An unsupported byte from `InsertASCII` sets `StringOperationOutcome.unsupported_ascii_code`
+to the requested value and `is_unsupported_ascii_byte` to `True`; the outcome
+does not report success and its `"Str"` effect keeps the original value. The
+precise native SattLine result for those five undefined CP1252 bytes remains
+unconfirmed, so no storage or status behavior is invented for them.
 
 Unknown conversions, mutable `ConstString` behavior, formatting edge cases, and
 partial conversions stay outside the table because their behavior is not

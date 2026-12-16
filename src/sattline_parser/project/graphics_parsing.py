@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Literal
 
 from sattline_parser.models.ast_model import (
+    GraphicsBinding,
     GraphicsPayloadPositionMap,
     ScalarDatatype,
     SourceSpan,
@@ -27,6 +28,7 @@ from .formats import (
     find_companion_beside,
 )
 from .graphics_bindings import (
+    _coerce_graphics_literal,
     datatype_name,
     effective_native_text,
     encode_payload_bytes,
@@ -34,7 +36,7 @@ from .graphics_bindings import (
     parse_graphics_expression_payload,
     parse_graphics_literal_payload,
 )
-from .graphics_cursor import GraphicsCursor, GraphicsCursorError, GraphicsParseMode
+from .graphics_cursor import CursorMark, GraphicsCursor, GraphicsCursorError, GraphicsParseMode
 from .graphics_paths import (
     GraphicsModuleDependency,
     GraphicsModulePathError,
@@ -169,10 +171,91 @@ def _binding_kind(written_kind: str, folded: str, cursor: GraphicsCursor) -> Lit
     raise _failure(f"unknown binding kind {written_kind!r}", cursor)
 
 
+@dataclass(slots=True)
+class _BindingCollector:
+    """Collect authoritative bindings and expression messages as the cursor reads."""
+
+    bindings: list[GraphicsBinding]
+    messages: list[GraphicsMessage]
+
+    def add(self, field: GraphicsFieldBinding) -> None:
+        binding = _graphics_binding_from_field(field)
+        if binding is not None:
+            self.bindings.append(binding)
+
+
+def _graphics_binding_from_field(field: GraphicsFieldBinding) -> GraphicsBinding | None:
+    """Project one cursor-read field binding onto the public binding model.
+
+    ``None`` bindings and empty payloads are wire fields, not discovered
+    binding values; keep them out of ``GraphicsModel.bindings`` just as the
+    standalone scanner did. The payload span, for both top-level and record
+    bindings, points at the payload rather than the whole wire binding.
+    """
+    if field.kind == "none":
+        return None
+    normalized = field.normalized_payload
+    display_payload = (normalized if normalized is not None else (field.payload or "")).rstrip()
+    if not display_payload:
+        return None
+    span = field.position_map.span(0, len(display_payload)) if field.position_map is not None else field.span
+    if field.kind == "var":
+        value: object = {"var_name": display_payload, "span": span}
+        parsed_value: object = value
+    else:
+        value = field.parsed_value
+        parsed_value = field.parsed_value
+    return GraphicsBinding(
+        kind=field.kind,
+        raw_text=display_payload,
+        value=value,
+        span=span,
+        stored_value=field.stored_value,
+        declared_length=field.declared_length,
+        separator=field.separator,
+        payload=field.payload,
+        payload_bytes=field.payload_bytes,
+        effective_text=field.effective_text,
+        expected_datatype=field.expected_datatype,
+        parsed_value=parsed_value,
+        conversion=field.conversion,
+        normalized_payload=field.normalized_payload,
+        position_map=field.position_map,
+    )
+
+
+def _parse_binding_value(
+    *,
+    kind: Literal["none", "var", "lit", "expr"],
+    display_payload: str,
+    expected_datatype: ScalarDatatype | str | None,
+    payload_mark: CursorMark,
+    position_map: GraphicsPayloadPositionMap,
+    collector: _BindingCollector | None,
+) -> tuple[object | None, str]:
+    if kind == "lit":
+        if expected_datatype is None:
+            return _coerce_graphics_literal(display_payload), "inferred"
+        return parse_graphics_literal_payload(display_payload, expected_datatype)
+    if kind == "var":
+        return None, "target"
+    expression = parse_graphics_expression_payload(
+        display_payload,
+        line=payload_mark.line,
+        column=payload_mark.column,
+        start=payload_mark.offset,
+        position_map=position_map,
+    )
+    if collector is not None:
+        collector.messages.extend(expression.messages)
+    return expression.value, expression.conversion
+
+
 def _read_binding(
     cursor: GraphicsCursor,
     *,
     expected_datatype: ScalarDatatype | str | None = None,
+    collector: _BindingCollector | None = None,
 ) -> GraphicsFieldBinding:
     start = cursor.mark()
     written_kind = cursor.read_word()
@@ -209,24 +292,17 @@ def _read_binding(
             offset=payload_mark.offset,
         )
         normalized_payload = position_map.normalized_text
-        if kind == "lit":
-            parsed_value, conversion = parse_graphics_literal_payload(normalized_payload, expected_datatype)
-        elif kind == "var":
-            parsed_value = None
-            conversion = "target"
-        else:
-            expression = parse_graphics_expression_payload(
-                normalized_payload,
-                line=payload_mark.line,
-                column=payload_mark.column,
-                start=payload_mark.offset,
-                position_map=position_map,
-            )
-            parsed_value = expression.value
-            conversion = expression.conversion
+        parsed_value, conversion = _parse_binding_value(
+            kind=kind,
+            display_payload=normalized_payload.rstrip(),
+            expected_datatype=expected_datatype,
+            payload_mark=payload_mark,
+            position_map=position_map,
+            collector=collector,
+        )
     end = cursor.mark()
     raw_text = cursor.text[start.offset : end.offset]
-    return GraphicsFieldBinding(
+    binding = GraphicsFieldBinding(
         kind=kind,
         written_kind=written_kind,
         stored_value=stored_value,
@@ -245,6 +321,9 @@ def _read_binding(
         normalized_payload=normalized_payload,
         position_map=position_map,
     )
+    if collector is not None:
+        collector.add(binding)
+    return binding
 
 
 def _consume_line(cursor: GraphicsCursor) -> None:
@@ -263,8 +342,12 @@ def _read_int_on_line(cursor: GraphicsCursor) -> int:
     return value
 
 
-def _read_enable_and_xy(cursor: GraphicsCursor) -> tuple[GraphicsFieldBinding, float, float]:
-    enable = _read_binding(cursor, expected_datatype=ScalarDatatype.BOOLEAN)
+def _read_enable_and_xy(
+    cursor: GraphicsCursor,
+    *,
+    collector: _BindingCollector | None = None,
+) -> tuple[GraphicsFieldBinding, float, float]:
+    enable = _read_binding(cursor, expected_datatype=ScalarDatatype.BOOLEAN, collector=collector)
     try:
         x = cursor.read_real()
         y = cursor.read_real()
@@ -351,6 +434,7 @@ def _read_curve_bindings_line(
     *,
     missing_message: str,
     leading_int: bool,
+    collector: _BindingCollector | None = None,
 ) -> list[GraphicsFieldBinding]:
     line_no = cursor.line
     line_offset = cursor.offset
@@ -365,20 +449,25 @@ def _read_curve_bindings_line(
         word = _peek_word(cursor)
         if word is None or word.casefold() not in _BINDING_KINDS:
             break
-        bindings.append(_read_binding(cursor))
+        bindings.append(_read_binding(cursor, collector=collector))
     cursor.read_rest_of_line()
     _consume_line(cursor)
     return bindings
 
 
-def _parse_history_curve(cursor: GraphicsCursor, *, start_line: int) -> GraphicsHistoryCurve:
+def _parse_history_curve(
+    cursor: GraphicsCursor,
+    *,
+    start_line: int,
+    collector: _BindingCollector | None = None,
+) -> GraphicsHistoryCurve:
     raw_lines: list[GraphicsRawLine] = []
     line_text = cursor.peek_line()
     if line_text is None:
         raise _failure("unexpected end of HistoryGraph curve", cursor)
     raw_lines.append(_raw_line(start_line, cursor.line_offset, line_text))
     ordinal = _read_int_token(cursor)
-    variable = _read_binding(cursor)
+    variable = _read_binding(cursor, collector=collector)
     cursor.read_rest_of_line()
     _consume_line(cursor)
     colour_bindings = _read_curve_bindings_line(
@@ -386,12 +475,14 @@ def _parse_history_curve(cursor: GraphicsCursor, *, start_line: int) -> Graphics
         raw_lines,
         missing_message="HistoryGraph curve is missing its colour bindings",
         leading_int=True,
+        collector=collector,
     )
     journal_bindings = _read_curve_bindings_line(
         cursor,
         raw_lines,
         missing_message="HistoryGraph curve is missing journal bindings",
         leading_int=False,
+        collector=collector,
     )
     if len(journal_bindings) < 3:
         raise _failure("HistoryGraph curve has an incomplete journal binding group", cursor)
@@ -401,7 +492,7 @@ def _parse_history_curve(cursor: GraphicsCursor, *, start_line: int) -> Graphics
     if line3_text is None or line3_text.strip() == _RECORD_TERMINATOR:
         raise _failure("HistoryGraph curve is missing its journal tag", cursor)
     raw_lines.append(_raw_line(line3_no, line3_offset, line3_text))
-    journal_tag = _read_binding(cursor)
+    journal_tag = _read_binding(cursor, collector=collector)
     cursor.read_rest_of_line()
     _consume_line(cursor)
     while True:
@@ -435,8 +526,9 @@ def _parse_history_graph(
     record_index: int,
     start_line: int,
     start_offset: int,
+    collector: _BindingCollector | None = None,
 ) -> tuple[GraphicsHistoryGraphRecord, int]:
-    enable, x, y = _read_enable_and_xy(cursor)
+    enable, x, y = _read_enable_and_xy(cursor, collector=collector)
     width, height, _rest = _read_wh(cursor)
     header_line, _header_text = _read_raw_line(cursor, context="HistoryGraph header")
     curves: list[GraphicsHistoryCurve] = []
@@ -459,7 +551,7 @@ def _parse_history_graph(
         if subtype not in _HISTORY_GROUP_SIZES:
             raise _failure(f"unknown HistoryGraph subrecord subtype {subtype}", cursor)
         if subtype == 3:
-            curves.append(_parse_history_curve(cursor, start_line=group_line))
+            curves.append(_parse_history_curve(cursor, start_line=group_line, collector=collector))
             continue
         size = _HISTORY_GROUP_SIZES[subtype]
         raw_lines: list[GraphicsRawLine] = []
@@ -586,8 +678,9 @@ def _parse_bar_graph(
     record_index: int,
     start_line: int,
     messages: list[GraphicsMessage],
+    collector: _BindingCollector | None = None,
 ) -> tuple[GraphicsBarGraphRecord, int]:
-    enable, x, y = _read_enable_and_xy(cursor)
+    enable, x, y = _read_enable_and_xy(cursor, collector=collector)
     width, height, _rest = _read_wh(cursor, allow_trailing=True)
     header_lines, header_end_line = _read_bar_header(cursor, start_line=start_line)
     if header_end_line is not None:
@@ -678,14 +771,15 @@ def _parse_string_selector(
     width: float,
     height: float,
     frame_colour: int,
+    collector: _BindingCollector | None = None,
 ) -> tuple[GraphicsStringSelectorRecord, int]:
     label = cursor.read_line()
     default = cursor.read_line()
     label_aux = _read_int_on_line(cursor)
     alignment_stored = _read_int_on_line(cursor)
-    integer_selector = _read_binding(cursor, expected_datatype=ScalarDatatype.INTEGER)
+    integer_selector = _read_binding(cursor, expected_datatype=ScalarDatatype.INTEGER, collector=collector)
     _consume_line(cursor)
-    display_colour_binding = _read_binding(cursor, expected_datatype=ScalarDatatype.INTEGER)
+    display_colour_binding = _read_binding(cursor, expected_datatype=ScalarDatatype.INTEGER, collector=collector)
     _consume_line(cursor)
     count = _read_int_on_line(cursor)
     if count < 0:
@@ -848,6 +942,7 @@ def _read_picture_entry(
     *,
     record_index: int,
     start_line: int,
+    collector: _BindingCollector | None = None,
 ) -> tuple[GraphicsPictureEntry, GraphicsPathRow]:
     if cursor.peek_line() is None:
         raise _unterminated(start_line)
@@ -858,7 +953,7 @@ def _read_picture_entry(
     flag = _read_int_token(cursor)
     if flag != 0:
         binding_start = cursor.mark()
-        binding = _read_binding(cursor, expected_datatype=ScalarDatatype.STRING)
+        binding = _read_binding(cursor, expected_datatype=ScalarDatatype.STRING, collector=collector)
         _consume_line(cursor)
         target = GraphicsPictureTarget(
             representation="bound",
@@ -920,24 +1015,35 @@ def _read_picture_entries(
     record_index: int,
     count: int,
     start_line: int,
+    collector: _BindingCollector | None = None,
 ) -> tuple[list[GraphicsPictureEntry], list[GraphicsPathRow], list[int]]:
     entries: list[GraphicsPictureEntry] = []
     path_rows: list[GraphicsPathRow] = []
     path_row_lines: list[int] = []
     for _ in range(count):
-        entry, row = _read_picture_entry(cursor, record_index=record_index, start_line=start_line)
+        entry, row = _read_picture_entry(
+            cursor,
+            record_index=record_index,
+            start_line=start_line,
+            collector=collector,
+        )
         entries.append(entry)
         path_rows.append(row)
         path_row_lines.append(entry.line)
     return entries, path_rows, path_row_lines
 
 
-def _read_picture_otherwise(cursor: GraphicsCursor, *, start_line: int) -> GraphicsPictureTarget:
+def _read_picture_otherwise(
+    cursor: GraphicsCursor,
+    *,
+    start_line: int,
+    collector: _BindingCollector | None = None,
+) -> GraphicsPictureTarget:
     if cursor.peek_line() is None:
         raise _unterminated(start_line)
     flag = _read_int_token(cursor)
     if flag != 0:
-        binding = _read_binding(cursor, expected_datatype=ScalarDatatype.STRING)
+        binding = _read_binding(cursor, expected_datatype=ScalarDatatype.STRING, collector=collector)
         _consume_line(cursor)
         return GraphicsPictureTarget(
             representation="bound",
@@ -990,9 +1096,10 @@ def _parse_picture_display(
     height: float,
     frame_colour: int,
     syntax_version: str | None,
+    collector: _BindingCollector | None = None,
 ) -> tuple[GraphicsPictureDisplayRecord, int]:
-    integer_index_binding = _read_binding(cursor, expected_datatype=ScalarDatatype.INTEGER)
-    display_colour_binding = _read_binding(cursor, expected_datatype=ScalarDatatype.INTEGER)
+    integer_index_binding = _read_binding(cursor, expected_datatype=ScalarDatatype.INTEGER, collector=collector)
+    display_colour_binding = _read_binding(cursor, expected_datatype=ScalarDatatype.INTEGER, collector=collector)
     count = _read_int_token(cursor)
     _consume_line(cursor)
     if count < 0:
@@ -1002,11 +1109,12 @@ def _parse_picture_display(
         record_index=record_index,
         count=count,
         start_line=start_line,
+        collector=collector,
     )
-    default_picture = _read_picture_otherwise(cursor, start_line=start_line)
+    default_picture = _read_picture_otherwise(cursor, start_line=start_line, collector=collector)
     if cursor.peek_line() is None:
         raise _unterminated(start_line)
-    zoom_binding = _read_binding(cursor, expected_datatype=ScalarDatatype.BOOLEAN)
+    zoom_binding = _read_binding(cursor, expected_datatype=ScalarDatatype.BOOLEAN, collector=collector)
     _consume_line(cursor)
     zoom_in = _binding_bool(zoom_binding, cursor)
     keep_shape, keep_shape_present, end_line = _read_picture_keep_shape(cursor, start_line=start_line)
@@ -1048,8 +1156,9 @@ def _parse_family_five(
     start_line: int,
     start_offset: int,
     syntax_version: str | None,
+    collector: _BindingCollector | None = None,
 ) -> tuple[GraphicsStringSelectorRecord | GraphicsPictureDisplayRecord, int]:
-    enable, x, y = _read_enable_and_xy(cursor)
+    enable, x, y = _read_enable_and_xy(cursor, collector=collector)
     width, height, _rest = _read_wh(cursor)
     frame_colour = _read_int_on_line(cursor)
     subtype = _read_int_on_line(cursor)
@@ -1065,6 +1174,7 @@ def _parse_family_five(
             width=width,
             height=height,
             frame_colour=frame_colour,
+            collector=collector,
         )
     if subtype == 2:
         return _parse_picture_display(
@@ -1079,6 +1189,7 @@ def _parse_family_five(
             height=height,
             frame_colour=frame_colour,
             syntax_version=syntax_version,
+            collector=collector,
         )
     raise _failure(f"unknown family 5 subtype {subtype}", cursor)
 
@@ -1107,6 +1218,7 @@ def _raw_record_from_tail(
 
 @dataclass(slots=True)
 class _ParsedRecords:
+    bindings: list[GraphicsBinding]
     history_graphs: list[GraphicsHistoryGraphRecord]
     bar_graphs: list[GraphicsBarGraphRecord]
     alarm_lists: list[GraphicsAlarmListRecord]
@@ -1127,6 +1239,7 @@ def _parse_family_five_record(
     record_index: int,
     start_line: int,
     start_offset: int,
+    collector: _BindingCollector | None = None,
 ) -> int:
     syntax_version = None if parsed.header is None else parsed.header.syntax_version
     family_five, end_line = _parse_family_five(
@@ -1135,6 +1248,7 @@ def _parse_family_five_record(
         start_line=start_line,
         start_offset=start_offset,
         syntax_version=syntax_version,
+        collector=collector,
     )
     if isinstance(family_five, GraphicsStringSelectorRecord):
         parsed.string_selectors.append(family_five)
@@ -1151,6 +1265,7 @@ def _parse_record_family(
     record_index: int,
     start_line: int,
     start_offset: int,
+    collector: _BindingCollector | None = None,
 ) -> int:
     if family == "1":
         history, end_line = _parse_history_graph(
@@ -1158,6 +1273,7 @@ def _parse_record_family(
             record_index=record_index,
             start_line=start_line,
             start_offset=start_offset,
+            collector=collector,
         )
         parsed.history_graphs.append(history)
         return end_line
@@ -1167,6 +1283,7 @@ def _parse_record_family(
             record_index=record_index,
             start_line=start_line,
             messages=parsed.messages,
+            collector=collector,
         )
         parsed.bar_graphs.append(bar_graph)
         return end_line
@@ -1180,6 +1297,7 @@ def _parse_record_family(
         record_index=record_index,
         start_line=start_line,
         start_offset=start_offset,
+        collector=collector,
     )
 
 
@@ -1206,6 +1324,65 @@ def _record_position_failure(
         parsed.raw_records.append(_raw_record_from_tail(text, start_offset=failure_offset, start_line=start_line))
 
 
+def _read_composite_record(
+    cursor: GraphicsCursor,
+    parsed: _ParsedRecords,
+    collector: _BindingCollector,
+    *,
+    text: str,
+    family: str,
+    record_index: int,
+    mode: GraphicsParseMode,
+) -> tuple[int, bool]:
+    start_line = cursor.line
+    start_offset = cursor.offset
+    cursor.read_line()
+    next_record_index = record_index + 1
+    try:
+        end_line = _parse_record_family(
+            cursor,
+            parsed,
+            family=family,
+            record_index=next_record_index,
+            start_line=start_line,
+            start_offset=start_offset,
+            collector=collector,
+        )
+    except (_RecordPositionError, GraphicsCursorError) as exc:
+        failure: _RecordPositionError | GraphicsCursorError = (
+            _unterminated(start_line) if "unexpected end" in exc.message else exc
+        )
+        _record_position_failure(
+            parsed,
+            text=text,
+            exc=failure,
+            mode=mode,
+            failure_offset=start_offset,
+            start_line=start_line,
+        )
+        return record_index, False
+    parsed.composite_records.append(
+        GraphicsCompositeRecord(
+            record_index=next_record_index,
+            family_code=family,
+            start_line=start_line,
+            end_line=end_line,
+        )
+    )
+    return next_record_index, True
+
+
+def _read_top_level_binding_line(cursor: GraphicsCursor, collector: _BindingCollector) -> None:
+    """Read one top-level line of ``Var`` / ``Expr`` / ``Lit`` / ``None`` values."""
+    while True:
+        word = _peek_word(cursor)
+        if word is None or word.casefold() not in _BINDING_KINDS:
+            break
+        _read_binding(cursor, collector=collector)
+    cursor.read_rest_of_line()
+    _consume_line(cursor)
+
+
 def _scan_graphics_records(
     text: str,
     *,
@@ -1213,6 +1390,7 @@ def _scan_graphics_records(
 ) -> _ParsedRecords:
     cursor = GraphicsCursor(text)
     parsed = _ParsedRecords(
+        bindings=[],
         history_graphs=[],
         bar_graphs=[],
         alarm_lists=[],
@@ -1225,6 +1403,7 @@ def _scan_graphics_records(
         position_lost=False,
         raw_tail=None,
     )
+    collector = _BindingCollector(bindings=parsed.bindings, messages=parsed.messages)
     record_index = 0
     header_candidate = True
     while True:
@@ -1245,40 +1424,16 @@ def _scan_graphics_records(
             continue
         header_candidate = False
         if stripped in _COMPOSITE_RECORD_FAMILIES:
-            start_line = cursor.line
-            start_offset = cursor.offset
-            cursor.read_line()
-            record_index += 1
-            try:
-                end_line = _parse_record_family(
-                    cursor,
-                    parsed,
-                    family=stripped,
-                    record_index=record_index,
-                    start_line=start_line,
-                    start_offset=start_offset,
-                )
-                parsed.composite_records.append(
-                    GraphicsCompositeRecord(
-                        record_index=record_index,
-                        family_code=stripped,
-                        start_line=start_line,
-                        end_line=end_line,
-                    )
-                )
-            except (_RecordPositionError, GraphicsCursorError) as exc:
-                if "unexpected end" in exc.message:
-                    failure: _RecordPositionError | GraphicsCursorError = _unterminated(start_line)
-                else:
-                    failure = exc
-                _record_position_failure(
-                    parsed,
-                    text=text,
-                    exc=failure,
-                    mode=mode,
-                    failure_offset=start_offset,
-                    start_line=start_line,
-                )
+            record_index, continued = _read_composite_record(
+                cursor,
+                parsed,
+                collector,
+                text=text,
+                family=stripped,
+                record_index=record_index,
+                mode=mode,
+            )
+            if not continued:
                 return parsed
             continue
         if stripped.lstrip("+-").isdigit():
@@ -1298,6 +1453,23 @@ def _scan_graphics_records(
                 parsed.raw_tail = text[start_offset:]
                 parsed.raw_records.append(_raw_record_from_tail(text, start_offset=start_offset, start_line=start_line))
             return parsed
+        first_word = stripped.split(None, 1)[0]
+        if first_word.casefold() in _BINDING_KINDS:
+            start_line = cursor.line
+            start_offset = cursor.offset
+            try:
+                _read_top_level_binding_line(cursor, collector)
+            except (_RecordPositionError, GraphicsCursorError) as exc:
+                _record_position_failure(
+                    parsed,
+                    text=text,
+                    exc=exc,
+                    mode=mode,
+                    failure_offset=start_offset,
+                    start_line=start_line,
+                )
+                return parsed
+            continue
         cursor.read_line()
     return parsed
 
@@ -1305,21 +1477,22 @@ def _scan_graphics_records(
 def parse_graphics_text(text: str, *, mode: GraphicsParseMode = GraphicsParseMode.STRICT) -> GraphicsModel:
     """Scan ``.g`` / ``.y`` companion text into a ``GraphicsModel``.
 
-    Every line is offered to the binding scanner, which understands the
-    ``Var`` / ``Expr`` / ``Lit`` forms. Named records are read sequentially
-    with :class:`GraphicsCursor`. Malformed content and expression failures are
-    reported as ``GraphicsMessage`` values rather than raised.
+    Bindings are collected sequentially by :class:`GraphicsCursor` from valid
+    top-level binding lines and record fields. The independent regex scanner
+    runs only to expose explicitly uncertain ``inspection_bindings``; its
+    matches never enter ``bindings`` or the authoritative message list.
+    Malformed content and expression failures are reported as
+    ``GraphicsMessage`` values rather than raised.
     """
-    bindings, binding_messages = parse_graphics_bindings_text(text)
-    messages: list[GraphicsMessage] = list(binding_messages)
+    inspection_bindings, _ = parse_graphics_bindings_text(text)
     parsed = _scan_graphics_records(text, mode=mode)
-    messages.extend(parsed.messages)
     module_dependencies = tuple(
         dependency for record in parsed.picture_displays for dependency in record.module_dependencies
     )
     return GraphicsModel(
-        messages=tuple(messages),
-        bindings=bindings,
+        messages=tuple(parsed.messages),
+        bindings=tuple(parsed.bindings),
+        inspection_bindings=inspection_bindings,
         module_dependencies=module_dependencies,
         composite_records=tuple(parsed.composite_records),
         picture_display_records=tuple(parsed.picture_displays),

@@ -51,6 +51,8 @@
 | `fuzzing/fuzz_harness.py` | Standalone fuzz harness |
 | `src/sattline_parser/cli/` | `sattline` command line (never edits a source tree): one module per subcommand in `cli/cmds/` |
 | `src/sattline_parser/project/` | Project layer: discovery, resolution, `.g`/`.y` graphics and `.p`/`.q` distribution companions, per-program validation, provenance, caches, resolved index, semantic facts, `SattLineProject` |
+| `src/sattline_parser/project/storage.py` | Expanded module instances, recursive record storage, effective storage identities/modifiers, aliases, unresolved storage |
+| `src/sattline_parser/project/instance_semantics.py` | Instance-aware call specialization through module-type parameter mappings |
 | `src/sattline_parser/builtins/` | Builtin function signatures, record field specs, and native string operation facts |
 | `src/sattline_parser/validation/` | Validator rules, diagnostics, immutable scopes, mapping storage, type graph, builtin call checks |
 | `src/sattline_parser/source_document.py` | Source provenance: original/normalized text + source map, span remapping |
