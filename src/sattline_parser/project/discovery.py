@@ -9,8 +9,10 @@ dependency resolution build on it.
 
 from __future__ import annotations
 
+import errno
 import ntpath
 import os
+import stat
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,19 +79,45 @@ def _names_configured_root(path_key: str, root: Path) -> bool:
     working: the cache stores the resolved path at write time, which matches
     the resolved key, while an exact spelling matches the lexical text.
     """
-    return path_key == _lexical_path_key(root) or path_key == _lookup_path_key(root)
+    if path_key == _lexical_path_key(root):
+        return True
+    resolved_root = _resolved(root)
+    return resolved_root is not None and path_key == _lexical_path_key(resolved_root)
 
 
-def _is_regular_file(path: Path) -> bool:
-    """``Path.is_file`` that treats an unusable path as a miss.
+#: Stat errors that mean "there is no artifact at this path". Any other
+#: failure (permission denied, I/O error) is an input problem and must surface
+#: instead of silently becoming a missing artifact.
+_ABSENT_STAT_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG, errno.ELOOP})
 
-    Python 3.12 propagates ``ENAMETOOLONG`` from ``stat`` for a candidate built
-    from a legal but very long unit name. That is a miss, not an internal error.
+
+def _is_regular_file(path: Path, *, base: Path | None = None) -> bool:
+    """Whether *path* is a regular file inside *base*, treating absence as a miss.
+
+    ``stat`` is called directly rather than through ``Path.is_file`` so a
+    permission or I/O error can be distinguished from absence. With *base*, a
+    symlink whose target resolves outside *base* is rejected.
     """
     try:
-        return path.is_file()
-    except OSError:
+        status = path.stat()
+    except OSError as exc:
+        if exc.errno in _ABSENT_STAT_ERRNOS:
+            return False
+        raise
+    if not stat.S_ISREG(status.st_mode):
         return False
+    return base is None or _is_relative_to(path, base)
+
+
+def _regular_or_root_error(path: Path, *, base: Path) -> bool:
+    """Check *path* and report an unreadable base as a load error."""
+    try:
+        return _is_regular_file(path, base=base)
+    except OSError as exc:
+        raise ProjectLoadError(
+            base.name or str(base),
+            f"cannot read {base}: {exc.strerror or exc}",
+        ) from exc
 
 
 def _is_relative_to(path: Path | None, root: Path | None) -> bool:
@@ -196,18 +224,30 @@ class SourceIndex:
         collisions: dict[tuple[str, str], NameCollision] = {}
         unusable: list[Path] = []
         try:
-            present = base.exists() and base.is_dir()
+            status = base.stat()
+            present = stat.S_ISDIR(status.st_mode)
             # Sorted so the collision winner does not depend on directory order.
             entries = sorted(base.iterdir(), key=lambda entry: entry.name) if present else []
         except OSError as exc:
-            # A configured root that cannot be read is an input problem, not an
-            # internal error: report it as a load failure about that root.
-            raise ProjectLoadError(
-                base.name or str(base),
-                f"cannot read {base}: {exc.strerror or exc}",
-            ) from exc
+            if exc.errno in _ABSENT_STAT_ERRNOS:
+                entries = []
+            else:
+                # A configured root that cannot be read is an input problem,
+                # not an internal error: report it as a load failure about that
+                # root.
+                raise ProjectLoadError(
+                    base.name or str(base),
+                    f"cannot read {base}: {exc.strerror or exc}",
+                ) from exc
         for entry in entries:
-            if not _is_regular_file(entry):
+            try:
+                regular = _is_regular_file(entry, base=base)
+            except OSError as exc:
+                raise ProjectLoadError(
+                    base.name or str(base),
+                    f"cannot read {base}: {exc.strerror or exc}",
+                ) from exc
+            if not regular:
                 continue
             ext = entry.suffix.lower()
             if ext not in self.INDEXED_EXTENSIONS:
@@ -232,13 +272,23 @@ class SourceIndex:
         return index
 
     def find_in_index(self, *, base: Path, name: str, extensions: Sequence[str]) -> Path | None:
-        entries = self._get_base_index(base).get(UnitIdentity.of(name).key)
+        folded = UnitIdentity.of(name).key
+        entries = self._get_base_index(base).get(folded)
         if not entries:
             return None
         for ext in extensions:
             path = entries.get(ext)
             if path is not None:
-                return path
+                if _regular_or_root_error(path, base=base):
+                    return path
+                continue
+            # A higher-priority extension that appeared after the directory
+            # snapshot must beat a lower-priority indexed candidate, so a warm
+            # index and a cold lookup agree.
+            candidate = base / f"{name}{ext}"
+            if _regular_or_root_error(candidate, base=base):
+                entries[ext] = candidate
+                return candidate
         return None
 
     def collisions_for_base(self, base: Path, name: str) -> tuple[NameCollision, ...]:
@@ -400,20 +450,16 @@ class ProjectLookup:
             self._dbg(f"Refusing {kind} name {name!r}: a unit name may not carry a path")
             return None
         indexed = self._index.find_in_index(base=base, name=name, extensions=extensions)
-        if indexed is not None and _is_regular_file(indexed):
+        if indexed is not None and _regular_or_root_error(indexed, base=base):
             self._dbg(f"Using ordered lookup file: {indexed}")
             self._remember(kind, name, base, indexed.suffix.lower())
             return indexed
         for ext in extensions:
             candidate = base / f"{name}{ext}"
-            # Only a regular file is an artifact: a directory or a FIFO named
-            # like a body must not shadow a real body in a later root, and a
-            # FIFO must never be opened. The parent must stay inside the base,
-            # so a traversal spelling is still refused when the name guard is
-            # bypassed. The candidate itself may be a symlink to a body outside
-            # the base; that is a deliberate layout and both lookup paths accept
-            # it.
-            if _is_regular_file(candidate) and _is_relative_to(candidate.parent, base):
+            # Only a regular file that resolves inside the base is an artifact:
+            # a directory, a FIFO, or a symlink escaping the root must not
+            # shadow a real body in a later root.
+            if _regular_or_root_error(candidate, base=base):
                 self._dbg(f"Using ordered lookup file: {candidate}")
                 self._remember(kind, name, base, ext)
                 self._index.add(base=base, name=name, path=candidate)
@@ -484,7 +530,7 @@ class ProjectLookup:
         # fall through to a coarser extension. A stale index only costs a full
         # ordered scan: the caller forgets the entry and rescans.
         found = self._index.find_in_index(base=base, name=name, extensions=extensions)
-        if found is not None and _is_regular_file(found):
+        if found is not None and _regular_or_root_error(found, base=base):
             self._dbg(f"Using cached {kind} file: {found}")
             self._remember(kind, name, base, found.suffix.lower())
             return found, base

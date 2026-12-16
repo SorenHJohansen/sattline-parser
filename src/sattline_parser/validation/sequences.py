@@ -145,6 +145,7 @@ def _check_body(
     errors: list[Diagnostic],
     *,
     transition_construct: str = ALTERNATIVE_BODY,
+    step_construct: str = "PARALLELSEQ branch",
 ) -> None:
     if shape == CLOSED:
         _check_closed(items, errors)
@@ -153,7 +154,7 @@ def _check_body(
     elif shape == OPEN:
         _check_open(items, errors)
     else:
-        _check_step_body(items, errors)
+        _check_step_body(items, errors, step_construct)
     _check_nested(items, errors)
 
 
@@ -169,7 +170,12 @@ def _check_nested(items: list[SFCBodyItem], errors: list[Diagnostic]) -> None:
         elif isinstance(item, SFCTransitionSub):
             _check_body(item.body, TRANSITION_BODY, errors, transition_construct=SUB_TRANSITION_BODY)
         elif isinstance(item, SFCSubsequence):
-            _check_body(item.body, CLOSED if item.kind == "sequence" else STEP_BODY, errors)
+            _check_body(
+                item.body,
+                CLOSED if item.kind == "sequence" else STEP_BODY,
+                errors,
+                step_construct="SUBSEQSTEP body",
+            )
 
 
 def _check_closed(items: list[SFCBodyItem], errors: list[Diagnostic]) -> None:
@@ -184,10 +190,12 @@ def _check_closed(items: list[SFCBodyItem], errors: list[Diagnostic]) -> None:
         )
         return
     expecting_unit = True
+    last_step: SFCBodyItem | None = None
     for position, item in elements:
         if expecting_unit:
             if position == STEP:
                 expecting_unit = False
+                last_step = item
             elif position == TRANSITION:
                 errors.append(_step_before_transition(position, item))
             continue
@@ -203,7 +211,7 @@ def _check_closed(items: list[SFCBodyItem], errors: list[Diagnostic]) -> None:
             _error(
                 DiagnosticCode.SEQUENCE_ENDS_WITH_STEP,
                 "A sequence must not end with a step; it must end with a SEQTRANSITION before ENDSEQUENCE",
-                elements[-1][1],
+                last_step if last_step is not None else elements[-1][1],
             )
         )
 
@@ -227,11 +235,13 @@ def _transition_body_start(construct: str, position: str, item: SFCBodyItem) -> 
 def _check_transition_body(items: list[SFCBodyItem], errors: list[Diagnostic], construct: str) -> None:
     """``T (S T | M)*``: alternative branches and SUBSEQTRANSITION bodies."""
     elements = _elements(items)
+    body_name = "a SUBSEQTRANSITION body" if construct == SUB_TRANSITION_BODY else "an alternative branch"
+    title_name = body_name[0].upper() + body_name[1:]
     if not elements:
         errors.append(
             _error(
                 DiagnosticCode.SEQUENCE_POSITION_INVALID,
-                "An alternative branch or sub-transition must contain at least one SEQTRANSITION",
+                f"{title_name} must contain at least one SEQTRANSITION",
             )
         )
         return
@@ -239,10 +249,12 @@ def _check_transition_body(items: list[SFCBodyItem], errors: list[Diagnostic], c
     if first != TRANSITION:
         errors.append(_transition_body_start(construct, first, first_item))
     state = "unit" if first == TRANSITION else ("after_step" if first == STEP else "unit")
+    last_step: SFCBodyItem | None = first_item if first == STEP else None
     for position, item in elements[1:]:
         if state == "unit":
             if position == STEP:
                 state = "after_step"
+                last_step = item
             elif position == TRANSITION:
                 errors.append(_step_before_transition(position, item))
             continue
@@ -257,35 +269,37 @@ def _check_transition_body(items: list[SFCBodyItem], errors: list[Diagnostic], c
         errors.append(
             _error(
                 DiagnosticCode.SEQUENCE_POSITION_INVALID,
-                "An alternative branch must not end with a step; it needs a closing SEQTRANSITION",
-                elements[-1][1],
+                f"{title_name} must not end with a step; it needs a closing SEQTRANSITION",
+                last_step if last_step is not None else elements[-1][1],
             )
         )
 
 
-def _check_step_body(items: list[SFCBodyItem], errors: list[Diagnostic]) -> None:
+def _check_step_body(items: list[SFCBodyItem], errors: list[Diagnostic], construct: str) -> None:
     """``M* S (T M* S)*``: parallel branches and SUBSEQSTEP bodies."""
     elements = _elements(items)
     if not elements:
         errors.append(
             _error(
                 DiagnosticCode.SEQUENCE_POSITION_INVALID,
-                "A parallel branch or sub-step must contain at least one SEQSTEP",
+                f"A {construct} must contain at least one SEQSTEP",
             )
         )
         return
     state = "start"
+    last_step: SFCBodyItem | None = None
     for position, item in elements:
         if state == "start":
             if position == STEP:
                 state = "after_step"
+                last_step = item
             elif position == STRUCTURAL:
                 continue
             else:
                 errors.append(
                     _error(
                         DiagnosticCode.SFC_PARALLEL_BRANCH_START,
-                        "Each PARALLELSEQ branch must start with a SEQSTEP",
+                        f"Each {construct} must start with a SEQSTEP",
                         item,
                     )
                 )
@@ -303,14 +317,15 @@ def _check_step_body(items: list[SFCBodyItem], errors: list[Diagnostic]) -> None
             continue
         if position == STEP:
             state = "after_step"
+            last_step = item
             continue
         errors.append(_step_expected(position, item))
     if state != "after_step":
         errors.append(
             _error(
                 DiagnosticCode.SFC_PARALLEL_BRANCH_START,
-                "Each PARALLELSEQ branch must end with a SEQSTEP",
-                elements[-1][1],
+                f"Each {construct} must end with a SEQSTEP",
+                last_step if last_step is not None else elements[-1][1],
             )
         )
 

@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import os
 import re
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -100,6 +102,20 @@ def unreleased_body(text: str) -> str:
     return text[body_start:next_section]
 
 
+def _write_text_atomic(path: Path, text: str) -> None:
+    """Write ``text`` with LF newlines, replacing ``path`` atomically."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 def replace_unreleased(text: str, section: str) -> str:
     """Replace the ``[Unreleased]`` body with ``section``."""
     start = text.find(UNRELEASED_HEADING)
@@ -115,6 +131,10 @@ def replace_unreleased(text: str, section: str) -> str:
 
 def release_unreleased(text: str, version: str, date: str, section: str) -> str:
     """Move ``section`` under a version heading and reopen an empty ``[Unreleased]``."""
+    if unreleased_body(text).strip():
+        raise ChangelogError(UNRELEASED_ERROR)
+    if re.search(rf"^## \[{re.escape(version)}\]", text, flags=re.MULTILINE):
+        raise ChangelogError(f"CHANGELOG.md already has a heading for version {version}")
     start = text.find(UNRELEASED_HEADING)
     if start == -1:
         raise ChangelogError(f"CHANGELOG.md is missing {UNRELEASED_HEADING}")
@@ -139,7 +159,7 @@ def build(fragment_dir: Path, changelog_path: Path) -> None:
     """Preview the pending release by filling the ``[Unreleased]`` section."""
     fragments = load_fragments(fragment_dir)
     text = changelog_path.read_text(encoding="utf-8")
-    changelog_path.write_text(replace_unreleased(text, render_section(fragments)), encoding="utf-8")
+    _write_text_atomic(changelog_path, replace_unreleased(text, render_section(fragments)))
     print(f"assembled {len(fragments)} fragments into {changelog_path.name}")
 
 
@@ -150,6 +170,8 @@ def release(fragment_dir: Path, changelog_path: Path, version: str, date: str) -
     names the release month, so a November release is ``2026.11.N`` even when it
     carries a breaking change.
     """
+    if not version:
+        raise ChangelogError("release version must not be empty")
     match = _VERSION.fullmatch(version)
     if match is None:
         raise ChangelogError(f"invalid version {version!r}; expected YYYY.M.N")
@@ -166,7 +188,8 @@ def release(fragment_dir: Path, changelog_path: Path, version: str, date: str) -
     if not fragments:
         raise ChangelogError("no fragments to release")
     text = changelog_path.read_text(encoding="utf-8")
-    changelog_path.write_text(release_unreleased(text, version, date, render_section(fragments)), encoding="utf-8")
+    updated = release_unreleased(text, version, date, render_section(fragments))
+    _write_text_atomic(changelog_path, updated)
     for fragment in fragments:
         fragment.path.unlink()
     print(f"released {version} with {len(fragments)} fragments")
@@ -182,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        if args.release:
+        if args.release is not None:
             release(args.fragment_dir, args.changelog, args.release, args.date)
         elif args.check:
             check(args.fragment_dir, args.changelog)

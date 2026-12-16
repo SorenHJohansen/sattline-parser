@@ -118,6 +118,17 @@ def check_resolved_parameter_mappings(
             _check_literal_target(mapping, binding, target_datatype, errors)
 
 
+_GLOBAL_SOURCE_DEFECT_REASONS = frozenset(
+    {
+        BindingReason.GLOBAL_TOP,
+        BindingReason.SOURCE_MISSING,
+        BindingReason.SOURCE_UNRESOLVED,
+        BindingReason.FIELD_UNKNOWN,
+        BindingReason.FIELD_UNRESOLVED,
+    }
+)
+
+
 def _check_source(
     storage: MappingStorage,
     mapping: ParameterMapping,
@@ -126,9 +137,20 @@ def _check_source(
     type_graph: TypeGraph,
     errors: list[Diagnostic],
 ) -> None:
-    if storage.source_kind is not MappingSourceKind.VARIABLE:
-        return
     if mapping.source is None:
+        return
+    if storage.source_kind is MappingSourceKind.GLOBAL:
+        if binding.status is BindingStatus.UNRESOLVED and binding.reason in _GLOBAL_SOURCE_DEFECT_REASONS:
+            errors.append(
+                Diagnostic(
+                    code=DiagnosticCode.UNDEFINED_VARIABLE,
+                    message=f"Parameter mapping source {mapping.source.name!r} is not a defined variable",
+                    span=mapping.span,
+                )
+            )
+        check_old_new(mapping.source, binding.source_state, errors)
+        return
+    if storage.source_kind is not MappingSourceKind.VARIABLE:
         return
     if (
         binding.status is BindingStatus.UNRESOLVED

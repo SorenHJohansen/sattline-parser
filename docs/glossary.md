@@ -82,7 +82,7 @@
 | --- | --- |
 | Diagnostic | One validation finding: code, message, span. It is always an error. |
 | Rule code | A stable `SL-V###` identifier. |
-| Severity | A CLI finding field: `error` for validation and parse findings, `warning` for graphics scan messages. |
+| Severity | A CLI finding field: `error` for parse, decode, project-load, and validation findings and graphics scan errors; `warning` for graphics scan warnings. |
 | Scope | A chain of variable declarations: module parameters and locals, then enclosing modules. |
 | Type graph | An owner-aware, case-insensitive map from record datatype to its fields. |
 | Builtin record | A record datatype whose fields come from `builtins/records.py`. |
@@ -117,8 +117,8 @@
 | Term | Meaning |
 | --- | --- |
 | Finding | The one reportable-problem shape the CLI emits. |
-| Rule | The machine-only finding identifier. It is never printed as prose. |
+| Rule | The machine finding identifier carried by JSON and SARIF; text output of `check`, `parse`, `query`, and `graphics` omits it, while `rules` lists ids and names and `diff` text prints names. |
 | Schema | A versioned JSON document id, `sattline.v1.<command>`. |
 | `--fail-on` | Which findings turn the exit code into `1`: `none` or `error`. |
-| `--jsonl` | One JSON object per line, then a summary object. |
-| Exit code | `0` clean, `1` findings, `2` usage/input, `3` internal. |
+| `--jsonl` | A command-specific line stream: finding or row objects per line, with a summary object for finding-reporting commands and a single compact tagged document for single-unit commands. See [cli.md](cli.md#output-modes). |
+| Exit code | `0` clean, `1` findings, `2` usage/input/output, `3` internal, `130` interrupted. |

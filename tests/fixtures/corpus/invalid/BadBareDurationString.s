@@ -1,9 +1,9 @@
 "Syntax version 2.23, date: 2026-04-23-12:00:00.000 N"
 "Original file date: ---"
 "Program date: 2026-04-23-12:00:00.000, name: BadBareDurationString"
-(* INVALID: A duration variable initialized without the required Duration_Value keyword.
-   The grammar requires Duration_Value before the duration string literal.
-   Expected: strict syntax-check fails at stage "parsing". *)
+(* INVALID: A duration variable initialized without the Duration_Value keyword.
+   The literal is malformed and rejected by strict validation.
+   Expected: strict validation reports SL-V011. *)
 
 BasePicture Invocation
    ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0

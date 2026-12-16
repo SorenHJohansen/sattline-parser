@@ -306,10 +306,10 @@ def test_numeric_to_string_width_bounds_and_cursor_advance() -> None:
     assert overflow.status_code == STRING_STATUS_INVALID
     assert overflow.state("String") == StringValue(text="", cursor=1, capacity=1)
 
-    real = real_to_string(StringValue(capacity=10), 1.5, 0)
+    real = real_to_string(StringValue(capacity=10), 1.5, 0, 1)
     assert real.status_code == STRING_STATUS_SUCCESS
     assert real.state("String") == StringValue(text="1.5", cursor=4, capacity=10)
-    bad_real = real_to_string(StringValue(capacity=10), 1.5, 999)
+    bad_real = real_to_string(StringValue(capacity=10), 1.5, 999, 1)
     assert bad_real.status_code == STRING_STATUS_INVALID
 
 

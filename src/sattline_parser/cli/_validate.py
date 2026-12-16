@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TypedDict
 
-from sattline_parser.api import parse_and_validate
+from sattline_parser.api import parse_and_validate, split_source_lines
 from sattline_parser.ast import BasePicture, FrameModule, ModuleTypeDef, SingleModule
 from sattline_parser.errors import PARSE_FAILURES
 
@@ -65,17 +65,35 @@ class Analysis:
     summary: Summary | None
 
 
-def analyse(name: str, text: str, *, absolute: bool) -> Analysis:
+def analyse(name: str, text: str, *, absolute: bool, stdin: bool = False) -> Analysis:
     """Parse and validate one source; a failure is one finding, never an exception."""
     try:
         picture, diagnostics = parse_and_validate(text, log_failures=False)
     except PARSE_FAILURES as exc:
+        lines = split_source_lines(text)
         return Analysis(
-            findings=(finding_from_parse_error(exc, text, file=name, absolute_paths=absolute),),
+            findings=(
+                finding_from_parse_error(
+                    exc,
+                    text,
+                    file=name,
+                    absolute_paths=absolute,
+                    stdin=stdin,
+                    source_lines=lines,
+                ),
+            ),
             summary=None,
         )
+    lines = split_source_lines(text) if diagnostics else ()
     findings = tuple(
-        finding_from_diagnostic(diagnostic, file=name, source_text=text, absolute_paths=absolute)
+        finding_from_diagnostic(
+            diagnostic,
+            file=name,
+            source_text=text,
+            absolute_paths=absolute,
+            stdin=stdin,
+            source_lines=lines,
+        )
         for diagnostic in diagnostics
     )
     return Analysis(findings=findings, summary=summarise(name, text, picture))

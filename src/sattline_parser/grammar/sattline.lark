@@ -351,8 +351,7 @@ value_or_invar: value | plain_value | invar_tail
 invar_tail: ":" (INVAR_PREFIX | OUTVAR_PREFIX) (connected_variable | litstring_tail)
 litstring_tail: LITSTRING STRING
 
-// A "flag" is a bare NAME, optionally with a small, non-overlapping tail.
-// Keep it narrow so it doesn't look like "NAME value value ..."
+// A "flag" is a bare NAME. The grammar accepts no tail after it.
 interact_flag: NAME | TEXTOBJECT
 
 // Explicit "="ment lines (unambiguous: NAME "=" …)

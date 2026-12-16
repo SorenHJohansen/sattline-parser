@@ -4,16 +4,15 @@ from __future__ import annotations
 
 import argparse
 
-from lark.exceptions import UnexpectedInput
-
 from sattline_parser._json_types import validate_json
-from sattline_parser.api import parse_source_text
-from sattline_parser.preprocessing import PreprocessError
+from sattline_parser.api import parse_source_text, split_source_lines
+from sattline_parser.errors import PARSE_FAILURES
 
 from .._exit import ExitCode
-from .._findings import finding_from_parse_error
-from .._io import display_path, read_source
+from .._findings import DECODE_RULE, Finding, finding_from_parse_error
+from .._io import SourceDecodeError, display_path, read_source
 from .._json import to_jsonable
+from .._text import sanitize_text
 from .._validate import summarise
 from ._common import (
     SubparserRegistry,
@@ -49,15 +48,29 @@ def register(subparsers: SubparserRegistry) -> None:
 
 def run(args: argparse.Namespace) -> int:
     reject_companion(args.path, stdin_name=args.stdin_name)
-    source = read_source(args.path, name=args.stdin_name)
-    name, text = source.name, source.text
     absolute = args.path_style == "absolute"
-    display = display_path(name, absolute=absolute)
+    try:
+        source = read_source(args.path, name=args.stdin_name)
+    except SourceDecodeError as exc:
+        display = display_path(exc.name, absolute=absolute, stdin=exc.from_stdin)
+        finding = Finding(severity="error", message=exc.detail, rule=DECODE_RULE, file=display)
+        emit_findings([finding], args=args, schema="parse", extra={"file": display}, compact=args.compact)
+        return int(ExitCode.FINDINGS)
+    name, text = source.name, source.text
+    display = display_path(name, absolute=absolute, stdin=source.from_stdin)
+    lines = split_source_lines(text)
     try:
         picture = parse_source_text(text, log_failures=False)
-    except (UnexpectedInput, PreprocessError) as exc:
-        finding = finding_from_parse_error(exc, text, file=name, absolute_paths=absolute)
-        emit_findings([finding], args=args, schema="parse", extra={"file": display})
+    except PARSE_FAILURES as exc:
+        finding = finding_from_parse_error(
+            exc,
+            text,
+            file=name,
+            absolute_paths=absolute,
+            stdin=source.from_stdin,
+            source_lines=lines,
+        )
+        emit_findings([finding], args=args, schema="parse", extra={"file": display}, compact=args.compact)
         return int(ExitCode.FINDINGS)
     if args.tree:
         emit_payload(
@@ -74,9 +87,9 @@ def run(args: argparse.Namespace) -> int:
     for label, value in summary.items():
         validated = validate_json(value)
         if isinstance(validated, dict):
-            print(f"{label}:")
+            print(f"{sanitize_text(label)}:")
             for key, item in validated.items():
-                print(f"  {key}: {item}")
+                print(f"  {sanitize_text(str(key))}: {sanitize_text(str(item))}")
         else:
-            print(f"{label}: {validated}")
+            print(f"{sanitize_text(label)}: {sanitize_text(str(validated))}")
     return int(ExitCode.OK)

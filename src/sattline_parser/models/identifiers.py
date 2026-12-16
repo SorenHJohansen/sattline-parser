@@ -8,6 +8,7 @@ splitting the reference.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
@@ -20,6 +21,12 @@ __all__ = [
     "folded_segment_path",
     "parse_identifier_segments",
 ]
+
+
+#: A quoted identifier segment as the grammar spells it. A leading quote enters
+#: quoted mode only when the whole quoted-name pattern matches there; otherwise
+#: the apostrophe is an ordinary name character, as the grammar allows.
+_QUOTED_SEGMENT_RE = re.compile(r"'[^'\r\n]+'")
 
 
 def encode_identifier_bytes(text: str) -> bytes:
@@ -79,12 +86,14 @@ def parse_identifier_segments(text: str) -> tuple[IdentifierSegment, ...]:
     quoted = False
     in_quotes = False
 
-    for char in text:
+    index = 0
+    while index < len(text):
+        char = text[index]
         if char == "'":
             if in_quotes:
                 in_quotes = False
                 current.append(char)
-            elif not current:
+            elif not current and _QUOTED_SEGMENT_RE.match(text, index) is not None:
                 in_quotes = True
                 quoted = True
                 current.append(char)
@@ -96,6 +105,7 @@ def parse_identifier_segments(text: str) -> tuple[IdentifierSegment, ...]:
             quoted = False
         else:
             current.append(char)
+        index += 1
 
     segments.append(IdentifierSegment("".join(current), quoted))
     return tuple(segments)

@@ -31,6 +31,19 @@ from sattline_parser.names import fold_identifier
 __all__ = ["ArtifactIdentity", "UnitIdentity"]
 
 
+def resolved_is_within(path: Path, base: Path) -> bool:
+    """Whether *path* resolves inside *base*'s resolved directory.
+
+    Both sides are resolved so a symlink, a relative spelling, or a ``..``
+    component cannot escape the configured root. A path that cannot be resolved
+    is never treated as contained.
+    """
+    try:
+        return path.resolve().is_relative_to(base.resolve())
+    except (OSError, RuntimeError):
+        return False
+
+
 @dataclass(frozen=True, slots=True)
 class UnitIdentity:
     """A unit name for language comparison.
@@ -63,9 +76,21 @@ class ArtifactIdentity:
 
     @classmethod
     def of(cls, path: Path) -> ArtifactIdentity:
-        """The identity of *path*, resolved and normalised for this platform."""
+        """The identity of *path*, resolved and identified by the filesystem.
+
+        An existing path is compared by its device and inode, so two spellings
+        of one file on a case-insensitive volume share an identity even when
+        ``os.path.normcase`` is a no-op on POSIX. A path that cannot be
+        stat'ed falls back to the platform-normalised resolved spelling.
+        """
         try:
             resolved = path.resolve()
         except (OSError, RuntimeError):
             resolved = path
-        return cls(key=os.path.normcase(str(resolved)), path=resolved)
+        try:
+            status = resolved.stat()
+        except OSError:
+            key = os.path.normcase(str(resolved))
+        else:
+            key = f"{status.st_dev}:{status.st_ino}" if status.st_ino else os.path.normcase(str(resolved))
+        return cls(key=key, path=resolved)

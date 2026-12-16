@@ -39,7 +39,7 @@ def test_a_non_monotone_map_is_rejected() -> None:
 def test_a_repeated_original_offset_is_rejected() -> None:
     """Two normalized characters cannot claim one original character."""
     with pytest.raises(ValueError, match="strictly increasing"):
-        SourceDocument("abcdef", "Xbcdef!", (0, 0, 2, 3, 4, 5, -1))
+        SourceDocument("abcdef", "Xbcdef!", (0, 0, 2, 3, 4, 5, GENERATED))
 
 
 def test_an_out_of_range_offset_is_rejected() -> None:

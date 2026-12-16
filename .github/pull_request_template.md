@@ -16,8 +16,12 @@ Describe what changed and why.
 - [ ] Focused test for the changed subsystem
 - [ ] `ruff check src tests scripts benchmarks fuzzing`
 - [ ] `ruff format --check src tests scripts benchmarks fuzzing`
-- [ ] `pyright src tests benchmarks fuzzing`
+- [ ] `pyright src tests benchmarks fuzzing scripts`
+- [ ] `python scripts/check_typing_ratchet.py`
 - [ ] `bandit -q -r src fuzzing -x tests -c pyproject.toml`
+- [ ] `python scripts/build_changelog.py --check`
+- [ ] `python scripts/gen_builtin_catalogue.py --check`
+- [ ] `python scripts/gen_rule_table.py --check`
 - [ ] `python scripts/check_branch_coverage.py`
 - [ ] `python scripts/check_docs.py` when Markdown changed
 

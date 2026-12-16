@@ -256,8 +256,8 @@ def resolve_var_chain(
                     Variable(
                         name=definition.name,
                         datatype=definition.datatype,
-                        state=bool(definition.state),
-                        const=bool(definition.const),
+                        state=definition.state,
+                        const=definition.const,
                     )
                 )
         return tuple(fields)

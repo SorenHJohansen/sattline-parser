@@ -24,7 +24,7 @@ from .distribution import (
     parse_distribution_file,
     resolve_distribution_companion_path,
 )
-from .errors import ArtifactLoadError, DependencyParseError, ProjectLoadError
+from .errors import PlanFailureError, ProjectLoadError
 from .executor import ParseOutcome, rebuild_parse_failure
 from .formats import (
     ALL_DISTRIBUTION_EXTENSIONS,
@@ -92,23 +92,30 @@ class ProjectAssembler:
     ) -> None:
         """Attach every parsed plan to the registry, in plan order."""
         for plan in plans:
-            self._assemble_one(plan, outcomes[plan.key])
+            try:
+                self._assemble_one(plan, outcomes[plan.key])
+            except PlanFailureError as failure:
+                raise failure.to_error(
+                    program=program_of(plan),
+                    dependency=dependency_of(plan),
+                ) from failure.cause
 
     def assemble_collecting(
         self,
         plans: Sequence[Plan],
         *,
         outcomes: Mapping[str, ParseOutcome],
-    ) -> dict[str, ProjectLoadError]:
-        """Attach every plan, returning the failure that stopped each one.
+    ) -> dict[str, PlanFailureError | ProjectLoadError]:
+        """Attach every plan, returning the requester-neutral failure for each.
 
         A plan whose dependency already failed is not assembled: its missing
         definitions could turn a downstream consequence into a misleading
-        finding. It inherits the dependency's error instead, so the target
-        report names the artifact that actually failed. The registry keeps every
-        plan that assembled successfully.
+        finding. It inherits the dependency's failure instead, so a caller can
+        report the artifact that actually failed against each target's own
+        dependency edge. The registry keeps every plan that assembled
+        successfully.
         """
-        failures: dict[str, ProjectLoadError] = {}
+        failures: dict[str, PlanFailureError | ProjectLoadError] = {}
         for plan in plans:
             blocker = next((failures[dependency] for dependency in plan.dependencies if dependency in failures), None)
             if blocker is not None:
@@ -116,6 +123,8 @@ class ProjectAssembler:
                 continue
             try:
                 self._assemble_one(plan, outcomes[plan.key])
+            except PlanFailureError as exc:
+                failures[plan.key] = exc
             except ProjectLoadError as exc:
                 failures[plan.key] = exc
         return failures
@@ -124,17 +133,18 @@ class ProjectAssembler:
         artifact = plan.artifact
         basepicture = outcome.ast
         if basepicture is None:
-            error = _parse_failure(
-                program_of(plan),
-                artifact.code_path.name,
-                dependency_of(plan),
-                path=artifact.code_path,
-                source_line=outcome.source_line,
-            )
             cause = outcome.error
             if cause is None and outcome.failure_record is not None:
                 cause = rebuild_parse_failure(outcome.failure_record)
-            raise error from (cause or RuntimeError(outcome.failure))
+            if cause is None:
+                cause = RuntimeError(outcome.failure)
+            raise PlanFailureError(
+                "parse",
+                plan.name,
+                artifact.code_path,
+                source_line=outcome.source_line,
+                cause=cause,
+            )
         _set_origin(basepicture, file_name=artifact.code_path.name, library=artifact.library)
         self._assemble_body(plan, basepicture)
 
@@ -192,6 +202,7 @@ class ProjectAssembler:
         program_name: str,
         dependency: str | None,
     ) -> tuple[Path | None, GraphicsModel | None]:
+        del program_name, dependency
         graphics_path = resolve_graphics_companion_path(code_path, mode=self._mode, index=self._companions)
         if graphics_path is None:
             self._report_family_mismatch(
@@ -208,13 +219,7 @@ class ProjectAssembler:
                     code_path,
                 )
             return None, None
-        graphics = _load_graphics(
-            self._dbg,
-            graphics_path,
-            program_name=program_name,
-            dependency=dependency,
-            name=name,
-        )
+        graphics = _load_graphics(self._dbg, graphics_path, name=name)
         return graphics_path, graphics
 
     def _report_family_mismatch(
@@ -260,6 +265,7 @@ class ProjectAssembler:
         paired and is reported, so the operator can see why the answer is
         unknown.
         """
+        del program_name, dependency
         distribution_path = resolve_distribution_companion_path(code_path, mode=self._mode, index=self._companions)
         if distribution_path is None:
             self._report_family_mismatch(
@@ -273,43 +279,18 @@ class ProjectAssembler:
         try:
             distribution = parse_distribution_file(distribution_path)
         except (OSError, UnicodeError, DistributionParseError) as exc:
-            if dependency is None:
-                raise ArtifactLoadError(
-                    program_name,
-                    f"failed to parse distribution companion {distribution_path.name} for {name!r}: {exc}",
-                    path=distribution_path,
-                ) from exc
-            raise DependencyParseError(
-                program_name,
-                f"failed to parse distribution companion for dependency {dependency!r}: {exc}",
-                dependency=dependency,
-                path=distribution_path,
+            raise PlanFailureError(
+                "distribution",
+                name,
+                distribution_path,
+                detail=str(exc),
+                cause=exc,
             ) from exc
         return distribution_path, distribution
 
 
 #: The companion callable the assembler uses: the loader's own method by default.
 CompanionLoader = Callable[..., tuple[Path | None, "GraphicsModel | None"]]
-
-
-def _parse_failure(
-    program_name: str,
-    code_name: str,
-    dependency: str | None,
-    *,
-    path: Path,
-    source_line: str | None,
-) -> ProjectLoadError:
-    """The load error for a body that did not parse."""
-    if dependency is None:
-        return ArtifactLoadError(program_name, f"failed to parse {code_name}", path=path, source_line=source_line)
-    return DependencyParseError(
-        program_name,
-        f"failed to parse dependency {dependency!r}",
-        dependency=dependency,
-        path=path,
-        source_line=source_line,
-    )
 
 
 def _set_origin(basepicture: BasePicture, *, file_name: str, library: str) -> None:
@@ -328,23 +309,16 @@ def _load_graphics(
     debug: Callable[[str], None],
     graphics_path: Path,
     *,
-    program_name: str,
-    dependency: str | None,
     name: str,
 ) -> GraphicsModel:
     debug(f"Parsing graphics: {graphics_path}")
     try:
         return parse_graphics_file(graphics_path)
     except (OSError, UnicodeError, GraphicsParseError) as exc:
-        if dependency is None:
-            raise ArtifactLoadError(
-                program_name,
-                f"failed to read graphics companion {graphics_path.name} for {name!r}: {exc}",
-                path=graphics_path,
-            ) from exc
-        raise DependencyParseError(
-            program_name,
-            f"failed to read graphics companion for dependency {dependency!r}",
-            dependency=dependency,
-            path=graphics_path,
+        raise PlanFailureError(
+            "graphics",
+            name,
+            graphics_path,
+            detail=str(exc),
+            cause=exc,
         ) from exc

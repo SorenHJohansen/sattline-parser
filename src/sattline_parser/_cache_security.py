@@ -23,7 +23,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-__all__ = ["AccessControlEntry", "acl_is_private", "is_reparse_point", "windows_directory_is_private"]
+__all__ = [
+    "AccessControlEntry",
+    "acl_blocks_foreign_write",
+    "acl_is_private",
+    "is_reparse_point",
+    "windows_ancestor_is_private",
+    "windows_directory_is_private",
+]
 
 
 class _Win32Function(Protocol):
@@ -79,6 +86,12 @@ _DACL_SECURITY_INFORMATION = 0x00000004
 _TOKEN_QUERY = 0x0008
 _TOKEN_USER_CLASS = 1
 _ERROR_SUCCESS = 0
+_READ_CONTROL = 0x00020000
+_FILE_SHARE_ALL = 0x00000007
+_OPEN_EXISTING = 3
+_FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+_FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+_INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,23 +125,21 @@ def is_reparse_point(info: os.stat_result) -> bool:
     return bool(_stat_file_attributes(info) & _FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def acl_is_private(
-    owner_sid: str | None,
+def acl_blocks_foreign_write(
     entries: Sequence[AccessControlEntry] | None,
     user_sid: str | None,
 ) -> bool:
-    """Whether an owner and DACL prove that only this user can write.
+    """Whether *entries* grant no write right to a foreign trustee.
 
-    ``entries`` is ``None`` when the directory has no DACL at all, which grants
-    every trustee full access. A foreign owner is rejected before the ACEs are
-    considered. Only an allowed ACE that carries a write bit can widen access,
-    and it may name this user, LOCAL SYSTEM, BUILTIN\\Administrators, or OWNER
-    RIGHTS. A denied ACE never grants anything, and an inherit-only ACE does not
-    apply to the directory itself.
+    This is the DACL half of :func:`acl_is_private`: an ancestor of a cache
+    directory need not be owned by this user (system directories such as
+    ``C:\\`` belong to the platform), but it must not let another user rename
+    or replace the tree below it. Only an allowed ACE that carries a write bit
+    can widen access, and it may name this user, LOCAL SYSTEM,
+    BUILTIN\\Administrators, or OWNER RIGHTS. A denied ACE never grants
+    anything, and an inherit-only ACE does not apply to the directory itself.
     """
-    if owner_sid is None or user_sid is None or owner_sid != user_sid:
-        return False
-    if entries is None:
+    if entries is None or user_sid is None:
         return False
     for entry in entries:
         if entry.ace_type == _ACCESS_DENIED_ACE_TYPE:
@@ -146,28 +157,74 @@ def acl_is_private(
     return True
 
 
+def acl_is_private(
+    owner_sid: str | None,
+    entries: Sequence[AccessControlEntry] | None,
+    user_sid: str | None,
+) -> bool:
+    """Whether an owner and DACL prove that only this user can write.
+
+    ``entries`` is ``None`` when the directory has no DACL at all, which grants
+    every trustee full access. A foreign owner is rejected before the ACEs are
+    considered, then :func:`acl_blocks_foreign_write` checks the DACL.
+    """
+    if owner_sid is None or user_sid is None or owner_sid != user_sid:
+        return False
+    return acl_blocks_foreign_write(entries, user_sid)
+
+
+def _windows_entry_is_real_directory(path: Path) -> bool:
+    """Whether *path* lstat-s as a real directory, never a reparse point."""
+    try:
+        info = path.lstat()
+    except (OSError, AttributeError, TypeError, ValueError, RuntimeError):
+        return False
+    return stat.S_ISDIR(info.st_mode) and not is_reparse_point(info)
+
+
 def windows_directory_is_private(path: Path) -> bool:
     """Whether *path* is a real directory this user owns privately, on Windows.
 
     A reparse point is rejected before the security descriptor is read, so a
     planted link cannot redirect the check. Anything the Win32 calls cannot
-    establish (a missing API, a failed call, an unreadable ACE) returns
-    ``False``: the cache is an optimisation, so an unproven directory disables
-    it instead of being trusted.
+    establish (a missing API, a binding error, a failed call, an unreadable
+    ACE) returns ``False``: the cache is an optimisation, so an unproven
+    directory disables it instead of being trusted.
     """
+    if not _windows_entry_is_real_directory(path):
+        return False
     try:
-        info = path.lstat()
-    except OSError:
+        return _windows_security_descriptor_is_private(path)
+    except Exception:  # noqa: BLE001 - any Win32 failure is a fail-closed verdict
         return False
-    if not stat.S_ISDIR(info.st_mode) or is_reparse_point(info):
-        return False
-    return _windows_security_descriptor_is_private(path)
 
 
-def _windows_security_descriptor_is_private(path: Path) -> bool:  # pragma: no cover - needs Windows
+def windows_ancestor_is_private(path: Path) -> bool:
+    """Whether an ancestor directory blocks foreign writes or replacement.
+
+    A parent need not be owned by this user (system roots are owned by the
+    platform), so this checks that it is a real directory and that its DACL
+    grants write access to nobody outside this user and trusted system
+    trustees. Any failure is a refusal.
+    """
+    if not _windows_entry_is_real_directory(path):
+        return False
+    try:
+        return _windows_security_descriptor_is_private(path, require_owner=False)
+    except Exception:  # noqa: BLE001 - any Win32 failure is a fail-closed verdict
+        return False
+
+
+def _windows_security_descriptor_is_private(
+    path: Path,
+    *,
+    require_owner: bool = True,
+) -> bool:  # pragma: no cover - needs Windows
     """Read the directory's owner and DACL and apply :func:`acl_is_private`."""
     owner_sid, user_sid, entries = _windows_privacy_state(path)
-    return acl_is_private(owner_sid, entries, user_sid)
+    if require_owner:
+        return acl_is_private(owner_sid, entries, user_sid)
+    return acl_blocks_foreign_write(entries, user_sid)
 
 
 def _windows_privacy_report(
@@ -195,37 +252,131 @@ def _windows_privacy_report(
     return f"private={verdict} owner={owner_sid} user={user_sid} write_aces=[{aces}]"
 
 
-def _windows_privacy_state(  # pragma: no cover - needs Windows
-    path: Path,
-) -> tuple[str | None, str | None, tuple[AccessControlEntry, ...] | None]:
-    """Read the owner SID, token SID, and DACL entries for *path*."""
-    if os.name != "nt":
-        return None, None, None
-    advapi32 = _system_dll("advapi32")
-    kernel32 = _system_dll("kernel32")
-    _bind_win32(advapi32, kernel32)
-    user_sid = _current_user_sid(advapi32, kernel32)
-    owner = ctypes.c_void_p()
-    dacl = ctypes.c_void_p()
-    descriptor = ctypes.c_void_p()
-    result = advapi32.GetNamedSecurityInfoW(
-        str(path),
-        _SE_FILE_OBJECT,
-        _OWNER_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION,
-        ctypes.byref(owner),
-        None,
-        ctypes.byref(dacl),
-        None,
-        ctypes.byref(descriptor),
-    )
-    if result != _ERROR_SUCCESS or not descriptor:
-        return None, user_sid, None
+def _valid_handle_value(handle: object) -> int | None:
+    """The integer Win32 handle value, or ``None`` for NULL / INVALID_HANDLE_VALUE."""
+    if handle is None:
+        return None
+    if isinstance(handle, ctypes.c_void_p):
+        value = handle.value
+    elif isinstance(handle, int):
+        value = handle
+    else:
+        return None
+    if value is None or value == 0 or value == _INVALID_HANDLE_VALUE:
+        return None
+    return value
+
+
+def open_windows_directory_handle(path: Path) -> int | None:  # pragma: no cover - needs Windows
+    """Open *path* as a directory handle without following a reparse point.
+
+    The handle can be used for privacy revalidation and security-descriptor
+    reads, so a swap at the path after the open cannot redirect the query. Any
+    failure is ``None`` (fail closed).
+    """
     try:
-        owner_sid = _sid_to_string(advapi32, kernel32, owner)
-        entries = _access_control_entries(advapi32, kernel32, dacl) if dacl else None
-        return owner_sid, user_sid, entries
-    finally:
-        kernel32.LocalFree(descriptor)
+        advapi32 = _system_dll("advapi32")
+        kernel32 = _system_dll("kernel32")
+        _bind_win32(advapi32, kernel32)
+        handle = kernel32.CreateFileW(
+            str(path),
+            _READ_CONTROL,
+            _FILE_SHARE_ALL,
+            None,
+            _OPEN_EXISTING,
+            _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+    except Exception:  # noqa: BLE001 - any Win32 failure is a fail-closed verdict
+        return None
+    return _valid_handle_value(handle)
+
+
+def close_windows_handle(handle: int) -> None:  # pragma: no cover - needs Windows
+    """Close a handle returned by :func:`open_windows_directory_handle`."""
+    try:
+        kernel32 = _system_dll("kernel32")
+        _bind_win32(_system_dll("advapi32"), kernel32)
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+    except Exception:  # noqa: BLE001 - a failed close is ignored
+        return
+
+
+def windows_handle_is_private(handle: int, *, require_owner: bool = True) -> bool:  # pragma: no cover
+    """Whether an open directory handle names a private directory."""
+    try:
+        owner_sid, user_sid, entries = _windows_privacy_state(handle=handle)
+    except Exception:  # noqa: BLE001 - any Win32 failure is a fail-closed verdict
+        return False
+    if require_owner:
+        return acl_is_private(owner_sid, entries, user_sid)
+    return acl_blocks_foreign_write(entries, user_sid)
+
+
+def _windows_privacy_state(  # pragma: no cover - needs Windows
+    path: Path | None = None,
+    *,
+    handle: int | None = None,
+) -> tuple[str | None, str | None, tuple[AccessControlEntry, ...] | None]:
+    """Read the owner SID, token SID, and DACL entries for a path or open handle.
+
+    The directory is opened with ``CreateFileW`` and
+    ``FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT`` and its
+    security descriptor is queried through ``GetSecurityInfo`` on that handle,
+    so the owner/DACL read cannot be redirected to another target between the
+    reparse-point check and the descriptor read. Every Win32 failure (missing
+    DLL, binding error, failed call, unreadable ACE) yields the fail-closed
+    tuple.
+    """
+    try:
+        advapi32 = _system_dll("advapi32")
+        kernel32 = _system_dll("kernel32")
+        _bind_win32(advapi32, kernel32)
+        user_sid = _current_user_sid(advapi32, kernel32)
+        owned_handle: int | None = None
+        if handle is None:
+            if path is None:
+                return None, user_sid, None
+            opened = kernel32.CreateFileW(
+                str(path),
+                _READ_CONTROL,
+                _FILE_SHARE_ALL,
+                None,
+                _OPEN_EXISTING,
+                _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT,
+                None,
+            )
+            owned_handle = _valid_handle_value(opened)
+            if owned_handle is None:
+                return None, user_sid, None
+            handle = owned_handle
+        owner = ctypes.c_void_p()
+        dacl = ctypes.c_void_p()
+        descriptor = ctypes.c_void_p()
+        try:
+            result = advapi32.GetSecurityInfo(
+                ctypes.c_void_p(handle),
+                _SE_FILE_OBJECT,
+                _OWNER_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION,
+                ctypes.byref(owner),
+                None,
+                ctypes.byref(dacl),
+                None,
+                ctypes.byref(descriptor),
+            )
+            if result != _ERROR_SUCCESS or not descriptor:
+                return None, user_sid, None
+            try:
+                owner_sid = _sid_to_string(advapi32, kernel32, owner)
+                entries = _access_control_entries(advapi32, kernel32, dacl) if dacl else None
+                return owner_sid, user_sid, entries
+            finally:
+                kernel32.LocalFree(descriptor)
+        finally:
+            if owned_handle is not None:
+                kernel32.CloseHandle(ctypes.c_void_p(owned_handle))
+    except Exception:  # noqa: BLE001 - any Win32 failure is a fail-closed verdict
+        return None, None, None
 
 
 def _bind_win32(advapi32: _Win32Library, kernel32: _Win32Library) -> None:  # pragma: no cover - needs Windows
@@ -238,8 +389,8 @@ def _bind_win32(advapi32: _Win32Library, kernel32: _Win32Library) -> None:  # pr
     types matter for the same reason: an undeclared ``PSID`` or ``PACL`` is
     passed as a 32-bit integer.
     """
-    advapi32.GetNamedSecurityInfoW.argtypes = [
-        ctypes.c_wchar_p,
+    advapi32.GetSecurityInfo.argtypes = [
+        ctypes.c_void_p,
         ctypes.c_int,
         ctypes.c_uint32,
         ctypes.POINTER(ctypes.c_void_p),
@@ -248,7 +399,7 @@ def _bind_win32(advapi32: _Win32Library, kernel32: _Win32Library) -> None:  # pr
         ctypes.POINTER(ctypes.c_void_p),
         ctypes.POINTER(ctypes.c_void_p),
     ]
-    advapi32.GetNamedSecurityInfoW.restype = ctypes.c_uint32
+    advapi32.GetSecurityInfo.restype = ctypes.c_uint32
     advapi32.OpenProcessToken.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
     advapi32.OpenProcessToken.restype = ctypes.c_int
     advapi32.GetTokenInformation.argtypes = [
@@ -265,6 +416,16 @@ def _bind_win32(advapi32: _Win32Library, kernel32: _Win32Library) -> None:  # pr
     advapi32.GetAce.restype = ctypes.c_int
     kernel32.GetCurrentProcess.argtypes = []
     kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel32.CreateFileW.argtypes = [
+        ctypes.c_wchar_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+    ]
+    kernel32.CreateFileW.restype = ctypes.c_void_p
     kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
     kernel32.CloseHandle.restype = ctypes.c_int
     kernel32.LocalFree.argtypes = [ctypes.c_void_p]
@@ -397,4 +558,9 @@ class _TokenUser(ctypes.Structure):  # pragma: no cover - needs Windows
 
 #: Windows diagnostic hook used by tests; referencing it here keeps the helper
 #: visible to static analysis without exporting it as public API.
-_DIAGNOSTIC_HOOKS = (_windows_privacy_report,)
+_DIAGNOSTIC_HOOKS = (
+    _windows_privacy_report,
+    open_windows_directory_handle,
+    close_windows_handle,
+    windows_handle_is_private,
+)

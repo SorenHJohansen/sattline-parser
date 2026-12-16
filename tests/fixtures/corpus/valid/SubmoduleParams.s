@@ -39,6 +39,7 @@ LOCALVARIABLES
    ProcessSetpoint: real  := 75.0;
    ControlGain: real  := 0.5;
    ControlEnabled: boolean  := True;
+   GlobalSetpoint: real  := 60.0;
 
 SUBMODULES
    Controller1 Invocation

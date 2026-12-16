@@ -40,8 +40,11 @@ import traceback
 from collections.abc import Callable, Sequence
 from typing import NoReturn, Protocol, runtime_checkable
 
+from sattline_parser.__version__ import __version__
+
 from ._errors import CliError
 from ._exit import ExitCode
+from ._text import sanitize_text
 from .cmds import check, corpus, decode, diff, graphics, parse, project, query, rules, version
 
 __all__ = ["build_parser", "main"]
@@ -59,6 +62,7 @@ _DISK_FULL_ERRNO = int(vars(errno).get("EDQUOT", errno.ENOSPC))
 class _ReconfigurableStream(Protocol):
     """A text stream that can switch its encoding error handler."""
 
+    errors: str
     reconfigure: Callable[..., None]
 
 
@@ -75,9 +79,15 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the argument parser (also the ``--help`` surface)."""
     parser = _Parser(prog=_PROGRAM, description=_DESCRIPTION)
     parser.add_argument(
+        "--version",
+        action="version",
+        version=f"{_PROGRAM} {__version__}",
+        help="print the tool version and exit",
+    )
+    parser.add_argument(
         "--debug",
         action="store_true",
-        help="print a traceback for internal errors instead of a one-line message",
+        help="print loader progress, the parser failure log, and a traceback for internal errors",
     )
     subparsers = parser.add_subparsers(dest="command", metavar="<command>", required=True)
     for module in (check, parse, query, project, graphics, decode, diff, corpus, rules, version):
@@ -87,19 +97,22 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI and return the process exit code."""
-    _make_output_encoding_safe()
-    code = _dispatch(argv)
-    # A short report fits the buffer, so its EPIPE or ENOSPC can surface only
-    # during the interpreter's exit flush. Flush here, where the exit code can
-    # still be the documented output-problem code instead of 120.
+    reconfigured = _make_output_encoding_safe()
     try:
-        sys.stdout.flush()
-    except Exception as exc:
-        if _is_output_stream_error(exc):
-            _discard_stdout()
-            return int(ExitCode.USAGE)
-        raise
-    return code
+        code = _dispatch(argv)
+        # A short report fits the buffer, so its EPIPE or ENOSPC can surface only
+        # during the interpreter's exit flush. Flush here, where the exit code can
+        # still be the documented output-problem code instead of 120.
+        try:
+            sys.stdout.flush()
+        except Exception as exc:
+            if _is_output_stream_error(exc):
+                _discard_stdout()
+                return int(ExitCode.USAGE)
+            raise
+        return code
+    finally:
+        _restore_output_encoding(reconfigured)
 
 
 def _is_output_stream_error(exc: BaseException) -> bool:
@@ -119,20 +132,34 @@ def _is_output_stream_error(exc: BaseException) -> bool:
     }
 
 
-def _make_output_encoding_safe() -> None:
+def _make_output_encoding_safe() -> list[tuple[_ReconfigurableStream, str]]:
     """Stop a character the stream cannot encode from becoming an internal error.
 
     The library represents an undefined byte inside a comment as U+FFFD, which
     a cp1252 stream cannot encode. ``backslashreplace`` keeps the report intact:
     for JSON a replaced character is written as ``\\ufffd``, which parses back to
     the same character, and for text it stays readable instead of raising.
+
+    The previous error handler of each stream is returned so ``main`` restores
+    it for a caller that embeds the CLI.
     """
+    changed: list[tuple[_ReconfigurableStream, str]] = []
     for stream in (sys.stdout, sys.stderr):
         if not isinstance(stream, _ReconfigurableStream) or not callable(stream.reconfigure):
             # A caller that embeds the CLI may pass a stream without a codec.
             continue
+        original = stream.errors
         with contextlib.suppress(OSError, ValueError):
             stream.reconfigure(errors="backslashreplace")
+            changed.append((stream, original))
+    return changed
+
+
+def _restore_output_encoding(changed: Sequence[tuple[_ReconfigurableStream, str]]) -> None:
+    """Restore the error handlers changed by :func:`_make_output_encoding_safe`."""
+    for stream, errors in changed:
+        with contextlib.suppress(OSError, ValueError):
+            stream.reconfigure(errors=errors)
 
 
 def _install_parser_log_handler() -> logging.Handler:
@@ -149,20 +176,31 @@ def _install_parser_log_handler() -> logging.Handler:
     return handler
 
 
+def _usage_help_target(arguments: Sequence[str]) -> str:
+    """The command-specific help hint for a parse failure, when a command is named."""
+    for token in arguments:
+        if token.startswith("-"):
+            continue
+        if token in version.COMMANDS:
+            return f"{_PROGRAM} {token} --help"
+        break
+    return f"{_PROGRAM} --help"
+
+
 def _dispatch(argv: Sequence[str] | None) -> int:
     parser = build_parser()
     arguments = list(sys.argv[1:] if argv is None else argv)
     try:
         args = parser.parse_args(arguments)
     except _UsageError as exc:
-        print(f"{_PROGRAM}: {exc}", file=sys.stderr)
-        print(f"try '{_PROGRAM} --help'", file=sys.stderr)
+        print(f"{_PROGRAM}: {sanitize_text(str(exc))}", file=sys.stderr)
+        print(f"try '{_usage_help_target(arguments)}'", file=sys.stderr)
         return int(ExitCode.USAGE)
     handler = _install_parser_log_handler() if args.debug else None
     try:
         return int(args.handler(args))
     except CliError as exc:
-        print(f"{_PROGRAM}: {exc}", file=sys.stderr)
+        print(f"{_PROGRAM}: {sanitize_text(str(exc))}", file=sys.stderr)
         return int(ExitCode.USAGE)
     except KeyboardInterrupt:
         print(f"{_PROGRAM}: interrupted", file=sys.stderr)
@@ -176,7 +214,10 @@ def _dispatch(argv: Sequence[str] | None) -> int:
             return int(ExitCode.USAGE)
         if args.debug:
             traceback.print_exc()
-        print(f"{_PROGRAM}: internal error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(
+            f"{_PROGRAM}: internal error: {type(exc).__name__}: {sanitize_text(str(exc))}",
+            file=sys.stderr,
+        )
         return int(ExitCode.INTERNAL)
     finally:
         if handler is not None:
@@ -184,7 +225,14 @@ def _dispatch(argv: Sequence[str] | None) -> int:
 
 
 def _discard_stdout() -> None:
-    """Point the process stdout at the null device, ignoring a stream without a descriptor."""
+    """Point the process stdout at the null device, ignoring a stream without a descriptor.
+
+    This changes file descriptor 1, so it is only done when stdout is the
+    interpreter's own ``sys.__stdout__``. An embedded caller's stream is left
+    untouched.
+    """
+    if sys.stdout is not sys.__stdout__:
+        return
     try:
         devnull = os.open(os.devnull, os.O_WRONLY)
     except OSError:

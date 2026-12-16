@@ -114,11 +114,26 @@ def test_scan_repository_includes_all_strict_roots(tmp_path: Path) -> None:
     assert ratchet.scan_repository(tmp_path) == observed
 
 
-def test_find_violations_allows_counts_below_the_maximum() -> None:
+def test_find_violations_requires_exact_allowlist_counts() -> None:
     observed: dict[str, dict[str, int]] = {"src/sample.py": {"cast": 1}}
     allowlist: dict[str, dict[str, int]] = {"src/sample.py": {"cast": 3}}
 
-    assert ratchet.find_violations(observed, allowlist) == []
+    assert ratchet.find_violations(observed, allowlist) == [
+        "src/sample.py: allowlist cast=3 exceeds observed 1; lower or remove it"
+    ]
+
+
+def test_find_violations_reports_stale_unused_entries() -> None:
+    observed: dict[str, dict[str, int]] = {"src/sample.py": {"cast": 1}}
+    allowlist: dict[str, dict[str, int]] = {
+        "src/sample.py": {"cast": 1, "getattr": 1},
+        "src/deleted.py": {"any": 1},
+    }
+
+    assert ratchet.find_violations(observed, allowlist) == [
+        "src/deleted.py: allowlist any=1 exceeds observed 0; lower or remove it",
+        "src/sample.py: allowlist getattr=1 exceeds observed 0; lower or remove it",
+    ]
 
 
 def test_find_violations_reports_new_category_and_new_file() -> None:
@@ -144,10 +159,83 @@ def test_main_reports_clean_repository(capsys: pytest.CaptureFixture[str]) -> No
     assert "typing ratchet OK" in capsys.readouterr().out
 
 
+def _make_scanned_roots(tmp_path: Path) -> None:
+    for area in ("src", "tests", "benchmarks", "fuzzing", "scripts"):
+        (tmp_path / area).mkdir(exist_ok=True)
+
+
 def test_main_reports_injected_violation(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _make_scanned_roots(tmp_path)
     file = tmp_path / "tests" / "new.py"
-    file.parent.mkdir()
     file.write_text("value: Any = 1\n", encoding="utf-8")
 
     assert ratchet.main(["--root", str(tmp_path)]) == 1
     assert "tests/new.py: any=1 exceeds allowlist maximum 0" in capsys.readouterr().err
+
+
+def test_scan_file_resolves_import_aliases_and_qualified_calls(tmp_path: Path) -> None:
+    sample = tmp_path / "aliases.py"
+    sample.write_text(
+        "\n".join(
+            [
+                "import typing as t",
+                "from typing import Any as A, cast as c",
+                "import builtins",
+                "import builtins as b",
+                "from builtins import getattr as g, hasattr as h, setattr as s",
+                "import ctypes as ct",
+                "from ctypes import cast as ccast",
+                "x: A",
+                "y: t.Any",
+                "c(int, x)",
+                "t.cast(int, x)",
+                "ct.cast(x, ct.c_void_p)",
+                "ccast(x, ct.c_void_p)",
+                "b.getattr(x, 'a', None)",
+                "builtins.setattr(x, 'a', 1)",
+                "g(x, 'a', None)",
+                "h(x, 'a')",
+                "s(x, 'a', 1)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    assert ratchet.scan_file(sample) == {
+        "any": 2,
+        "cast": 4,
+        "getattr": 2,
+        "hasattr": 1,
+        "setattr": 2,
+    }
+
+
+def test_scan_file_ignores_directive_text_inside_strings_and_counts_no_branch(tmp_path: Path) -> None:
+    sample = tmp_path / "directives.py"
+    sample.write_text(
+        "\n".join(
+            [
+                'text = "# noqa # pragma: no cover # type: ignore"',
+                _comment("pragma: no branch"),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    assert ratchet.scan_file(sample) == {"pragma": 1}
+
+
+def test_run_ratchet_fails_closed_on_missing_roots_and_empty_trees(tmp_path: Path) -> None:
+    violations = ratchet.run_ratchet(tmp_path)
+    assert [violation for violation in violations if "scanned root is missing" in violation] == [
+        "src: scanned root is missing",
+        "tests: scanned root is missing",
+        "benchmarks: scanned root is missing",
+        "fuzzing: scanned root is missing",
+        "scripts: scanned root is missing",
+    ]
+
+    _make_scanned_roots(tmp_path)
+    assert f"{tmp_path.resolve()}: no Python files found under scanned roots" in ratchet.run_ratchet(tmp_path)

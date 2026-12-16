@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from sattline_parser import _cache_security
 from sattline_parser._cache_security import (
     AccessControlEntry,
     _windows_privacy_report,
@@ -209,3 +210,116 @@ def test_a_directory_open_to_everyone_is_not_private_on_windows(tmp_path: Path) 
         pytest.skip(f"icacls could not change the DACL: {grant.stderr.decode(errors='replace')}")
 
     assert windows_directory_is_private(directory) is False
+
+
+def test_windows_directory_check_fails_closed_when_a_dll_cannot_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _missing(name: str) -> object:
+        del name
+        raise OSError("Win32 library unavailable")
+
+    monkeypatch.setattr(_cache_security, "_system_dll", _missing)
+
+    assert windows_directory_is_private(tmp_path) is False
+
+
+def test_windows_directory_check_fails_closed_when_binding_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _fake_dll(name: str) -> SimpleNamespace:
+        del name
+        return SimpleNamespace()
+
+    monkeypatch.setattr(_cache_security, "_system_dll", _fake_dll)
+
+    assert windows_directory_is_private(tmp_path) is False
+
+
+def test_windows_directory_check_fails_closed_when_the_token_query_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _failing_sid(*args: object) -> str | None:
+        del args
+        raise OSError("token query failed")
+
+    def _fake_dll(name: str) -> SimpleNamespace:
+        del name
+        return SimpleNamespace()
+
+    def _no_bind(advapi32: object, kernel32: object) -> None:
+        del advapi32, kernel32
+
+    monkeypatch.setattr(_cache_security, "_system_dll", _fake_dll)
+    monkeypatch.setattr(_cache_security, "_bind_win32", _no_bind)
+    monkeypatch.setattr(_cache_security, "_current_user_sid", _failing_sid)
+
+    assert windows_directory_is_private(tmp_path) is False
+
+
+def test_windows_ancestor_checks_the_dacl_without_requiring_this_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _real_directory(path: Path) -> bool:
+        del path
+        return True
+
+    def _state_reader(
+        path: Path | None = None, *, handle: int | None = None
+    ) -> tuple[str | None, str | None, tuple[AccessControlEntry, ...]]:
+        del path, handle
+        return state
+
+    monkeypatch.setattr(_cache_security, "_windows_entry_is_real_directory", _real_directory)
+    state = (_OTHER_USER, _USER, (_ace(_USER, _FULL_CONTROL),))
+    monkeypatch.setattr(_cache_security, "_windows_privacy_state", _state_reader)
+
+    assert _cache_security.windows_ancestor_is_private(tmp_path) is True
+
+    widened = (_OTHER_USER, _USER, (_ace(_EVERYONE, _WRITE_DATA),))
+    state = widened
+    assert _cache_security.windows_ancestor_is_private(tmp_path) is False
+
+
+def test_windows_ancestor_rejects_a_reparse_point(tmp_path: Path) -> None:
+    assert _cache_security.windows_ancestor_is_private(_directory_link(tmp_path)) is False
+
+
+def test_windows_handle_privacy_reads_through_the_supplied_handle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[int | None] = []
+
+    def _state(path: Path | None = None, *, handle: int | None = None) -> tuple[str | None, str | None, object]:
+        del path
+        seen.append(handle)
+        return _USER, _USER, (_ace(_USER, _FULL_CONTROL),)
+
+    monkeypatch.setattr(_cache_security, "_windows_privacy_state", _state)
+
+    assert _cache_security.windows_handle_is_private(12345) is True
+    assert seen == [12345]
+
+
+def test_windows_handle_privacy_fails_closed_when_the_state_query_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _state(path: Path | None = None, *, handle: int | None = None) -> object:
+        del path, handle
+        raise OSError("query failed")
+
+    monkeypatch.setattr(_cache_security, "_windows_privacy_state", _state)
+
+    assert _cache_security.windows_handle_is_private(12345) is False
+
+
+def test_open_windows_directory_handle_fails_closed_when_a_dll_cannot_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _missing(name: str) -> object:
+        del name
+        raise OSError("Win32 library unavailable")
+
+    monkeypatch.setattr(_cache_security, "_system_dll", _missing)
+
+    assert _cache_security.open_windows_directory_handle(tmp_path) is None

@@ -349,8 +349,12 @@ keeping the last one. Module-body sections are different: repeated or reordered
 sections are preserved on `sections` rather than rejected. Clause keys are
 compared through `fold_identifier`, so `Width_` and `WIDTH_` are one clause.
 Only the interactor body keeps repeats, because its entries are an ordered
-list. A consumer sees the failure as Lark's `VisitError` around the transformer
-error.
+list. A direct caller of `SLTransformer.transform` sees Lark's `VisitError`
+around the transformer error. `parse_source_text` and the byte and file entry
+points unwrap a `ValueError` or `UnexpectedInput` from `VisitError` and re-raise
+the original, so parser callers receive that source rejection directly and
+classify it through `PARSE_FAILURES`; any other wrapped exception stays inside
+`VisitError` as a parser defect.
 
 A text object can write `ConnectionNode` twice in two roles: as a positioned
 `ConnectionNode (x, y)` clause of its own run, and as the bare marker the shared
@@ -376,7 +380,7 @@ the resolved corners and the corner tails together. A nested
 - graph objects (`TextObject`, `RectangleObject`, `LineObject`, `OvalObject`,
   `PolygonObject`, `SegmentObject`, `CompositeObject`, connection nodes);
 - interactor objects (`ComBut_`, `OptBut_`, `CheckBox_`, `TextBox_`,
-  `MenuInteract`, `SimpleInteract`, `ProcedureInteract`, and free-form names);
+  `MenuInteract`, `SimpleInteract`, `ComButProc_`, and `ProcedureInteract`);
 - property clauses: layer, enable, colours, width, format strings, value
   fractions, alignment, pick buttons, scale selectors;
 - `InVar_` / `OutVar_` tails.
@@ -432,9 +436,11 @@ interact object, `x_clippings`/`y_clippings` on a polygon point,
 clause. The annotation's tails stay in the flat tail view, so a consumer that
 counts references sees each one once.
 
-Free-form interactor names are accepted on purpose. The transformer preserves
-them as `InteractObject.type` strings; the package does not decide which
-free-form names are valid UI widgets.
+The interactor grammar accepts the fixed spellings `ComBut_`, `OptBut_`,
+`CheckBox_`, `TextBox_`, `MenuInteract`, `SimpleInteract`, `ComButProc_`, and
+`ProcedureInteract`. The transformer preserves the written spelling as
+`InteractObject.type`, and the package does not assign UI meaning to those
+widgets.
 
 ## Extending the transformer
 

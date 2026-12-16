@@ -9,8 +9,7 @@
    The same asymmetry existed for coordinate tails and is covered by
    CoordInVarTail.s; this fixture covers the property-tail position, where the
    grammar previously still allowed a bare NAME via `connected_variable`.
-   Expected: rejected by the parser.
-   Expected: strict syntax-check passes. *)
+   Expected: rejected by the parser. *)
 
 BasePicture Invocation
    ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0

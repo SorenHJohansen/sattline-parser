@@ -7,12 +7,14 @@ identifier (never printed as text) for baselines and diffs.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
 from lark.exceptions import UnexpectedInput
 
 from sattline_parser.api import describe_parse_error, source_line_at
+from sattline_parser.preprocessing import PreprocessError
 from sattline_parser.validation import Diagnostic
 
 from ._io import display_path
@@ -25,7 +27,9 @@ __all__ = [
     "PROJECT_LOAD_RULE",
     "PROJECT_QUERY_RULE",
     "READ_RULE",
+    "SYNTHETIC_RULE_SUMMARIES",
     "Finding",
+    "bounded_message",
     "finding_from_diagnostic",
     "finding_from_parse_error",
 ]
@@ -45,12 +49,33 @@ GRAPHICS_SCAN_RULE = "GRAPHICS_SCAN"
 #: Rule id for a corpus file that cannot be read.
 READ_RULE = "READ_ERROR"
 
+#: Summaries for the finding ids that are not validation rules.
+SYNTHETIC_RULE_SUMMARIES: dict[str, str] = {
+    PARSE_RULE: "The source does not parse.",
+    DECODE_RULE: "The source does not decode.",
+    PROJECT_LOAD_RULE: "The project tree does not load.",
+    PROJECT_QUERY_RULE: "The project graph has no such subject.",
+    READ_RULE: "The source cannot be read.",
+    GRAPHICS_SCAN_RULE: "A graphics companion reported a scan message.",
+}
+
 #: Finding ids that do not come from the validation registry but can still be
 #: selected with ``--rule``. Each command declares the subset it can emit, so an
 #: id that belongs to another command is a usage error rather than a filter that
 #: silently matches nothing. ``check`` reports parse and decode failures; the
 #: validator codes themselves come from the registry.
 CHECK_RULE_IDS: frozenset[str] = frozenset({PARSE_RULE, DECODE_RULE})
+
+#: Upper bound on a finding's message, so an unbounded source token embedded in
+#: a transformer rejection cannot become the whole report or an internal error.
+MAX_MESSAGE_CHARS = 240
+
+
+def bounded_message(text: str, *, limit: int = MAX_MESSAGE_CHARS) -> str:
+    """Clip *text* to *limit* characters with an explicit continuation marker."""
+    if len(text) <= limit:
+        return text
+    return f"{text[: max(0, limit - 3)]}..."
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,40 +122,84 @@ class Finding:
         }
 
 
-def finding_from_diagnostic(diagnostic: Diagnostic, *, file: str, source_text: str, absolute_paths: bool) -> Finding:
+def _line_at(
+    source_text: str,
+    line: int | None,
+    source_lines: Sequence[str] | None,
+) -> str | None:
+    if line is None:
+        return None
+    if source_lines is not None:
+        if line < 1 or line > len(source_lines):
+            return None
+        return source_lines[line - 1]
+    return source_line_at(source_text, line)
+
+
+def finding_from_diagnostic(
+    diagnostic: Diagnostic,
+    *,
+    file: str,
+    source_text: str,
+    absolute_paths: bool,
+    stdin: bool = False,
+    source_lines: Sequence[str] | None = None,
+) -> Finding:
     """Map a parser diagnostic onto the CLI finding shape."""
     span = diagnostic.span
     line = span.line if span is not None else None
     return Finding(
         severity="error",
-        message=diagnostic.message,
+        message=bounded_message(diagnostic.message),
         rule=diagnostic.code.name,
-        file=display_path(file, absolute=absolute_paths),
+        file=display_path(file, absolute=absolute_paths, stdin=stdin),
         line=line,
         column=span.column if span is not None else None,
         start=span.start if span is not None else None,
         end=span.end if span is not None else None,
-        source_line=source_line_at(source_text, line),
+        source_line=_line_at(source_text, line, source_lines),
     )
 
 
-def finding_from_parse_error(exc: Exception, source_text: str, *, file: str, absolute_paths: bool) -> Finding:
+def _failure_rule(exc: Exception) -> str:
+    """Classify a failed parse: decoder failures decode, everything else parses."""
+    if isinstance(exc, UnexpectedInput):
+        return PARSE_RULE
+    if isinstance(exc, (PreprocessError, UnicodeError)):
+        return DECODE_RULE
+    return PARSE_RULE
+
+
+def finding_from_parse_error(
+    exc: Exception,
+    source_text: str,
+    *,
+    file: str,
+    absolute_paths: bool,
+    stdin: bool = False,
+    source_lines: Sequence[str] | None = None,
+) -> Finding:
     """Describe a parse (or decode) failure as a self-contained finding."""
+    display = display_path(file, absolute=absolute_paths, stdin=stdin)
     if isinstance(exc, UnexpectedInput):
         details = describe_parse_error(exc, source_text)
+        source_line = details.source_line
+        if source_line is None:
+            source_line = _line_at(source_text, details.line, source_lines)
         return Finding(
             severity="error",
-            message=details.sentence or details.message.splitlines()[0],
+            message=bounded_message(details.sentence or details.message.splitlines()[0]),
             rule=PARSE_RULE,
-            file=display_path(file, absolute=absolute_paths),
+            file=display,
             line=details.line,
             column=details.column,
-            hint=details.hint,
-            source_line=details.source_line or source_line_at(source_text, details.line),
+            hint=bounded_message(details.hint) if details.hint is not None else None,
+            source_line=source_line,
         )
+    rule = _failure_rule(exc)
     return Finding(
         severity="error",
-        message=str(exc),
-        rule=DECODE_RULE,
-        file=display_path(file, absolute=absolute_paths),
+        message=bounded_message(str(exc)),
+        rule=rule,
+        file=display,
     )

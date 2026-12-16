@@ -26,8 +26,9 @@ from sattline_parser.project.discovery import is_unit_name
 
 from .._errors import CliError
 from .._exit import ExitCode
-from .._findings import PROJECT_LOAD_RULE, PROJECT_QUERY_RULE, Finding
+from .._findings import PROJECT_LOAD_RULE, PROJECT_QUERY_RULE, Finding, bounded_message
 from .._json import SCHEMA_PREFIX, dumps
+from .._text import sanitize_text
 from ._common import (
     SubparserRegistry,
     add_fail_on,
@@ -157,6 +158,10 @@ def run(args: argparse.Namespace) -> int:
     require_plain_output(args)
     if args.sarif and (args.of is not None or args.graph):
         raise CliError("--sarif cannot be combined with --of or --graph")
+    if args.reverse and args.of is None:
+        raise CliError("--reverse requires --of")
+    if args.depth is not None and args.of is None:
+        raise CliError("--depth requires --of")
     try:
         project = _load(args)
     except CliError:
@@ -198,11 +203,18 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _report_findings(findings: Sequence[Finding], *, args: argparse.Namespace, extra: Mapping[str, object]) -> None:
-    """Emit one-off findings as SARIF, JSON, JSON lines, or text."""
+    """Emit one-off findings as SARIF, one project document, or text."""
     if args.sarif:
         emit_sarif(findings, version=__version__)
         return
-    emit_findings(findings, args=args, schema="project", extra=extra)
+    payload = {"mode": args.mode, **extra}
+    emit_findings(
+        findings,
+        args=args,
+        schema="project",
+        extra=payload,
+        jsonl_as_document=True,
+    )
 
 
 def _load_failure_finding(exc: ProjectLoadError) -> Finding:
@@ -213,7 +225,7 @@ def _load_failure_finding(exc: ProjectLoadError) -> Finding:
     source line; the cause is the parse failure, so its sentence, line, column,
     and hint describe what is wrong in the source.
     """
-    message = f"cannot load project: {exc}"
+    message = bounded_message(f"cannot load project: {exc}")
     file = str(exc.path) if exc.path is not None else None
     cause = exc.__cause__
     if not isinstance(cause, PARSE_FAILURES):
@@ -221,12 +233,12 @@ def _load_failure_finding(exc: ProjectLoadError) -> Finding:
     details = describe_parse_error(cause)
     return Finding(
         severity="error",
-        message=f"{message}: {details.sentence}" if details.sentence else message,
+        message=bounded_message(f"{message}: {details.sentence}") if details.sentence else message,
         rule=PROJECT_LOAD_RULE,
         file=file,
         line=details.line,
         column=details.column,
-        hint=details.hint,
+        hint=bounded_message(details.hint) if details.hint is not None else None,
         source_line=exc.source_line,
     )
 
@@ -279,16 +291,16 @@ def _validation_fails(rows: Sequence[Mapping[str, object]], fail_on: str) -> boo
 
 def _debug_sink(message: str) -> None:
     """Where ``--debug`` sends the loader's progress and the parser's failures."""
-    print(f"debug: {message}", file=sys.stderr)
+    print(f"debug: {sanitize_text(message)}", file=sys.stderr)
 
 
 def _roots(args: argparse.Namespace) -> list[Path]:
     """The lookup roots, from the positional form or the path-list notation."""
-    if args.search_path and args.root:
+    if args.search_path is not None and args.root:
         raise CliError("use either ROOT... or --search-path, not both")
-    if args.search_path_base and not args.search_path:
+    if args.search_path_base is not None and args.search_path is None:
         raise CliError("--search-path-base requires --search-path")
-    if args.search_path:
+    if args.search_path is not None:
         base = Path(args.search_path_base) if args.search_path_base else None
         try:
             return list(parse_search_path(args.search_path, base=base))
@@ -297,6 +309,16 @@ def _roots(args: argparse.Namespace) -> list[Path]:
     if not args.root:
         raise CliError("expected at least one root, or --search-path")
     return [Path(root) for root in args.root]
+
+
+def _parse_targets(value: str | None) -> tuple[str, ...] | None:
+    """Parse ``--targets``: ``None`` means discover, an explicit empty list is an error."""
+    if value is None:
+        return None
+    names = tuple(part.strip() for part in value.split(",") if part.strip())
+    if not names:
+        raise CliError("--targets requires at least one program name")
+    return names
 
 
 def _load(args: argparse.Namespace) -> SattLineProject:
@@ -312,14 +334,18 @@ def _load(args: argparse.Namespace) -> SattLineProject:
         if not is_dir:
             raise CliError(f"cannot read {root}: not a directory")
     mode = LoadMode(args.mode)
-    targets = (
-        tuple(part.strip() for part in args.targets.split(",") if part.strip())
-        if args.targets
-        else _discover_targets(roots, mode=mode, strict=args.strict)
-    )
+    requested = _parse_targets(args.targets)
+    targets = requested if requested is not None else _discover_targets(roots, mode=mode, strict=args.strict)
     if not targets:
         roots_text = " ".join(str(root) for root in roots)
-        raise CliError(f"no source files directly under {roots_text}; pass each library directory as a root")
+        expected = ", ".join(code_ext_candidates(mode, strict=args.strict))
+        message = (
+            f"no source files directly under {roots_text} for mode {args.mode} "
+            f"(expected {expected}); pass each library directory as a root"
+        )
+        if mode is LoadMode.OFFICIAL:
+            message += "; use --mode draft to read .s sources"
+        raise CliError(message)
     return SattLineProject.load(
         roots,
         mode=mode,
@@ -493,27 +519,36 @@ def _emit_programs(
         return
     print(f"programs: {len(rows)}")
     for program in programs.values():
-        dependencies = ", ".join(program.dependencies) if program.dependencies else "-"
-        library = program.library or "-"
-        executing = _executing_summary(program)
+        dependencies = ", ".join(sanitize_text(dep) for dep in program.dependencies) if program.dependencies else "-"
+        library = sanitize_text(program.library or "-")
+        executing = sanitize_text(_executing_summary(program))
         print(
-            f"  {program.name}  library={library} code={program.format.code_ext or '-'} "
+            f"  {sanitize_text(program.name)}  library={library} code={program.format.code_ext or '-'} "
             f"graphics={program.format.graphics_ext or '-'} deps={program.format.deps_ext or '-'} "
             f"distribution={program.format.distribution_ext or '-'} exec={executing} "
             f"sidecar={program.sidecar.value} depends on: {dependencies}"
         )
     print(f"edges: {len(edges)}")
+    if args.of is not None:
+        for edge in edges:
+            print(f"  {sanitize_text(edge['from'])} -> {sanitize_text(edge['to'])}")
     if diagnostics_rows:
         print("diagnostics:")
         for row in diagnostics_rows:
-            print(f"  {row['kind']} {row['program']}: {row['detail']}")
+            print(
+                f"  {sanitize_text(str(row['kind']))} {sanitize_text(str(row['program']))}: "
+                f"{sanitize_text(str(row['detail']))}"
+            )
     if validation:
         print("validation:")
         for row in validation:
             location = ""
             if row["line"] is not None:
                 location = f" {row['line']}:{row['column']}"
-            print(f"  {row['code']} {row['program']}{location}: {row['message']}")
+            print(
+                f"  {sanitize_text(str(row['code']))} {sanitize_text(str(row['program']))}{location}: "
+                f"{sanitize_text(str(row['message']))}"
+            )
 
 
 def _emit_graph(
@@ -525,17 +560,21 @@ def _emit_graph(
     if args.json or args.jsonl:
         payload = {
             "schema": f"{SCHEMA_PREFIX}.project",
+            "mode": args.mode,
             "edges": list(edges),
             "validation": list(validation),
         }
         print(dumps(payload, compact=bool(args.jsonl)))
         return
     for edge in edges:
-        print(f"{edge['from']} -> {edge['to']}")
+        print(f"{sanitize_text(edge['from'])} -> {sanitize_text(edge['to'])}")
     if validation:
         print("validation:")
         for row in validation:
             location = ""
             if row["line"] is not None:
                 location = f" {row['line']}:{row['column']}"
-            print(f"  {row['code']} {row['program']}{location}: {row['message']}")
+            print(
+                f"  {sanitize_text(str(row['code']))} {sanitize_text(str(row['program']))}{location}: "
+                f"{sanitize_text(str(row['message']))}"
+            )

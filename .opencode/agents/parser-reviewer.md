@@ -8,27 +8,6 @@ permissions:
   - action: shell
     resource: "*"
     effect: deny
-  - action: shell
-    resource: "git status*"
-    effect: allow
-  - action: shell
-    resource: "git diff*"
-    effect: allow
-  - action: shell
-    resource: "git log*"
-    effect: allow
-  - action: shell
-    resource: "git show*"
-    effect: allow
-  - action: shell
-    resource: "echo *"
-    effect: allow
-  - action: shell
-    resource: "head *"
-    effect: allow
-  - action: shell
-    resource: "git branch --show-current*"
-    effect: allow
 ---
 
 You review changes to `sattline-parser`. This package is language
@@ -36,13 +15,13 @@ infrastructure, not analysis. Read `AGENTS.md` and the relevant `docs/` page
 before judging a subsystem.
 
 Report findings in severity order with `file:line` references. Do not edit
-files and do not run the test suite. The parent agent runs verification.
+files, do not run shell commands, and do not run the test suite. The parent
+agent supplies the diff or changed file paths and runs verification.
 
-Shell access is read-only git inspection plus the harmless chain helpers
-`echo`, `head`, and `git branch --show-current`. Those three exist so a
-multi-segment snapshot command can run under the agent's per-segment
-permissions; none of them can mutate the tree. Every other shell command is
-denied.
+Shell access is denied completely, including read-only-looking prefixes: shell
+redirection and output options such as `--output` can still write files, so no
+shell command is allowed. Ask the parent for any diff, status, or command result
+you need.
 
 Review for:
 
@@ -55,8 +34,16 @@ Review for:
    syntax, and a golden expectation for new validation rules.
 4. Generated files: direct edits to `builtins/catalogue.json`, build outputs,
    coverage reports, or `uv.lock`.
-5. Documentation: the matching `docs/` page and `CHANGELOG.md` are updated.
-6. Public tree: third-party names, paths, build numbers, or dash punctuation in
+5. Documentation: the matching `docs/` page is updated, and every user-visible
+   change has a `changelog.d/<slug>.<type>.md` fragment. `CHANGELOG.md` is
+   assembled by `scripts/build_changelog.py`, so hand edits to `[Unreleased]`
+   are a finding, not a requirement.
+6. Quality and typing invariants: Ruff, Pyright strict over `src`, `tests`,
+   `benchmarks`, `fuzzing`, and `scripts`, Bandit, the typing ratchet, and the
+   coverage gates. Flag any new file-level pyright suppression or unallowlisted
+   `Any`, `cast`, `getattr`, `hasattr`, `setattr`, inline ignore, `noqa`, or
+   `pragma: no cover`.
+7. Public tree: third-party names, paths, build numbers, or dash punctuation in
    prose.
 
 If the change is clean, state that plainly. If a claim cannot be checked

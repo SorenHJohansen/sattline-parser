@@ -2,14 +2,17 @@
 
 The scan covers ``src``, ``tests``, ``benchmarks``, ``fuzzing``, and ``scripts``
 Python files. An AST pass counts ``Any`` references and calls to ``cast``,
-``getattr``, ``hasattr``, and builtin ``setattr``. A text pass counts inline
-pyright or type ignores, file-level pyright headers, ``noqa`` comments, and
-``pragma: no cover`` comments.
+``getattr``, ``hasattr``, and builtin ``setattr``, resolving import aliases and
+qualified calls on ``typing``, ``typing_extensions``, ``builtins``, and
+``ctypes``. A comment-token pass counts inline pyright or type ignores,
+file-level pyright headers, ``noqa`` comments, and ``pragma: no cover`` or
+``pragma: no branch`` comments.
 
-Each remaining occurrence lives in the explicit allowlist below with the reason
-from the typing allowlist policy. Counts below an allowlisted maximum pass, so
-removing an escape hatch never requires editing this file. Any new file or
-category, or a count above the maximum, fails the check.
+Each occurrence lives in the explicit allowlist below with the reason from the
+typing allowlist policy. The allowlist is exact: every observed count must match
+its entry, so removing an escape hatch requires lowering or removing its entry
+and a stale entry fails the check. Any new file or category, or a count above
+the entry, fails the check.
 
 Usage: ``python scripts/check_typing_ratchet.py``
 """
@@ -18,8 +21,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import io
 import re
 import sys
+import tokenize
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -39,19 +44,22 @@ CATEGORIES: tuple[str, ...] = (
 )
 
 _TRACKED_CALLS = frozenset({"cast", "getattr", "hasattr", "setattr"})
+_TRACKED_BUILTINS = frozenset({"getattr", "hasattr", "setattr"})
+_CANONICAL_MODULES = frozenset({"typing", "typing_extensions", "builtins", "ctypes"})
 _INLINE_IGNORE_RE = re.compile(r"#\s*(?:pyright|type)\s*:\s*ignore\b", re.IGNORECASE)
 _PYRIGHT_COMMENT_RE = re.compile(r"#\s*pyright\s*:\s*(\S+)", re.IGNORECASE)
 _NOQA_RE = re.compile(r"#\s*(?:(?:ruff|flake8)\s*:\s*)?noqa\b", re.IGNORECASE)
-_PRAGMA_RE = re.compile(r"#\s*pragma\s*:\s*no\s*cover\b", re.IGNORECASE)
+_PRAGMA_RE = re.compile(r"#\s*pragma\s*:\s*no\s*(?:cover|branch)\b", re.IGNORECASE)
 
 #: Allowed per-file counts. Every entry names the boundary that justifies the
 #: remaining occurrences, following the typing allowlist policy in
 #: docs/development.md: central reflection, JSON, and Lark boundaries; the Lark
 #: dynamic rule contract; platform ctypes and os attribute availability; lazy
 #: imports; broad cache and CLI exception boundaries; platform coverage
-#: pragmas; and the central test negative-input helper. Counts are per file and
-#: category, so code review still checks that replacement occurrences are the
-#: justified symbols named in the comments.
+#: pragmas; and the central test negative-input helper. Counts are exact per
+#: file and category, so removing an occurrence must lower its entry and code
+#: review still checks that the occurrences are the justified symbols named in
+#: the comments.
 ALLOWLIST: dict[str, dict[str, int]] = {
     # Central reflection, JSON validation, and Lark error boundaries.
     "src/sattline_parser/models/_reflection.py": {
@@ -79,8 +87,9 @@ ALLOWLIST: dict[str, dict[str, int]] = {
         "cast": 1,  # parsed unit already validated as a BasePicture
     },
     "src/sattline_parser/source_io.py": {
-        "cast": 6,  # Lark cache adapters and tree remap boundary
-        "noqa": 2,  # broad cache read and write exception boundaries
+        "cast": 8,  # Lark cache, scanner-warming, and tree remap adapters
+        "getattr": 4,  # optional Lark parser, lexer, and scanner attributes
+        "noqa": 3,  # broad cache read, cache write, and scanner-warming exception boundaries
     },
     "src/sattline_parser/transformer/_expressions_mixin.py": {
         "cast": 1,  # grammar guarantees CodeItem; synthetic tests pass raw strings
@@ -97,7 +106,8 @@ ALLOWLIST: dict[str, dict[str, int]] = {
     "src/sattline_parser/_cache_security.py": {
         "cast": 5,  # ctypes pointer casts in Win32 security calls
         "getattr": 1,  # optional os stat attribute on the platform boundary
-        "pragma": 12,  # Windows-only security code and structures
+        "noqa": 6,  # broad fail-closed Win32 security query and close boundaries
+        "pragma": 15,  # Windows-only security code, structures, and handle queries
     },
     "src/sattline_parser/project/_atomic.py": {
         "pragma": 3,  # Windows opens no directory descriptor
@@ -116,14 +126,18 @@ ALLOWLIST: dict[str, dict[str, int]] = {
     "src/sattline_parser/models/_ast_model_support.py": {
         "noqa": 1,  # lazy formatter import inside model renderers
     },
-    "tests/parser/test_coverage_edge_cases.py": {
-        "noqa": 2,  # lazy fuzzing imports
-    },
     "src/sattline_parser/cli/__init__.py": {
         "noqa": 1,  # CLI top-level exception boundary
     },
     "src/sattline_parser/project/ast_cache.py": {
-        "noqa": 2,  # cache read and write failures treated as miss or no-op
+        "noqa": 3,  # cache read, stale-entry verification, and write failures treated as miss or no-op
+    },
+    "src/sattline_parser/project/executor.py": {
+        "cast": 2,  # private pool worker process map and protocol adapters
+        "getattr": 1,  # optional ProcessPoolExecutor worker map probe
+    },
+    "src/sattline_parser/project/formats.py": {
+        "getattr": 2,  # optional os open flags on the companion descriptor boundary
     },
     # Central negative-input helper for tests.
     "tests/_typing_support.py": {
@@ -131,6 +145,18 @@ ALLOWLIST: dict[str, dict[str, int]] = {
         "cast": 1,  # invalid_value returns Any for deliberate invalid calls
     },
     # Tooling, fuzzing, and platform script boundaries.
+    "scripts/gen_builtin_catalogue.py": {
+        "noqa": 2,  # checkout src path bootstrap precedes package imports
+    },
+    "scripts/export_validation_expectations.py": {
+        "noqa": 2,  # checkout src path bootstrap precedes package imports
+    },
+    "scripts/gen_rule_table.py": {
+        "noqa": 1,  # checkout src path bootstrap precedes package imports
+    },
+    "scripts/profile_parse.py": {
+        "noqa": 5,  # checkout src path bootstrap precedes package imports
+    },
     "scripts/windows_pytest.py": {
         "cast": 1,  # ctypes pointer conversion for Win32 token owner
     },
@@ -140,34 +166,78 @@ ALLOWLIST: dict[str, dict[str, int]] = {
 }
 
 
-def _call_category(node: ast.Call) -> str | None:
+def _collect_aliases(tree: ast.AST) -> tuple[set[str], dict[str, str], dict[str, str]]:
+    """Collect imported ``Any`` names, tracked call aliases, and module aliases."""
+    any_names: set[str] = set()
+    call_names: dict[str, str] = {}
+    module_aliases: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name not in _CANONICAL_MODULES:
+                    continue
+                local = alias.asname or alias.name
+                module_aliases[local] = alias.name
+        elif isinstance(node, ast.ImportFrom):
+            if node.level or node.module not in _CANONICAL_MODULES:
+                continue
+            module = node.module
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                local = alias.asname or alias.name
+                if module in {"typing", "typing_extensions"} and alias.name == "Any":
+                    any_names.add(local)
+                if module in {"typing", "typing_extensions", "ctypes"} and alias.name == "cast":
+                    call_names[local] = "cast"
+                if module == "builtins" and alias.name in _TRACKED_BUILTINS:
+                    call_names[local] = alias.name
+    return any_names, call_names, module_aliases
+
+
+def _call_category(node: ast.Call, call_names: Mapping[str, str], module_aliases: Mapping[str, str]) -> str | None:
     """Return the tracked builtin or cast-boundary category for one call."""
     func = node.func
-    if isinstance(func, ast.Name) and func.id in _TRACKED_CALLS:
-        return func.id
-    # Attribute calls named cast are platform `ctypes.cast` or `typing.cast`
-    # calls. `monkeypatch.setattr` and similar test helpers stay out of scope.
-    if isinstance(func, ast.Attribute) and func.attr == "cast":
-        return "cast"
+    if isinstance(func, ast.Name):
+        if func.id in call_names:
+            return call_names[func.id]
+        if func.id in _TRACKED_CALLS:
+            return func.id
+        return None
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        canonical = module_aliases.get(func.value.id, func.value.id)
+        if canonical == "builtins" and func.attr in _TRACKED_BUILTINS:
+            return func.attr
+        if canonical in {"typing", "typing_extensions", "ctypes"} and func.attr == "cast":
+            return "cast"
     return None
 
 
-def _is_any_reference(node: ast.AST) -> bool:
-    """Return whether one AST node references ``Any`` or ``typing.Any``."""
-    if isinstance(node, ast.Name) and node.id == "Any":
-        return True
-    if isinstance(node, ast.Attribute) and node.attr == "Any":
-        value = node.value
-        return isinstance(value, ast.Name) and value.id in {"typing", "typing_extensions"}
+def _is_any_reference(
+    node: ast.AST, any_names: Mapping[str, object] | set[str], module_aliases: Mapping[str, str]
+) -> bool:
+    """Return whether one AST node references ``Any`` or an imported typing alias."""
+    if isinstance(node, ast.Name):
+        return node.id == "Any" or node.id in any_names
+    if isinstance(node, ast.Attribute) and node.attr == "Any" and isinstance(node.value, ast.Name):
+        canonical = module_aliases.get(node.value.id, node.value.id)
+        return canonical in {"typing", "typing_extensions"}
     return False
 
 
 def _is_pyright_header(line: str) -> bool:
-    """Return whether a line carries a file-level pyright directive."""
+    """Return whether a comment carries a file-level pyright directive."""
     match = _PYRIGHT_COMMENT_RE.search(line)
     if match is None:
         return False
     return not match.group(1).lower().startswith("ignore")
+
+
+def _comment_tokens(text: str) -> list[str]:
+    """Return only real comment tokens, excluding text inside string literals."""
+    return [
+        token.string for token in tokenize.generate_tokens(io.StringIO(text).readline) if token.type == tokenize.COMMENT
+    ]
 
 
 def scan_file(path: Path) -> dict[str, int]:
@@ -176,22 +246,23 @@ def scan_file(path: Path) -> dict[str, int]:
     counts = dict.fromkeys(CATEGORIES, 0)
 
     tree = ast.parse(text, filename=str(path))
+    any_names, call_names, module_aliases = _collect_aliases(tree)
     for node in ast.walk(tree):
-        if _is_any_reference(node):
+        if _is_any_reference(node, any_names, module_aliases):
             counts["any"] += 1
         if isinstance(node, ast.Call):
-            category = _call_category(node)
+            category = _call_category(node, call_names, module_aliases)
             if category is not None:
                 counts[category] += 1
 
-    for line in text.splitlines():
-        if _INLINE_IGNORE_RE.search(line):
+    for comment in _comment_tokens(text):
+        if _INLINE_IGNORE_RE.search(comment):
             counts["inline_ignore"] += 1
-        if _is_pyright_header(line):
+        if _is_pyright_header(comment):
             counts["pyright_header"] += 1
-        if _NOQA_RE.search(line):
+        if _NOQA_RE.search(comment):
             counts["noqa"] += 1
-        if _PRAGMA_RE.search(line):
+        if _PRAGMA_RE.search(comment):
             counts["pragma"] += 1
 
     return {category: count for category, count in counts.items() if count}
@@ -207,8 +278,13 @@ def _python_files(root: Path) -> list[Path]:
     return files
 
 
+def _missing_roots(root: Path) -> list[str]:
+    """Return the scanned roots that do not exist under *root*."""
+    return [area for area in SCANNED_ROOTS if not (root / area).is_dir()]
+
+
 def scan_repository(root: Path) -> dict[str, dict[str, int]]:
-    """Scan ``src`` and ``tests`` and key counts by relative POSIX path."""
+    """Scan every scanned root and key counts by relative POSIX path."""
     observed: dict[str, dict[str, int]] = {}
     for path in _python_files(root):
         counts = scan_file(path)
@@ -221,24 +297,32 @@ def find_violations(
     observed: Mapping[str, Mapping[str, int]],
     allowlist: Mapping[str, Mapping[str, int]],
 ) -> list[str]:
-    """Compare observed counts with the allowlist and return clear failures."""
+    """Compare observed counts with the exact allowlist and return clear failures."""
     violations: list[str] = []
-    for path in sorted(observed):
+    for path in sorted(set(observed) | set(allowlist)):
+        counts = observed.get(path, {})
         allowed = allowlist.get(path, {})
-        counts = observed[path]
-        for category in sorted(counts):
-            count = counts[category]
-            if count <= 0:
-                continue
+        for category in sorted(set(counts) | set(allowed)):
+            count = counts.get(category, 0)
             maximum = allowed.get(category, 0)
             if count > maximum:
                 violations.append(f"{path}: {category}={count} exceeds allowlist maximum {maximum}")
+            elif count < maximum:
+                violations.append(
+                    f"{path}: allowlist {category}={maximum} exceeds observed {count}; lower or remove it"
+                )
     return violations
 
 
 def run_ratchet(root: Path) -> list[str]:
     """Scan *root* and return every violation of the repository allowlist."""
-    return find_violations(scan_repository(root), ALLOWLIST)
+    violations = [f"{area}: scanned root is missing" for area in _missing_roots(root)]
+    files = _python_files(root)
+    if not files and not violations:
+        violations.append(f"{root}: no Python files found under scanned roots")
+    observed = scan_repository(root)
+    violations.extend(find_violations(observed, ALLOWLIST))
+    return violations
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -260,8 +344,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         for violation in violations:
             print(f"  {violation}", file=sys.stderr)
         print(
-            "Remove the new occurrence, use a typed helper, or add a justified allowlist entry "
-            "in scripts/check_typing_ratchet.py.",
+            "Remove the occurrence, use a typed helper, or update the exact allowlist entry with its "
+            "justified boundary in scripts/check_typing_ratchet.py.",
             file=sys.stderr,
         )
         return 1

@@ -12,6 +12,7 @@ from sattline_parser.project import (
     ArtifactLoadError,
     DependencyCycleError,
     DependencyNotFoundError,
+    DependencyParseError,
     LoadMode,
     LoadValidation,
     ModuleTypeCycleError,
@@ -183,8 +184,15 @@ def test_load_many_propagates_a_dependency_assembly_failure(tmp_path: Path) -> N
     results = _load_many(tmp_path, ("Good", "BadDep", "Consumer"))
 
     assert results["Good"].ok
-    assert isinstance(results["BadDep"].error, ArtifactLoadError)
-    assert results["Consumer"].error is results["BadDep"].error
+    bad_error = results["BadDep"].error
+    consumer_error = results["Consumer"].error
+    assert isinstance(bad_error, ArtifactLoadError)
+    assert bad_error.program == "BadDep"
+    assert bad_error.dependency is None
+    assert isinstance(consumer_error, DependencyParseError)
+    assert consumer_error is not bad_error
+    assert consumer_error.program == "Consumer"
+    assert consumer_error.dependency == "BadDep"
 
 
 def test_load_many_keeps_a_module_type_cycle_inside_its_target(tmp_path: Path) -> None:

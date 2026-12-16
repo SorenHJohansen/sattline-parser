@@ -1,10 +1,10 @@
 "Syntax version 2.23, date: 2026-04-23-12:00:00.000 N"
 "Original file date: ---"
 "Program date: 2026-04-23-12:00:00.000, name: DatatypeShadowsBuiltinName"
-(* INVALID: A DATATYPE is declared with a name that matches a built-in
+(* RETIRED: A DATATYPE is declared with a name that matches a built-in
    datatype. Declaring "Integer" as a record type shadows the built-in
-   "integer" type and would make variable typing ambiguous.
-   Expected: strict syntax-check fails at stage "validation" (SL-V026). *)
+   "integer" type; the former SL-V026 check is retired.
+   Expected: parses and validates with no diagnostics. *)
 
 BasePicture Invocation
    ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0

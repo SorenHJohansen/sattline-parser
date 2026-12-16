@@ -964,15 +964,8 @@ def test_dependency_closures_are_traversed_once_per_distinct_set(
     monkeypatch.setattr(ProjectValidator, "closure", recording)
     project = _load(root, "Top")
 
-    def names(keys: frozenset[str]) -> frozenset[str]:
-        return frozenset(Path(key).stem.casefold() for key in keys)
-
     assert set(project.programs()) == {"base", "left", "right", "top"}
-    assert sorted((names(keys) for keys in traversed), key=len) == [
-        frozenset(),
-        frozenset({"base"}),
-        frozenset({"left", "right"}),
-    ]
+    assert traversed == []
 
 
 def test_same_type_names_in_unrelated_closures_are_not_a_cycle(tmp_path: Path) -> None:

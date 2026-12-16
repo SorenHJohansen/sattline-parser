@@ -16,9 +16,12 @@ import argparse
 import sys
 from pathlib import Path
 
-from sattline_parser.validation.rules import render_markdown_table
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
+_SRC = REPO_ROOT / "src"
+sys.path.insert(0, str(_SRC))
+
+from sattline_parser.validation.rules import render_markdown_table  # noqa: E402
+
 DOCUMENT = REPO_ROOT / "docs" / "validation.md"
 START = "<!-- RULE-TABLE:START -->"
 END = "<!-- RULE-TABLE:END -->"
@@ -49,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
         print("docs/validation.md: rule table is current")
         return 0
     if current != updated:
-        DOCUMENT.write_text(updated, encoding="utf-8")
+        DOCUMENT.write_text(updated, encoding="utf-8", newline="\n")
         print("docs/validation.md: rule table regenerated")
     return 0
 

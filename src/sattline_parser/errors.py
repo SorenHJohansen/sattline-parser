@@ -139,8 +139,8 @@ class ParseErrorDetails:
 _TERMINAL_DEF_RE = re.compile(r"^(?P<name>[A-Z][A-Z0-9_]*)(?:\.[0-9]+)?:[ \t]*(?P<definition>.+?)[ \t]*$", re.MULTILINE)
 #: ``";"`` — punctuation terminals keep their literal spelling.
 _QUOTED_TERMINAL_RE = re.compile(r'^"(?P<text>[^"\\]+)"$')
-#: ``/(?i:ENDDEF\b)/`` — a keyword after case folding.
-_CASE_FOLDED_KEYWORD_RE = re.compile(r"^/\(\?i:(?P<text>[A-Za-z_][A-Za-z0-9_]*)\\b\)/$")
+#: ``/(?i:ENDDEF(?![...]))/`` — a keyword after case folding.
+_CASE_FOLDED_KEYWORD_RE = re.compile(r"^/\(\?i:(?P<text>[A-Za-z_][A-Za-z0-9_]*).*\)/$")
 #: Friendly names for terminals that are patterns, not literal spellings.
 #: Every variant a parser state can expect is listed, including the ``_NOTAIL``
 #: twins, so a real failure never names a Lark terminal.
@@ -245,7 +245,12 @@ def _join_labels(labels: tuple[str, ...]) -> str:
 
 def _unexpected_found(fields: ParseErrorFields) -> str | None:
     if fields.token is not None:
-        return None if fields.token_type == "$END" else str(fields.token)[:40]  # nosec B105 - token name, not a credential
+        if fields.token_type in {"$END", "<EOF>"}:
+            return None
+        text = str(fields.token)
+        if not text:
+            return None
+        return text[:40]  # nosec B105 - token text, not a credential
     return fields.char
 
 

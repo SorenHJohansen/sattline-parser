@@ -7,10 +7,8 @@ is not just "parses without throwing".
 """
 
 import pytest
-from lark.exceptions import UnexpectedInput
 
-from sattline_parser import parse_source_text as parser_core_parse_source_text
-from sattline_parser.api import parse_source_file
+from sattline_parser.api import PARSE_FAILURES, parse_source_file
 from sattline_parser.models.ast_model import BasePicture, CodeComment, InteractObject, SFCStep, SFCTransition
 from sattline_parser.models.clauses import AssignClause, EnableClause
 from sattline_parser.models.expressions import Compare, VarRef
@@ -22,13 +20,13 @@ from ._parser_core_test_support import _repo_path
 
 def _load_fixture(name: str, subdir: str = "valid") -> BasePicture:
     path = _repo_path("tests", "fixtures", "corpus", subdir, name)
-    return parser_core_parse_source_text(path.read_text(encoding="utf-8"))
+    return parse_source_file(path, log_failures=False)
 
 
 def _rejects_fixture(subdir: str, name: str) -> None:
     path = _repo_path("tests", "fixtures", "corpus", subdir, name)
-    with pytest.raises(UnexpectedInput):
-        parser_core_parse_source_text(path.read_text(encoding="utf-8"))
+    with pytest.raises(PARSE_FAILURES):
+        parse_source_file(path, log_failures=False)
 
 
 def test_fixture_sfc_unnamed_elements_preserves_none_names() -> None:
@@ -145,7 +143,7 @@ def test_fixture_interact_enable_tails_keep_assignments_and_enables() -> None:
 
 def test_fixture_deeply_nested_comments_roundtrip_as_single_comment() -> None:
     path = _repo_path("tests", "fixtures", "corpus", "edge_cases", "DeeplyNestedComments.s")
-    bp = parser_core_parse_source_text(path.read_text(encoding="utf-8"))
+    bp = parse_source_file(path, log_failures=False)
     assert bp.modulecode is not None
     assert bp.modulecode.equationblocks is not None
     equation = bp.modulecode.equationblocks[0]

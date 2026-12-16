@@ -120,7 +120,12 @@ class TypeGraph:
         records: dict[str, RecordDef] = {}
         for datatype_name, field_specs in BUILTIN_RECORD_SPECS.items():
             fields = {
-                fold_identifier(field_name): FieldDef(name=field_name, datatype=datatype)
+                fold_identifier(field_name): FieldDef(
+                    name=field_name,
+                    datatype=datatype,
+                    state=None,
+                    const=None,
+                )
                 for field_name, datatype in field_specs
             }
             # An empty builtin spec is a declared name whose shape is not
@@ -215,6 +220,22 @@ class TypeGraph:
             return False
         return owner is None or owner[0] == "local" or owner in self._local_owners
 
+    @property
+    def context_owner(self) -> OwnerKey | None:
+        """The first owner context, when a graph resolves caller records."""
+        return self._context_owners[0] if self._context_owners else None
+
+    def owner_key_for_unit(self, mapping_key: str) -> OwnerKey | None:
+        """The owner key for a project unit mapping key, when this graph knows it."""
+        key: OwnerKey = ("unit", mapping_key, None)
+        if key in self._local_owners:
+            return key
+        if any(owner == key for owner, _name in self._owner_records):
+            return key
+        if self._record_resolver is not None:
+            return key
+        return None
+
     def record_in_context(self, type_name: str, owner: OwnerKey | None = None) -> RecordDef | None:
         """Resolve a record in its owner unit, or in the visible table at root."""
         key = fold_identifier(type_name)
@@ -254,17 +275,19 @@ class TypeGraph:
         self,
         root_type: ScalarDatatype | str,
         field_names: tuple[str, ...] | list[str],
+        *,
+        owner: OwnerKey | None = None,
     ) -> tuple[FieldDef, ...] | None:
         """Resolve an entire field path, changing owner context at each record."""
         if not field_names:
             return ()
         current: ScalarDatatype | str = root_type
-        owner: OwnerKey | None = None
+        current_owner: OwnerKey | None = owner
         fields: list[FieldDef] = []
         for field_name in field_names:
             if isinstance(current, ScalarDatatype):
                 return None
-            record = self.record_in_context(str(current), owner)
+            record = self.record_in_context(str(current), current_owner)
             if record is None:
                 return None
             field = record.fields_by_key.get(fold_identifier(field_name))
@@ -272,7 +295,7 @@ class TypeGraph:
                 return None
             fields.append(field)
             current = field.datatype
-            owner = record.owner
+            current_owner = record.owner
         return tuple(fields)
 
     @classmethod

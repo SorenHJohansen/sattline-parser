@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from sattline_parser._json_types import JsonObject, json_list_field, require_json_object, require_json_string
+from collections.abc import Mapping
+
 from sattline_parser.builtins import (
     BUILTIN_ALIASES,
     BUILTIN_FUNCTIONS,
@@ -17,14 +18,16 @@ from sattline_parser.builtins import (
 from sattline_parser.models.ast_model import ScalarDatatype
 from sattline_parser.validation.builtins import _adapt, builtin_function_signature
 
+from .._typing_support import invalid_value
 
-def _meta_bucket(key: str) -> JsonObject:
-    return require_json_object(CATALOGUE_META[key], path=f"catalogue.meta.{key}")
+
+def _meta_bucket(key: str) -> Mapping[str, object]:
+    return invalid_value(CATALOGUE_META)[key]
 
 
 def _meta_names(key: str) -> list[str]:
-    names = json_list_field(_meta_bucket(key), "names", path=f"catalogue.meta.{key}")
-    return [require_json_string(name, path=f"catalogue.meta.{key}.names[{index}]") for index, name in enumerate(names)]
+    assert isinstance(_meta_bucket(key)["names"], tuple)
+    return [str(name) for name in invalid_value(_meta_bucket(key))["names"]]
 
 
 def test_catalogue_carries_every_entry_and_alias() -> None:
@@ -45,7 +48,7 @@ def test_meta_states_coverage_and_provenance() -> None:
     assert CATALOGUE_META["carried_total"] == 371
     assert CATALOGUE_META["typed_entries"] == 369
     assert CATALOGUE_META["untyped_entries"] == 2
-    assert CATALOGUE_META["omissions"] == []
+    assert CATALOGUE_META["omissions"] == ()
     primary = _meta_bucket("primary_source")
     assert primary["title"] == "SattLine Language User manual"
     assert primary["edition"] == "System Version 3.1"
@@ -193,7 +196,7 @@ def test_catalogue_availability_and_unknown_name_resolution() -> None:
     meta_availability = _meta_bucket("availability")
     configuration_bound = _meta_bucket("availability")["configuration_bound"]
     assert meta_availability["universal_complete"] is False
-    assert isinstance(configuration_bound, dict)
+    assert isinstance(configuration_bound, Mapping)
     assert configuration_bound["count"] == 133
     assert configuration_bound["included"] is False
 

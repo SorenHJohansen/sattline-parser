@@ -22,6 +22,7 @@ from enum import StrEnum
 from sattline_parser.models.ast_model import SourceSpan
 from sattline_parser.names import fold_identifier
 
+from ._lines import split_lines_keepends, strip_line_ending
 from .unit_names import is_unit_name
 
 __all__ = [
@@ -208,12 +209,8 @@ def parse_dependency_text(text: str) -> DependencyDeclarations:
     seen: set[str] = set()
     line_number = 1
     offset = 0
-    for raw_with_ending in text.splitlines(keepends=True):
-        raw_line = raw_with_ending
-        if raw_line.endswith("\r\n"):
-            raw_line = raw_line[:-2]
-        elif raw_line.endswith(("\n", "\r")):
-            raw_line = raw_line[:-1]
+    for raw_with_ending in split_lines_keepends(text):
+        raw_line = strip_line_ending(raw_with_ending)
         line_offset = offset
         offset += len(raw_with_ending)
         line_number += 1

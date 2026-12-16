@@ -21,6 +21,7 @@ from sattline_parser.models.ast_model import (
     BasePicture,
 )
 from sattline_parser.project import FILE_AST_CACHE_VERSION, FileASTCache
+from sattline_parser.project import ast_cache as ast_cache_module
 from sattline_parser.project._atomic import PrivateDirectory, temp_path_for
 from sattline_parser.project.ast_cache import (
     _PICKLE_CACHE_MAGIC,
@@ -513,10 +514,10 @@ def test_save_after_directory_deletion_refuses_to_recreate_it(tmp_path: Path) ->
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
     ast = _picture(code_path)
-    cache.save(code_path, "draft", ast)
+    cache.save(code_path, "draft", ast, snapshot=source_snapshot(code_path))
     shutil.rmtree(cache.cache_dir)
 
-    cache.save(code_path, "draft", ast)
+    cache.save(code_path, "draft", ast, snapshot=source_snapshot(code_path))
 
     assert not cache.enabled
     assert not cache.cache_dir.exists()
@@ -555,7 +556,7 @@ def test_save_is_a_noop_when_pickling_fails(tmp_path: Path) -> None:
     cache = FileASTCache(tmp_path)
 
     with patch(f"{_AC_PATH}.pickle.dumps", side_effect=TypeError("boom")):
-        cache.save(code_path, "draft", _picture(code_path))
+        cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
 
     assert list(cache.cache_dir.glob("*.pickle")) == []
 
@@ -563,7 +564,7 @@ def test_save_is_a_noop_when_pickling_fails(tmp_path: Path) -> None:
 def test_load_returns_none_when_unpickling_raises_an_unexpected_error(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
-    cache.save(code_path, "draft", _picture(code_path))
+    cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
 
     with patch(f"{_AC_PATH}.pickle.loads", side_effect=KeyError("boom")):
         assert cache.load(code_path, "draft") is None
@@ -607,7 +608,7 @@ def test_cache_is_disabled_when_the_root_is_not_owned_by_this_user(
 
     assert not cache.enabled
     assert not cache.cache_dir.exists()
-    cache.save(code_path, "draft", _picture(code_path))
+    cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
     assert cache.load(code_path, "draft") is None
     assert cache.prune_stale_entries() == 0
     assert cache._prune_temporary_files() == 0
@@ -645,7 +646,7 @@ def test_cache_is_disabled_when_the_windows_check_rejects_the_root(
     cache = FileASTCache(tmp_path / "cache")
 
     assert not cache.enabled
-    cache.save(code_path, "draft", _picture(code_path))
+    cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
     assert cache.load(code_path, "draft") is None
 
 
@@ -683,7 +684,7 @@ def test_startup_prune_survives_an_undecodable_identity_marker(tmp_path: Path) -
     """A marker whose bytes are not ASCII means "unknown identity", not a crash."""
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
-    cache.save(code_path, "draft", _picture(code_path))
+    cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
     (cache.cache_dir / ".parser-identity").write_bytes(b"\xff\xfe\x80")
 
     restarted = FileASTCache(tmp_path)
@@ -695,7 +696,7 @@ def test_startup_prune_survives_an_undecodable_identity_marker(tmp_path: Path) -
 def test_startup_prune_is_skipped_when_identity_marker_matches(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
-    cache.save(code_path, "draft", _picture(code_path))
+    cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
 
     with patch(f"{_AC_PATH}._read_entry", side_effect=AssertionError("must not unpickle at startup")):
         restarted = FileASTCache(tmp_path)
@@ -709,7 +710,7 @@ def test_save_and_load_round_trip(tmp_path: Path) -> None:
     cache = FileASTCache(tmp_path)
     assert cache.drain_startup_pruned_entries() == 0
     ast = _picture(code_path)
-    cache.save(code_path, "draft", ast)
+    cache.save(code_path, "draft", ast, snapshot=source_snapshot(code_path))
     cached = cache.load(code_path, "draft")
     assert cached is not None
     assert cached == ast
@@ -718,7 +719,7 @@ def test_save_and_load_round_trip(tmp_path: Path) -> None:
 def test_load_rejects_mode_mismatch(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
-    cache.save(code_path, "draft", _picture(code_path))
+    cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
     assert cache.load(code_path, "official") is None
 
 
@@ -885,7 +886,7 @@ def test_load_rejects_stat_change(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
     ast = _picture(code_path)
-    cache.save(code_path, "draft", ast)
+    cache.save(code_path, "draft", ast, snapshot=source_snapshot(code_path))
     assert cache.load(code_path, "draft") == ast
     code_path.write_text(_MINIMAL_SOURCE + "\n", encoding="utf-8")
     assert cache.load(code_path, "draft") is None
@@ -897,7 +898,7 @@ def test_a_graph_object_geometry_fixture_round_trips_through_the_cache(tmp_path:
     cache = FileASTCache(tmp_path / "cache")
     picture = parse_source_file(fixture)
 
-    cache.save(fixture, "draft", picture)
+    cache.save(fixture, "draft", picture, snapshot=source_snapshot(fixture))
 
     restored = cache.load(fixture, "draft")
     assert restored == picture
@@ -912,7 +913,7 @@ def test_load_rejects_new_bytes_with_an_unchanged_stat(tmp_path: Path) -> None:
     """A same-size edit inside the mtime granularity must not be served as a hit."""
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
-    cache.save(code_path, "draft", _picture(code_path))
+    cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
     stat_result = code_path.stat()
     original = _MINIMAL_SOURCE.encode("utf-8")
     edited = original.replace(b"name: MinimalProgram", b"name: MinimalPrograx")
@@ -968,7 +969,7 @@ def test_load_key_normalizes_path_spelling(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
     ast = _picture(code_path)
-    cache.save(code_path, "draft", ast)
+    cache.save(code_path, "draft", ast, snapshot=source_snapshot(code_path))
     alternate = tmp_path / ".." / tmp_path.name / code_path.name
     assert alternate.resolve() == code_path.resolve()
     assert cache.load(alternate, "draft") == ast
@@ -984,7 +985,7 @@ def test_load_rejects_tampered_and_garbage_envelope(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
     ast = _picture(code_path)
-    cache.save(code_path, "draft", ast)
+    cache.save(code_path, "draft", ast, snapshot=source_snapshot(code_path))
     assert cache.load(code_path, "draft") == ast
 
     good = cache._path(code_path, "draft").read_bytes()
@@ -999,7 +1000,7 @@ def test_load_rejects_tampered_and_garbage_envelope(tmp_path: Path) -> None:
 def test_load_with_no_key_missing_returns_none(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
-    cache.save(code_path, "draft", _picture(code_path))
+    cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
     _key_path(cache).unlink()
     with patch(f"{_AC_PATH}.os.open", side_effect=OSError("boom")):
         assert cache.load(code_path, "draft") is None
@@ -1010,14 +1011,14 @@ def test_save_no_op_when_code_file_missing(tmp_path: Path) -> None:
     ast = _picture(code_path)
     code_path.unlink()
     cache = FileASTCache(tmp_path)
-    cache.save(code_path, "draft", ast)
+    cache.save(code_path, "draft", ast, snapshot=source_snapshot(code_path))
     assert not list(cache.cache_dir.glob("*.pickle"))
 
 
 def test_prune_stale_entries(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
-    cache.save(code_path, "draft", _picture(code_path))
+    cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
     stale = cache.cache_dir / "stale.pickle"
     _save_pickle_payload(stale, {"version": FILE_AST_CACHE_VERSION + 7, "ast": 1})
     old_identity = cache.cache_dir / "old-identity.pickle"
@@ -1033,7 +1034,8 @@ def test_prune_stale_entries(tmp_path: Path) -> None:
     tmp = cache.cache_dir / "leftover.pickle.tmp"
     tmp.write_bytes(b"x")
     abandoned = time.time() - 7200
-    os.utime(tmp, (abandoned, abandoned))
+    for path in (stale, old_identity, foreign, tmp):
+        os.utime(path, (abandoned, abandoned))
     subdir = cache.cache_dir / "subdir"
     subdir.mkdir()
 
@@ -1071,8 +1073,12 @@ def test_prune_empty_dir(tmp_path: Path) -> None:
 
 def test_drain_startup_pruned_entries(tmp_path: Path) -> None:
     cache_dir = tmp_path / "cache"
-    (cache_dir / "file_ast").mkdir(parents=True)
-    (cache_dir / "file_ast" / "stale.pickle").write_bytes(b"x")
+    cache_dir.mkdir(mode=0o700)
+    (cache_dir / "file_ast").mkdir(mode=0o700)
+    stale = cache_dir / "file_ast" / "stale.pickle"
+    stale.write_bytes(b"x")
+    old = time.time() - 7200
+    os.utime(stale, (old, old))
     cache = FileASTCache(cache_dir)
     assert cache.drain_startup_pruned_entries() == 1
     assert cache.drain_startup_pruned_entries() == 0
@@ -1163,7 +1169,7 @@ def test_load_does_not_create_the_hmac_key(tmp_path: Path) -> None:
     """Only a writer creates the key; a reader with no key has a miss."""
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
-    cache.save(code_path, "draft", _picture(code_path))
+    cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
     _key_path(cache).unlink()
 
     assert cache.load(code_path, "draft") is None
@@ -1179,7 +1185,7 @@ def test_a_gone_source_is_a_miss(tmp_path: Path) -> None:
     """
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
-    cache.save(code_path, "draft", _picture(code_path))
+    cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
     assert cache.load(code_path, "draft") is not None
 
     code_path.unlink()
@@ -1194,8 +1200,8 @@ def test_prune_caps_the_entry_count(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     cache = FileASTCache(tmp_path)
     first = _write_code(tmp_path, "A.s")
     second = _write_code(tmp_path, "B.s")
-    cache.save(first, "draft", _picture(first))
-    cache.save(second, "draft", _picture(second))
+    cache.save(first, "draft", _picture(first), snapshot=source_snapshot(first))
+    cache.save(second, "draft", _picture(second), snapshot=source_snapshot(second))
     monkeypatch.setattr(cache, "_max_entries", 1)
 
     assert cache.prune_stale_entries() == 1
@@ -1209,7 +1215,7 @@ def test_entry_cap_uses_max_entries_and_last_use(tmp_path: Path) -> None:
     cache = FileASTCache(tmp_path)
     paths = [_write_code(tmp_path, name) for name in ("A.s", "B.s", "C.s")]
     for code_path in paths:
-        cache.save(code_path, "draft", _picture(code_path))
+        cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
     # Pin B and C to explicit old mtimes one second apart, so neither a coarse
     # filesystem nor the hash filename tiebreak can change the eviction order.
     # A's load moves it ahead of both. A whole-second stamp survives filesystems
@@ -1232,7 +1238,7 @@ def test_entry_cap_uses_max_entries_and_last_use(tmp_path: Path) -> None:
 def test_a_symlinked_entry_is_not_followed(tmp_path: Path, symlink_supported: None) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
-    cache.save(code_path, "draft", _picture(code_path))
+    cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
     entry = cache._path(code_path, "draft")
     outside = tmp_path / "outside.pickle"
     entry.replace(outside)
@@ -1246,7 +1252,7 @@ def test_startup_prune_enforces_the_cap_when_identity_matches(tmp_path: Path) ->
     cache = FileASTCache(tmp_path)
     for name in ("A.s", "B.s"):
         code_path = _write_code(tmp_path, name)
-        cache.save(code_path, "draft", _picture(code_path))
+        cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
 
     restarted = FileASTCache(tmp_path, max_entries=1)
 
@@ -1287,7 +1293,7 @@ def test_the_entry_key_includes_the_envelope_version(tmp_path: Path, monkeypatch
 def test_entry_names_carry_the_identity_prefix(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
-    cache.save(code_path, "draft", _picture(code_path))
+    cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
 
     entry = cache._path(code_path, "draft")
 
@@ -1299,10 +1305,12 @@ def test_a_changed_identity_prunes_foreign_entry_names_only(tmp_path: Path) -> N
     """Pruning compares the identity prefix, so it never unpickles an entry."""
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
-    cache.save(code_path, "draft", _picture(code_path))
+    cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
     entry = cache._path(code_path, "draft")
     foreign = cache.cache_dir / f"{'0' * 64}-foreign.pickle"
     foreign.write_bytes(b"x")
+    old = time.time() - 7200
+    os.utime(foreign, (old, old))
     (cache.cache_dir / ".parser-identity").write_text("stale identity\n", encoding="ascii")
 
     restarted = FileASTCache(tmp_path)
@@ -1316,7 +1324,7 @@ def test_a_changed_identity_prunes_foreign_entry_names_only(tmp_path: Path) -> N
 def test_a_read_only_handle_never_writes_or_touches_an_entry(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     writer = FileASTCache(tmp_path)
-    writer.save(code_path, "draft", _picture(code_path))
+    writer.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
     entry = writer._path(code_path, "draft")
     stamp = entry.stat().st_mtime_ns
 
@@ -1326,7 +1334,7 @@ def test_a_read_only_handle_never_writes_or_touches_an_entry(tmp_path: Path) -> 
     assert reader.read_only
     assert reader.load(code_path, "draft") is not None
     assert entry.stat().st_mtime_ns == stamp
-    reader.save(code_path, "draft", _picture(code_path))
+    reader.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
     assert entry.stat().st_mtime_ns == stamp
     assert reader.prune_stale_entries() == 0
     assert reader._prune_temporary_files() == 0
@@ -1416,3 +1424,114 @@ def test_prune_vanished_sources_is_a_noop_for_a_disabled_handle(tmp_path: Path) 
 
     assert not cache.enabled
     assert cache._prune_vanished_sources() == 0
+
+
+def test_save_without_a_snapshot_refuses_to_write_or_replace_an_entry(tmp_path: Path) -> None:
+    code_path = _write_code(tmp_path)
+    cache = FileASTCache(tmp_path)
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+    cache.save(code_path, "draft", ast, snapshot=snapshot)
+    entry = cache._path(code_path, "draft")
+    before = entry.read_bytes()
+
+    cache.save(code_path, "draft", ast)
+    cache.save(code_path, "official", ast)
+
+    assert entry.read_bytes() == before
+    assert not cache._path(code_path, "official").exists()
+
+
+def test_save_with_a_snapshot_does_not_read_the_source_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    code_path = _write_code(tmp_path)
+    cache = FileASTCache(tmp_path)
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+
+    def _forbidden(self: Path) -> bytes:
+        del self
+        raise AssertionError("save with a snapshot must not reread the source")
+
+    monkeypatch.setattr(Path, "read_bytes", _forbidden)
+    cache.save(code_path, "draft", ast, snapshot=snapshot)
+
+    assert cache._path(code_path, "draft").is_file()
+
+
+def test_a_stale_entry_is_rejected_before_unpickling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    code_path = _write_code(tmp_path)
+    cache = FileASTCache(tmp_path)
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+    cache.save(code_path, "draft", ast, snapshot=snapshot)
+    original = _MINIMAL_SOURCE.encode("utf-8")
+    edited = original.replace(b"name: MinimalProgram", b"name: MinimalPrograx")
+    code_path.write_bytes(edited)
+    os.utime(code_path, ns=(snapshot.mtime_ns, snapshot.mtime_ns))
+
+    with patch(f"{_AC_PATH}.pickle.loads", side_effect=AssertionError("stale entry must not be unpickled")):
+        assert cache.load(code_path, "draft") is None
+
+
+def test_the_hmac_key_is_cached_per_handle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    code_path = _write_code(tmp_path)
+    writer = FileASTCache(tmp_path)
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+    writer.save(code_path, "draft", ast, snapshot=snapshot)
+
+    reader = FileASTCache(tmp_path, read_only=True)
+    real_read_key = ast_cache_module._read_key
+    calls = 0
+
+    def _counting(directory: PrivateDirectory) -> bytes | None:
+        nonlocal calls
+        calls += 1
+        return real_read_key(directory)
+
+    monkeypatch.setattr(ast_cache_module, "_read_key", _counting)
+    assert reader.load(code_path, "draft") is not None
+    assert reader.load(code_path, "draft") is not None
+    assert calls <= 1
+
+
+def test_fresh_foreign_identity_entries_are_not_thrashed(tmp_path: Path) -> None:
+    code_path = _write_code(tmp_path)
+    cache = FileASTCache(tmp_path)
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+    cache.save(code_path, "draft", ast, snapshot=snapshot)
+    foreign = cache.cache_dir / f"{'0' * 64}-other.pickle"
+    foreign.write_bytes(b"x")
+
+    assert cache.prune_stale_entries() == 0
+    assert foreign.exists()
+
+    old = time.time() - 7200
+    os.utime(foreign, (old, old))
+    assert cache.prune_stale_entries() == 1
+    assert not foreign.exists()
+
+
+def test_a_stale_entry_is_rejected_without_reading_its_body(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    code_path = _write_code(tmp_path)
+    cache = FileASTCache(tmp_path)
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+    cache.save(code_path, "draft", ast, snapshot=snapshot)
+    original = _MINIMAL_SOURCE.encode("utf-8")
+    code_path.write_bytes(original.replace(b"name: MinimalProgram", b"name: MinimalPrograx"))
+    os.utime(code_path, ns=(snapshot.mtime_ns, snapshot.mtime_ns))
+
+    def _forbidden(self: PrivateDirectory, name: str) -> bytes | None:
+        del self, name
+        raise AssertionError("stale entry body must not be read")
+
+    monkeypatch.setattr(PrivateDirectory, "read", _forbidden)
+    assert cache.load(code_path, "draft") is None

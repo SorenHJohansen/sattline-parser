@@ -30,6 +30,7 @@ from sattline_parser._json_types import (
     require_json_string,
     validate_json,
 )
+from sattline_parser.cli._json import dumps as cli_dumps
 
 _DIRECTIONS: tuple[str, str, str, str] = ("in", "in var", "out", "inout")
 
@@ -50,6 +51,47 @@ def test_validate_json_recurses_into_lists_and_objects() -> None:
     assert validated == payload
     assert isinstance(validated, dict)
     assert isinstance(validated["values"], list)
+
+
+def test_validate_json_returns_independent_nested_containers() -> None:
+    source_values: list[object] = [1, {"ok": True}]
+    source_nested: dict[str, object] = {"values": source_values}
+    payload: object = {"nested": source_nested}
+
+    validated = require_json_object(payload, path="document")
+
+    nested = validated["nested"]
+    assert isinstance(nested, dict)
+    assert nested is not source_nested
+    assert nested["values"] is not source_values
+    source_values.append(2)
+    assert nested["values"] == [1, {"ok": True}]
+
+
+def test_validate_json_accepts_finite_float_values() -> None:
+    assert validate_json(1.5) == 1.5
+    assert validate_json({"value": -0.25}, path="document") == {"value": -0.25}
+
+
+def test_validate_json_rejects_non_finite_floats() -> None:
+    for value in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(JsonShapeError, match=r"root\.value: expected a finite number, got float"):
+            validate_json(value, path="root.value")
+
+    with pytest.raises(JsonShapeError, match=r"document\.items\[1\]: expected a finite number, got float"):
+        validate_json({"items": [1.0, float("inf")]}, path="document")
+
+
+@pytest.mark.parametrize("text", ['{"x": NaN}', '{"x": Infinity}', '{"x": -Infinity}', '{"x": 1e400}'])
+def test_load_json_object_rejects_non_finite_numbers(text: str) -> None:
+    with pytest.raises(JsonShapeError, match=r"catalogue\.x: expected a finite number, got float"):
+        load_json_object(text, path="catalogue")
+
+
+def test_cli_dumps_rejects_non_finite_numbers() -> None:
+    for compact in (False, True):
+        with pytest.raises(ValueError, match="Out of range float values"):
+            cli_dumps({"value": float("nan")}, compact=compact)
 
 
 def test_validate_json_rejects_unsupported_types_and_non_string_keys() -> None:

@@ -1,10 +1,9 @@
 "Syntax version 2.23, date: 2026-04-23-12:00:00.000 N"
 "Original file date: ---"
 "Program date: 2026-04-23-12:00:00.000, name: DuplicateRecordFieldName"
-(* INVALID: A record declares two fields with the same name. Field names must
-   be unique within a DATATYPE so dotted references like P.Left stay
-   unambiguous.
-   Expected: strict syntax-check fails at stage "validation" (SL-V025). *)
+(* RETIRED: A record declares two fields with the same name. Field names would
+   normally be unique within a DATATYPE; the former SL-V025 check is retired.
+   Expected: parses and validates with no diagnostics. *)
 
 BasePicture Invocation
    ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0

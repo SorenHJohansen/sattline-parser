@@ -9,6 +9,7 @@ placed in companion-file coordinates through the normalised payload map.
 
 from __future__ import annotations
 
+import math
 import re
 from bisect import bisect_right
 from dataclasses import dataclass, replace
@@ -31,6 +32,8 @@ from sattline_parser.models.ast_model import (
 from sattline_parser.source_io import build_lark_parser
 from sattline_parser.transformer.sl_transformer import SLTransformer
 
+from ._lines import split_lines_keepends
+from .graphics_cursor import MAX_GRAPHICS_NUMBER_TOKEN_LENGTH
 from .models import GraphicsMessage
 
 BINDING_LINE_RE = re.compile(r"(?<!\S)(Var|Expr|Lit)[ \t]+(\S+)[ \t]+(-?\d+)([ \t]+)")
@@ -38,6 +41,12 @@ BINDING_LINE_RE = re.compile(r"(?<!\S)(Var|Expr|Lit)[ \t]+(\S+)[ \t]+(-?\d+)([ \
 #: payloads are still consumed in full; this limit only bounds the effective
 #: native text.
 MAX_GRAPHICS_BINDING_TEXT_BYTES = 100
+
+#: Resource limits for scanning untrusted companion text.
+MAX_GRAPHICS_BINDING_PAYLOAD_BYTES = 1 << 20
+MAX_GRAPHICS_BINDINGS_PER_TEXT = 10_000
+MAX_GRAPHICS_MESSAGES_PER_TEXT = 1_000
+MAX_GRAPHICS_MESSAGE_TEXT = 200
 
 #: Failures a graphics expression may raise. They are the same shape the source
 #: parser treats as a failed parse: a grammar error, a runaway recursion, or a
@@ -133,8 +142,8 @@ class _SpanRebase:
             return value
         rebased = self.apply(literal_span)
         if isinstance(value, IntLiteral):
-            return IntLiteral(int(value), rebased)
-        return FloatLiteral(float(value), rebased)
+            return IntLiteral(int(value), rebased, value.clamped, value.written)
+        return FloatLiteral(float(value), rebased, value.clamped, value.written)
 
     def container(self, value: _RebaseContainer) -> object:
         if isinstance(value, dict):
@@ -176,6 +185,27 @@ def _rebase_expression_spans(
     return _SpanRebase(line=line, column=column, start=start, position_map=position_map).convert(node)
 
 
+def _bounded_integer(raw: str) -> int | None:
+    cleaned = raw.replace("_", "")
+    if len(cleaned) > MAX_GRAPHICS_NUMBER_TOKEN_LENGTH:
+        return None
+    try:
+        return int(cleaned)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _bounded_real(raw: str) -> float | None:
+    cleaned = raw.replace("_", "")
+    if len(cleaned) > MAX_GRAPHICS_NUMBER_TOKEN_LENGTH:
+        return None
+    try:
+        value = float(cleaned)
+    except (ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) else None
+
+
 def _coerce_graphics_literal(payload: str) -> object:
     lowered = payload.casefold()
     if lowered == "true":
@@ -183,9 +213,11 @@ def _coerce_graphics_literal(payload: str) -> object:
     if lowered == "false":
         return False
     if _INTEGER_RE.fullmatch(payload):
-        return int(payload.replace("_", ""))
+        value = _bounded_integer(payload)
+        return payload if value is None else value
     if _REAL_RE.fullmatch(payload):
-        return float(payload.replace("_", ""))
+        value = _bounded_real(payload)
+        return payload if value is None else value
     return payload
 
 
@@ -240,13 +272,17 @@ def _parse_boolean_literal(_payload: str, text: str) -> tuple[object | None, str
 
 def _parse_integer_literal(_payload: str, text: str) -> tuple[object | None, str]:
     if _INTEGER_RE.fullmatch(text):
-        return int(text.replace("_", "")), "integer"
+        value = _bounded_integer(text)
+        if value is not None:
+            return value, "integer"
     return None, "unparsed"
 
 
 def _parse_real_literal(_payload: str, text: str) -> tuple[object | None, str]:
     if _REAL_RE.fullmatch(text):
-        return float(text.replace("_", "")), "real"
+        value = _bounded_real(text)
+        if value is not None:
+            return value, "real"
     return None, "unparsed"
 
 
@@ -364,7 +400,10 @@ def parse_graphics_expression_payload(
             messages=(
                 GraphicsMessage(
                     severity="warning",
-                    message=f"Could not parse graphics expression {payload!r}: {exc}",
+                    message=(
+                        f"Could not parse graphics expression {_bounded_repr(payload)}: "
+                        f"{str(exc)[:MAX_GRAPHICS_MESSAGE_TEXT]}"
+                    ),
                     line=line,
                     column=column,
                     length=len(payload),
@@ -374,10 +413,16 @@ def parse_graphics_expression_payload(
     return _ParsedExpression(value=parsed, conversion="expression", messages=())
 
 
+def _bounded_repr(text: str, limit: int = MAX_GRAPHICS_MESSAGE_TEXT) -> str:
+    if len(text) <= limit:
+        return repr(text)
+    return repr(text[:limit]) + "..."
+
+
 def _line_start_offsets(text: str) -> tuple[int, ...]:
     offsets: list[int] = []
     offset = 0
-    for raw_line in text.splitlines(keepends=True):
+    for raw_line in split_lines_keepends(text):
         offsets.append(offset)
         offset += len(raw_line)
     if not offsets:
@@ -508,6 +553,42 @@ def _payload_length_overflow_message(
     )
 
 
+def _parse_declared_length(token: str) -> int | None:
+    digits = token[1:] if token.startswith("-") else token
+    if len(digits) > MAX_GRAPHICS_NUMBER_TOKEN_LENGTH:
+        return None
+    try:
+        return int(token)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _invalid_length_message(token: str, *, line: int, column: int) -> GraphicsMessage:
+    return GraphicsMessage(
+        severity="error",
+        message=f"invalid binding payload length {_bounded_repr(token)}",
+        line=line,
+        column=column,
+    )
+
+
+def _payload_limit_message(*, declared_length: int, line: int, column: int) -> GraphicsMessage:
+    return GraphicsMessage(
+        severity="error",
+        message=(
+            f"declared binding payload length {declared_length} exceeds the "
+            f"{MAX_GRAPHICS_BINDING_PAYLOAD_BYTES} byte limit"
+        ),
+        line=line,
+        column=column,
+    )
+
+
+def _append_message(messages: list[GraphicsMessage], message: GraphicsMessage) -> None:
+    if len(messages) < MAX_GRAPHICS_MESSAGES_PER_TEXT:
+        messages.append(message)
+
+
 def parse_graphics_binding_match(
     row_text: str,
     *,
@@ -521,22 +602,28 @@ def parse_graphics_binding_match(
         line_start_offset = line - 1
     kind = match.group(1).casefold()
     stored_value = match.group(2)
-    raw_length = int(match.group(3))
+    length_token = match.group(3)
+    raw_length = _parse_declared_length(length_token)
+    if raw_length is None:
+        return None, (_invalid_length_message(length_token, line=line, column=match.start(3) + 1),)
     separator = match.group(4)
     if raw_length < 0:
         return None, ()
 
-    tail = row_text[match.end() :]
-    if raw_length > len(tail):
+    payload_start = match.end()
+    available = len(row_text) - payload_start
+    if raw_length > available:
         return None, (
             _payload_length_overflow_message(
                 declared_length=raw_length,
-                available=len(tail),
+                available=available,
                 line=line,
-                column=match.end() + 1,
+                column=payload_start + 1,
             ),
         )
-    raw_payload = tail[:raw_length]
+    if raw_length > MAX_GRAPHICS_BINDING_PAYLOAD_BYTES:
+        return None, (_payload_limit_message(declared_length=raw_length, line=line, column=payload_start + 1),)
+    raw_payload = row_text[payload_start : payload_start + raw_length]
     payload_column = match.end() + 1
     payload_start = line_start_offset + match.end()
     return _build_binding(
@@ -560,8 +647,46 @@ def parse_graphics_binding_line(
 ) -> tuple[tuple[GraphicsBinding, ...], tuple[GraphicsMessage, ...]]:
     bindings: list[GraphicsBinding] = []
     messages: list[GraphicsMessage] = []
-
-    for match in BINDING_LINE_RE.finditer(row_text):
+    position = 0
+    while (
+        position <= len(row_text)
+        and len(bindings) < MAX_GRAPHICS_BINDINGS_PER_TEXT
+        and len(messages) < MAX_GRAPHICS_MESSAGES_PER_TEXT
+    ):
+        match = BINDING_LINE_RE.search(row_text, position)
+        if match is None:
+            break
+        length_token = match.group(3)
+        raw_length = _parse_declared_length(length_token)
+        if raw_length is None:
+            _append_message(
+                messages,
+                _invalid_length_message(length_token, line=line, column=match.start(3) + 1),
+            )
+            position = match.end()
+            continue
+        if raw_length < 0:
+            position = match.end()
+            continue
+        tail_length = len(row_text) - match.end()
+        if raw_length > tail_length:
+            _append_message(
+                messages,
+                _payload_length_overflow_message(
+                    declared_length=raw_length,
+                    available=tail_length,
+                    line=line,
+                    column=match.end() + 1,
+                ),
+            )
+            break
+        if raw_length > MAX_GRAPHICS_BINDING_PAYLOAD_BYTES:
+            _append_message(
+                messages,
+                _payload_limit_message(declared_length=raw_length, line=line, column=match.end() + 1),
+            )
+            position = match.end() + raw_length
+            continue
         binding, binding_messages = parse_graphics_binding_match(
             row_text,
             line=line,
@@ -570,8 +695,11 @@ def parse_graphics_binding_line(
         )
         if binding is not None:
             bindings.append(binding)
-        messages.extend(binding_messages)
-
+        for message in binding_messages:
+            _append_message(messages, message)
+        position = match.end() + raw_length
+        if raw_length == 0:
+            position = match.end()
     return tuple(bindings), tuple(messages)
 
 
@@ -585,32 +713,52 @@ def parse_graphics_bindings_text(
     bindings: list[GraphicsBinding] = []
     messages: list[GraphicsMessage] = []
     position = 0
-    while position < len(text):
+    while (
+        position < len(text)
+        and len(bindings) < MAX_GRAPHICS_BINDINGS_PER_TEXT
+        and len(messages) < MAX_GRAPHICS_MESSAGES_PER_TEXT
+    ):
         match = BINDING_LINE_RE.search(text, position)
         if match is None:
             break
         kind = match.group(1).casefold()
         stored_value = match.group(2)
-        raw_length = int(match.group(3))
+        length_token = match.group(3)
+        payload_start = match.end()
+        line, column = _offset_position(payload_start, line_starts)
+        raw_length = _parse_declared_length(length_token)
+        if raw_length is None:
+            _append_message(
+                messages,
+                _invalid_length_message(length_token, line=line, column=match.start(3) + 1),
+            )
+            position = match.end()
+            continue
         separator = match.group(4)
         if raw_length < 0:
             position = match.end()
             continue
-        payload_start = match.end()
-        tail = text[payload_start:]
-        line, column = _offset_position(payload_start, line_starts)
-        if raw_length > len(tail):
-            messages.append(
+        available = len(text) - payload_start
+        if raw_length > available:
+            _append_message(
+                messages,
                 _payload_length_overflow_message(
                     declared_length=raw_length,
-                    available=len(tail),
+                    available=available,
                     line=line,
                     column=column,
-                )
+                ),
             )
-            position = payload_start
+            position = match.end()
             continue
-        raw_payload = tail[:raw_length]
+        if raw_length > MAX_GRAPHICS_BINDING_PAYLOAD_BYTES:
+            _append_message(
+                messages,
+                _payload_limit_message(declared_length=raw_length, line=line, column=column),
+            )
+            position = payload_start + raw_length
+            continue
+        raw_payload = text[payload_start : payload_start + raw_length]
         binding, binding_messages = _build_binding(
             kind=kind,
             stored_value=stored_value,
@@ -624,14 +772,21 @@ def parse_graphics_bindings_text(
         )
         if binding is not None:
             bindings.append(binding)
-        messages.extend(binding_messages)
+        for message in binding_messages:
+            _append_message(messages, message)
         position = payload_start + max(raw_length, 0)
+        if raw_length == 0:
+            position = match.end()
     return tuple(bindings), tuple(messages)
 
 
 __all__: tuple[str, ...] = (
     "BINDING_LINE_RE",
+    "MAX_GRAPHICS_BINDINGS_PER_TEXT",
+    "MAX_GRAPHICS_BINDING_PAYLOAD_BYTES",
     "MAX_GRAPHICS_BINDING_TEXT_BYTES",
+    "MAX_GRAPHICS_MESSAGES_PER_TEXT",
+    "MAX_GRAPHICS_MESSAGE_TEXT",
     "_coerce_graphics_literal",
     "_graphics_expression_parser",
     "_normalize_graphics_expression",

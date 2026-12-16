@@ -368,7 +368,6 @@ _record_specs: dict[str, tuple[BuiltinFieldSpec, ...]] = {
     "StatusTextsType": _STATUS_TEXT_FIELDS,
     "PresFormatsType": (
         ("EventList", _STR),
-        ("EventLogPrin", _STR),
         ("EventLogPrint", _STR),
         ("EventPrintShort", _STR),
         ("OpBoolLogPrint", _STR),
@@ -987,8 +986,12 @@ for _untranscribed_name in _UNTRANSCRIBED_BUILTIN_RECORD_NAMES:
 #: snapshot, so a caller cannot change the public table behind it.
 BUILTIN_RECORD_SPECS: FrozenMapping[str, tuple[BuiltinFieldSpec, ...]] = FrozenMapping(_record_specs)
 
+#: System datatypes the grammar accepts without a record field table. They are
+#: declared datatypes, not local aliases, so they belong in the declared set.
+SYSTEM_DATATYPE_NAMES: tuple[str, ...] = ("AnyType", "TextFile", "Window")
+
 BUILTIN_DECLARED_DATATYPE_NAMES: tuple[str, ...] = tuple(
-    dict.fromkeys([datatype.value for datatype in ScalarDatatype] + list(_record_specs))
+    dict.fromkeys([datatype.value for datatype in ScalarDatatype] + list(_record_specs) + list(SYSTEM_DATATYPE_NAMES))
 )
 
 __all__ = [

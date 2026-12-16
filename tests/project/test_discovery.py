@@ -512,6 +512,7 @@ def _plant_lookup_entry(
 ) -> FileLookupCache:
     """Write one entry exactly as a cache file could hold it, bypassing ``set``."""
     cache_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(cache_dir, 0o700)
     key = f"code:{mode.value}:{fold_identifier(name)}"
     payload = {"version": LOOKUP_CACHE_VERSION, "entries": {key: {"base_dir": base_dir, "ext": ext}}}
     (cache_dir / "file_lookup_cache.json").write_text(json.dumps(payload), encoding="utf-8")

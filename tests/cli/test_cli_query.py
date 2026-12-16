@@ -380,11 +380,17 @@ def test_query_failure_jsonl_streams_the_finding_then_a_summary(
     }
 
 
-def test_no_match_is_a_finding_exit(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_no_match_is_a_consistent_empty_success(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = write_source(tmp_path, "Query.s", VALID_SOURCE)
 
-    assert main(["query", str(source), "--what", "references", "--name", "Nowhere"]) == ExitCode.FINDINGS
+    assert main(["query", str(source), "--what", "references", "--name", "Nowhere"]) == ExitCode.OK
     assert capsys.readouterr().out == ""
+
+    assert main(["query", str(source), "--what", "references", "--name", "Nowhere", "--json"]) == ExitCode.OK
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["findings"] == []
+    assert payload["rows"] == []
 
 
 def test_paths_absolute_applies_to_the_document_file(

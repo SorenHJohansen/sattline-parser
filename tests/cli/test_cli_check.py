@@ -252,14 +252,22 @@ def test_stdin_named_as_a_companion_is_refused(capsys: pytest.CaptureFixture[str
     assert "is a distribution companion (.q)" in capsys.readouterr().err
 
 
-def test_missing_and_undecodable_inputs_are_usage_errors(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_missing_is_a_usage_error_and_undecodable_input_is_a_decode_finding(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     assert main(["check", str(tmp_path / "Absent.s")]) == ExitCode.USAGE
     assert "cannot read" in capsys.readouterr().err
 
     bad = tmp_path / "Bad.s"
     bad.write_bytes(b"\x81")
-    assert main(["check", str(bad)]) == ExitCode.USAGE
-    assert "not valid Windows-1252" in capsys.readouterr().err
+    assert main(["check", str(bad)]) == ExitCode.FINDINGS
+    captured = capsys.readouterr()
+    assert "not valid Windows-1252" in captured.out
+    assert captured.err == ""
+
+    assert main(["check", str(bad), "--json"]) == ExitCode.FINDINGS
+    [finding] = json.loads(capsys.readouterr().out)["findings"]
+    assert finding["rule"] == "DECODE_ERROR"
 
 
 def test_absolute_paths_are_configurable(

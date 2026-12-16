@@ -52,6 +52,21 @@ def test_a_registry_pickles_into_an_equal_read_only_mapping() -> None:
     assert clone == BUILTIN_FUNCTIONS
 
 
+def test_nested_catalogue_metadata_is_frozen_too() -> None:
+    not_located = CATALOGUE_META["not_located"]
+    assert isinstance(not_located, FrozenMapping)
+    mutable_not_located = invalid_value(CATALOGUE_META)["not_located"]
+    assert isinstance(mutable_not_located["names"], tuple)
+    with pytest.raises(AttributeError):
+        invalid_value(mutable_not_located["names"]).append("bogus")
+
+    aliases = CATALOGUE_META["aliases"]
+    assert isinstance(aliases, FrozenMapping)
+    mutable_aliases = invalid_value(CATALOGUE_META)["aliases"]
+    with pytest.raises(TypeError):
+        mutable_aliases["Bogus"] = "abs"
+
+
 def test_the_public_lookup_and_validation_agree_after_a_refused_mutation() -> None:
     """A refused write leaves both answers on the one snapshot validation reads."""
     signature = get_function_signature("equalstrings")

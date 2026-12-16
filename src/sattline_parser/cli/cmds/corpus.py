@@ -15,9 +15,10 @@ from ...project.formats import ALL_CODE_EXTENSIONS
 from ...project.parallel import pool_allowed, process_pool
 from .._errors import CliError
 from .._exit import ExitCode
-from .._findings import READ_RULE
-from .._io import read_source_path
+from .._findings import DECODE_RULE, READ_RULE
+from .._io import SourceDecodeError, read_source_path
 from .._json import SCHEMA_PREFIX, dumps
+from .._text import sanitize_text
 from .._validate import Analysis, analyse
 from ._common import SubparserRegistry, add_fail_on, add_output_flags, bounded_positive_int, fails_on
 
@@ -39,12 +40,14 @@ class CorpusRow:
     file: str
     errors: int
     rules: tuple[tuple[str, int], ...]
+    detail: str | None = None
 
     def to_json(self) -> dict[str, object]:
         return {
             "file": self.file,
             "errors": self.errors,
             "rules": dict(self.rules),
+            "detail": self.detail,
         }
 
 
@@ -97,8 +100,10 @@ def _analyse_path(path: Path) -> CorpusRow:
     """Analyse one file. A worker entry point, so it takes and returns plain data."""
     try:
         source = read_source_path(path)
-    except CliError:
-        return CorpusRow(file=str(path), errors=1, rules=((READ_RULE, 1),))
+    except SourceDecodeError as exc:
+        return CorpusRow(file=str(path), errors=1, rules=((DECODE_RULE, 1),), detail=exc.detail)
+    except CliError as exc:
+        return CorpusRow(file=str(path), errors=1, rules=((READ_RULE, 1),), detail=str(exc))
     analysis: Analysis = analyse(source.name, source.text, absolute=False)
     rules = Counter(finding.rule for finding in analysis.findings)
     errors = sum(1 for finding in analysis.findings if finding.is_error)
@@ -159,11 +164,12 @@ def _emit(rows: Sequence[CorpusRow], *, args: argparse.Namespace) -> None:
         return
     print(f"files: {summary['files']}  clean: {summary['clean']}  failing: {summary['failing']}")
     for rule, count in histogram.most_common():
-        print(f"  {rule}: {count}")
+        print(f"  {sanitize_text(rule)}: {count}")
     if not args.summary:
         for row in rows:
             if row.errors:
-                print(f"  {row.file}: {row.errors} error(s)")
+                detail = f": {sanitize_text(row.detail)}" if row.detail is not None else ""
+                print(f"  {sanitize_text(row.file)}: {row.errors} error(s){detail}")
 
 
 def _histogram(rows: Iterable[CorpusRow]) -> Counter[str]:

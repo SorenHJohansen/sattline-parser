@@ -31,6 +31,7 @@ from sattline_parser.project.ast_cache import (
     _PICKLE_HMAC_KEY_NAME,
     _is_regular_file,
     _read_entry_header,
+    source_snapshot,
 )
 
 from .._typing_support import assert_isinstance
@@ -76,12 +77,12 @@ def test_a_renamed_and_replaced_cache_root_is_refused_by_load_and_save(tmp_path:
     cache = FileASTCache(cache_root)
     assert cache.enabled
     picture = parse_source_file(code_path)
-    cache.save(code_path, "draft", picture)
+    cache.save(code_path, "draft", picture, snapshot=source_snapshot(code_path))
     assert cache.load(code_path, "draft") is not None
     original = _swap_directory(cache)
 
     assert cache.load(code_path, "draft") is None
-    cache.save(code_path, "draft", picture)
+    cache.save(code_path, "draft", picture, snapshot=source_snapshot(code_path))
 
     assert not cache.enabled
     assert list(cache.cache_dir.iterdir()) == []
@@ -92,13 +93,13 @@ def test_a_replaced_leaf_directory_is_refused(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
     picture = parse_source_file(code_path)
-    cache.save(code_path, "draft", picture)
+    cache.save(code_path, "draft", picture, snapshot=source_snapshot(code_path))
     original = tmp_path / "file_ast-original"
     cache.cache_dir.rename(original)
     cache.cache_dir.mkdir()
 
     assert cache.load(code_path, "draft") is None
-    cache.save(code_path, "draft", picture)
+    cache.save(code_path, "draft", picture, snapshot=source_snapshot(code_path))
 
     assert not cache.enabled
     assert list(cache.cache_dir.iterdir()) == []
@@ -109,7 +110,7 @@ def test_a_symlink_replacing_the_cache_name_is_refused(tmp_path: Path, symlink_s
     cache = FileASTCache(tmp_path)
     code_path = _write_code(tmp_path)
     picture = parse_source_file(code_path)
-    cache.save(code_path, "draft", picture)
+    cache.save(code_path, "draft", picture, snapshot=source_snapshot(code_path))
     replacement = tmp_path / "replacement"
     replacement.mkdir()
     shutil.rmtree(cache.cache_dir)
@@ -117,7 +118,7 @@ def test_a_symlink_replacing_the_cache_name_is_refused(tmp_path: Path, symlink_s
 
     assert cache.load(code_path, "draft") is None
     assert not cache.enabled
-    cache.save(code_path, "draft", picture)
+    cache.save(code_path, "draft", picture, snapshot=source_snapshot(code_path))
     assert list(replacement.iterdir()) == []
 
 
@@ -126,7 +127,7 @@ def test_a_widened_directory_mode_is_refused(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
     picture = parse_source_file(code_path)
-    cache.save(code_path, "draft", picture)
+    cache.save(code_path, "draft", picture, snapshot=source_snapshot(code_path))
     os.chmod(cache.cache_dir, 0o755)
 
     assert cache.load(code_path, "draft") is None
@@ -138,11 +139,11 @@ def test_every_save_revalidates_the_held_directory(tmp_path: Path) -> None:
     cache = FileASTCache(tmp_path)
     code_path = _write_code(tmp_path)
     picture = parse_source_file(code_path)
-    cache.save(code_path, "draft", picture)
+    cache.save(code_path, "draft", picture, snapshot=source_snapshot(code_path))
     original = _swap_directory(cache)
     before = len(list(original.glob("*.pickle")))
 
-    cache.save(code_path, "official", picture)
+    cache.save(code_path, "official", picture, snapshot=source_snapshot(code_path))
 
     assert not cache.enabled
     assert len(list(original.glob("*.pickle"))) == before
@@ -154,14 +155,14 @@ def test_a_symlinked_key_file_is_refused(tmp_path: Path, symlink_supported: None
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
     picture = parse_source_file(code_path)
-    cache.save(code_path, "draft", picture)
+    cache.save(code_path, "draft", picture, snapshot=source_snapshot(code_path))
     key_path = cache.cache_dir / _PICKLE_HMAC_KEY_NAME
     outside = tmp_path / "outside-key"
     shutil.move(key_path, outside)
     key_path.symlink_to(outside)
 
     assert cache.load(code_path, "draft") is None
-    cache.save(code_path, "official", picture)
+    cache.save(code_path, "official", picture, snapshot=source_snapshot(code_path))
 
     assert len(_entries(cache)) == 1
 
@@ -171,7 +172,7 @@ def test_a_swapped_key_does_not_authenticate_the_entry(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
     picture = parse_source_file(code_path)
-    cache.save(code_path, "draft", picture)
+    cache.save(code_path, "draft", picture, snapshot=source_snapshot(code_path))
     (cache.cache_dir / _PICKLE_HMAC_KEY_NAME).write_bytes(b"k" * 32)
 
     assert cache.load(code_path, "draft") is None
@@ -180,7 +181,7 @@ def test_a_swapped_key_does_not_authenticate_the_entry(tmp_path: Path) -> None:
 def test_a_read_only_handle_refuses_a_replaced_directory(tmp_path: Path) -> None:
     writer = FileASTCache(tmp_path)
     code_path = _write_code(tmp_path)
-    writer.save(code_path, "draft", parse_source_file(code_path))
+    writer.save(code_path, "draft", parse_source_file(code_path), snapshot=source_snapshot(code_path))
     reader = FileASTCache(tmp_path, read_only=True)
     _swap_directory(reader)
 
@@ -205,7 +206,7 @@ def test_prune_reads_the_signed_header_without_unpickling(tmp_path: Path) -> Non
     """A vanished source is dropped from the header alone, never from a pickle."""
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
-    cache.save(code_path, "draft", parse_source_file(code_path))
+    cache.save(code_path, "draft", parse_source_file(code_path), snapshot=source_snapshot(code_path))
     code_path.unlink()
 
     with patch(f"{_AC_PATH}.pickle.loads", side_effect=AssertionError("must not unpickle when pruning")):
@@ -232,8 +233,8 @@ def test_a_vanished_source_entry_keeps_a_present_one(tmp_path: Path) -> None:
     present = _write_code(tmp_path, "Present.s")
     gone = _write_code(tmp_path, "Gone.s")
     cache = FileASTCache(tmp_path)
-    cache.save(present, "draft", parse_source_file(present))
-    cache.save(gone, "draft", parse_source_file(gone))
+    cache.save(present, "draft", parse_source_file(present), snapshot=source_snapshot(present))
+    cache.save(gone, "draft", parse_source_file(gone), snapshot=source_snapshot(gone))
     gone.unlink()
 
     assert cache.prune_stale_entries() == 1
@@ -246,7 +247,7 @@ def test_the_entry_cap_is_enforced_during_a_run(tmp_path: Path) -> None:
     cache = FileASTCache(tmp_path, max_entries=4)
     for index in range(10):
         code_path = _write_code(tmp_path, f"U{index}.s")
-        cache.save(code_path, "draft", parse_source_file(code_path))
+        cache.save(code_path, "draft", parse_source_file(code_path), snapshot=source_snapshot(code_path))
 
     assert len(_entries(cache)) <= 4
 
@@ -286,7 +287,7 @@ def test_the_closed_handle_never_falls_back_to_a_path(tmp_path: Path) -> None:
 def test_a_symlinked_entry_is_never_followed(tmp_path: Path, symlink_supported: None) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
-    cache.save(code_path, "draft", parse_source_file(code_path))
+    cache.save(code_path, "draft", parse_source_file(code_path), snapshot=source_snapshot(code_path))
     entry = cache._path(code_path, "draft")
     outside = tmp_path / "outside.pickle"
     entry.replace(outside)
@@ -382,7 +383,7 @@ def test_a_cache_planted_by_another_uid_is_refused(tmp_path: Path) -> None:
 
         assert not cache.enabled
         assert cache.load(code_path, "draft") is None
-        cache.save(code_path, "draft", parse_source_file(code_path))
+        cache.save(code_path, "draft", parse_source_file(code_path), snapshot=source_snapshot(code_path))
         assert list(forged.glob("*.pickle")) == []
         assert (forged / _PICKLE_HMAC_KEY_NAME).read_bytes() == b"k" * 32
     finally:

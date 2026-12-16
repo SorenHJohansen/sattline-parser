@@ -21,6 +21,7 @@ from enum import StrEnum
 from typing import Final, Literal
 
 from sattline_parser.builtins.functions import BuiltinArgumentEffect, BuiltinDirection
+from sattline_parser.grammar.constants import REAL_MAX
 from sattline_parser.models.freeze import FrozenMapping
 from sattline_parser.names import fold_identifier
 
@@ -671,8 +672,19 @@ def integer_to_string(destination: StringValue, value: int, width: int) -> Strin
     return _write_numeric_string("integer_to_string", destination, formatted)
 
 
-def real_to_string(destination: StringValue, value: float, width: int) -> StringOperationOutcome:
-    """Format a real at the cursor with a minimum width; zero is unpadded."""
+def real_to_string(
+    destination: StringValue,
+    value: float,
+    width: int,
+    fraction: int,
+) -> StringOperationOutcome:
+    """Format a real at the cursor with a minimum width; zero is unpadded.
+
+    ``fraction`` is the documented fourth argument. Its decimal formatting
+    semantics are not part of the confirmed operation facts, so it is accepted
+    for signature parity without inventing rounding behavior.
+    """
+    del fraction
     if not NUMERIC_STRING_WIDTH_MIN <= width <= NUMERIC_STRING_WIDTH_MAX:
         return _outcome(
             "real_to_string",
@@ -692,10 +704,17 @@ def _numeric_prefix(text: str, *, real: bool) -> tuple[str, int | float] | None:
         return None
     written = match.group(0)
     if real:
+        mantissa = written.split("e", 1)[0].split("E", 1)[0]
+        significant = mantissa.lstrip("+-").replace(".", "").lstrip("0")
+        if len(significant) > 400:
+            return None
         real_number = float(written)
-        if not math.isfinite(real_number):
+        if not math.isfinite(real_number) or abs(real_number) > REAL_MAX:
             return None
         return written, real_number
+    digits = written.lstrip("+-").lstrip("0") or "0"
+    if len(digits) > 10:
+        return None
     integer_number = int(written)
     if not -2147483648 <= integer_number <= 2147483647:
         return None
@@ -772,8 +791,26 @@ def _lower_case_cp1252(text: str) -> str:
     return "".join(lowered)
 
 
-def _glob_pattern(pattern: str) -> str:
-    return re.escape(pattern).replace(r"\*", ".*")
+def _wildcard_match_end(pattern: str, text: str) -> int | None:
+    """Earliest-ending match end of a ``*`` wildcard pattern in *text*, or None.
+
+    ``*`` matches any run of characters. The search uses a linear-state
+    transition per pattern character rather than a regex, so a pattern with many
+    stars cannot trigger exponential backtracking.
+    """
+    for start in range(len(text) + 1):
+        positions = {start}
+        for token in pattern:
+            if token == "*":  # nosec B105 - wildcard syntax, not a credential
+                first = min(positions)
+                positions = set(range(first, len(text) + 1))
+                continue
+            positions = {position + 1 for position in positions if position < len(text) and text[position] == token}
+            if not positions:
+                break
+        if positions:
+            return max(positions)
+    return None
 
 
 def string_match(
@@ -794,18 +831,17 @@ def string_match(
     search_position = searchstring.cursor - 1
     remaining = cp1252_decode(search_data[search_position:]) if search_position < len(search_data) else ""
     pattern_text = cp1252_encode(pattern.text).decode("cp1252")
-    pattern_regex = _glob_pattern(pattern_text)
     haystack = remaining if case_sensitive else _fold_case_cp1252(remaining)
-    needle = pattern_regex if case_sensitive else _fold_case_cp1252(pattern_regex)
-    match = re.search(needle, haystack)
-    if match is None:
+    needle = pattern_text if case_sensitive else _fold_case_cp1252(pattern_text)
+    match_end = _wildcard_match_end(needle, haystack)
+    if match_end is None:
         return _outcome(
             "string_match",
             status_parameter="Status",
             result=False,
             effects=(("Searchstring", searchstring),),
         )
-    consumed = len(cp1252_encode(remaining[: match.end()]))
+    consumed = len(cp1252_encode(remaining[:match_end]))
     next_cursor = min(searchstring.cursor + consumed, _max_cursor(searchstring.capacity))
     updated = replace(searchstring, cursor=next_cursor)
     return _outcome(

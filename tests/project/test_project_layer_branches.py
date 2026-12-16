@@ -154,7 +154,7 @@ def test_prune_vanished_sources_keeps_an_entry_when_unlink_fails(
 ) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
-    cache.save(code_path, "draft", _picture(code_path))
+    cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
     code_path.unlink()
     monkeypatch.setattr(PrivateDirectory, "unlink", _never_unlink)
 

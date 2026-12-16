@@ -55,6 +55,7 @@ import pickle  # nosec B403 - HMAC-signed pickle envelope, key creation racy/exc
 import secrets
 import stat
 import sys
+import time
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -102,6 +103,12 @@ MAX_AST_CACHE_ENTRIES = 1024
 #: at least 1): a long run then overshoots the cap by at most that many entries.
 _MAX_CAP_CHECK_INTERVAL = 64
 
+#: Another package/identity may be sharing the cache directory during a rolling
+#: upgrade or two alternating processes. Its fresh entries are left alone so
+#: the two versions do not delete each other's work; an abandoned identity's
+#: entries are removed once they are this old.
+_FOREIGN_IDENTITY_MAX_AGE_SECONDS = 3600.0
+
 #: Read once at import so the identity is stable even if the module attribute is
 #: monkeypatched later.
 _REGEX_VERSION = regex.__version__
@@ -114,20 +121,39 @@ def _code_fingerprint() -> str:
     The package is the unit of identity. A hand-maintained list of source
     directories has repeatedly missed an input, and a resource such as
     ``preprocessing/scanner_tokens.json`` is as parse-relevant as a module.
-    Bytecode caches are generated output, so they are excluded.
+    Bytecode caches are generated output, so they are excluded. Directory
+    entries are scanned with ``os.scandir`` directly so one construction does
+    not allocate a ``Path`` per file or walk the package twice.
     """
     digest = hashlib.sha256()
-    for path in sorted(_PACKAGE_ROOT.rglob("*")):
-        if not path.is_file():
+    root = _PACKAGE_ROOT
+    files: list[tuple[str, str]] = []
+    pending: list[str] = [str(root)]
+    while pending:
+        directory = pending.pop()
+        try:
+            entries = list(os.scandir(directory))
+        except OSError:
             continue
-        relative = path.relative_to(_PACKAGE_ROOT)
-        if any(part in _FINGERPRINT_EXCLUDED_PARTS for part in relative.parts):
-            continue
-        if path.suffix in _FINGERPRINT_EXCLUDED_SUFFIXES:
-            continue
-        digest.update(relative.as_posix().encode("utf-8"))
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                if entry.name in _FINGERPRINT_EXCLUDED_PARTS:
+                    continue
+                pending.append(entry.path)
+            elif entry.is_file(follow_symlinks=False):
+                suffix = os.path.splitext(entry.name)[1]
+                if suffix in _FINGERPRINT_EXCLUDED_SUFFIXES:
+                    continue
+                relative = os.path.relpath(entry.path, root).replace(os.sep, "/")
+                files.append((relative, entry.path))
+    for relative, path in sorted(files):
+        digest.update(relative.encode("utf-8"))
         digest.update(b"\0")
-        digest.update(path.read_bytes())
+        try:
+            with open(path, "rb") as handle:
+                digest.update(handle.read())
+        except OSError:
+            continue
         digest.update(b"\0")
     return digest.hexdigest()
 
@@ -475,17 +501,33 @@ def _read_entry(directory: PrivateDirectory, name: str) -> object | None:
         return None
 
 
-def _write_entry(directory: PrivateDirectory, name: str, payload: object) -> None:
+_TEST_HOOKS = (_read_entry,)
+
+
+def _write_entry(
+    directory: PrivateDirectory,
+    name: str,
+    payload: object,
+    *,
+    key: bytes | None = None,
+) -> None:
     """Encode and publish one entry relative to the validated directory handle."""
-    key = _load_or_create_key(directory)
+    if key is None:
+        key = _load_or_create_key(directory)
     if key is None:
         raise OSError(f"Could not create pickle HMAC key for {directory.path}")
     directory.write_atomic(name, _encode_entry(payload, key))
 
 
-def _read_entry_header(directory: PrivateDirectory, name: str) -> JsonObject | None:
+def _read_entry_header(
+    directory: PrivateDirectory,
+    name: str,
+    *,
+    key: bytes | None = None,
+) -> JsonObject | None:
     """Read only an entry's signed metadata header, without unpickling anything."""
-    key = _read_key(directory)
+    if key is None:
+        key = _read_key(directory)
     if key is None:
         return None
     prefix = directory.read_prefix(name, _HEADER_READ_LIMIT)
@@ -522,11 +564,21 @@ class FileASTCache:
         self._writes_since_cap = 0
         self._root: PrivateDirectory | None = None
         self._directory: PrivateDirectory | None = None
+        self._cached_key: bytes | None = None
+        self._cached_key_signature: tuple[int, int, int, int] | None = None
+        try:
+            expanded = Path(cache_dir).expanduser().resolve()
+        except (OSError, RuntimeError):
+            expanded = Path(cache_dir).expanduser()
+        self.cache_dir = expanded / _PICKLE_KEY_DIR_NAME
         # Validate the root before touching the subdirectory. A cache under a
         # directory owned by another user must never be read, since that user
         # can plant both the HMAC key and a matching pickle. A read-only handle
         # never creates a level: the parent already did.
-        root = PrivateDirectory.open(cache_dir, create=not read_only)
+        try:
+            root = PrivateDirectory.open(expanded, create=not read_only)
+        except OSError:
+            return
         if root is None:
             return
         directory = PrivateDirectory.child(root, _PICKLE_KEY_DIR_NAME, create=not read_only)
@@ -560,6 +612,16 @@ class FileASTCache:
         """Whether the cache could establish a private, user-owned directory."""
         return self._enabled
 
+    def revalidate(self) -> bool:
+        """Whether the held directory still matches the identity it opened.
+
+        A handle whose directory was renamed, replaced, symlinked, or widened
+        disables itself and returns ``False``. Callers that pool handles (such
+        as a worker process) use this to drop and recreate a handle after a
+        transient directory change.
+        """
+        return self._ready_directory() is not None
+
     @property
     def read_only(self) -> bool:
         """Whether this handle reads entries and never writes or maintains them."""
@@ -582,13 +644,58 @@ class FileASTCache:
             f"{_runtime_identity()}\n{self._fingerprint}\n"
         )
 
+    def close(self) -> None:
+        """Release this handle's descriptors; further operations are refused."""
+        self._disable()
+
     def _disable(self) -> None:
         """Refuse this handle for the rest of the process and release its descriptors."""
         self._enabled = False
+        self._cached_key = None
+        self._cached_key_signature = None
         if self._directory is not None:
             self._directory.close()
         if self._root is not None:
             self._root.close()
+
+    def _directory_key(self, directory: PrivateDirectory, *, create: bool = False) -> bytes | None:
+        """The HMAC key for *directory*, cached per handle while its file is unchanged."""
+        info = directory.stat(_PICKLE_HMAC_KEY_NAME)
+        if info is not None and stat.S_ISREG(info.st_mode):
+            signature = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            if self._cached_key is not None and self._cached_key_signature == signature:
+                return self._cached_key
+            key = _read_key(directory)
+            if key is not None:
+                self._cached_key = key
+                self._cached_key_signature = signature
+                return key
+            self._cached_key = None
+            self._cached_key_signature = None
+            return None
+        if info is not None:
+            # A non-regular key file (for example a symlink) disables reads and
+            # is never replaced by this handle.
+            self._cached_key = None
+            self._cached_key_signature = None
+            return None
+        self._cached_key = None
+        self._cached_key_signature = None
+        if not create:
+            return None
+        key = _load_or_create_key(directory)
+        if key is None:
+            return None
+        created_info = directory.stat(_PICKLE_HMAC_KEY_NAME)
+        if created_info is not None and stat.S_ISREG(created_info.st_mode):
+            self._cached_key = key
+            self._cached_key_signature = (
+                created_info.st_ino,
+                created_info.st_size,
+                created_info.st_mtime_ns,
+                created_info.st_ctime_ns,
+            )
+        return key
 
     def _ready_directory(self) -> PrivateDirectory | None:
         """The held directory when it still matches its recorded identity."""
@@ -637,10 +744,12 @@ class FileASTCache:
         directory = self._directory
         if not self._enabled or self._read_only or directory is None:
             return 0
+        names = [name for name in directory.names() if name.endswith(".pickle")]
+        # A warm startup under the cap needs no per-entry stat at all.
+        if len(names) <= self._max_entries:
+            return 0
         entries: list[tuple[int, str]] = []
-        for name in directory.names():
-            if not name.endswith(".pickle"):
-                continue
+        for name in names:
             info = directory.stat(name)
             if info is None or not stat.S_ISREG(info.st_mode):
                 continue
@@ -664,10 +773,13 @@ class FileASTCache:
             return 0
         prefix = f"{self._identity}-"
         removed = 0
+        key = self._directory_key(directory)
+        if key is None:
+            return 0
         for name in directory.names():
             if not name.startswith(prefix) or not name.endswith(".pickle"):
                 continue
-            header = _read_entry_header(directory, name)
+            header = _read_entry_header(directory, name, key=key)
             if header is None:
                 continue
             source = header.get("path")
@@ -722,36 +834,68 @@ class FileASTCache:
             self._hits += 1
         return ast
 
-    def _load_entry(self, code_path: Path, mode: str) -> BasePicture | None:
-        directory = self._ready_directory()
-        if directory is None:
-            return None
-        name = self._entry_name(code_path, mode)
-        payload = _read_entry(directory, name)
-        payload_map = _as_data_dict(payload)
-        if payload_map is None or payload_map.get("version") != FILE_AST_CACHE_VERSION:
-            return None
-        meta = _as_data_dict(payload_map.get("meta"))
-        if meta is None:
-            return None
+    def _meta_is_current(self, meta: dict[object, object], code_path: Path, mode: str) -> bool:
         if meta.get("path") != _code_path_key(code_path):
-            return None
+            return False
         if meta.get("mode") != mode:
-            return None
+            return False
         if meta.get("parser_version") != __version__:
-            return None
+            return False
         if meta.get("grammar") != grammar_fingerprint():
-            return None
+            return False
         if meta.get("runtime") != _runtime_identity():
-            return None
+            return False
         if meta.get("code") != self._fingerprint:
-            return None
-        if not _matches_source_identity(
+            return False
+        return _matches_source_identity(
             code_path,
             mtime_ns=meta.get("mtime_ns"),
             size=meta.get("size"),
             digest=meta.get("sha256"),
-        ):
+        )
+
+    def _load_entry(self, code_path: Path, mode: str) -> BasePicture | None:
+        directory = self._ready_directory()
+        if directory is None:
+            return None
+        key = self._directory_key(directory)
+        if key is None:
+            return None
+        name = self._entry_name(code_path, mode)
+        # Validate the signed metadata header and source revision before reading
+        # the body, let alone unpickling it. A stale entry costs one short prefix
+        # read and a stat/hash of the source, never a full pickle load.
+        prefix = directory.read_prefix(name, _HEADER_READ_LIMIT)
+        if prefix is None:
+            return None
+        head = _split_head(prefix)
+        if head is None:
+            return None
+        header_signature, _payload_signature, header_bytes = head
+        if not _signature_matches(header_signature, key, header_bytes):
+            return None
+        try:
+            header_value: object = json.loads(header_bytes)
+        except (ValueError, RecursionError):
+            return None
+        header = _as_data_dict(header_value)
+        if header is None or not self._meta_is_current(header, code_path, mode):
+            return None
+        raw = directory.read(name)
+        if raw is None:
+            return None
+        entry = _decode_entry(raw, key)
+        if entry is None or entry.header != header_bytes:
+            return None
+        try:
+            payload = pickle.loads(entry.payload)  # nosec B301 - payload HMAC-verified above
+        except Exception:  # noqa: BLE001 - a bad cache entry is a miss, never a load failure
+            return None
+        payload_map = _as_data_dict(payload)
+        if payload_map is None or payload_map.get("version") != FILE_AST_CACHE_VERSION:
+            return None
+        payload_meta = _as_data_dict(payload_map.get("meta"))
+        if payload_meta is None or _entry_header(payload) != entry.header:
             return None
         ast = payload_map.get("ast")
         if not isinstance(ast, BasePicture):
@@ -773,22 +917,21 @@ class FileASTCache:
     ) -> None:
         """Store *ast* for ``code_path``/``mode``.
 
-        ``snapshot`` describes the bytes the parse read. When it is given and
-        the file no longer holds the same bytes, the entry is not written: the
-        AST describes an older revision, and storing it under the current
-        metadata would serve stale syntax until the next edit. A read-only
-        handle never writes, and a directory that no longer matches the one this
-        handle opened is never written into.
+        ``snapshot`` describes the exact bytes the parse read and is required:
+        without it this method has no trustworthy revision to record and never
+        writes an entry. The current file's stat must still agree with the
+        snapshot's size; the entry records the snapshot digest, so a same-size
+        edit is a miss on load rather than a stale hit. The source is not read
+        or hashed again here. A read-only handle never writes, and a directory
+        that no longer matches the one this handle opened is never written into.
         """
-        if self._read_only:
+        if self._read_only or snapshot is None:
             return
         directory = self._ready_directory()
         if directory is None:
             return
-        current = source_snapshot(code_path)
-        if current is None:
-            return
-        if snapshot is not None and snapshot.sha256 != current.sha256:
+        current = _safe_stat(code_path)
+        if current is None or current.st_size != snapshot.size:
             return
         payload: dict[str, object] = {
             "version": FILE_AST_CACHE_VERSION,
@@ -799,14 +942,17 @@ class FileASTCache:
                 "grammar": grammar_fingerprint(),
                 "runtime": _runtime_identity(),
                 "code": self._fingerprint,
-                "mtime_ns": current.mtime_ns,
-                "size": current.size,
-                "sha256": current.sha256,
+                "mtime_ns": current.st_mtime_ns,
+                "size": snapshot.size,
+                "sha256": snapshot.sha256,
             },
             "ast": ast,
         }
         try:
-            _write_entry(directory, self._entry_name(code_path, mode), payload)
+            key = self._directory_key(directory, create=True)
+            if key is None:
+                return
+            _write_entry(directory, self._entry_name(code_path, mode), payload, key=key)
         except Exception:  # noqa: BLE001 - a cache write failure must not fail a load
             return
         self._writes_since_cap += 1
@@ -835,8 +981,12 @@ class FileASTCache:
             return 0
         removed = self._prune_temporary_files()
         prefix = f"{self._identity}-"
+        cutoff = time.time() - _FOREIGN_IDENTITY_MAX_AGE_SECONDS
         for name in directory.names():
             if not name.endswith(".pickle") or name.startswith(prefix):
+                continue
+            info = directory.stat(name)
+            if info is None or not stat.S_ISREG(info.st_mode) or info.st_mtime > cutoff:
                 continue
             if directory.unlink(name):
                 removed += 1

@@ -768,12 +768,9 @@ def test_parameter_mapping_global_and_variable_sources_are_skipped() -> None:
     graph = _graph()
     expected = {fold_identifier("Count"): _var("Count", "integer")}
     errors: list[Diagnostic] = []
-    check_parameter_mappings(
-        [_mapping("Count", source="Rate", is_global=True)], expected, build_scope(None, []), graph, errors
-    )
-    check_parameter_mappings(
-        [_mapping("Count", source="Rate")], expected, build_scope(None, [_var("Rate", "real")]), graph, errors
-    )
+    scope = build_scope(None, [_var("Rate", "real")])
+    check_parameter_mappings([_mapping("Count", source="Rate", is_global=True)], expected, scope, graph, errors)
+    check_parameter_mappings([_mapping("Count", source="Rate")], expected, scope, graph, errors)
     assert errors == []
 
 

@@ -37,9 +37,13 @@ __all__ = ["make_keywords_case_insensitive"]
 #: of the word, so ``PRIVATE_MODULEDEFINITION`` and ``Enable_1`` stay names.
 _DIGIT_ADJACENT_LITERALS: frozenset[str] = frozenset({const.GRAMMAR_VALUE_DATECODE_PREFIX})
 
-#: End-of-keyword boundary when the next character may be a digit: a word
-#: character that is not a digit blocks the keyword, a digit does not.
-_DIGIT_BOUNDARY = r"(?![^\W\d])"
+#: End-of-keyword boundary uses the grammar's identifier character class, not
+#: Python's ``\b``: an apostrophe or CP1252 name character continues an
+#: identifier, so a keyword must not end before one.
+_NAME_BOUNDARY = f"(?![{const.GRAMMAR_CHARSET_NAME}])"
+#: Boundary when the next character may be a digit: a digit does not block the
+#: keyword (``DateCode_1``), any other identifier character does.
+_DIGIT_BOUNDARY = f"(?:(?![{const.GRAMMAR_CHARSET_NAME}])|(?=\\d))"
 
 #: ``TERMINAL.10:   "Literal"`` (optionally with a priority suffix).
 _STRING_TERMINAL_RE = re.compile(
@@ -61,12 +65,12 @@ def _string_terminal(match: re.Match[str]) -> str:
     literal = match.group("literal")
     if not any(character.isalpha() for character in literal):
         return match.group(0)
-    # ``\b`` is deliberate: a keyword is a whole word, so the terminal must end
-    # at a non-word character. This is why an adjacent underscore spelling such
-    # as ``PRIVATE_MODULEDEFINITION`` is one name rather than two keywords. The
-    # datecode prefix is the one keyword a digit may follow, because its rule
-    # starts with a number. See ``docs/grammar.md``.
-    boundary = _DIGIT_BOUNDARY if literal in _DIGIT_ADJACENT_LITERALS else r"\b"
+    # A keyword is a whole identifier token, so the terminal ends at a character
+    # outside the grammar's identifier class. An adjacent underscore or other
+    # name character keeps ``PRIVATE_MODULEDEFINITION`` one name rather than two
+    # keywords. The datecode prefix is the one keyword a digit may follow,
+    # because its rule starts with a number. See ``docs/grammar.md``.
+    boundary = _DIGIT_BOUNDARY if literal in _DIGIT_ADJACENT_LITERALS else _NAME_BOUNDARY
     return _as_case_insensitive_terminal(match.group("name"), re.escape(literal) + boundary)
 
 

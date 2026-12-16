@@ -42,7 +42,9 @@ character.
 from __future__ import annotations
 
 import re
+from array import array
 from bisect import bisect_left, bisect_right
+from collections.abc import Iterable
 from weakref import WeakSet
 
 from lark import Token, Tree
@@ -127,28 +129,94 @@ def _line_starts(text: str) -> tuple[int, ...]:
     return tuple(starts)
 
 
-def _validate_char_map(char_map: tuple[int, ...], original_length: int) -> None:
-    """Reject a map that cannot describe a forward walk over the original text.
+def _build_compact_char_map(char_map: Iterable[object], original_length: int) -> array[int]:
+    """Validate *char_map* and store it as a compact signed array.
 
     A real entry is an original character offset, and a forward walk never
     visits an offset twice or goes back. A map that breaks either rule makes
     ``map_range`` return an inverted or zero-width span, so the constructor
-    refuses it instead of letting a diagnostic point at the wrong text.
+    refuses it instead of letting a diagnostic point at the wrong text. Only
+    :data:`GENERATED` (a :class:`Generated` instance) may spell a generated
+    entry; a bare ``-1`` is not a magic value.
     """
+    compact = array("q")
     previous = -1
     for index, value in enumerate(char_map):
-        if value == GENERATED:
+        if isinstance(value, Generated):
+            compact.append(-1)
             continue
-        if value < 0 or value >= original_length:
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0 or value >= original_length:
             raise ValueError(
-                f"char_map[{index}] = {value} is outside original_text (length {original_length}); "
-                f"a real entry is an offset into the original source"
+                f"char_map[{index}] = {value!r} is outside original_text (length {original_length}); "
+                f"a real entry is an offset into the original source, and generated text uses GENERATED"
             )
         if value <= previous:
             raise ValueError(
                 f"char_map must be strictly increasing: char_map[{index}] = {value} does not follow {previous}"
             )
         previous = value
+        compact.append(value)
+    return compact
+
+
+def _validate_compact_char_map(compact: array[int], original_length: int) -> None:
+    """Reject a compact map that breaks the offset invariants."""
+    previous = -1
+    for index, value in enumerate(compact):
+        if value == -1:
+            continue
+        if value < 0 or value >= original_length:
+            raise ValueError(
+                f"char_map[{index}] = {value!r} is outside original_text (length {original_length}); "
+                f"a real entry is an offset into the original source, and generated text uses GENERATED"
+            )
+        if value <= previous:
+            raise ValueError(
+                f"char_map must be strictly increasing: char_map[{index}] = {value} does not follow {previous}"
+            )
+        previous = value
+
+
+def _mapped_position(
+    compact: array[int],
+    indices: array[int],
+    values: array[int],
+    norm_offset: int,
+) -> int | None:
+    if norm_offset < 0:
+        return None
+    if norm_offset >= len(compact):
+        return int(values[-1]) + 1 if len(values) else 0
+    value = compact[norm_offset]
+    if value >= 0:
+        return int(value)
+    slot = bisect_left(indices, norm_offset) - 1
+    return int(values[slot]) if slot >= 0 else 0
+
+
+def _mapped_range(
+    compact: array[int],
+    indices: array[int],
+    values: array[int],
+    original_length: int,
+    norm_start: int,
+    norm_end: int,
+) -> tuple[int, int]:
+    norm_start = max(norm_start, 0)
+    norm_end = max(norm_end, 0)
+    if norm_start >= norm_end:
+        position = _mapped_position(compact, indices, values, norm_start)
+        pos = 0 if position is None else position
+        return pos, pos
+    position = _mapped_position(compact, indices, values, norm_start)
+    start = 0 if position is None else position
+    slot = bisect_left(indices, norm_end) - 1
+    if slot >= 0 and int(indices[slot]) >= norm_start:
+        end = int(values[slot]) + 1
+    else:
+        following = bisect_left(indices, norm_end)
+        end = int(values[following]) + 1 if following < len(indices) else original_length
+    return start, end
 
 
 class SourceDocument:
@@ -167,7 +235,14 @@ class SourceDocument:
     raises ``ValueError`` instead.
     """
 
-    __slots__ = ("_anchor_index", "_char_map", "_line_starts", "normalized_text", "original_text")
+    __slots__ = (
+        "_anchor_index",
+        "_char_map_cache",
+        "_compact_map",
+        "_line_starts",
+        "normalized_text",
+        "original_text",
+    )
 
     def __init__(
         self,
@@ -179,28 +254,53 @@ class SourceDocument:
             raise ValueError("char_map length must match normalized_text length")
         if char_map is None and normalized_text != original_text:
             raise ValueError("char_map is required when normalized_text differs from original_text")
-        if char_map is not None:
-            _validate_char_map(char_map, len(original_text))
+        compact = _build_compact_char_map(char_map, len(original_text)) if char_map is not None else None
+        self._init_fields(original_text, normalized_text, compact)
+
+    def _init_fields(self, original_text: str, normalized_text: str, compact: array[int] | None) -> None:
         self.original_text = original_text
         self.normalized_text = normalized_text
-        self._char_map = char_map
+        self._compact_map = compact
+        self._char_map_cache: tuple[int, ...] | None = None
         # The anchor index is only needed by a document with a map, and only
         # when a position is mapped, so it is built on first use. Identity
         # documents never build it at all.
-        self._anchor_index: tuple[tuple[int, ...], tuple[int, ...]] | None = None
+        self._anchor_index: tuple[array[int], array[int]] | None = None
         # The line index is only needed when a position is rendered, so it is
         # built on first use. Most parses never ask for a line and column.
         self._line_starts: tuple[int, ...] | None = None
+
+    @classmethod
+    def from_compact(cls, original_text: str, normalized_text: str, compact: array[int]) -> SourceDocument:
+        """Build a document from a compact map the decoder already validated by construction."""
+        if len(compact) != len(normalized_text):
+            raise ValueError("char_map length must match normalized_text length")
+        _validate_compact_char_map(compact, len(original_text))
+        document = cls.__new__(cls)
+        document._init_fields(original_text, normalized_text, compact)
+        return document
+
+    @property
+    def _char_map(self) -> tuple[int, ...] | None:
+        """Compatibility read of the public map (the internal store is compact)."""
+        return self.char_map
 
     @property
     def char_map(self) -> tuple[int, ...] | None:
         """Read-only per-character map, or ``None`` for an identity document.
 
         Each entry is a real original offset (``>= 0``) or :data:`GENERATED`.
-        The map is never mutated after construction, so the property hands out
-        the stored tuple instead of a copy.
+        The map is never mutated after construction, so the property caches and
+        hands out one tuple instead of rebuilding it per access.
         """
-        return self._char_map
+        compact = self._compact_map
+        if compact is None:
+            return None
+        cached = self._char_map_cache
+        if cached is None:
+            cached = tuple(GENERATED if value < 0 else int(value) for value in compact)
+            self._char_map_cache = cached
+        return cached
 
     @classmethod
     def identity(cls, text: str) -> SourceDocument:
@@ -218,7 +318,7 @@ class SourceDocument:
 
     def is_identity(self) -> bool:
         """True when no per-character map exists (nothing was decoded)."""
-        return self._char_map is None
+        return self._compact_map is None
 
     def _line_index(self) -> tuple[int, ...]:
         """The cached offset of every line start in the original text."""
@@ -228,10 +328,10 @@ class SourceDocument:
             self._line_starts = starts
         return starts
 
-    def _anchor_pairs(self) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    def _anchor_pairs(self) -> tuple[array[int], array[int]]:
         """Cached ``(normalized indices, original offsets)`` of the real characters.
 
-        Both tuples ascend: the map is built by a single forward walk over the
+        Both arrays ascend: the map is built by a single forward walk over the
         original text, so a real entry never follows a smaller one. A bisect
         over the indices therefore finds the nearest real character for any
         generated offset in logarithmic time, instead of walking a generated run
@@ -240,9 +340,15 @@ class SourceDocument:
         """
         anchors = self._anchor_index
         if anchors is None:
-            char_map = self._char_map or ()
-            indices = tuple(index for index, value in enumerate(char_map) if value >= 0)
-            anchors = (indices, tuple(char_map[index] for index in indices))
+            indices = array("q")
+            values = array("q")
+            compact = self._compact_map
+            if compact is not None:
+                for index, value in enumerate(compact):
+                    if value >= 0:
+                        indices.append(index)
+                        values.append(value)
+            anchors = (indices, values)
             self._anchor_index = anchors
         return anchors
 
@@ -259,18 +365,11 @@ class SourceDocument:
         """
         if norm_offset < 0:
             return None
-        char_map = self._char_map
-        if char_map is None:
+        compact = self._compact_map
+        if compact is None:
             return min(norm_offset, len(self.original_text))
-        if norm_offset >= len(char_map):
-            _indices, values = self._anchor_pairs()
-            return values[-1] + 1 if values else 0
-        value = char_map[norm_offset]
-        if value >= 0:
-            return value
         indices, values = self._anchor_pairs()
-        slot = bisect_left(indices, norm_offset) - 1
-        return values[slot] if slot >= 0 else 0
+        return _mapped_position(compact, indices, values, norm_offset)
 
     def map_range(self, norm_start: int, norm_end: int) -> tuple[int, int]:
         """Map a normalized half-open range to the tightest original range.
@@ -290,34 +389,17 @@ class SourceDocument:
         """
         norm_start = max(norm_start, 0)
         norm_end = max(norm_end, 0)
-        char_map = self._char_map
-        if char_map is None:
+        compact = self._compact_map
+        if compact is None:
             if norm_start >= norm_end:
-                boundary = self.map_position(norm_start)
-                pos = 0 if boundary is None else boundary
-                return pos, pos
+                boundary = min(norm_start, len(self.original_text))
+                return boundary, boundary
             limit = len(self.original_text)
-            start = min(max(norm_start, 0), limit)
+            start = min(norm_start, limit)
             end = min(max(norm_end, start), limit)
             return start, end
-        if norm_start >= norm_end:
-            boundary = self.map_position(norm_start)
-            pos = 0 if boundary is None else boundary
-            return pos, pos
-        mapped_start = self.map_position(norm_start)
-        start = 0 if mapped_start is None else mapped_start
         indices, values = self._anchor_pairs()
-        # The last real character before the end of the range covers it; when
-        # the range holds none, the first real character after it anchors the
-        # end instead, and a range past the last real character ends at the
-        # original boundary.
-        slot = bisect_left(indices, norm_end) - 1
-        if slot >= 0 and indices[slot] >= norm_start:
-            end = values[slot] + 1
-        else:
-            following = bisect_left(indices, norm_end)
-            end = values[following] + 1 if following < len(indices) else len(self.original_text)
-        return start, end
+        return _mapped_range(compact, indices, values, len(self.original_text), norm_start, norm_end)
 
     def line_col(self, orig_offset: int) -> tuple[int, int]:
         """Return the one-based (line, column) for an original offset."""
@@ -327,9 +409,7 @@ class SourceDocument:
             orig_offset = len(self.original_text)
         line_starts = self._line_index()
         index = bisect_right(line_starts, orig_offset) - 1
-        line = index + 1
-        column = orig_offset - line_starts[index] + 1
-        return line, column
+        return index + 1, orig_offset - line_starts[index] + 1
 
     def is_decoded_range(self, norm_start: int, norm_end: int) -> bool:
         """True when every normalized character in ``[norm_start, norm_end)`` was decoded.
@@ -339,13 +419,71 @@ class SourceDocument:
         the compact file maps to exact offsets and therefore reports ``False``.
         Identity documents have no map and always report ``False``.
         """
-        if self._char_map is None:
+        compact = self._compact_map
+        if compact is None:
             return False
-        if norm_start < 0 or norm_end <= norm_start or norm_end > len(self._char_map):
+        if norm_start < 0 or norm_end <= norm_start or norm_end > len(compact):
             return False
         indices, _values = self._anchor_pairs()
         slot = bisect_left(indices, norm_end) - 1
-        return slot < 0 or indices[slot] < norm_start
+        return slot < 0 or int(indices[slot]) < norm_start
+
+    def remap_span(self, target: Token | Meta) -> bool:
+        """Rewrite one token or meta span into original coordinates."""
+        compact = self._compact_map
+        anchors = self._anchor_pairs() if compact is not None else None
+        return self._remap_span_bounds(target, compact, anchors, self._line_index())
+
+    def _remap_span_bounds(
+        self,
+        target: Token | Meta,
+        compact: array[int] | None,
+        anchors: tuple[array[int], array[int]] | None,
+        line_starts: tuple[int, ...],
+    ) -> bool:
+        bounds = _span_bounds(target)
+        if bounds is None:
+            return False
+        start_pos, end_pos = bounds
+        # A negative start or an end whose last character is before offset zero
+        # is unusable; a position past the end is clamped to the end boundary.
+        if start_pos < 0 or end_pos - 1 < 0:
+            return False
+        original_length = len(self.original_text)
+        if compact is None:
+            if start_pos >= end_pos:
+                boundary = min(start_pos, original_length)
+                mapped_start = mapped_end = boundary
+            else:
+                mapped_start = min(start_pos, original_length)
+                mapped_end = min(max(end_pos, mapped_start), original_length)
+        else:
+            resolved_anchors = anchors if anchors is not None else self._anchor_pairs()
+            indices, values = resolved_anchors
+            mapped_start, mapped_end = _mapped_range(compact, indices, values, original_length, start_pos, end_pos)
+        target.start_pos = mapped_start
+        target.end_pos = mapped_end
+        start_line = bisect_right(line_starts, mapped_start) - 1
+        target.line = start_line + 1
+        target.column = mapped_start - line_starts[start_line] + 1
+        end_line = bisect_right(line_starts, mapped_end) - 1
+        target.end_line = end_line + 1
+        target.end_column = mapped_end - line_starts[end_line] + 1
+        return True
+
+    def remap_tree(self, tree: Tree[Token]) -> None:
+        """Rewrite every span below *tree* with an explicit stack."""
+        compact = self._compact_map
+        anchors = self._anchor_pairs() if compact is not None else None
+        line_starts = self._line_index()
+        stack: list[Token | Tree[Token]] = [tree]
+        while stack:
+            current = stack.pop()
+            if isinstance(current, Tree):
+                self._remap_span_bounds(current.meta, compact, anchors, line_starts)
+                stack.extend(reversed(current.children))
+            else:
+                self._remap_span_bounds(current, compact, anchors, line_starts)
 
 
 def _span_bounds(target: Token | Meta) -> tuple[int, int] | None:
@@ -364,46 +502,6 @@ def _span_bounds(target: Token | Meta) -> tuple[int, int] | None:
     return start_pos, end_pos
 
 
-def _remap_span(target: Token | Meta, doc: SourceDocument) -> bool:
-    """Rewrite one token/meta span into original coordinates.
-
-    Returns ``False`` when the node carries no usable span, so the caller can
-    tell "nothing to do" from "remapped".
-    """
-    bounds = _span_bounds(target)
-    if bounds is None:
-        return False
-    start_pos, end_pos = bounds
-    # ``map_position`` refuses only a negative offset. A position past the end of
-    # the normalized text is clamped to the end boundary, so a node whose ends
-    # are out of range keeps a meaningful clamped span instead of being nudged
-    # to 0 or left in normalized coordinates.
-    if doc.map_position(start_pos) is None or doc.map_position(end_pos - 1) is None:
-        return False
-    mapped_start, mapped_end = doc.map_range(start_pos, end_pos)
-    target.start_pos = mapped_start
-    target.end_pos = mapped_end
-    line, column = doc.line_col(mapped_start)
-    target.line = line
-    target.column = column
-    end_line, end_column = doc.line_col(mapped_end)
-    target.end_line = end_line
-    target.end_column = end_column
-    return True
-
-
-def _walk(node: Token | Tree[Token], doc: SourceDocument) -> None:
-    """Remap every span below *node* with an explicit stack."""
-    stack: list[Token | Tree[Token]] = [node]
-    while stack:
-        current = stack.pop()
-        if isinstance(current, Tree):
-            _remap_span(current.meta, doc)
-            stack.extend(reversed(current.children))
-        else:
-            _remap_span(current, doc)
-
-
 def remap_tree_to_original(tree: Tree[Token], doc: SourceDocument) -> None:
     """Rewrite every position in *tree* from normalized to original coordinates.
 
@@ -416,7 +514,7 @@ def remap_tree_to_original(tree: Tree[Token], doc: SourceDocument) -> None:
     """
     if doc.is_identity() and ("\r" not in doc.original_text or _LONE_CR_RE.search(doc.original_text) is None):
         return
-    _walk(tree, doc)
+    doc.remap_tree(tree)
 
 
 def remap_parse_error(exc: Exception, doc: SourceDocument) -> None:
@@ -448,7 +546,7 @@ def remap_parse_error(exc: Exception, doc: SourceDocument) -> None:
             context=exc.get_context(doc.original_text),
         )
     token = fields.token
-    if isinstance(token, Token) and _remap_span(token, doc):
+    if isinstance(token, Token) and doc.remap_span(token):
         remapped = True
     if remapped:
         # Only claim original coordinates when something was actually rewritten;

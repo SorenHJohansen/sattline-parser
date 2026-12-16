@@ -291,21 +291,21 @@ def resolve_ref_state(
     if variable is None:
         return None
     if not field_path:
-        return bool(variable.state)
+        return variable.state
     current: ScalarDatatype | str = variable.datatype
-    state = False
+    state: bool | None = False
     if isinstance(type_graph, TypeGraph):
         chain = type_graph.resolve_field_path(variable.datatype, field_path)
         if chain is None:
             return None
-        return bool(chain[-1].state)
+        return chain[-1].state
     for field_name in field_path:
         if isinstance(current, ScalarDatatype):
             return None
         field = type_graph.field(str(current), field_name)
         if field is None:
             return None
-        state = bool(field.state)
+        state = field.state
         current = field.datatype
     return state
 
@@ -441,7 +441,7 @@ def literal_matches_expected_datatype(
     if has_time_literal_marker(literal):
         if not is_valid_time_literal(extract_time_literal(literal)):
             return False
-        return _is_time_datatype(expected) or _is_duration_datatype(expected)
+        return _is_time_datatype(expected)
 
     actual = infer_literal_datatype(literal, is_duration=is_duration)
     if actual is None or expected is None:
@@ -669,7 +669,12 @@ def _bounded_levenshtein(left: str, right: str, *, max_distance: int = _TYPO_SUG
     return distance if distance <= max_distance else None
 
 
-def suggest_datatype_name(name: str, known_datatypes: AbcSequence[str]) -> str | None:
+def suggest_datatype_name(
+    name: str,
+    known_datatypes: AbcSequence[str],
+    *,
+    max_distance: int = _TYPO_SUGGESTION_MAX_DISTANCE,
+) -> str | None:
     """Return the closest known datatype name within a bounded edit distance.
 
     Candidates that are a strict prefix of the unknown name are skipped: such
@@ -685,7 +690,7 @@ def suggest_datatype_name(name: str, known_datatypes: AbcSequence[str]) -> str |
     matches: list[str] = []
     name_folded = fold_identifier(name)
     for candidate in known_datatypes:
-        distance = _bounded_levenshtein(name, candidate, max_distance=_TYPO_SUGGESTION_MAX_DISTANCE)
+        distance = _bounded_levenshtein(name, candidate, max_distance=max_distance)
         if distance is None:
             continue
         candidate_folded = fold_identifier(candidate)

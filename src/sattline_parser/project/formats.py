@@ -7,12 +7,15 @@ extension lists.
 
 from __future__ import annotations
 
+import errno
+import os
+import stat
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from .identity import UnitIdentity
+from .identity import UnitIdentity, resolved_is_within
 from .models import FallbackPolicy, LoadDiagnosticKind, LoadMode
 
 
@@ -168,6 +171,61 @@ def find_companion_beside(
 #: directory scan.
 _COMPANION_EXTENSIONS: frozenset[str] = ALL_DEPS_EXTENSIONS | ALL_GRAPHICS_EXTENSIONS | ALL_DISTRIBUTION_EXTENSIONS
 
+
+class CompanionReadError(ValueError):
+    """A companion file is not a bounded regular file that can be read safely."""
+
+
+def read_bounded_companion_bytes(path: Path, *, limit: int) -> bytes:
+    """Read at most ``limit`` bytes from one already-opened descriptor.
+
+    The descriptor is opened once, checked with ``fstat`` for regularity and
+    size, and read only up to ``limit + 1`` bytes so a file growing during the
+    read cannot bypass the limit. ``OSError`` from opening or reading propagates
+    unchanged; a non-regular file or an oversize companion raises
+    :class:`CompanionReadError`.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    descriptor = os.open(path, flags)
+    try:
+        status = os.fstat(descriptor)
+        if not stat.S_ISREG(status.st_mode):
+            raise OSError(errno.EINVAL, "companion is not a regular file", str(path))
+        if status.st_size > limit:
+            raise CompanionReadError(f"companion is {status.st_size} bytes, over the {limit} byte limit")
+        chunks: list[bytes] = []
+        remaining = limit + 1
+        while remaining > 0:
+            chunk = os.read(descriptor, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b"".join(chunks)
+        if len(raw) > limit:
+            raise CompanionReadError(f"companion is over the {limit} byte limit")
+        return raw
+    finally:
+        os.close(descriptor)
+
+
+def decode_companion_bytes(raw: bytes) -> str:
+    """Decode companion bytes as strict cp1252 after removing a UTF-8 BOM."""
+    bom = b"\xef\xbb\xbf"
+    return (raw[len(bom) :] if raw.startswith(bom) else raw).decode("cp1252")
+
+
+def _companion_is_file(path: Path, base: Path) -> bool:
+    """Whether *path* is a regular file that resolves inside *base*."""
+    try:
+        status = path.stat()
+    except OSError:
+        return False
+    if not stat.S_ISREG(status.st_mode):
+        return False
+    return resolved_is_within(path, base)
+
+
 #: A callback a companion scan uses to report an ambiguity it found.
 CompanionDiagnose = Callable[[LoadDiagnosticKind, str, str, Path | None], None]
 
@@ -176,19 +234,21 @@ CompanionDiagnose = Callable[[LoadDiagnosticKind, str, str, Path | None], None]
 class CompanionCollision:
     """Two or more files in one directory that the language considers one name.
 
-    ``paths`` is in sorted file-name order, so ``paths[0]`` is the file that
-    pairs and the rest are unreachable through the index.
+    ``paths`` is in sorted file-name order. ``preferred`` is the exact-spelling
+    file when one was found directly; otherwise the alphabetically first file
+    is the winner.
     """
 
     base: Path
     folded: str
     extension: str
     paths: tuple[Path, ...]
+    preferred: Path | None = None
 
     @property
     def winner(self) -> Path:
         """The file the index pairs for this name."""
-        return self.paths[0]
+        return self.preferred if self.preferred is not None else self.paths[0]
 
 
 class CompanionIndex:
@@ -219,7 +279,7 @@ class CompanionIndex:
             extension = entry.suffix.lower()
             if extension not in _COMPANION_EXTENSIONS:
                 continue
-            if not entry.is_file():
+            if not _companion_is_file(entry, base):
                 continue
             key = (UnitIdentity.of(entry.stem).key, extension)
             entries[key] = (*entries.get(key, ()), entry)
@@ -236,17 +296,22 @@ class CompanionIndex:
         never an exception: companion data is optional.
         """
         wanted = tuple(extension.lower() for extension in extensions)
+        base = code_path.parent
+        folded = UnitIdentity.of(code_path.stem).key
         for extension in wanted:
             exact = code_path.with_suffix(extension)
-            if exact.is_file():
+            if _companion_is_file(exact, base):
+                entries = self._scan(base)
+                paths = entries.get((folded, extension))
+                if paths:
+                    self._report_collision(CompanionCollision(base, folded, extension, paths, preferred=exact))
                 return exact
-        entries = self._scan(code_path.parent)
-        folded = UnitIdentity.of(code_path.stem).key
+        entries = self._scan(base)
         for extension in wanted:
             paths = entries.get((folded, extension))
             if not paths:
                 continue
-            self._report_collision(CompanionCollision(code_path.parent, folded, extension, paths))
+            self._report_collision(CompanionCollision(base, folded, extension, paths))
             return paths[0]
         return None
 

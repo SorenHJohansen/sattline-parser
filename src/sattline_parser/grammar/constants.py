@@ -258,22 +258,6 @@ GRAMMAR_REGEX_STRING_CRLF: Final = r"/\"([^\"\r\n]|\"\")*(?:\r\n?|\n)/"
 GRAMMAR_REGEX_COMMENT_TEXT: Final = r"/(?:[^(*]|\((?!\*)|\*(?!\)))+/"
 GRAMMAR_REGEX_SL_DATECODE: Final = r"/\d+/"
 
-#: Keyword fragments built from the spelling constants above.
-GRAMMAR_REGEX_IF: Final = rf"/{GRAMMAR_VALUE_IF}\b/"
-GRAMMAR_REGEX_THEN: Final = rf"/{GRAMMAR_VALUE_THEN}\b/"
-GRAMMAR_REGEX_ELSE: Final = rf"/{GRAMMAR_VALUE_ELSE}\b/"
-GRAMMAR_REGEX_ELSIF: Final = rf"/{GRAMMAR_VALUE_ELSIF}\b/"
-GRAMMAR_REGEX_ENDIF: Final = rf"/{GRAMMAR_VALUE_ENDIF}\b/"
-GRAMMAR_REGEX_AND: Final = rf"/{GRAMMAR_VALUE_AND}\b/"
-GRAMMAR_REGEX_OR: Final = rf"/{GRAMMAR_VALUE_OR}\b/"
-GRAMMAR_REGEX_NOT: Final = rf"/{GRAMMAR_VALUE_NOT}\b/"
-GRAMMAR_REGEX_ENABLE_PREFIX: Final = rf"/{GRAMMAR_VALUE_ENABLE_PREFIX}\b/"
-GRAMMAR_REGEX_STATE_SUFFIX: Final = rf"/:\s*(?:{GRAMMAR_VALUE_NEW}|{GRAMMAR_VALUE_OLD})\b/"
-
-#: Boolean fragments built from the boolean spelling tables.
-GRAMMAR_REGEX_BOOL: Final = "/" + "|".join(f"{spelling}\\b" for spelling in BOOL_SPELLINGS) + "/"
-GRAMMAR_REGEX_BOOL_NOTAIL: Final = "/(?:" + "|".join(BOOL_SPELLINGS) + r")\b(?![ \t\r\n]*:)/"
-
 
 #: Identifiers are matched case-insensitively so that the keyword exclusion list
 #: below excludes ``true``/``ENDDEF`` as well as ``True``/``ENDDEF``; keyword
@@ -300,6 +284,28 @@ GRAMMAR_CHARSET_NAME: Final = r"\p{L}\p{Nl}\p{M}\p{Nd}_'" + _cp1252_name_charact
 #: literal may start, so ``1E5`` is the number ``100000.0`` rather than a name
 #: and a name may not begin with a digit. The quoted form spells such a name.
 GRAMMAR_CHARSET_NAME_START: Final = r"\p{L}\p{Nl}\p{M}_'" + _cp1252_name_characters() + r"\uFFFD"
+#: Keyword fragments built from the spelling constants above. A keyword ends at
+#: any character outside the grammar identifier class, not Python's word class,
+#: so an identifier such as ``On'X`` or ``IF'X`` is one name, never a keyword
+#: followed by trailing identifier characters.
+_KEYWORD_END: Final = f"(?![{GRAMMAR_CHARSET_NAME}])"
+_DIGIT_KEYWORD_END: Final = f"(?:(?![{GRAMMAR_CHARSET_NAME}])|(?=\\d))"
+GRAMMAR_REGEX_IF: Final = rf"/{GRAMMAR_VALUE_IF}{_KEYWORD_END}/"
+GRAMMAR_REGEX_THEN: Final = rf"/{GRAMMAR_VALUE_THEN}{_KEYWORD_END}/"
+GRAMMAR_REGEX_ELSE: Final = rf"/{GRAMMAR_VALUE_ELSE}{_KEYWORD_END}/"
+GRAMMAR_REGEX_ELSIF: Final = rf"/{GRAMMAR_VALUE_ELSIF}{_KEYWORD_END}/"
+GRAMMAR_REGEX_ENDIF: Final = rf"/{GRAMMAR_VALUE_ENDIF}{_KEYWORD_END}/"
+GRAMMAR_REGEX_AND: Final = rf"/{GRAMMAR_VALUE_AND}{_KEYWORD_END}/"
+GRAMMAR_REGEX_OR: Final = rf"/{GRAMMAR_VALUE_OR}{_KEYWORD_END}/"
+GRAMMAR_REGEX_NOT: Final = rf"/{GRAMMAR_VALUE_NOT}{_KEYWORD_END}/"
+GRAMMAR_REGEX_ENABLE_PREFIX: Final = rf"/{GRAMMAR_VALUE_ENABLE_PREFIX}{_KEYWORD_END}/"
+GRAMMAR_REGEX_STATE_SUFFIX: Final = rf"/:\s*(?:{GRAMMAR_VALUE_NEW}|{GRAMMAR_VALUE_OLD}){_KEYWORD_END}/"
+
+#: Boolean fragments built from the boolean spelling tables.
+GRAMMAR_REGEX_BOOL: Final = "/" + "|".join(f"{spelling}{_KEYWORD_END}" for spelling in BOOL_SPELLINGS) + "/"
+GRAMMAR_REGEX_BOOL_NOTAIL: Final = "/(?:" + "|".join(BOOL_SPELLINGS) + r")" + _KEYWORD_END + r"(?![ \t\r\n]*:)/"
+
+
 #: A quoted identifier. Its body is literal text, so it holds no apostrophe and
 #: never spans a line break. The lexer and the compressed-source scanner share
 #: this pattern, so both find the same opener and closer.

@@ -18,10 +18,12 @@ pip install -e ".[dev]"
 uv sync --frozen --all-extras
 ```
 
-The `fuzz` extra is separate because Atheris is Linux and FreeBSD only:
+The `fuzz` extra is separate because the published Atheris wheels target Linux
+x86_64 only. It cannot be installed from PyPI on Windows, macOS, FreeBSD, or
+other architectures:
 
 ```bash
-pip install -e ".[dev,fuzz]"
+pip install -e ".[dev,fuzz]"   # Linux x86_64 only
 ```
 
 ## Repository map
@@ -41,6 +43,10 @@ pip install -e ".[dev,fuzz]"
 | `README.md` | Public entry point |
 | `CHANGELOG.md` | Release history, assembled from the fragments |
 | `changelog.d/` | One fragment per user-visible change, named `<slug>.<type>.md` |
+| `scripts/build_changelog.py` | Validate fragments, preview `[Unreleased]`, or cut a dated release |
+| `opencode.json` | OpenCode LSP, formatter, edit-deny, and shell-permission guardrails |
+| `.github/workflows/ci.yml` | Lint, tests, coverage, fuzzing, security, docs, packaging, compatibility |
+| `.github/workflows/publish.yml` | Tag validation and PyPI trusted publishing |
 
 ## Workflow
 
@@ -147,7 +153,8 @@ Remaining dynamic operations must fit one of these categories:
 | JSON decoding and validation | `_json_types.py` |
 | Lark parse-error field extraction | `_lark_errors.py` |
 | Dynamic module loading or lazy exports | package and model render lazy imports |
-| Platform ctypes or `os` attributes | `_cache_security.py` and the Windows coverage pragmas |
+| Platform ctypes or `os` attributes | `_cache_security.py`, `scripts/windows_pytest.py`, and the Windows coverage pragmas |
+| Dynamic exception-class reconstruction | `fuzzing/fuzz_harness.py` |
 | Intentionally invalid test inputs | `tests/_typing_support.py` `invalid_value` |
 | External third-party typing gaps | documented inline ignores and per-file Ruff ignores |
 
@@ -215,10 +222,12 @@ The repository ships its own OpenCode workspace:
 | `scripts/check_docs.py` | Relative links, dash punctuation, Mermaid extraction |
 | `.github/workflows/docs.yml` | Docs CI: links, prose, and Mermaid rendering |
 
-`opencode.json` pins the Pyright LSP to Python files, formats Python with the
-project Ruff, blocks direct edits to generated files, and asks before release
-actions. The rules are guardrails, not a substitute for the instructions in
-`AGENTS.md`.
+`opencode.json` pins the Pyright LSP to Python files, formats Python with
+Ruff from `.venv` (install the dev extra or run `uv sync --frozen --all-extras`
+so that tool is present), blocks direct edits to generated files and local
+output directories, and asks before the listed destructive or release shell
+actions. Read `opencode.json` for the enforced permission list. The rules are
+guardrails, not a substitute for the instructions in `AGENTS.md`.
 
 ## Public tree rule
 
@@ -261,6 +270,9 @@ named `changelog.d/<slug>.<type>.md`, where `type` is `added`, `changed`,
 A documentation change needs a fragment when it changes the public contract; a
 pure clarification does not. `changelog.d/README.md` owns the naming rules and
 the build commands, and CI runs `python scripts/build_changelog.py --check`.
+A release cuts the dated heading from the fragments with
+`python scripts/build_changelog.py --release <version> --date <YYYY-MM-DD>`; do
+not move `[Unreleased]` entries by hand.
 
 ## Dependency policy
 
@@ -269,10 +281,11 @@ Runtime dependencies are only:
 - `lark[interegular]>=1.3.1,<1.4`
 - `regex>=2023.12.25`
 
-The parser does not call `regex` directly; Lark's regex engine does. The floor
-is the first release with the Python 3.12 wheels used by CI, not a feature
-requirement. CI tests both the locked minimum and the newest version that
-satisfies the range.
+The parser imports and calls `regex` directly in preprocessing and in the AST
+cache key; `interegular` is used only by Lark's grammar checks. The declared
+ranges in `pyproject.toml` are the supported contract. CI tests the locked
+dependency set from `uv.lock`, plus an extra job against the newest `lark`
+below 1.4 that the declared range allows.
 
 Adding a runtime dependency is a design decision, not a convenience. Prefer the
 standard library, then an existing dependency, then a new one.
@@ -288,6 +301,8 @@ standard library, then an existing dependency, then a new one.
 - [ ] `python scripts/check_typing_ratchet.py` passes.
 - [ ] `bandit -q -r src fuzzing -x tests -c pyproject.toml` passes.
 - [ ] `python scripts/check_docs.py` passes when Markdown changed.
+- [ ] `python scripts/gen_builtin_catalogue.py --check` passes.
+- [ ] `python scripts/gen_rule_table.py --check` passes.
 - [ ] New syntax or rules have fixtures.
 - [ ] New rules have golden expectations.
 - [ ] New builtins update the catalogue source, not the generated file.

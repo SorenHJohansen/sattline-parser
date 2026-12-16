@@ -43,10 +43,13 @@ import sys
 from pathlib import Path
 from typing import Final, NoReturn
 
-from sattline_parser._json_types import JsonObject, JsonValue, load_json_object
-from sattline_parser.builtins.records import BUILTIN_DECLARED_DATATYPE_NAMES
-
 _ROOT: Final[Path] = Path(__file__).resolve().parents[1]
+_SRC: Final[Path] = _ROOT / "src"
+sys.path.insert(0, str(_SRC))
+
+from sattline_parser._json_types import JsonObject, JsonValue, load_json_object  # noqa: E402
+from sattline_parser.builtins.records import BUILTIN_DECLARED_DATATYPE_NAMES  # noqa: E402
+
 _SOURCE_PATH: Final[Path] = _ROOT / "scripts" / "builtin_catalogue_source.json"
 _OUT_PATH: Final[Path] = _ROOT / "src" / "sattline_parser" / "builtins" / "catalogue.json"
 
@@ -77,6 +80,31 @@ _COLLECTION_ROLES: Final[frozenset[str]] = frozenset(
 _KNOWN_DATATYPES: Final[frozenset[str]] = frozenset(
     name.casefold() for name in (*BUILTIN_DECLARED_DATATYPE_NAMES, "AnyType")
 )
+_ALLOWED_TOP_KEYS: Final[frozenset[str]] = frozenset(
+    {"primary_source", "additional_sources", "not_located", "aliases", "availability", "functions", "internal"}
+)
+_ALLOWED_FUNCTION_KEYS: Final[frozenset[str]] = frozenset(
+    {"kind", "return_type", "precision_scangroup", "typed", "arity", "parameters", "return_rules"}
+)
+_ALLOWED_PARAMETER_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "name",
+        "datatype",
+        "direction",
+        "sorting",
+        "ownership",
+        "permitted_types",
+        "collection_role",
+        "effects",
+        "optional",
+        "accepts_const_string",
+    }
+)
+_ALLOWED_RETURN_RULE_KEYS: Final[frozenset[str]] = frozenset({"argument", "datatype", "return_type"})
+_ALLOWED_AVAILABILITY_KEYS: Final[frozenset[str]] = frozenset({"universal_complete", "configuration_bound"})
+_ALLOWED_CONFIGURATION_KEYS: Final[frozenset[str]] = frozenset({"count", "included", "reason"})
+_ALLOWED_PRIMARY_SOURCE_KEYS: Final[frozenset[str]] = frozenset({"title", "edition", "sections"})
+_ALLOWED_ADDITIONAL_SOURCE_KEYS: Final[frozenset[str]] = frozenset({"title", "edition", "names"})
 
 
 def _fail(message: str) -> NoReturn:
@@ -118,13 +146,48 @@ def _require_choice(value: JsonValue | None, choices: frozenset[str], message: s
     return value
 
 
-def _require_strings(values: list[JsonValue], message: str) -> list[str]:
+def _require_allowed_keys(entry: JsonObject, allowed: frozenset[str], where: str) -> None:
+    unknown = sorted(set(entry) - allowed)
+    _require(not unknown, f"{where}: unknown keys {', '.join(unknown)}")
+
+
+def _require_non_empty_strings(values: list[JsonValue], message: str) -> list[str]:
     names: list[str] = []
+    seen: set[str] = set()
     for value in values:
-        if not isinstance(value, str):
+        if not isinstance(value, str) or not value:
             _fail(message)
+        if value != value.casefold():
+            _fail(f"{message}: {value!r} must be casefolded")
+        if value in seen:
+            _fail(f"{message}: duplicate value {value!r}")
+        seen.add(value)
         names.append(value)
     return names
+
+
+def _validate_primary_source(value: JsonValue | None) -> JsonObject:
+    primary = _require_object(value, "primary_source is missing")
+    _require_allowed_keys(primary, _ALLOWED_PRIMARY_SOURCE_KEYS, "primary_source")
+    validated: JsonObject = {}
+    for key in ("title", "edition", "sections"):
+        validated[key] = _require_non_empty_string(primary.get(key), f"primary_source.{key} is missing")
+    return validated
+
+
+def _validate_additional_sources(value: JsonValue | None) -> list[JsonObject]:
+    entries = _require_list(value, "additional_sources must be a list")
+    validated: list[JsonObject] = []
+    for index, raw_entry in enumerate(entries):
+        where = f"additional_sources[{index}]"
+        entry = _require_object(raw_entry, f"{where} must be an object")
+        _require_allowed_keys(entry, _ALLOWED_ADDITIONAL_SOURCE_KEYS, where)
+        title = _require_non_empty_string(entry.get("title"), f"{where}.title is missing")
+        edition = _require_non_empty_string(entry.get("edition"), f"{where}.edition is missing")
+        raw_names = _require_list(entry.get("names"), f"{where}.names must be a list")
+        names = _require_non_empty_strings(raw_names, f"{where}.names must contain only non-empty casefolded strings")
+        validated.append({"title": title, "edition": edition, "names": list[JsonValue](names)})
+    return validated
 
 
 def _validate_datatype(owner: str, value: JsonValue | None, where: str) -> str:
@@ -177,6 +240,7 @@ def _validate_permitted_types(owner: str, value: JsonValue | None) -> list[str]:
 
 def _validate_parameter(name: str, parameter: JsonValue) -> JsonObject:
     entry = _require_object(parameter, f"{name}: parameter is not an object")
+    _require_allowed_keys(entry, _ALLOWED_PARAMETER_KEYS, f"{name}: parameter")
     param_name = _require_non_empty_string(entry.get("name"), f"{name}: parameter is missing name")
     raw_datatype = _require_non_empty_string(entry.get("datatype"), f"{name}: parameter is missing datatype")
     raw_direction = _require_non_empty_string(entry.get("direction"), f"{name}: parameter is missing direction")
@@ -231,6 +295,7 @@ def _validate_return_rules(name: str, raw_rules: JsonValue | None, parameters: l
     seen: set[tuple[int, str]] = set()
     for raw_rule in rules:
         rule = _require_object(raw_rule, f"{name}: return rule is not an object")
+        _require_allowed_keys(rule, _ALLOWED_RETURN_RULE_KEYS, f"{name}: return rule")
         argument = rule.get("argument")
         if isinstance(argument, bool) or not isinstance(argument, int):
             _fail(f"{name}: return rule argument must be a positive integer")
@@ -253,6 +318,7 @@ def _validate_return_rules(name: str, raw_rules: JsonValue | None, parameters: l
 
 def _validate_function(name: str, raw: JsonValue) -> JsonObject:
     entry = _require_object(raw, f"{name}: entry is not an object")
+    _require_allowed_keys(entry, _ALLOWED_FUNCTION_KEYS, name)
     raw_kind = entry.get("kind")
     kind = _require_choice(raw_kind, _KINDS, f"{name}: unknown kind {raw_kind!r}")
     typed = _require_bool(entry.get("typed"), f"{name}: typed must be a boolean")
@@ -302,6 +368,7 @@ def _validate_function(name: str, raw: JsonValue) -> JsonObject:
 
 def _validate_availability(raw: JsonValue | None) -> JsonObject:
     availability = _require_object(raw, "availability is missing")
+    _require_allowed_keys(availability, _ALLOWED_AVAILABILITY_KEYS, "availability")
     universal_complete = _require_bool(
         availability.get("universal_complete"),
         "availability.universal_complete must be a boolean",
@@ -309,6 +376,11 @@ def _validate_availability(raw: JsonValue | None) -> JsonObject:
     configuration_bound = _require_object(
         availability.get("configuration_bound"),
         "availability.configuration_bound is missing",
+    )
+    _require_allowed_keys(
+        configuration_bound,
+        _ALLOWED_CONFIGURATION_KEYS,
+        "availability.configuration_bound",
     )
     count = configuration_bound.get("count")
     if isinstance(count, bool) or not isinstance(count, int) or count < 0:
@@ -337,8 +409,9 @@ def _validate_availability(raw: JsonValue | None) -> JsonObject:
 
 def build(source: JsonObject) -> JsonObject:
     """Build the shipped catalogue document from a validated source table."""
-    primary_source = _require_object(source.get("primary_source"), "primary_source is missing")
-    additional_sources = _require_list(source.get("additional_sources", []), "additional_sources must be a list")
+    _require_allowed_keys(source, _ALLOWED_TOP_KEYS, "builtin catalogue source")
+    primary_source = _validate_primary_source(source.get("primary_source"))
+    additional_sources = _validate_additional_sources(source.get("additional_sources", []))
     not_located = _require_list(source.get("not_located", []), "not_located must be a list")
     internal = _require_list(source.get("internal", []), "internal must be a list")
     aliases = _require_object(source.get("aliases", {}), "aliases must be an object")
@@ -354,20 +427,41 @@ def build(source: JsonObject) -> JsonObject:
             typed_entries += 1
         catalogue_functions[name] = validated_function
 
-    not_located_names = sorted(_require_strings(not_located, "not_located must contain only strings"))
+    for entry in additional_sources:
+        names = entry.get("names")
+        if isinstance(names, list):
+            for raw_name in names:
+                if isinstance(raw_name, str):
+                    _require(
+                        raw_name in catalogue_functions,
+                        f"{raw_name}: listed in additional_sources but absent from functions",
+                    )
+
+    not_located_names = sorted(
+        _require_non_empty_strings(not_located, "not_located must contain only non-empty casefolded strings")
+    )
     for name in not_located_names:
         _require(name in catalogue_functions, f"{name}: listed as not_located but absent from functions")
 
-    internal_names = sorted(_require_strings(internal, "internal must contain only strings"))
+    internal_names = sorted(
+        _require_non_empty_strings(internal, "internal must contain only non-empty casefolded strings")
+    )
     for name in internal_names:
-        _require(name == name.casefold(), f"{name}: internal names must be casefolded")
         _require(name in catalogue_functions, f"{name}: listed as internal but absent from functions")
         _require(name not in not_located_names, f"{name}: listed as both internal and not_located")
 
     alias_table: JsonObject = {}
+    folded_functions = {name.casefold(): name for name in catalogue_functions}
+    seen_aliases: set[str] = set()
     for alias, raw_target in aliases.items():
-        if not isinstance(raw_target, str):
+        _require(bool(alias.strip()), "alias names must be non-empty strings")
+        folded_alias = alias.casefold()
+        _require(folded_alias not in seen_aliases, f"{alias}: duplicate alias in casefold")
+        _require(folded_alias not in folded_functions, f"{alias}: alias collides with a function name")
+        seen_aliases.add(folded_alias)
+        if not isinstance(raw_target, str) or not raw_target:
             _fail(f"{alias}: alias target {raw_target!r} is absent")
+        _require(raw_target == raw_target.casefold(), f"{alias}: alias target must be casefolded")
         _require(raw_target in catalogue_functions, f"{alias}: alias target {raw_target!r} is absent")
         alias_table[alias] = raw_target
 
@@ -383,7 +477,7 @@ def build(source: JsonObject) -> JsonObject:
         "untyped_entries": untyped_entries,
         "omissions": [],
         "primary_source": primary_source,
-        "additional_sources": additional_sources,
+        "additional_sources": list[JsonValue](additional_sources),
         "not_located": {
             "count": len(not_located_names),
             "names": list(not_located_names),
@@ -428,7 +522,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{_OUT_PATH} is up to date")
         return 0
 
-    _OUT_PATH.write_text(rendered, encoding="utf-8")
+    _OUT_PATH.write_text(rendered, encoding="utf-8", newline="\n")
     meta = _require_object(document.get("meta"), "meta is missing")
     not_located = _require_object(meta.get("not_located"), "not_located is missing")
     print(

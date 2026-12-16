@@ -34,13 +34,19 @@ The parser processes untrusted source text. In scope:
 - path traversal or unintended file access in the project layer and the CLI
 - weaknesses in the published package or its release workflow
 
-The parser-owned caches are an optimisation and are treated as private to one
-user. A cache directory that cannot be proven private (owner, mode, parent
-chain, or Windows security descriptor) is disabled instead of used, and a
-directory replaced after it was opened is refused. A cache in a location another
-user can write is outside this boundary, so do not point `cache_dir` at a shared
-location. Reports that require write access to the user's own private cache
-directory are out of scope.
+The parser-owned project caches are an optimisation and are treated as private
+to one user. The cache path is normalized at the API boundary, and a cache
+directory that cannot be proven private (owner, mode, parent chain, or Windows
+security descriptor) is disabled instead of tightened or used. A cache handle
+that cannot be constructed or maintained is disabled for that load rather than
+failing the load, and a directory replaced after it was opened is refused. A
+cache in a location another user can write is outside this boundary, so do not
+point `cache_dir` at a shared location. The separate compiled Lark grammar cache
+has its own directory check under the system temporary directory. Reports that
+require write access to the user's own private cache directory are out of
+scope. See
+[the privacy boundary](docs/project.md#privacy-boundary)
+for the exact checks and the documented Windows path-based residual race.
 
 Out of scope:
 

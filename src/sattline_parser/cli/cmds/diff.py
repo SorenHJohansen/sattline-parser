@@ -10,8 +10,10 @@ from dataclasses import dataclass
 from sattline_parser._json_types import validate_json
 
 from .._exit import ExitCode
-from .._io import display_path, read_source
+from .._findings import DECODE_RULE, Finding
+from .._io import SourceDecodeError, display_path, read_source
 from .._json import SCHEMA_PREFIX, dumps
+from .._text import sanitize_text
 from .._validate import Analysis, analyse
 from ._common import SubparserRegistry, add_output_flags, add_source_flags, reject_companion
 
@@ -47,6 +49,8 @@ class DiffResult:
 
     @property
     def changed(self) -> bool:
+        if not self.old_parsed or not self.new_parsed:
+            return True
         return bool(self.added or self.removed or self.counts_changed)
 
     def to_json(self) -> dict[str, object]:
@@ -77,22 +81,27 @@ def register(subparsers: SubparserRegistry) -> None:
 def run(args: argparse.Namespace) -> int:
     reject_companion(args.old, stdin_name=args.stdin_name)
     reject_companion(args.new, stdin_name=args.stdin_name)
-    old_source = read_source(args.old, name=args.stdin_name)
-    new_source = read_source(args.new, name=args.stdin_name)
-    old_name, old_text = old_source.name, old_source.text
-    new_name, new_text = new_source.name, new_source.text
     absolute = args.path_style == "absolute"
-    result = compare(
-        analyse(old_name, old_text, absolute=absolute),
-        analyse(new_name, new_text, absolute=absolute),
-        old_name=display_path(old_name, absolute=absolute),
-        new_name=display_path(new_name, absolute=absolute),
-    )
+    old_analysis, old_name = _analyse_target(args.old, stdin_name=args.stdin_name, absolute=absolute)
+    new_analysis, new_name = _analyse_target(args.new, stdin_name=args.stdin_name, absolute=absolute)
+    result = compare(old_analysis, new_analysis, old_name=old_name, new_name=new_name)
     if args.json or args.jsonl:
         print(dumps({"schema": f"{SCHEMA_PREFIX}.diff", **result.to_json()}, compact=bool(args.jsonl)))
     else:
         _print_text(result)
     return int(ExitCode.FINDINGS if result.changed else ExitCode.OK)
+
+
+def _analyse_target(target: str, *, stdin_name: str | None, absolute: bool) -> tuple[Analysis, str]:
+    """Analyse one side; a decode failure is a finding with no summary."""
+    try:
+        source = read_source(target, name=stdin_name)
+    except SourceDecodeError as exc:
+        display = display_path(exc.name, absolute=absolute, stdin=exc.from_stdin)
+        finding = Finding(severity="error", message=exc.detail, rule=DECODE_RULE, file=display)
+        return Analysis(findings=(finding,), summary=None), display
+    display = display_path(source.name, absolute=absolute, stdin=source.from_stdin)
+    return analyse(source.name, source.text, absolute=absolute, stdin=source.from_stdin), display
 
 
 def compare(old: Analysis, new: Analysis, *, old_name: str, new_name: str) -> DiffResult:
@@ -153,14 +162,14 @@ def _print_text(result: DiffResult) -> None:
         print("no differences")
         return
     if not result.old_parsed:
-        print(f"- {result.old_file}: does not parse")
+        print(f"- {sanitize_text(result.old_file)}: does not parse")
     if not result.new_parsed:
-        print(f"+ {result.new_file}: does not parse")
+        print(f"+ {sanitize_text(result.new_file)}: does not parse")
     for delta in result.added:
         suffix = f" (x{delta.count})" if delta.count > 1 else ""
-        print(f"+ {delta.rule}: {delta.message}{suffix}")
+        print(f"+ {sanitize_text(delta.rule)}: {sanitize_text(delta.message)}{suffix}")
     for delta in result.removed:
         suffix = f" (x{delta.count})" if delta.count > 1 else ""
-        print(f"- {delta.rule}: {delta.message}{suffix}")
+        print(f"- {sanitize_text(delta.rule)}: {sanitize_text(delta.message)}{suffix}")
     for name, old_value, new_value in result.counts_changed:
-        print(f"~ {name}: {old_value} -> {new_value}")
+        print(f"~ {sanitize_text(str(name))}: {sanitize_text(str(old_value))} -> {sanitize_text(str(new_value))}")

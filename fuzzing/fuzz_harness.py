@@ -5,12 +5,17 @@ parser entry points.
 
 Timeouts are enforced with a dedicated worker subprocess that parses one input
 at a time. The worker is reused across inputs (no process spawn per input), and
-on timeout it is killed and replaced — Python threads cannot be killed safely,
+on timeout it is killed and replaced. Python threads cannot be killed safely,
 so a real hard timeout requires a separate process.
+
+The worker receives raw bytes and calls ``parse_source_bytes``, so the corpus
+and the harness exercise the real byte-decoding path (coded streams,
+compressed markers, and Windows-1252) rather than a UTF-8 replacement decode.
 """
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import json
 import pathlib
@@ -26,46 +31,60 @@ from typing import IO
 
 from lark.exceptions import UnexpectedInput
 
-from sattline_parser._json_types import require_json_object
+from sattline_parser._json_types import JsonObject, require_json_object
 from sattline_parser.preprocessing import PreprocessError
 
 _WORKER_HEADER = struct.Struct(">I")
 
-#: Worker entrypoint. Reads length-prefixed UTF-8 sources, parses each one and
-#: writes back a length-prefixed JSON result. Run as ``python -c <this>`` so the
-#: harness can enforce hard timeouts by killing the process.
+#: Worker entrypoint. Reads length-prefixed raw source bytes, parses each one
+#: through the public byte entry point and writes back a length-prefixed JSON
+#: result. Run as ``python -c <this>`` so the harness can enforce hard timeouts
+#: by killing the process.
 _WORKER_SOURCE = r"""
 import json
 import struct
 import sys
 import time
 
-from sattline_parser.api import parse_source_text
+from sattline_parser.api import parse_source_bytes
 from sattline_parser.models import walk
 
 _HEADER = struct.Struct(">I")
 
 
-def _write(payload: bytes) -> None:
+def _read_exact(stream, size):
+    chunks = []
+    remaining = size
+    while remaining:
+        chunk = stream.read(remaining)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def _write(payload):
     sys.stdout.buffer.write(_HEADER.pack(len(payload)) + payload)
     sys.stdout.buffer.flush()
 
 
-def main() -> None:
+def main():
     stdin = sys.stdin.buffer
     while True:
-        header = stdin.read(_HEADER.size)
+        header = _read_exact(stdin, _HEADER.size)
         if not header:
             return
+        if len(header) != _HEADER.size:
+            return
         (length,) = _HEADER.unpack(header)
-        data = stdin.read(length)
+        data = _read_exact(stdin, length)
         if len(data) != length:
             return
-        source = data.decode("utf-8", errors="replace")
         start = time.perf_counter()
         try:
-            picture = parse_source_text(source, log_failures=False)
-            result: dict[str, object] = {
+            picture = parse_source_bytes(data, log_failures=False)
+            result = {
                 "ok": True,
                 "summary": {
                     "root_name": picture.name,
@@ -108,7 +127,9 @@ def _optional_repo_root_from(anchor: pathlib.Path) -> pathlib.Path | None:
 
 REPO_ROOT = _optional_repo_root_from(pathlib.Path(__file__))
 CORPUS_DIR = None if REPO_ROOT is None else REPO_ROOT / "tests" / "fixtures" / "corpus"
+SEMANTIC_DIR = None if REPO_ROOT is None else REPO_ROOT / "tests" / "fixtures" / "semantic"
 DEFAULT_TIMEOUT_SECONDS = 10
+_READ_POLL_SECONDS = 0.05
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,18 +173,74 @@ class FuzzTimeoutError(Exception):
     """
 
 
-def _drain_worker_results(stream: IO[bytes], results_queue: queue.Queue[dict[str, object]]) -> None:
-    """Read length-prefixed results from the worker *stream* until EOF/error."""
+class FuzzProtocolError(Exception):
+    """Raised when the worker stream does not follow the length-prefixed protocol."""
+
+
+class WorkerError(Exception):
+    """Raised when the worker process fails to spawn, dies, or stops responding."""
+
+
+def _protocol_failure(message: str) -> JsonObject:
+    return {
+        "ok": False,
+        "error_class": f"{__name__}.FuzzProtocolError",
+        "error_message": message,
+    }
+
+
+def _worker_failure(message: str) -> JsonObject:
+    return {
+        "ok": False,
+        "error_class": f"{__name__}.WorkerError",
+        "error_message": message,
+    }
+
+
+def _read_exact(stream: IO[bytes], size: int) -> bytes:
+    chunks: list[bytes] = []
+    remaining = size
+    while remaining:
+        chunk = stream.read(remaining)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def _drain_worker_results(stream: IO[bytes], results_queue: queue.Queue[JsonObject]) -> None:
+    """Read length-prefixed results from the worker *stream* until EOF/error.
+
+    A truncated header or payload, or a payload that is not a JSON object,
+    becomes a protocol-failure result instead of silently dropping the reply
+    and surfacing as a timeout later.
+    """
     try:
         while True:
-            header = stream.read(_WORKER_HEADER.size)
+            header = _read_exact(stream, _WORKER_HEADER.size)
             if not header:
                 return
-            (length,) = _WORKER_HEADER.unpack(header)
-            payload = stream.read(length)
-            if not payload:
+            if len(header) != _WORKER_HEADER.size:
+                results_queue.put(_protocol_failure("worker reply ended inside its length header"))
                 return
-            results_queue.put(json.loads(payload.decode("utf-8")))
+            (length,) = _WORKER_HEADER.unpack(header)
+            payload = _read_exact(stream, length)
+            if len(payload) != length:
+                results_queue.put(
+                    _protocol_failure(f"worker reply declared {length} bytes but delivered {len(payload)}")
+                )
+                return
+            try:
+                decoded: object = json.loads(payload.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                results_queue.put(_protocol_failure("worker reply was not valid JSON"))
+                return
+            try:
+                results_queue.put(require_json_object(decoded))
+            except ValueError:
+                results_queue.put(_protocol_failure("worker reply JSON was not an object"))
+                return
     except (OSError, ValueError, EOFError):
         return
 
@@ -175,62 +252,144 @@ class _FuzzWorker:
     via ``queue.get(timeout=...)``; a timed-out worker is killed and replaced.
     """
 
-    def __init__(self, worker_source: str | None = None) -> None:
+    def __init__(self, worker_source: str | None = None, *, spawn_timeout: float = DEFAULT_TIMEOUT_SECONDS) -> None:
         # Read from the module attribute at call time so tests can monkeypatch it.
         self._worker_source = _WORKER_SOURCE if worker_source is None else worker_source
         self._proc: subprocess.Popen[bytes] | None = None
-        self._results: queue.Queue[dict[str, object]] = queue.Queue()
+        self._results: queue.Queue[JsonObject] = queue.Queue()
         self._reader: threading.Thread | None = None
+        self._reader_done = threading.Event()
         self._lock = threading.Lock()
-        self._spawn()
+        self._spawn(spawn_timeout)
 
-    def _spawn(self) -> None:
-        self._proc = subprocess.Popen(
-            [sys.executable, "-c", self._worker_source],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
-        self._reader = threading.Thread(target=self._read_loop, daemon=True)
+    def _spawn(self, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> None:
+        self._reader_done.clear()
+        procs: list[subprocess.Popen[bytes]] = []
+        errors: list[BaseException] = []
+        cancelled = threading.Event()
+
+        def _start() -> None:
+            try:
+                proc = subprocess.Popen(
+                    [sys.executable, "-c", self._worker_source],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                )
+            except (OSError, ValueError) as exc:  # reported to the caller thread
+                errors.append(exc)
+                return
+            if cancelled.is_set():
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=5)
+                return
+            procs.append(proc)
+
+        starter = threading.Thread(target=_start, daemon=True)
+        starter.start()
+        starter.join(timeout=max(timeout, 0.0))
+        if starter.is_alive():
+            cancelled.set()
+            raise FuzzTimeoutError(f"worker startup timed out after {timeout}s")
+        if errors:
+            raise errors[0]
+        proc = procs[0]
+        self._proc = proc
+        self._reader = threading.Thread(target=self._read_loop, args=(proc,), daemon=True)
         self._reader.start()
 
-    def _read_loop(self) -> None:
-        proc = self._proc
-        if proc is None or proc.stdout is None:  # defensive guard
-            return
-        _drain_worker_results(proc.stdout, self._results)
+    def _read_loop(self, proc: subprocess.Popen[bytes]) -> None:
+        try:
+            if proc.stdout is None:  # defensive guard
+                return
+            _drain_worker_results(proc.stdout, self._results)
+        finally:
+            self._reader_done.set()
 
-    def parse(self, source: str, timeout: float) -> dict[str, object]:
+    @staticmethod
+    def _timeout_payload(timeout: float) -> JsonObject:
+        return {
+            "ok": False,
+            "error_class": f"{__name__}.FuzzTimeoutError",
+            "error_message": f"Parse timed out after {timeout}s",
+            "duration_ms": timeout * 1000,
+        }
+
+    def _restart_for_timeout(self, timeout: float) -> None:
+        with contextlib.suppress(FuzzTimeoutError):
+            self._restart(timeout)
+
+    def _read_response(
+        self,
+        proc: subprocess.Popen[bytes],
+        deadline: float,
+        timeout: float,
+    ) -> JsonObject:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._restart_for_timeout(timeout)
+                return self._timeout_payload(timeout)
+            try:
+                return self._results.get(timeout=min(remaining, _READ_POLL_SECONDS))
+            except queue.Empty:
+                if proc.poll() is None or not self._reader_done.is_set():
+                    continue
+                try:
+                    return self._results.get_nowait()
+                except queue.Empty:
+                    try:
+                        self._restart(timeout)
+                    except FuzzTimeoutError:
+                        return self._timeout_payload(timeout)
+                    return _worker_failure("worker process died before responding")
+
+    def parse(self, source: bytes | str, timeout: float) -> JsonObject:
         """Parse *source* in the worker, enforcing a hard *timeout*."""
+        timeout_payload = self._timeout_payload(timeout)
+        deadline = time.monotonic() + timeout
         proc = self._proc
         if proc is None or proc.stdin is None:
-            self._restart()
+            try:
+                self._restart(timeout)
+            except FuzzTimeoutError:
+                return timeout_payload
             proc = self._proc
         if proc is None or proc.stdin is None:  # spawn always succeeds or raises
-            return {"ok": False, "error_class": "WorkerError", "error_message": "worker failed to spawn"}
-        try:
-            data = source.encode("utf-8")
-            proc.stdin.write(_WORKER_HEADER.pack(len(data)) + data)
-            proc.stdin.flush()
-        except (BrokenPipeError, OSError):
-            self._restart()
-            return {"ok": False, "error_class": "WorkerError", "error_message": "worker process died"}
-        try:
-            return self._results.get(timeout=timeout)
-        except queue.Empty:
-            self._restart()
-            return {
-                "ok": False,
-                "error_class": f"{__name__}.FuzzTimeoutError",
-                "error_message": f"Parse timed out after {timeout}s",
-                "duration_ms": timeout * 1000,
-            }
+            return _worker_failure("worker failed to spawn")
+        data = source.encode("cp1252", errors="replace") if isinstance(source, str) else source
+        message = _WORKER_HEADER.pack(len(data)) + data
+        write_error: list[BaseException | None] = [None]
+        stdin = proc.stdin
 
-    def _restart(self) -> None:
+        def _write() -> None:
+            try:
+                stdin.write(message)
+                stdin.flush()
+            except (OSError, ValueError) as exc:  # reported to the caller thread
+                write_error[0] = exc
+
+        writer = threading.Thread(target=_write, daemon=True)
+        writer.start()
+        writer.join(timeout=max(deadline - time.monotonic(), 0.0))
+        if writer.is_alive():
+            self._restart_for_timeout(timeout)
+            return timeout_payload
+        if write_error[0] is not None:
+            try:
+                self._restart(timeout)
+            except FuzzTimeoutError:
+                return timeout_payload
+            return _worker_failure("worker process died")
+        return self._read_response(proc, deadline, timeout)
+
+    def _restart(self, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> None:
         with self._lock:
             self._close()
             self._drain_results()
-            self._spawn()
+            self._spawn(timeout)
 
     def _drain_results(self) -> None:
         while True:
@@ -242,17 +401,60 @@ class _FuzzWorker:
     def _close(self) -> None:
         proc = self._proc
         self._proc = None
+        reader = self._reader
+        self._reader = None
         if proc is not None:
             with contextlib.suppress(OSError):  # defensive cleanup
                 proc.kill()
             with contextlib.suppress(subprocess.TimeoutExpired):  # SIGKILL always reaps
-                proc.wait(timeout=1)
-        if self._reader is not None and self._reader.is_alive():
-            self._reader.join(timeout=1)  # timing dependent
+                proc.wait(timeout=5)
+            if proc.stdin is not None:
+                with contextlib.suppress(OSError, AttributeError):
+                    proc.stdin.close()
+        if reader is not None and reader.is_alive():
+            # Killing the child closed the write end of stdout, so the reader
+            # reaches EOF without a timeout race.
+            reader.join()
+        if proc is not None and proc.stdout is not None:
+            with contextlib.suppress(OSError, ValueError):
+                proc.stdout.close()
+        self._reader_done.set()
 
     def close(self) -> None:
         with self._lock:
             self._close()
+
+
+_default_worker_lock = threading.Lock()
+_default_worker_handle: _FuzzWorker | None = None
+_default_worker_source_key: str | None = None
+
+
+def _default_worker(timeout: float = DEFAULT_TIMEOUT_SECONDS) -> _FuzzWorker:
+    global _default_worker_handle, _default_worker_source_key
+    with _default_worker_lock:
+        worker = _default_worker_handle
+        if worker is None or _default_worker_source_key != _WORKER_SOURCE:
+            if worker is not None:
+                worker.close()
+            worker = _FuzzWorker(spawn_timeout=timeout)
+            _default_worker_handle = worker
+            _default_worker_source_key = _WORKER_SOURCE
+        return worker
+
+
+def close_default_worker() -> None:
+    """Close the shared worker used by :func:`fuzz_parse_text`."""
+    global _default_worker_handle, _default_worker_source_key
+    with _default_worker_lock:
+        worker = _default_worker_handle
+        _default_worker_handle = None
+        _default_worker_source_key = None
+    if worker is not None:
+        worker.close()
+
+
+atexit.register(close_default_worker)
 
 
 def _reconstruct_error(error_class: str, message: str) -> Exception:
@@ -304,16 +506,35 @@ def _as_summary(value: object) -> FuzzSummary | None:
     return FuzzSummary(root_name=root_name, node_count=node_count)
 
 
+def _result_from_raw(raw: JsonObject, input_desc: str) -> FuzzResult:
+    if not bool(raw.get("ok")):
+        error = _reconstruct_error(str(raw.get("error_class") or ""), str(raw.get("error_message") or ""))
+        return FuzzResult(
+            input_desc=input_desc,
+            success=False,
+            result=None,
+            error=error,
+            duration_ms=_as_float(raw.get("duration_ms", 0.0)),
+        )
+    return FuzzResult(
+        input_desc=input_desc,
+        success=True,
+        result=_as_summary(raw.get("summary")),
+        error=None,
+        duration_ms=_as_float(raw.get("duration_ms", 0.0)),
+    )
+
+
 def _run_with_timeout(
-    source: str,
+    source: bytes | str,
     timeout: float,
 ) -> tuple[FuzzSummary | None, Exception | None, float]:
     start = time.perf_counter()
-    worker = _FuzzWorker()
     try:
-        raw = worker.parse(source, timeout)
-    finally:
-        worker.close()
+        worker = _default_worker(timeout)
+    except FuzzTimeoutError as exc:
+        return None, exc, timeout * 1000
+    raw = worker.parse(source, timeout)
     error: Exception | None = None
     result: FuzzSummary | None = None
     if not bool(raw.get("ok")):
@@ -322,6 +543,25 @@ def _run_with_timeout(
         result = _as_summary(raw.get("summary"))
     duration = _as_float(raw.get("duration_ms", (time.perf_counter() - start) * 1000))
     return result, error, duration
+
+
+def fuzz_parse_bytes(
+    data: bytes,
+    input_desc: str | None = None,
+    *,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+) -> FuzzResult:
+    """Parse raw SattLine bytes through the public byte entry point."""
+    if input_desc is None:
+        input_desc = f"bytes({len(data)})"
+    result, error, duration_ms = _run_with_timeout(data, timeout)
+    return FuzzResult(
+        input_desc=input_desc,
+        success=error is None,
+        result=result,
+        error=error,
+        duration_ms=duration_ms,
+    )
 
 
 def fuzz_parse_text(
@@ -348,13 +588,21 @@ def collect_corpus_inputs(
     include_valid: bool = True,
     include_invalid: bool = True,
     include_edge_cases: bool = True,
-    include_semantic: bool = False,
+    include_retired: bool = True,
+    include_semantic: bool = True,
     max_files: int | None = None,
-) -> list[tuple[str, str]]:
+) -> list[tuple[str, bytes]]:
+    """Return ``(path, raw_bytes)`` for every selected corpus fixture.
+
+    Files are read as bytes so the fuzz worker parses them through
+    ``parse_source_bytes``; an unreadable fixture raises instead of being
+    silently skipped.
+    """
     if corpus_dir is None:
-        if CORPUS_DIR is None:
+        default_corpus = CORPUS_DIR
+        if default_corpus is None:
             return []
-        corpus_dir = CORPUS_DIR
+        corpus_dir = default_corpus
     subdirs: list[pathlib.Path] = []
     if include_valid:
         subdirs.append(corpus_dir / "valid")
@@ -362,23 +610,50 @@ def collect_corpus_inputs(
         subdirs.append(corpus_dir / "invalid")
     if include_edge_cases:
         subdirs.append(corpus_dir / "edge_cases")
+    if include_retired:
+        subdirs.append(corpus_dir / "retired")
     if include_semantic:
-        subdirs.append(corpus_dir / "semantic")
+        local_semantic = corpus_dir / "semantic"
+        default_corpus = CORPUS_DIR
+        if local_semantic.exists():
+            subdirs.append(local_semantic)
+        elif (
+            default_corpus is not None
+            and corpus_dir.resolve() == default_corpus.resolve()
+            and SEMANTIC_DIR is not None
+            and SEMANTIC_DIR.exists()
+        ):
+            subdirs.append(SEMANTIC_DIR)
 
-    inputs: list[tuple[str, str]] = []
+    inputs: list[tuple[str, bytes]] = []
     for subdir in subdirs:
         if not subdir.exists():
             continue
-        files: list[pathlib.Path] = sorted(subdir.glob("*.s"))
-        for file_path in files:
-            try:
-                content = file_path.read_text(encoding="utf-8", errors="replace")
-                inputs.append((str(file_path), content))
-            except OSError:
-                continue
+        for file_path in sorted(subdir.glob("*.s")):
+            inputs.append((str(file_path), file_path.read_bytes()))
     if max_files is not None:
         inputs = inputs[:max_files]
     return inputs
+
+
+def fixture_category(file_path: str | pathlib.Path, corpus_dir: pathlib.Path | None = None) -> str:
+    """Return the fixture category (``valid``, ``invalid``, ... ) for *file_path*."""
+    path = pathlib.Path(file_path).resolve()
+    if corpus_dir is None:
+        default_corpus = CORPUS_DIR
+        if default_corpus is None:
+            return "unknown"
+        base = default_corpus.resolve()
+    else:
+        base = corpus_dir.resolve()
+    semantic = SEMANTIC_DIR.resolve() if SEMANTIC_DIR is not None else None
+    if semantic is not None and path.is_relative_to(semantic):
+        return "semantic"
+    try:
+        relative = path.relative_to(base)
+    except ValueError:
+        return "unknown"
+    return relative.parts[0] if relative.parts else "unknown"
 
 
 def run_corpus_regression(
@@ -392,22 +667,9 @@ def run_corpus_regression(
     worker = _FuzzWorker()
     try:
         for file_path, content in inputs:
-            desc = pathlib.Path(file_path).name
+            category = fixture_category(file_path, corpus_dir)
             raw = worker.parse(content, timeout)
-            error = (
-                None
-                if raw.get("ok")
-                else _reconstruct_error(str(raw.get("error_class") or ""), str(raw.get("error_message") or ""))
-            )
-            results.append(
-                FuzzResult(
-                    input_desc=f"corpus:{desc}",
-                    success=bool(raw.get("ok")),
-                    result=_as_summary(raw.get("summary")) if raw.get("ok") else None,
-                    error=error,
-                    duration_ms=_as_float(raw.get("duration_ms", 0.0)),
-                )
-            )
+            results.append(_result_from_raw(raw, f"corpus:{category}/{pathlib.Path(file_path).name}"))
     finally:
         worker.close()
     return results
@@ -477,6 +739,52 @@ def generate_random_text(
     return "".join(result)
 
 
+_STRUCTURED_HEADER = (
+    '"Syntax version 2.23, date: 2026-04-23-12:00:00.000 N"\n'
+    '"Original file date: ---"\n'
+    '"Program date: 2026-04-23-12:00:00.000, name: FuzzUnit"\n'
+)
+_STRUCTURED_TYPES = ("integer", "real", "boolean", "string", "duration", "time")
+_STRUCTURED_EXPRESSIONS = (
+    "A",
+    "B",
+    "A + B",
+    "A - 1",
+    "A > B",
+    "True",
+    "False",
+    '"text"',
+    "A AND B",
+    "IF A > B THEN A ELSE B ENDIF",
+)
+
+
+def generate_structured_program(seed: int | None = None) -> str:
+    """Generate a grammar-aware source skeleton with random declarations and statements."""
+    rng = random.Random(seed) if seed is not None else random  # nosec B311
+    variables: list[str] = []
+    declarations: list[str] = []
+    for index in range(rng.randint(1, 5)):
+        name = f"Var{index}"
+        datatype = rng.choice(_STRUCTURED_TYPES)
+        variables.append(name)
+        declarations.append(f"   {name}: {datatype};")
+    statements = [f"{rng.choice(variables)} = {rng.choice(_STRUCTURED_EXPRESSIONS)};" for _ in range(rng.randint(0, 4))]
+    if rng.random() < 0.4:
+        statements.append("IF True THEN\n      A = 1;\n   ENDIF;")
+    statements = [statement.replace("A", variables[0]).replace("B", variables[-1]) for statement in statements]
+    return (
+        _STRUCTURED_HEADER
+        + "BasePicture Invocation ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0 ) : MODULEDEFINITION DateCode_ 1\n"
+        + "LOCALVARIABLES\n"
+        + "\n".join(declarations)
+        + "\nModuleDef\nClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\nModuleCode\n"
+        + "   EQUATIONBLOCK Main COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :\n"
+        + "".join(f"      {statement}\n" for statement in statements)
+        + "ENDDEF (*BasePicture*);\n"
+    )
+
+
 def run_random_fuzz(
     rounds: int = 100,
     *,
@@ -489,29 +797,22 @@ def run_random_fuzz(
     Passing *seed* makes the whole run reproducible: each round uses
     ``seed + i`` and the result description carries that per-round seed, so a
     failing case can be replayed with ``generate_random_text(text_length,
-    seed=<seed from input_desc>)``.
+    seed=<seed from input_desc>)`` or ``generate_structured_program(seed)``.
+    Even rounds use a grammar-aware structured skeleton; odd rounds use token
+    soup.
     """
     results: list[FuzzResult] = []
     worker = _FuzzWorker()
     try:
         for i in range(rounds):
             round_seed = None if seed is None else seed + i
-            source = generate_random_text(text_length, seed=round_seed)
+            if i % 2 == 0:
+                source = generate_structured_program(seed=round_seed)
+            else:
+                source = generate_random_text(text_length, seed=round_seed)
             raw = worker.parse(source, timeout)
-            error = (
-                None
-                if raw.get("ok")
-                else _reconstruct_error(str(raw.get("error_class") or ""), str(raw.get("error_message") or ""))
-            )
-            results.append(
-                FuzzResult(
-                    input_desc=f"random:seed={round_seed}" if round_seed is not None else f"random:{i}",
-                    success=bool(raw.get("ok")),
-                    result=_as_summary(raw.get("summary")) if raw.get("ok") else None,
-                    error=error,
-                    duration_ms=_as_float(raw.get("duration_ms", 0.0)),
-                )
-            )
+            desc = f"random:seed={round_seed}" if round_seed is not None else f"random:{i}"
+            results.append(_result_from_raw(raw, desc))
     finally:
         worker.close()
     return results
@@ -538,7 +839,7 @@ def _is_expected_parse_error(error: Exception) -> bool:
     considered expected: an internal transformer or parser bug raising one must
     be treated as a fuzz failure.
     """
-    return isinstance(error, UnexpectedInput | PreprocessError)
+    return isinstance(error, UnexpectedInput | PreprocessError | UnicodeDecodeError)
 
 
 def is_expected_parse_error(error: Exception) -> bool:

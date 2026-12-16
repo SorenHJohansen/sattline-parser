@@ -48,8 +48,10 @@ def test_datecode_prefix_is_the_only_keyword_that_admits_a_digit_boundary() -> N
         'DATECODE_PREFIX.50:         "DateCode_"\nENABLE_PREFIX.10:           "Enable_"'
     )
 
-    assert "DATECODE_PREFIX.50: /(?i:DateCode_(?![^\\W\\d]))/" in rewritten
-    assert "ENABLE_PREFIX.10: /(?i:Enable_\\b)/" in rewritten
+    assert "DATECODE_PREFIX.50: /(?i:DateCode_(?:(?!" in rewritten
+    assert "|(?=\\d)))/" in rewritten
+    assert "ENABLE_PREFIX.10: /(?i:Enable_(?![" in rewritten
+    assert "\\b" not in rewritten
 
 
 def test_ternary_if_has_lowest_precedence() -> None:

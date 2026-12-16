@@ -183,6 +183,15 @@ class IntLiteral(int):
         return (type(self), (int(self), self.span, self.clamped, self.written))
 
 
+class LayerInfo(IntLiteral):
+    """The ``Layer_ = <int>`` value, with the literal's source metadata.
+
+    It stays an ``int`` subclass so existing layer consumers compare and render
+    it as a number, while the formatter can still tell a layer clause from a
+    literal body value and the validator can report a clamped source token.
+    """
+
+
 class FloatLiteral(float):
     """A real literal that keeps its source position and written spelling.
 
@@ -371,8 +380,9 @@ class GraphObject(FrozenNode):
 
 @dataclass
 class InteractObject(FrozenNode):
-    #: The interactor keyword exactly as written (``ComBut_``, ``TextBox_``,
-    #: ``ComButProc_``, ``ProcedureInteract``, or a free-form name). The
+    #: The interactor keyword exactly as written: one of ``ComBut_``,
+    #: ``OptBut_``, ``CheckBox_``, ``TextBox_``, ``MenuInteract``,
+    #: ``SimpleInteract``, ``ComButProc_``, or ``ProcedureInteract``. The
     #: formatter writes this spelling back, so ``ProcedureInteract`` no longer
     #: collapses to ``ComButProc_``.
     type: str

@@ -8,8 +8,9 @@ The supported public surface is the names listed in
 `sattline_parser.project.__all__`, and `sattline_parser.builtins.__all__`, plus
 the documented `sattline` command and its JSON schemas. Submodule paths not
 listed there are internal and may change between releases. The modules under
-`sattline_parser.models` are internal implementation modules: import the model
-through `sattline_parser.ast`, which publishes it.
+`sattline_parser.models` and `sattline_parser.transformer` are internal
+implementation modules: import the model through `sattline_parser.ast`, which
+publishes it, and import `SLTransformer` from the top-level package.
 
 ## Import doors
 
@@ -41,7 +42,7 @@ JSON-friendly data.
 | Name | Exported from | Signature summary | Returns |
 | --- | --- | --- | --- |
 | `parse_source_text` | both | `(src, *, parser=None, transformer=None, debug=None, source_path=None, log_failures=True)` | `BasePicture` |
-| `parse_source_file` | both | `(path, *, parser=None, transformer=None, debug=None, log_failures=True)` | `BasePicture` |
+| `parse_source_file` | both | `(code_path, *, parser=None, transformer=None, debug=None, log_failures=True)` | `BasePicture` |
 | `parse_source_bytes` | both | `(raw_bytes, *, parser=None, transformer=None, debug=None, source_path=None, log_failures=True)` | `BasePicture` |
 | `parse_and_validate` | both | same options as `parse_source_text`, plus `external_datatypes=()`, `external_moduletype_defs=()`, `allow_unresolved_external_datatypes=False` | `(BasePicture, tuple[Diagnostic, ...])` |
 | `create_parser` | both | `()` | `Lark` |
@@ -52,15 +53,22 @@ JSON-friendly data.
 | `split_source_lines` | both | `(source_text)` | every source line, using the same CRLF, LF, and lone CR rule as `source_line_at` and `SourceDocument.line_col` |
 | `SourceTooDeepError` | both | `(limit, *, line=None, column=None, pos_in_stream=None)` | `UnexpectedInput` subclass for an over-deep structure |
 | `MAX_SOURCE_DEPTH` | both | `256` | Maximum structural depth accepted by `parse_source_text` |
-| `is_compressed` | top-level | `(text)` | `bool` |
-| `preprocess_source` | top-level | `(text)` | `SourceDocument` |
+| `is_compressed` | top-level, `preprocessing` | `(text)` | `bool` |
+| `is_coded` | `preprocessing` | `(data)` | `bool`; true for a byte-coded stream header |
+| `decode_coded_stream` | `preprocessing` | `(data)` | decoded `str`; raises `PreprocessError` on malformed framing |
+| `decode_compressed` | `preprocessing` | `(text, mapping)` | decoded `str` using the supplied marker table |
+| `PreprocessError` | `preprocessing` | `ValueError` subclass | malformed compressed or coded input |
+| `SCANNER_TOKENS` | `preprocessing` | read-only mapping | compact marker to source spelling |
+| `MAX_IDE_LINE_LENGTH` | `preprocessing` | `135` | canonical `render_ide_text` width |
+| `preprocess_source` | top-level, `preprocessing` | `(text)` | `SourceDocument` |
 | `SourceDocument` | `preprocessing` | `(original_text, normalized_text, char_map=None)` | provenance object with the read-only `char_map` property (`None` for an identity document), `map_position`, `map_range`, `line_col`, and `is_decoded_range` |
-| `preprocess_sl_text` | top-level | `(text)` | `(decoded_text, marker_mapping)` |
+| `preprocess_sl_text` | top-level, `preprocessing` | `(text)` | `(decoded_text, marker_mapping)` |
 | `render_ide_text` | both | `(text)` | `str` with CRLF and IDE-safe lines |
 | `decode_source_bytes` | `api` | `(raw_bytes, *, debug=None, source_path=None, log_failures=True)` | decoded `str` |
-| `load_source_text` | `api` | `(path, *, debug=None)` | decoded `str` |
+| `load_source_text` | `api` | `(code_path, *, debug=None)` | decoded `str` |
 | `read_text_cp1252` | `api` | `(path)` | strict cp1252 `str` |
-| `source_text_for_parse` | `api` | `(path, *, debug=None, log_failures=True)` | text for `parse_source_text` |
+| `source_text_for_parse` | `api` | `(code_path, *, debug=None, log_failures=True)` | text for `parse_source_text` |
+| `SLTransformer` | top-level | Lark `Transformer_NonRecursive` subclass | builds the AST from a Lark tree |
 
 `parse_source_text` and `parse_source_file` are the ordinary entry points.
 `parse_source_bytes` is for a caller that already read the source and needs to
@@ -182,7 +190,7 @@ serialization format.
 | `format_seq_nodes` | `(nodes, indent="    ")` | sequence text |
 | `format_source` | `(picture, *, indent="    ")` | canonical source text for a whole `BasePicture` |
 | `format_module` | `(module, *, indent="    ")` | source text for one `ModuleDef` block |
-| `UnsupportedFormattingError` | `(message)` | raised when a hand-built model carries a tail without its position |
+| `UnsupportedFormattingError` | `(message)` | raised when the model cannot place or spell a value in source order |
 
 `format_source` renders a parsed file back to canonical SattLine source that
 parses to an equal tree. It is a formatter, not a lossless printer: whitespace
@@ -195,15 +203,21 @@ design and are not part of that set.
 A parsed model always records where a tail was written: `ModuleHeader.coordinate_tails`,
 `ClippingClause.corner_tails`, `GraphObject.properties["coord_tails"]`, and
 `InteractProperties["coord_tails"]` group the tails per value. The formatter
-raises `UnsupportedFormattingError` for three shapes it cannot place or spell:
+raises `UnsupportedFormattingError` when the model cannot place or spell a value
+where it was written:
 
 | Shape | Why |
 | --- | --- |
 | a hand-assembled model with a tail but no positional grouping | the value the tail followed is unknown |
 | a parameter mapping with no source literal | the written literal is absent from the model |
 | a `time_value` payload with more than one key | the written keyword is not modelled |
+| more than two module-header description comments | the grammar has one comment position before `Invocation` and one after it |
+| a plain coordinate tail written after a nested `ClippingBounds` annotation | the written order of the coordinate is not known |
+| interactor clauses whose per-kind order and written order disagree | the source interleaving is not known |
 
-The output is display text, not a supported interchange format.
+It also refuses a layout that carries only one of `position` and `size`, an
+unmodelled module-section kind, an unknown coordinate shape, and a tail with no
+modelled owner. The output is display text, not a supported interchange format.
 
 ## Serialization
 
@@ -275,15 +289,20 @@ clause payload, and tail type together with the traversal helpers:
 | `BasePicture` | Root node |
 | `HeaderInfo` | The quoted file header lines and change description on `BasePicture.header_info` |
 | `SourceSpan` | Original-source range |
-| `ModuleHeader`, `ModuleDef`, `ModuleCode`, `SingleModule`, `FrameModule`, `ModuleTypeInstance`, `ModuleTypeDef` | Module and layout nodes |
-| `Sequence`, `Equation`, `SFCStep`, `SFCTransition`, and the other `SFC*` nodes | Code and SFC nodes |
+| `CoordPair`, `CoordBox` | `(x, y)` and `((x, y), (w, h))` coordinate type aliases |
+| `IdentifierSegment`, `parse_identifier_segments` | Quoted-aware dotted identifier segments and their parser |
+| `FrozenMapping` | Read-only mapping published by `sattline_parser.ast`; used for frozen model payloads and builtin tables |
+| `tail_list`, `is_expression_tail` | Empty tail-list factory used as the default for tail fields, and the predicate for a computed expression tail |
+| `ModuleHeader`, `ModuleDef`, `ModuleCode`, `SingleModule`, `FrameModule`, `ModuleTypeInstance`, `ModuleTypeDef`, `ModuleSection` | Module and layout nodes |
+| `Sequence`, `Equation`, `SFCStep`, `SFCTransition`, `SFCTransitionSub`, `SFCAlternative`, `SFCParallel`, `SFCSubsequence`, `SFCFork`, `SFCCodeBlocks`, and `SFCBodyItem` | Code and SFC nodes |
 | `Variable`, `DataType`, `ParameterMapping`, `MappingSource` | Declarations |
+| `Assignment`, `FuncCallStmt`, `IfStmt`, `CodeComment`, `CodeItem`, `SLExpression`, `SLStmt`, `BinOp`, `BoolOp`, `Compare`, `NotOp`, `TernaryOp`, `UnaryOp`, `VarRef`, `FuncCall` | Statements, comments, expressions, and their unions |
 | `GraphObject`, `InteractObject` | Graphics and interact AST nodes, visited by `walk` |
 | `GraphicsBinding` | Project graphics value carried by `GraphicsModel.bindings`; not an AST node and never visited by `walk` |
 | `GraphProperties`, `InteractProperties` | Typed property maps carried by graphics and interact nodes |
 | `interactor_property_catalogue`, `find_interactor_property`, `typed_interactor_properties`, `InteractorPropertySpec`, `TypedInteractorProperty`, `InteractorPropertyKind` | The catalogue of interactor spellings the grammar accepts as generic flags and assignments |
 | `PolygonPoint` | One polygon coordinate pair with the tails written after each value |
-| `AssignClause`, `EnableClause`, `TailedClause`, `ColourSpec`, `PickButton`, `Alignment`, `InteractBodyEntry`, and the other clause payloads | Typed clause payloads and the interactor body union |
+| `AssignClause`, `EnableClause`, `FlagClause`, `TailedClause`, `ColourSpec`, `PickButton`, `ScaleSelector`, `Alignment`, `InteractBodyEntry`, `ModuleArguments`, `ModuleInViewClause`, `ModuleMarker`, `NestedClipping`, `NestedClippingValue`, `ProcedureCall`, `ZoomLimits`, and the other clause payloads | Typed clause payloads and the interactor body union |
 | `VarTail`, `LitStringTail`, `Tail` | Bound and computed tails |
 | `walk` | `(node, *, prune=None, emit_leave=False)` yields one `WalkEvent` per AST node in pre-order |
 | `NodeVisitor` | `visit_<ClassName>` and `leave_<ClassName>` dispatch with `generic_visit` |
@@ -292,7 +311,7 @@ clause payload, and tail type together with the traversal helpers:
 | `iter_literal_leaves` | `(node)` yields `LiteralLeaf(relation, field, indices, value)` for the literal values a node holds |
 
 The top-level package keeps the root, span, expression, statement, and walker
-names for short scripts, and exports `SLTransformer`. The full model, including
+names for short scripts, exports `SLTransformer`, and exposes `__version__`. The full model, including
 module, SFC, graphics, declaration, clause, and tail types, is published by
 `sattline_parser.ast`. The modules under `sattline_parser.models` are internal
 implementation modules: the package imports from them, but they are not a
@@ -342,7 +361,7 @@ wheel, and the top-level package does not re-export them. Import
 
 | Group | Names |
 | --- | --- |
-| Loading | `SattLineProject` (including `from_programs`, `load`, and `load_many`), `ProjectLoader`, `LoadMode`, `LoadValidation`, `FallbackPolicy`, `TargetLoadResult` |
+| Loading | `SattLineProject` (including `from_programs`, `load`, and `load_many`), `ProjectLoader`, `LoadedTarget`, `LoadMode`, `LoadValidation`, `FallbackPolicy`, `TargetLoadResult` |
 | Models | `SattLineProgram`, `DependencyGraph`, `ProgramFormat`, `SidecarState` |
 | Dependencies | `DependencyDeclarations`, `DependencyEntry`, `DependencyNameProblem`, `MAX_DEPENDENCY_NAME_BYTES`, `parse_dependency_text`, `read_dependency_declarations` |
 | Resolution | `DefinitionNamespace`, `DefinitionResolver`, `DefinitionSelection`, `SelectionStatus`, `moduletype_resolver`, `datatype_resolver`, `resolve_program_key`, `lookup_dependencies_from_programs`, `dependency_entries_from_programs`, `dependency_entries_from_pairs` |
@@ -352,10 +371,10 @@ wheel, and the top-level package does not re-export them. Import
 | Diagnostics | `LoadDiagnostic`, `LoadDiagnosticKind` |
 | Errors | `ProjectLoadError`, `StructuralProjectError`, `DependencyCycleError`, `ModuleTypeCycleError`, `ArtifactLoadError`, `DependencyNotFoundError`, `DependencyParseError` |
 | Discovery | `ProjectLookup`, `SourceIndex`, `ordered_lookup_bases`, `parse_search_path`, `read_dependency_names` |
-| Formats | `ArtifactKind`, `body_mode`, `candidate_extensions`, `code_ext`, `code_ext_candidates`, `deps_ext`, `deps_ext_candidates`, `deps_extensions_for_code`, `distribution_ext`, `distribution_ext_candidates`, `distribution_extensions_for_code`, `find_companion_beside`, `graphics_ext`, `graphics_ext_candidates`, `preferred_extension` |
+| Formats | `ArtifactKind`, `body_mode`, `candidate_extensions`, `code_ext`, `code_ext_candidates`, `companion_extensions_for_code`, `deps_ext`, `deps_ext_candidates`, `deps_extensions_for_code`, `distribution_ext`, `distribution_ext_candidates`, `distribution_extensions_for_code`, `find_companion_beside`, `graphics_ext`, `graphics_ext_candidates`, `preferred_extension` |
 | Graphics | `GraphicsModel`, `GraphicsBinding`, `GraphicsFieldBinding`, `GraphicsPayloadPosition`, `GraphicsPayloadPositionMap`, `GraphicsMessage`, `GraphicsHeader`, `GraphicsHeaderConsistency`, `GraphicsCompositeRecord`, `GraphicsHistoryGraphRecord`, `GraphicsHistoryCurve`, `GraphicsBarGraphRecord`, `GraphicsBarSubrecord`, `GraphicsBar`, `GraphicsAlarmListRecord`, `GraphicsStringSelectorRecord`, `GraphicsSelectorEntry`, `GraphicsSelectorDuplicate`, `GraphicsPictureDisplayRecord`, `GraphicsPictureEntry`, `GraphicsPictureTable`, `GraphicsPictureTarget`, `GraphicsPathRow`, `GraphicsRawLine`, `GraphicsRawRecord`, `GraphicsModulePath`, `GraphicsModulePathStep`, `GraphicsModulePathStepKind`, `GraphicsModuleEnvironment`, `GraphicsModuleNode`, `GraphicsModuleDependency`, `GraphicsModuleDependencyKind`, `GraphicsModulePathResolution`, `GraphicsModulePathStatus`, `GraphicsPathCandidate`, `GraphicsPathStepResult`, `GraphicsModulePathError`, `GraphicsCursor`, `CursorMark`, `GraphicsCursorError`, `GraphicsParseMode`, `GraphicsParseError`, `GRAPHICS_SELECTOR_EDITOR_LIMIT`, `MAX_GRAPHICS_COMPANION_BYTES`, `MAX_GRAPHICS_BINDING_TEXT_BYTES`, `parse_graphics_file`, `parse_graphics_text`, `parse_graphics_bindings_text`, `parse_graphics_literal_payload`, `parse_graphics_module_path`, `resolve_graphics_companion_path` |
-| Semantic facts | `SemanticFacts`, `build_semantic_facts`, `SemanticCallRelationship`, `SemanticCallSite`, `SemanticRelationshipKind`, `SemanticUnitContext`, `InteractorEventPropertiesFact`, `InteractorEventPropertyFact`, `JournalFacts`, `JournalAction`, `JournalActionFact`, `JournalAssociation`, `JournalAssociationStatus`, `JournalCallLayoutFact`, `JournalChannelEffectFact`, `JournalChannelOperation`, `JournalDictionaryTagReason`, `JournalEffectFact`, `JournalEffectKind`, `JournalFilteredReadFact`, `JournalIdentity`, `JournalLayoutComparisonFact`, `JournalLayoutCompatibility`, `JournalLayoutComponent`, `JournalLayoutMismatch`, `JournalLayoutRole`, `JournalLayoutStatus`, `JournalRecordLayout`, `JournalTag`, `JournalTagFact`, `JournalTagIndexClassification`, `JournalTagIndexFact`, `JournalTagIndexState`, `EventFacts`, `EventConditionNameFact`, `EventConstraintKind`, `EventConstraintOutcome`, `EventDefinitionFact`, `EventFailureFact`, `EventFailureKind`, `EventGroupPresence`, `EventHiddenVariableAccess`, `EventMissingBehavior`, `EventNameIssue`, `EventObjectCallFact`, `EventObjectOperation`, `EventPendingTimeFilterMeaning`, `EventPendingTimeFilterStatusFact`, `EventPropertyRole`, `EventQueueLayoutComponent`, `EventQueueOutputLayoutFact`, `EventRegistrationFact`, `EventTimeFilterStatusEffectFact`, `EventTriggerAction`, `EventTriggerFact`, `EventValueConstraintFact`, `EventVariableAccessKind`, `EventVariableRegistration`, `EventVariableRole`, `EVENT_CONDITION_NAME_LIMIT_BYTES`, `EVENT_PENDING_TIME_FILTER_STATUS`, `EVENT_PENDING_TIME_FILTER_STATUS_MEANING`, `EVENT_QUEUE_OUTPUT_LAYOUT`, `EVENT_TIME_FILTER_LIMIT_SECONDS`, `JOURNAL_DICTIONARY_TAG`, `JOURNAL_TAG_KEY_BYTES`, `classify_event_condition_name`, `classify_journal_tag_index`, `compare_journal_layouts`, `event_condition_name_fact`, `journal_tag_identity` |
-| Distribution | `DistributionData`, `DistributionTarget`, `DistributionTargetRole`, `DistributionVersionFamily`, `DistributionDownloadSetting`, `DistributionSystemKind`, `DistributionSection`, `DistributionSectionKind`, `DistributionGroup`, `DistributionScalar`, `DistributionFact`, `DistributionFactKind`, `DistributionMessage`, `DistributionParseError`, `MAX_SYSTEM_NAME_BYTES`, `parse_distribution_file`, `parse_distribution_syntax`, `parse_distribution_text`, `resolve_distribution_companion_path` |
+| Semantic facts | `SemanticFacts`, `build_semantic_facts`, `SemanticCallRelationship`, `SemanticCallSite`, `SemanticRelationshipKind`, `SemanticUnitContext`, `InteractorEventPropertiesFact`, `InteractorEventPropertyFact`, `JournalFacts`, `JournalAction`, `JournalActionFact`, `JournalAssociation`, `JournalAssociationStatus`, `JournalCallLayoutFact`, `JournalChannelEffectFact`, `JournalChannelOperation`, `JournalDictionaryTagReason`, `JournalEffectFact`, `JournalEffectKind`, `JournalFilteredReadFact`, `JournalIdentity`, `JournalLayoutComparisonFact`, `JournalLayoutCompatibility`, `JournalLayoutComponent`, `JournalLayoutMismatch`, `JournalLayoutRole`, `JournalLayoutStatus`, `JournalRecordLayout`, `JournalTag`, `JournalTagFact`, `JournalTagIndexClassification`, `JournalTagIndexFact`, `JournalTagIndexState`, `EventFacts`, `EventConditionNameFact`, `EventConstraintKind`, `EventConstraintOutcome`, `EventDefinitionFact`, `EventFailureFact`, `EventFailureKind`, `EventGroupPresence`, `EventHiddenVariableAccess`, `EventMissingBehavior`, `EventNameIssue`, `EventObjectCallFact`, `EventObjectOperation`, `EventPendingTimeFilterMeaning`, `EventPendingTimeFilterStatusFact`, `EventPropertyRole`, `EventQueueLayoutComponent`, `EventQueueOutputLayoutFact`, `EventRegistrationFact`, `EventTimeFilterStatusEffectFact`, `EventTriggerAction`, `EventTriggerFact`, `EventValueConstraintFact`, `EventVariableAccessKind`, `EventVariableRegistration`, `EventVariableRole`, `EVENT_CONDITION_NAME_LIMIT_BYTES`, `EVENT_PENDING_TIME_FILTER_STATUS`, `EVENT_QUEUE_OUTPUT_LAYOUT`, `EVENT_TIME_FILTER_LIMIT_SECONDS`, `EVENT_TIME_FILTER_PENDING_STATUS`, `EVENT_TIME_FILTER_PENDING_STATUS_MEANING`, `JOURNAL_DICTIONARY_TAG`, `JOURNAL_TAG_KEY_BYTES`, `classify_event_condition_name`, `classify_journal_tag_index`, `compare_journal_layouts`, `event_condition_name_fact`, `journal_tag_identity` |
+| Distribution | `DistributionData`, `DistributionTarget`, `DistributionTargetRole`, `DistributionVersionFamily`, `DistributionDownloadSetting`, `DistributionSystemKind`, `DistributionSection`, `DistributionSectionKind`, `DistributionGroup`, `DistributionScalar`, `DistributionFact`, `DistributionFactKind`, `DistributionMessage`, `DistributionParseError`, `MAX_DISTRIBUTION_COMPANION_BYTES`, `MAX_SYSTEM_NAME_BYTES`, `parse_distribution_file`, `parse_distribution_syntax`, `parse_distribution_text`, `resolve_distribution_companion_path` |
 | Caches | `FileLookupCache`, `FileASTCache`, `CacheInfo`, `CacheDisabledReason`, `LOOKUP_CACHE_VERSION`, `FILE_AST_CACHE_VERSION`, `DEFAULT_LOOKUP_CACHE_FLUSH_INTERVAL` |
 
 `DistributionData` keeps every section, repeated section, unknown section,
@@ -440,7 +459,7 @@ references by target key or position, and calls by name or file. Position
 queries accept a library-qualified file key and return original-source spans.
 Results sort by unit key and source offset, then the stable declaration key.
 `type_graph(unit)` exposes the owner-aware record graph. `target_view(unit)`
-returns a `TargetView` implementing the Wave 3 target-view protocol and
+returns a `TargetView` implementing the target-view protocol and
 exposing `visible_definitions`; `ordered_merge_view(unit)` returns an
 `OrderedMergeView` over the target and its effective direct dependencies while
 `loading_closure(unit)` keeps the transitive loading closure separate.
@@ -469,8 +488,9 @@ by journal node and name, channel storage, and tag. See
 [project.md](project.md#journal-identity-event-storage-and-assignment-control-flow).
 
 `SattLineProgram.identity` is the unit's `UnitIdentity` and
-`SattLineProgram.artifact_identity` is the `ArtifactIdentity` of its resolved
-body. `SattLineProject.identity_of(name)` answers with the language identity of
+`SattLineProgram.artifact_identity` is the `ArtifactIdentity | None` of its
+resolved body (`None` when the program has no source path).
+`SattLineProject.identity_of(name)` answers with the language identity of
 the unit a name designates. Use these, or `UnitIdentity.of`, for unit-name
 comparison. `str.casefold()` is only a project view key and is not the language
 identity table.
@@ -487,7 +507,7 @@ See [project.md](project.md) for behaviour.
 
 | Group | Names |
 | --- | --- |
-| Functions | `BUILTIN_FUNCTIONS`, `BUILTIN_ALIASES`, `CATALOGUE_META`, `CATALOGUE_AVAILABILITY`, `BuiltinFunction`, `BuiltinParameter`, `BuiltinReturnRule`, `BuiltinAvailability`, `BuiltinNameResolution`, `BuiltinNameStatus`, `classify_builtin_call`, `get_function_signature`, `is_builtin_function` |
+| Functions | `BUILTIN_FUNCTIONS`, `BUILTIN_ALIASES`, `CATALOGUE_META`, `CATALOGUE_AVAILABILITY`, `BuiltinFunction`, `BuiltinParameter`, `BuiltinReturnRule`, `BuiltinAvailability`, `BuiltinNameResolution`, `BuiltinNameStatus`, `BuiltinKind`, `BuiltinDirection`, `BuiltinSorting`, `BuiltinOwnership`, `BuiltinArgumentEffect`, `BuiltinCollectionRole`, `classify_builtin_call`, `get_function_signature`, `is_builtin_function` |
 | Strings | `CORE_STRING_OPERATIONS`, `get_string_operation`, `StringValue`, `StringOperationOutcome`, `StringOperationSpec`, `StringOperationArgument`, `StringOperationKind`, `StringArgumentEffect`, `StringStatusEffect`, `STRING_CAPACITIES`, `string_capacity`, `STRING_STATUS_SUCCESS`, `STRING_STATUS_INVALID`, `STRING_STATUS_RANGE`, `STRING_STATUS_TRUNCATED` |
 | Records | `BUILTIN_RECORD_SPECS`, `BUILTIN_DECLARED_DATATYPE_NAMES`, `FIELDLESS_BUILTIN_RECORD_NAMES`, `OPAQUE_BUILTIN_RECORD_NAMES`, `BuiltinFieldSpec` |
 
@@ -513,12 +533,13 @@ Within the supported surface:
 from pathlib import Path
 
 from sattline_parser import parse_and_validate, parse_source_file
+from sattline_parser.api import load_source_text
 
 path = Path("program.s")
 base_picture = parse_source_file(path)
 print(base_picture.program_name)
 
-source_text = path.read_text(encoding="cp1252")
+source_text = load_source_text(path)
 base_picture, diagnostics = parse_and_validate(source_text)
 for diagnostic in diagnostics:
     print(diagnostic.code, diagnostic.message, diagnostic.span)

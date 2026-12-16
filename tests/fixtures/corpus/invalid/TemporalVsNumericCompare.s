@@ -1,20 +1,10 @@
 "Syntax version 2.23, date: 2026-04-23-12:00:00.000 N"
 "Original file date: ---"
 "Program date: 2026-04-23-12:00:00.000, name: TemporalVsNumericCompare"
-(* Covers a duration or time operand compared against a NUMERIC LITERAL.
-
-   Proved 2026-10-05 (batch run) - these three all compile in the real tool:
-      EdgeDurCmpInt.x    Expired = (Elapsed == 5);
-      EdgeDurCmpReal.x   Expired = (Elapsed > 2.5);
-      EdgeTimeCmpInt.x   Expired = (Stamp == 5);
-
-   SL-V028 therefore must allow a temporal operand when the other side of the
-   comparison is a numeric literal, even though a temporal-versus-temporal
-   comparison is rejected. That counter-case is covered by
-   invalid/TemporalVsTemporalCompare.s.
-
-   Expected: strict syntax-check passes.
-   Expected: zero validation diagnostics. *)
+(* INVALID: a duration or time operand compared against a numeric literal.
+   Every ordinary comparison requires numeric operands, so temporal operands
+   reject whether the other side is numeric or temporal.
+   Expected: strict validation reports SL-V028 for each comparison. *)
 
 BasePicture Invocation
    ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0

@@ -91,6 +91,13 @@ def _identifier_length(name: str) -> int:
     return len(name.encode("cp1252", errors="replace"))
 
 
+def _display_identifier(name: str) -> str:
+    """Render an identifier for a message without double-quoting a quoted name."""
+    if len(name) >= 2 and name.startswith("'") and name.endswith("'"):
+        return name
+    return repr(name)
+
+
 def _iter_unit_declarations(
     bp: BasePicture,
 ) -> tuple[list[DataType], list[ModuleTypeDef]]:
@@ -210,7 +217,7 @@ def check_identifier(
         errors.append(
             Diagnostic(
                 code=DiagnosticCode.IDENTIFIER_TOO_LONG,
-                message=f"{what} name {name!r} exceeds {_MAX_IDENTIFIER_LENGTH} bytes",
+                message=f"{what} name {_display_identifier(name)} exceeds {_MAX_IDENTIFIER_LENGTH} bytes",
                 span=span,
             )
         )
@@ -219,7 +226,7 @@ def check_identifier(
         errors.append(
             Diagnostic(
                 code=DiagnosticCode.RESERVED_KEYWORD_NAME,
-                message=f"{what} name {name!r} is a reserved SattLine keyword",
+                message=f"{what} name {_display_identifier(name)} is a reserved SattLine keyword",
                 span=span,
             )
         )
@@ -314,9 +321,6 @@ def _check_sequence_identifiers(items: list[SFCBodyItem], errors: list[Diagnosti
             span = item.span
         if name:
             check_identifier(name, "Sequence element", span, errors)
-        if isinstance(item, (SFCStep, SFCTransition)) and item.fork is not None:
-            for target in item.fork.targets:
-                check_identifier(target, "Fork target", span, errors)
         if isinstance(item, (SFCAlternative, SFCParallel)):
             for branch in item.branches:
                 _check_sequence_identifiers(branch, errors)
@@ -484,6 +488,14 @@ def check_type_references(
 #   Const appears alone;
 #   State may appear before Secure or OpSave;
 #   at most one of Secure and OpSave is allowed.
+#: Canonical source spelling for each stored modifier name.
+_ATTRIBUTE_SPELLINGS: dict[str, str] = {
+    "const": const.GRAMMAR_VALUE_CONST_KW,
+    "state": const.GRAMMAR_VALUE_STATE_KW,
+    "opsave": const.GRAMMAR_VALUE_OPSAVE_KW,
+    "secure": const.GRAMMAR_VALUE_SECURE_KW,
+}
+
 _ALLOWED_ATTRIBUTE_ORDERS: frozenset[tuple[str, ...]] = frozenset(
     {
         (),
@@ -511,7 +523,10 @@ def _check_attribute_combination(variable: Variable, errors: list[Diagnostic]) -
     errors.append(
         Diagnostic(
             code=DiagnosticCode.ATTRIBUTE_COMBINATION_INVALID,
-            message=f"Variable {variable.name!r} uses the invalid combination of attributes {' '.join(order)}",
+            message=(
+                f"Variable {variable.name!r} uses the invalid combination of attributes "
+                f"{' '.join(_ATTRIBUTE_SPELLINGS.get(name, name) for name in order)}"
+            ),
             span=variable.declaration_span,
         )
     )

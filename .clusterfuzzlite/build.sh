@@ -1,7 +1,8 @@
 #!/bin/bash -eu
 
-# Build and install the project (explicit Python 3.13)
-/usr/local/bin/python3.13 -m pip install .
+# Build and install the project (explicit Python 3.12; dependencies are pinned
+# in the ClusterFuzzLite image and the package is installed without resolution).
+/usr/local/bin/python3.12 -m pip install --no-deps .
 
 CORPUS_SRC="$SRC/sattline-parser/tests/fixtures/corpus"
 
@@ -10,7 +11,7 @@ for fuzzer in $(find "$SRC/sattline-parser/fuzzing" -name '*_fuzzer.py'); do
   fuzzer_basename=$(basename -s .py "$fuzzer")
   fuzzer_package=${fuzzer_basename}.pkg
 
-  /usr/local/bin/python3.13 -m PyInstaller \
+  /usr/local/bin/python3.12 -m PyInstaller \
     --distpath "$OUT" \
     --onefile \
     --name "$fuzzer_package" \
@@ -45,10 +46,13 @@ ASAN_OPTIONS=\$ASAN_OPTIONS:symbolize=1:external_symbolizer_path=\$this_dir/llvm
       exit 1
     fi
   fi
-  zip -j "$OUT/${fuzzer_basename}_seed_corpus.zip" "$seed_dir"/*.s 2>/dev/null || true
+  if ! zip -q -j "$OUT/${fuzzer_basename}_seed_corpus.zip" "$seed_dir"/*.s; then
+    echo "ERROR: failed to zip seed corpus for $fuzzer_basename" >&2
+    exit 1
+  fi
   echo "Seeded $fuzzer_basename with $(ls -1 "$seed_dir" | wc -l) corpus files"
 done
 
-# Make python3 resolve to Python 3.13 for any post-build checks
+# Make python3 resolve to Python 3.12 for any post-build checks
 rm -f /usr/local/bin/python3
-ln -s /usr/local/bin/python3.13 /usr/local/bin/python3
+ln -s /usr/local/bin/python3.12 /usr/local/bin/python3

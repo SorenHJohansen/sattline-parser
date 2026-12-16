@@ -32,6 +32,7 @@ from .dependencies import (
 )
 from .discovery import ProjectLookup, SourceIndex, ordered_lookup_bases, parse_search_path
 from .distribution import (
+    MAX_DISTRIBUTION_COMPANION_BYTES,
     MAX_SYSTEM_NAME_BYTES,
     DistributionParseError,
     parse_distribution_file,
@@ -54,6 +55,7 @@ from .formats import (
     candidate_extensions,
     code_ext,
     code_ext_candidates,
+    companion_extensions_for_code,
     deps_ext,
     deps_ext_candidates,
     deps_extensions_for_code,
@@ -116,7 +118,7 @@ from .introspection import (
     SymbolKind,
     UnresolvedReason,
 )
-from .loader import ProjectLoader, read_dependency_declarations, read_dependency_names
+from .loader import LoadedTarget, ProjectLoader, read_dependency_declarations, read_dependency_names
 from .lookup_cache import DEFAULT_LOOKUP_CACHE_FLUSH_INTERVAL, LOOKUP_CACHE_VERSION, FileLookupCache
 from .models import (
     GRAPHICS_SELECTOR_EDITOR_LIMIT,
@@ -282,6 +284,7 @@ __all__ = [
     "JOURNAL_TAG_KEY_BYTES",
     "LOOKUP_CACHE_VERSION",
     "MAX_DEPENDENCY_NAME_BYTES",
+    "MAX_DISTRIBUTION_COMPANION_BYTES",
     "MAX_GRAPHICS_BINDING_TEXT_BYTES",
     "MAX_GRAPHICS_COMPANION_BYTES",
     "MAX_SYSTEM_NAME_BYTES",
@@ -420,6 +423,7 @@ __all__ = [
     "LoadDiagnosticKind",
     "LoadMode",
     "LoadValidation",
+    "LoadedTarget",
     "ModuleNode",
     "ModuleNodeKind",
     "ModuleTree",
@@ -465,6 +469,7 @@ __all__ = [
     "classify_journal_tag_index",
     "code_ext",
     "code_ext_candidates",
+    "companion_extensions_for_code",
     "compare_journal_layouts",
     "datatype_resolver",
     "dependency_entries_from_pairs",

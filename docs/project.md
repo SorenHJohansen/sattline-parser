@@ -542,7 +542,7 @@ and unknown datatype or module-type names are reported once.
 
 | Scope | Checks in addition to type-reference binding |
 | --- | --- |
-| `NONE` | None |
+| `NONE` | None beyond the type-reference binding every scope runs |
 | `INVOKED` | Each target in full and transitively invoked module types in dependencies |
 | `FULL` | Every loaded file in full |
 
@@ -623,11 +623,13 @@ classDiagram
         invoked_moduletypes(targets)
         identity_of(name)
         index
+        semantic_facts
     }
     class SattLineProgram {
         name: str
         code: BasePicture
         graphics: GraphicsModel | None
+        distribution_path: Path | None
         distribution: DistributionData | None
         dependencies: tuple[str, ...]
         dependency_declarations: DependencyDeclarations
@@ -697,14 +699,18 @@ classDiagram
         edges: tuple[tuple[str, str], ...]
     }
     class ProjectIndex {
+        definition(key)
         definitions_of(name)
         definitions_by_suffix(suffix)
         definitions_at(file_key, line, column)
         references_to(key)
         references_at(file_key, line, column)
+        usages_of(name)
+        defined_names()
         calls_by_name(name)
         calls_by_file(file_key)
         target_view(unit)
+        target_visible_definitions(unit)
         ordered_merge_view(unit)
         module_tree(unit)
         loading_closure(unit)
@@ -715,6 +721,10 @@ classDiagram
         storage_locations(unit)
         unresolved_storage(unit)
         instance_calls
+        semantic_facts
+        journal_facts
+        event_facts
+        semantic_call_relationships
     }
     class ResolvedDefinition {
         key
@@ -791,6 +801,8 @@ classDiagram
     }
     class StorageLocation {
         unit
+        program
+        library
         storage
         qualified_path
         module_path
@@ -798,7 +810,8 @@ classDiagram
         field_path
         datatype
         modifiers
-        opsave
+        const
+        state
         definition_key
         alias_paths
     }
@@ -893,7 +906,7 @@ It builds every definition, reference, call, target view, and module tree once o
 first access and caches the result for the lifetime of the project. Rebuilding an
 index from the same snapshot yields the same declaration keys and ordered fact
 tuples, and reading `project.index` again returns the same object. The index
-shares the ordered `DefinitionResolver` pair and Wave 3 `ScopeBuilder`; it has no
+shares the ordered `DefinitionResolver` pair and `ScopeBuilder`; it has no
 second resolver and no process-global cache.
 
 ```mermaid
@@ -975,7 +988,7 @@ a consumer can answer usages without rescanning source text.
 
 ### Target view and ordered merge
 
-`ProjectIndex.target_view(unit)` returns a `TargetView` implementing the Wave 3
+`ProjectIndex.target_view(unit)` returns a `TargetView` implementing the
 target-view protocol (`lookup_datatype`, `lookup_moduletype`). Selection checks
 the target unit itself and its effective direct dependency list in lookup order.
 The transitive loading closure never grants direct visibility, and
@@ -1031,14 +1044,16 @@ them to treat every loaded unit as a target.
 
 ### Journal and event semantic facts
 
-`ProjectIndex.semantic_facts` (also `SattLineProject.semantic_facts`) carries
-policy-free semantic relationships over resolved calls, records, storage
-offsets, and aliases. The same facts are reachable as `journal_facts`,
-`event_facts`, and `semantic_call_relationships`. Every relationship states a
-`read`, `write`, `registration`, `containment`, `resolution`, or `constraint`
-fact; none carries a finding, severity, or rule verdict. The builder runs once
-with the index over the same scopes, type graph, and `DefinitionResolver`, with
-no second resolver and no process-global cache.
+`ProjectIndex.semantic_facts` carries policy-free semantic relationships over
+resolved calls, records, storage offsets, and aliases.
+`SattLineProject.semantic_facts` forwards to the same object. On the index, the
+facts are also reachable as `journal_facts`, `event_facts`, and
+`semantic_call_relationships`; those three accessors are index properties, not
+attributes of `SattLineProject`. Every relationship states a `read`, `write`,
+`registration`, `containment`, `resolution`, or `constraint` fact; none carries
+a finding, severity, or rule verdict. The builder runs once with the index over
+the same scopes, type graph, and `DefinitionResolver`, with no second resolver
+and no process-global cache.
 
 The journal facts are:
 
@@ -1056,7 +1071,7 @@ The event facts are:
 
 | Fact | Meaning |
 | --- | --- |
-| `EventConditionNameFact` | Definition-name character rules (`_`, letters, digits, `$` allowed after the first character), 30-byte limit, and case-sensitive registration comparison. Duplicate registered names fail separately in `EventRegistrationFact` and `EventFacts.duplicate_failures` |
+| `EventConditionNameFact` | Definition-name character rules (`_`, letters, digits, `$` allowed after the first character), 30-byte limit, and case-sensitive registration comparison. An unresolved name variable leaves `name` unknown and keeps the written reference separately in `written`; only a resolved constant string forms a registration key. Duplicate registered names fail separately in `EventRegistrationFact` and `EventFacts.duplicate_failures` |
 | `EventValueConstraintFact` | Class clamps below 1 to 1, severity clamps to `0..127`, time filter accepts `0..3600` seconds and converts to milliseconds, type accepts `1..6`, and an invalid initial state becomes 2. Invalid inputs carry `EventFailureFact` outcomes |
 | `EventTriggerFact` | Trigger actions 1 activate/create, 2 deactivate, and 3 acknowledge; other values are invalid. Dynamic creation accepts only event types 1, 3, and 5. Missing events may be deactivated or acknowledged without error |
 | `EventDefinitionFact`, `EventObjectCallFact` | A definition registers monitored, old-monitored, state, transition-time, text, and object variables with their resolved storage. Later event-object calls link back to the definition and expose hidden reads and updates. Resolved storage identity matches first; declaration identity is only an unambiguous fallback when storage identity is unavailable |
@@ -1073,8 +1088,12 @@ A module-type definition is a template, not one executed call site. The index
 builds an instance-aware semantic view by walking each concrete module-type
 invocation and specializing the calls written in its body. Parameter mappings
 are followed through caller aliases, so argument datatypes, literal values,
-storage identities, and reference targets are concrete for each invocation.
-`ResolvedCall.instance_path` names the invocation path of a specialized call;
+storage identities, and reference targets are concrete for each invocation,
+including complex expressions over mapped formals. Module-type body assignments
+are collected under the concrete instance path with their control-flow ranges,
+so instance journal tags and event calls see the values assigned in that
+invocation. `ResolvedCall.instance_path` names the invocation path of a
+specialized call;
 `ProjectIndex.instance_calls` and `SemanticFacts.instance_calls` expose those
 concrete calls. Journal and event facts run over the specialized calls instead
 of treating an unbound module-type formal as a call argument, so two
@@ -1089,24 +1108,28 @@ snapshot:
 | --- | --- |
 | `ExpandedModuleInstance` | One concrete program, single-module, frame, or module-type invocation, with its fully qualified `path`, `kind`, resolved `moduletype_name`, target status, parameter bindings, and source span |
 | `ResolvedParameterBinding` | One selected mapping formal resolved through caller aliases, with formal datatype, source kind and text, final source storage, effective datatype, literal value, status, reason, and alias depth |
-| `StorageLocation` | One unique effective leaf storage location, keyed by its `StorageIdentity`, with fully qualified path, root variable path, field path, datatype, effective modifiers, effective `opsave`, declaration key, and every qualified alias path |
-| `StorageUnresolvedFact` | One explicit coverage gap: an unknown or private module type, module-type or record cycle, unresolved parameter or source, unknown datatype or field, or an unmodeled record shape |
+| `StorageLocation` | One unique effective leaf storage location, keyed by its `StorageIdentity`, with unit and program keys, library, fully qualified path, root variable path, field path, datatype, effective modifiers, `const`, `state`, declaration key, and every qualified alias path. `opsave`, `identity`, `display_path`, and `field_offset` are derived properties (`opsave` is true when `opsave` is in `modifiers`) |
+| `StorageUnresolvedFact` | One explicit coverage gap: an unknown or private module type, module-type or record cycle, unresolved parameter or source, unknown datatype or field, an unmodeled record shape, or an expansion budget limit |
 | `StorageInventory` | The ordered `instances`, `locations`, and `unresolved` tuples plus `opsave_locations` |
 | `storage_inventory_for(unit)`, `expanded_module_instances(unit)`, `storage_locations(unit)`, `unresolved_storage(unit)` | The same facts restricted to one loaded unit, raising `KeyError` for an unknown unit |
 
-Record fields expand recursively down to scalar leaves. A root variable and its
-fields keep the resolved declaration key while each leaf gets a distinct
+Record fields expand iteratively down to scalar leaves. A root variable and
+its fields keep the resolved declaration key while each leaf gets a distinct
 effective identity, such as separate product paths under one campaign record
 that reference the same field declaration. Effective modifiers combine the
 root declaration, alias formals, and fields along the path, so a leaf is
-marked `OpSave` when any declaration in that storage path persists it. Two
-formals that alias one actual storage resolve to the same `StorageIdentity` and
-merge into one location with both qualified paths in `alias_paths`; the
-inventory never counts the same storage twice because of an alias. A frame
-keeps its invocation fact while remaining transparent for nested module paths,
-matching scope lookup rules. A module-type expansion that cannot resolve a
-definition or would recurse reports an unresolved fact instead of inventing
-storage.
+marked `OpSave` when any declaration in that storage path persists it; merged
+alias locations also combine `const`, `state`, datatype, and declaration key
+consistently with those modifiers. Two formals that alias one actual storage
+resolve to the same `StorageIdentity` and merge into one location with both
+qualified paths in `alias_paths`; the inventory never counts the same storage
+twice because of an alias. A frame expands its local variables and module code
+under its runtime path while remaining transparent for scope lookup and nested
+module paths. Module and record expansion is iterative and bounded by hard
+depth, instance, location, call, and assignment budgets; exceeding a budget
+reports an unresolved `expansion-limit` fact instead of expanding without
+bound. A module-type expansion that cannot resolve a definition or would
+recurse reports an unresolved fact instead of inventing storage.
 
 `ProjectIndex.type_graph(unit)` exposes the owner-aware record graph used for a
 unit. The same resolved declaration and owning unit answer ordinary references,
@@ -1139,7 +1162,8 @@ facts still read the same selected storage aliases and offsets.
 ## Caches
 
 Both project caches are opt-in through `cache_dir=`. When it is `None`, the
-project layer reads and writes neither cache and shares no state. A supplied
+project layer reads and writes neither project cache and shares no project cache
+state; the separate compiled Lark grammar cache is described below. A supplied
 `cache_dir` must be a directory this user owns privately: the level itself and
 every directory above it, so no other user can rename the tree and replace it.
 A root-owned sticky directory such as the system temporary directory is an
@@ -1148,8 +1172,8 @@ own there. Never point `cache_dir` at a shared location; a location that cannot
 be proven private disables both caches instead of being tightened or followed.
 
 The compiled Lark grammar cache is separate: it lives under the temporary
-directory and may still be written on the first parse, as `sattline --no-cache`
-documents. `sattline project` passes a private directory under the user's cache
+directory and may still be written on the first parse, as
+`sattline project --no-cache` documents. `sattline project` passes a private directory under the user's cache
 root unless `--no-cache` is given, so a repeated load of the same tree skips
 parsing.
 
@@ -1516,6 +1540,8 @@ empty list, because "none" and "could not tell" are different answers. A missing
 companion is not a diagnostic: distribution data is optional. A companion larger
 than `MAX_DISTRIBUTION_COMPANION_BYTES` (1 MiB) is a parse error too, refused
 before it is read, because a companion is a small configuration blob.
+`MAX_DISTRIBUTION_COMPANION_BYTES` and `DistributionParseError` are exported
+from `sattline_parser.project` alongside the graphics companion limit.
 
 This is deliberately stricter about structural grammar than the graphics
 companion, where structural problems become `GraphicsMessage` values on a

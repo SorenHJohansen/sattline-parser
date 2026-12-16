@@ -85,15 +85,20 @@ def iter_rows(
     # A query name is a language identifier, so it folds with the name table,
     # not with Unicode case folding: ``Straße`` and ``STRASSE`` are two names.
     wanted_name = fold_identifier(name) if name is not None else None
-    wanted_module = module.casefold() if module is not None else None
+    wanted_module = _fold_module_path(module) if module is not None else None
     for row in visitor.rows:
         if row.kind.casefold() not in wanted:
             continue
         if wanted_name is not None and fold_identifier(row.name) != wanted_name:
             continue
-        if wanted_module is not None and (row.module or "").casefold() != wanted_module:
+        if wanted_module is not None and _fold_module_path(row.module or "") != wanted_module:
             continue
         yield row
+
+
+def _fold_module_path(path: str) -> tuple[str, ...]:
+    """Fold each slash-separated module name with the language name table."""
+    return tuple(fold_identifier(part) for part in path.split("/"))
 
 
 class _QueryVisitor(NodeVisitor):
@@ -149,9 +154,10 @@ class _QueryVisitor(NodeVisitor):
     def visit_ModuleCode(self, module_code: m.ModuleCode) -> None:
         for sequence in module_code.sequences or ():
             self.rows.append(
-                QueryRow(
-                    kind="sequences",
-                    name=sequence.name or "",
+                QueryRow.at(
+                    "sequences",
+                    sequence.name or "",
+                    span=sequence.declaration_span,
                     detail=f"{sequence.type}, {len(sequence.code)} element(s)",
                     module=self._module_path(),
                 )
@@ -261,6 +267,18 @@ class _QueryVisitor(NodeVisitor):
         for submodule in module.submodules:
             self._visit_submodule(submodule)
 
+    def _visit_mappings(self, mappings: Iterable[m.ParameterMapping]) -> None:
+        """Report mapping sources as references.
+
+        A mapping target names a formal parameter of the instantiated module
+        type, not a caller variable, so only the source expression is emitted
+        as a reference. A literal or ``GLOBAL`` without a written source has no
+        reference to report.
+        """
+        for mapping in mappings:
+            if mapping.source is not None:
+                self.visit(mapping.source)
+
     def _visit_submodule(self, submodule: m.SingleModule | m.FrameModule | m.ModuleTypeInstance) -> None:
         if isinstance(submodule, m.ModuleTypeInstance):
             # A reference to a named module type: no body is parsed here.
@@ -270,6 +288,7 @@ class _QueryVisitor(NodeVisitor):
                 )
             )
             self.visit(submodule.header)
+            self._visit_mappings(submodule.parametermappings)
             return
         header = submodule.header
         self.rows.append(_symbol("submodule", header.name, self._module_path(), header.declaration_span))
@@ -277,6 +296,7 @@ class _QueryVisitor(NodeVisitor):
         self._path.append(header.name)
         self._visit_module_body(submodule, declarations=isinstance(submodule, m.SingleModule))
         self._path.pop()
+        self._visit_mappings(submodule.parametermappings)
 
     def _module_path(self) -> str | None:
         """``A/B`` for a nested module, ``None`` at the unit level."""

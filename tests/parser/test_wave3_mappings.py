@@ -539,6 +539,7 @@ def test_parameter_is_never_const_as_source_storage() -> None:
         owner="Instance",
         module_path=("Base", "Instance"),
         kind=ScopeKind.MODULE_TYPE_INSTANCE,
+        parameters=("Param",),
     )
     formals = [_var("Target", "integer")]
     storage = build_mapping_storage([_mapping("Target", "Param")], formals)[0]

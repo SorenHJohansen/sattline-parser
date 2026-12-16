@@ -11,12 +11,16 @@ knows which dependency edge and which owning unit the message should name.
 
 from __future__ import annotations
 
+import contextlib
+import threading
+import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 from logging import getLogger
 from pathlib import Path
+from typing import Protocol, cast
 
 from lark import Token
 from lark.exceptions import UnexpectedCharacters, UnexpectedEOF, UnexpectedInput, UnexpectedToken
@@ -25,7 +29,7 @@ from sattline_parser._lark_errors import parse_error_fields, set_parse_error_pos
 from sattline_parser.errors import PARSE_FAILURES, SourceTooDeepError, source_line_at
 from sattline_parser.models.ast_model import BasePicture
 from sattline_parser.preprocessing.compressed import PreprocessError
-from sattline_parser.source_io import decode_source_bytes, parse_source_bytes
+from sattline_parser.source_io import decode_source_bytes, parse_source_bytes, warm_default_parser
 
 from .ast_cache import FileASTCache, SourceSnapshot, source_snapshot
 from .errors import ArtifactLoadError, DependencyParseError, ProjectLoadError
@@ -76,6 +80,26 @@ MAX_UNICODE_ERROR_BYTES = 64
 #: body, so the cap keeps a pathological callback from turning the failure
 #: channel into a log transport while preserving the order of what it did say.
 MAX_WORKER_DEBUG_MESSAGES = 16
+
+#: Bounds on failure text sent over the worker pipe. A malformed 200 KB line
+#: must not become a 200 KB exception message (and three copies of it in the
+#: outcome record); the token and its position remain for reconstruction.
+MAX_FAILURE_MESSAGE = 512
+MAX_FAILURE_TOKEN_VALUE = 256
+
+#: Worker AST-cache handles are bounded and dropped when they become disabled,
+#: so a long-lived process does not retain one per path forever.
+_MAX_WORKER_CACHES = 8
+_WORKER_TERMINATE_GRACE_SECONDS = 0.5
+
+
+def _bounded_text(value: str, limit: int) -> str:
+    """Return *value* shortened to at most *limit* characters."""
+    if len(value) <= limit:
+        return value
+    if limit <= 3:
+        return value[:limit]
+    return value[: limit - 3] + "..."
 
 
 def _append_bounded_debug(messages: list[str], message: str) -> None:
@@ -133,6 +157,10 @@ class ParseOutcome:
     #: finishes, so ``--debug`` keeps one message per file without sending the
     #: callback across the process boundary.
     debug: tuple[str, ...] = ()
+    #: Whether the worker actually attempted a read from its read-only cache.
+    #: A disabled parent or a worker whose cache became unusable reports no
+    #: attempt, so the parent's counters reflect what happened.
+    cache_attempted: bool = False
 
 
 #: Longest source line a failure carries back to the parent. A pathological
@@ -170,14 +198,16 @@ def parse_failure_record(exc: BaseException) -> ParseFailure:
         if isinstance(exc, UnicodeDecodeError)
         else None
     )
+    message = str(exc) or type(exc).__name__
+    token_value = str(token) if isinstance(token, Token) else None
     return ParseFailure(
         type_name=type(exc).__name__,
-        message=str(exc) or type(exc).__name__,
+        message=_bounded_text(message, MAX_FAILURE_MESSAGE),
         line=fields.line,
         column=fields.column,
         pos_in_stream=fields.pos_in_stream,
         token_type=token.type if isinstance(token, Token) else None,
-        token_value=str(token) if isinstance(token, Token) else None,
+        token_value=_bounded_text(token_value, MAX_FAILURE_TOKEN_VALUE) if token_value is not None else None,
         expected=tuple(sorted(expected)),
         char=fields.char,
         limit=fields.limit,
@@ -231,16 +261,33 @@ def rebuild_parse_failure(record: ParseFailure) -> BaseException:
 
 #: One cache handle per worker process. Constructing a handle per task would
 #: re-run the private-directory check for every file, and the handle is
-#: read-only so a worker never prunes, touches, or writes an entry.
+#: read-only so a worker never prunes, touches, or writes an entry. Disabled
+#: handles are not retained, so a transient failure or a repaired directory is
+#: retried on the next task; the table is bounded and synchronized for callers
+#: that use a worker function from multiple threads.
 _WORKER_CACHES: dict[str, FileASTCache] = {}
+_WORKER_CACHES_LOCK = threading.Lock()
 
 
 def _worker_cache(cache_text: str) -> FileASTCache:
-    cache = _WORKER_CACHES.get(cache_text)
-    if cache is None:
-        cache = FileASTCache(Path(cache_text), read_only=True)
-        _WORKER_CACHES[cache_text] = cache
-    return cache
+    with _WORKER_CACHES_LOCK:
+        cache = _WORKER_CACHES.get(cache_text)
+        if cache is not None:
+            if cache.enabled and cache.revalidate():
+                _WORKER_CACHES.pop(cache_text, None)
+                _WORKER_CACHES[cache_text] = cache
+                return cache
+            _WORKER_CACHES.pop(cache_text, None)
+            cache.close()
+        created = FileASTCache(Path(cache_text), read_only=True)
+        if not created.enabled:
+            return created
+        while len(_WORKER_CACHES) >= _MAX_WORKER_CACHES:
+            oldest_key = next(iter(_WORKER_CACHES))
+            oldest = _WORKER_CACHES.pop(oldest_key)
+            oldest.close()
+        _WORKER_CACHES[cache_text] = created
+        return created
 
 
 #: One worker task: code path, mode, cache directory (or ``None``), the parser
@@ -276,16 +323,27 @@ def parse_code_file(
     code_path = Path(code_text)
     messages: list[str] = []
     cache = _worker_cache(cache_text) if cache_text is not None else None
+    cache_attempted = cache is not None and cache.enabled
     if cache is not None and cache.enabled:
         cached = cache.load(code_path, mode)
         if cached is not None:
             if collect_debug:
                 _append_bounded_debug(messages, f"Using cached AST for: {code_path}")
-            return ParseOutcome(ast=cached, cached=True, debug=tuple(messages))
+            return ParseOutcome(
+                ast=cached,
+                cached=True,
+                debug=tuple(messages),
+                cache_attempted=True,
+            )
     try:
         raw_bytes = code_path.read_bytes()
     except OSError as exc:
-        return ParseOutcome(failure=str(exc), failure_record=parse_failure_record(exc), debug=tuple(messages))
+        return ParseOutcome(
+            failure=_bounded_text(str(exc), MAX_FAILURE_MESSAGE),
+            failure_record=parse_failure_record(exc),
+            debug=tuple(messages),
+            cache_attempted=cache_attempted,
+        )
     if collect_debug:
         _append_bounded_debug(messages, f"Parsing: {code_path}")
 
@@ -302,16 +360,55 @@ def parse_code_file(
     except PARSE_FAILURES as exc:
         record = parse_failure_record(exc)
         return ParseOutcome(
-            failure=str(exc) or type(exc).__name__,
+            failure=_bounded_text(str(exc) or type(exc).__name__, MAX_FAILURE_MESSAGE),
             failure_record=record,
             source_line=failure_source_line(raw_bytes, record.line),
             debug=tuple(messages),
+            cache_attempted=cache_attempted,
         )
     # A worker hashes only when its own read-only handle is usable. A body with
     # no snapshot is not stored by the parent, so an unavailable worker cache
     # costs no SHA-256 pass, and a failed parse above never reaches this point.
     source_revision = snapshot(code_path, raw_bytes) if cache is not None and cache.enabled else None
-    return ParseOutcome(ast=picture, snapshot=source_revision, debug=tuple(messages))
+    return ParseOutcome(
+        ast=picture,
+        snapshot=source_revision,
+        debug=tuple(messages),
+        cache_attempted=cache_attempted,
+    )
+
+
+class _WorkerProcess(Protocol):
+    """The process methods used to stop a pool worker after an interrupt."""
+
+    def is_alive(self) -> bool: ...
+    def terminate(self) -> None: ...
+    def kill(self) -> None: ...
+    def join(self, timeout: float | None = None) -> None: ...
+
+
+def _pool_workers(pool: ProcessPoolExecutor) -> list[_WorkerProcess]:
+    raw = getattr(pool, "_processes", None)
+    if not isinstance(raw, dict):
+        return []
+    processes = cast(dict[object, object], raw)
+    return [cast(_WorkerProcess, worker) for worker in processes.values()]
+
+
+def _terminate_pool_workers(workers: Sequence[_WorkerProcess]) -> None:
+    """Terminate then kill surviving workers after an interrupt or timeout."""
+    for worker in workers:
+        with contextlib.suppress(Exception):
+            if worker.is_alive():
+                worker.terminate()
+    deadline = time.monotonic() + _WORKER_TERMINATE_GRACE_SECONDS
+    for worker in workers:
+        with contextlib.suppress(Exception):
+            worker.join(timeout=max(0.0, deadline - time.monotonic()))
+    for worker in workers:
+        with contextlib.suppress(Exception):
+            if worker.is_alive():
+                worker.kill()
 
 
 class ParseExecutor:
@@ -388,7 +485,13 @@ class ParseExecutor:
                 self.outcomes[plan.key] = self._parse_in_process(plan)
             return
 
-        cache_text = None if self._secure_cache_dir is None else str(self._secure_cache_dir)
+        # Only pass the cache to workers when this parent's handle is enabled.
+        # A disabled parent must not have workers read cache entries the parent
+        # itself refuses, and each worker reports whether it actually attempted
+        # a cache read so the parent's counters stay honest.
+        cache_text = None
+        if self._secure_cache_dir is not None and self._ast_cache is not None and self._ast_cache.enabled:
+            cache_text = str(self._secure_cache_dir)
         collect_debug = self._debug is not None
         tasks = [
             (str(plan.artifact.code_path), self._mode.value, cache_text, self._log_failures, collect_debug)
@@ -396,6 +499,10 @@ class ParseExecutor:
         ]
         workers = min(self._workers, len(tasks))
         self._dbg(f"Parsing {len(tasks)} bodies in {workers} processes")
+        # Warm the shared parser and its lexer scanners before the pool exists:
+        # fork workers inherit the ready state, and forkserver/spawn workers
+        # warm in the pool initializer before their first task.
+        warm_default_parser()
         try:
             pool = self._pool_factory(workers)
         except (OSError, RuntimeError, ValueError) as exc:
@@ -419,11 +526,14 @@ class ParseExecutor:
             # ``ProcessPoolExecutor`` starts its workers on the first submit, so
             # a missing worker start method, a denied fork, or an exhausted
             # process limit surfaces here rather than from the constructor. A
-            # dead worker is the same story. Parsing is the load, not an
-            # optimisation detail, so fall back to this process.
+            # dead worker is the same story. On Python 3.14, macOS, and threaded
+            # callers the default worker start re-imports the main module, so a
+            # script without an ``if __name__ == "__main__":`` guard fails here.
             pool.shutdown(wait=True, cancel_futures=True)
             _LOGGER.warning(
-                "worker pool failed (%s); parsing %d bodies in this process instead",
+                "worker pool failed (%s); if this is a script without an "
+                "'if __name__ == \"__main__\"' guard, worker startup re-imports it; "
+                "parsing %d bodies in this process instead",
                 exc,
                 len(plans),
             )
@@ -432,9 +542,11 @@ class ParseExecutor:
                 self.outcomes[plan.key] = self._parse_in_process(plan)
             return
         except BaseException:
-            # Interrupt: cancel the queued bodies before waiting for anything,
-            # so a Ctrl-C does not have to drain the rest of the tree.
+            # Interrupt: cancel queued bodies, then terminate workers that are
+            # still running the current parse so they do not outlive the caller.
+            workers_to_stop = _pool_workers(pool)
             pool.shutdown(wait=False, cancel_futures=True)
+            _terminate_pool_workers(workers_to_stop)
             raise
         else:
             pool.shutdown(wait=True)
@@ -445,7 +557,7 @@ class ParseExecutor:
             if self._ast_cache is not None and self._ast_cache.enabled:
                 if outcome.cached:
                     self.ast_hits += 1
-                else:
+                elif outcome.cache_attempted:
                     self.ast_misses += 1
             self._save_cached(plan, outcome)
 
@@ -461,7 +573,11 @@ class ParseExecutor:
             # other callers. Keep the parser exception itself as the cause, so
             # the in-process and worker paths expose the same chain, and hand the
             # artifact's failing line to the assembler.
-            return ParseOutcome(failure=str(exc), error=exc.__cause__ or exc, source_line=exc.source_line)
+            return ParseOutcome(
+                failure=_bounded_text(str(exc), MAX_FAILURE_MESSAGE),
+                error=exc.__cause__ or exc,
+                source_line=exc.source_line,
+            )
         return ParseOutcome(ast=ast)
 
     def _save_cached(self, plan: Plan, outcome: ParseOutcome) -> None:

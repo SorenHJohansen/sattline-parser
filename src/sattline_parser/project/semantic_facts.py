@@ -12,6 +12,7 @@ keeps no process-global cache.
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -25,6 +26,7 @@ from sattline_parser.models.ast_model import (
     FrameModule,
     InteractObject,
     IntLiteral,
+    ModuleCode,
     ModuleTypeDef,
     ModuleTypeInstance,
     ScalarDatatype,
@@ -635,6 +637,7 @@ class EventConditionNameFact:
     call: ResolvedCall | None = None
     argument_position: int | None = None
     parameter: str | None = None
+    written: str | None = None
 
 
 class EventFailureKind(StrEnum):
@@ -1100,11 +1103,12 @@ def event_condition_name_fact(
     call: ResolvedCall | None = None,
     argument_position: int | None = None,
     parameter: str | None = None,
+    written: str | None = None,
 ) -> EventConditionNameFact:
     """Return a condition-name fact carrying its call site when known."""
     base = classify_event_condition_name(name)
     if call is None:
-        return base
+        return replace(base, written=written)
     return EventConditionNameFact(
         name=base.name,
         identifier_valid=base.identifier_valid,
@@ -1119,6 +1123,7 @@ def event_condition_name_fact(
         call=call,
         argument_position=argument_position,
         parameter=parameter,
+        written=written,
     )
 
 
@@ -1334,6 +1339,10 @@ class _AssignmentCollector:
         self.visit(picture, (), {}, None)
         return tuple(self.collected)
 
+    def collect_code(self, modulecode: ModuleCode, module_path: tuple[str, ...]) -> tuple[_AssignmentLiteral, ...]:
+        self.visit(modulecode, module_path, {}, None)
+        return tuple(self.collected)
+
     def record(
         self,
         module_path: tuple[str, ...],
@@ -1477,6 +1486,13 @@ class _AssignmentCollector:
             self.visit(child, path, state, active_until)
 
 
+def _collect_code_assignments(
+    modulecode: ModuleCode,
+    module_path: tuple[str, ...],
+) -> tuple[_AssignmentLiteral, ...]:
+    return _AssignmentCollector("").collect_code(modulecode, module_path)
+
+
 def _collect_assignments(picture: BasePicture, program_name: str) -> tuple[_AssignmentLiteral, ...]:
     """Collect ordered assignment facts with conservative control-flow state.
 
@@ -1508,10 +1524,26 @@ def _storage_contains(
     return True, suffix
 
 
+def _layout_call_key(fact: JournalCallLayoutFact) -> tuple[str, str, int, str, tuple[str, ...]]:
+    return (
+        fact.call.owner,
+        fact.call.source,
+        fact.call.offset,
+        fact.call.name,
+        fact.call.instance_path,
+    )
+
+
 @dataclass(slots=True)
 class _FactBuilder:
     definitions: Mapping[str, ResolvedDefinition]
     assignments: Mapping[str, tuple[_AssignmentLiteral, ...]]
+    assignment_index: dict[tuple[str, tuple[str, ...], str], tuple[_AssignmentLiteral, ...]] = field(
+        default_factory=dict[tuple[str, tuple[str, ...], str], tuple[_AssignmentLiteral, ...]]
+    )
+    assignment_offsets: dict[tuple[str, tuple[str, ...], str], tuple[int, ...]] = field(
+        default_factory=dict[tuple[str, tuple[str, ...], str], tuple[int, ...]]
+    )
     journal_layouts: list[JournalCallLayoutFact] = field(default_factory=list[JournalCallLayoutFact])
     journal_layout_comparisons: list[JournalLayoutComparisonFact] = field(
         default_factory=list[JournalLayoutComparisonFact]
@@ -1538,6 +1570,14 @@ class _FactBuilder:
     event_queue_outputs: list[EventQueueOutputLayoutFact] = field(default_factory=list[EventQueueOutputLayoutFact])
     relationships: list[SemanticCallRelationship] = field(default_factory=list[SemanticCallRelationship])
     definitions_list: tuple[ResolvedDefinition, ...] = ()
+    indexed_definitions: tuple[ResolvedDefinition, ...] | None = None
+    datatype_definitions_by_name: dict[str, list[ResolvedDefinition]] = field(
+        default_factory=dict[str, list[ResolvedDefinition]]
+    )
+    field_definitions_by_key: dict[tuple[str, str], list[ResolvedDefinition]] = field(
+        default_factory=dict[tuple[str, str], list[ResolvedDefinition]]
+    )
+    datatype_owners_by_name: dict[str, dict[str, str]] = field(default_factory=dict[str, dict[str, str]])
     tag_by_call: dict[tuple[str, str, int, str, tuple[str, ...]], JournalTag] = field(
         default_factory=dict[tuple[str, str, int, str, tuple[str, ...]], JournalTag]
     )
@@ -1551,16 +1591,81 @@ class _FactBuilder:
         cls,
         units: Sequence[SemanticUnitContext],
         definitions: Sequence[ResolvedDefinition],
+        expanded_code_blocks: Sequence[tuple[str, tuple[str, ...], ModuleCode]] = (),
     ) -> _FactBuilder:
-        assignments: dict[str, tuple[_AssignmentLiteral, ...]] = {}
+        raw_assignments: dict[str, list[_AssignmentLiteral]] = {}
         for unit in units:
-            assignments[unit.owner] = _collect_assignments(unit.program_code, unit.program)
+            raw_assignments.setdefault(unit.owner, []).extend(_collect_assignments(unit.program_code, unit.program))
+        code_assignment_cache: dict[int, tuple[_AssignmentLiteral, ...]] = {}
+        for owner, module_path, modulecode in expanded_code_blocks:
+            cached_code = code_assignment_cache.get(id(modulecode))
+            if cached_code is None:
+                cached_code = _collect_code_assignments(modulecode, module_path)
+                code_assignment_cache[id(modulecode)] = cached_code
+                facts = cached_code
+            else:
+                facts = tuple(replace(item, module_path=module_path) for item in cached_code)
+            raw_assignments.setdefault(owner, []).extend(facts)
+        assignments: dict[str, tuple[_AssignmentLiteral, ...]] = {}
+        assignment_index: dict[tuple[str, tuple[str, ...], str], tuple[_AssignmentLiteral, ...]] = {}
+        assignment_offsets: dict[tuple[str, tuple[str, ...], str], tuple[int, ...]] = {}
+        for owner, items in raw_assignments.items():
+            assignments[owner] = tuple(items)
+            buckets: dict[tuple[str, tuple[str, ...], str], list[_AssignmentLiteral]] = {}
+            for item in items:
+                buckets.setdefault((owner, item.module_path, item.name_key), []).append(item)
+            for key, bucket in buckets.items():
+                ordered = tuple(sorted(bucket, key=lambda item: item.offset))
+                assignment_index[key] = ordered
+                assignment_offsets[key] = tuple(item.offset for item in ordered)
         builder = cls(
             definitions={definition.key: definition for definition in definitions},
             assignments=assignments,
+            assignment_index=assignment_index,
+            assignment_offsets=assignment_offsets,
             definitions_list=tuple(definitions),
         )
+        builder._ensure_definition_indexes()
         return builder
+
+    def _ensure_definition_indexes(self) -> None:
+        if self.indexed_definitions is self.definitions_list:
+            return
+        datatype_by_name: dict[str, list[ResolvedDefinition]] = {}
+        field_by_key: dict[tuple[str, str], list[ResolvedDefinition]] = {}
+        owners_by_name: dict[str, dict[str, str]] = {}
+        for definition in self.definitions_list:
+            if definition.kind is SymbolKind.DATATYPE:
+                folded_name = fold_identifier(definition.name)
+                datatype_by_name.setdefault(folded_name, []).append(definition)
+                owner_map = owners_by_name.setdefault(folded_name, {})
+                owner_map.setdefault(fold_identifier(definition.owner), definition.owner)
+                continue
+            if definition.kind is not SymbolKind.FIELD or not definition.module_path:
+                continue
+            record_segment = definition.module_path[-1]
+            record_key = fold_identifier(record_segment.removeprefix("TypeDef:"))
+            field_by_key.setdefault((record_key, fold_identifier(definition.name)), []).append(definition)
+        self.datatype_definitions_by_name = datatype_by_name
+        self.field_definitions_by_key = field_by_key
+        self.datatype_owners_by_name = owners_by_name
+        self.indexed_definitions = self.definitions_list
+
+    def _ensure_assignment_index(self) -> None:
+        if self.assignment_index or not self.assignments:
+            return
+        index: dict[tuple[str, tuple[str, ...], str], tuple[_AssignmentLiteral, ...]] = {}
+        offsets: dict[tuple[str, tuple[str, ...], str], tuple[int, ...]] = {}
+        for owner, items in self.assignments.items():
+            buckets: dict[tuple[str, tuple[str, ...], str], list[_AssignmentLiteral]] = {}
+            for item in items:
+                buckets.setdefault((owner, item.module_path, item.name_key), []).append(item)
+            for key, bucket in buckets.items():
+                ordered = tuple(sorted(bucket, key=lambda item: item.offset))
+                index[key] = ordered
+                offsets[key] = tuple(item.offset for item in ordered)
+        self.assignment_index = index
+        self.assignment_offsets = offsets
 
     def argument_fact(self, site: SemanticCallSite, position: int) -> CallArgumentFact | None:
         call = site.call
@@ -1635,19 +1740,18 @@ class _FactBuilder:
         call = site.call
         if call.offset < 0:
             return None
-        module_path = call.module_path
-        folded = fold_identifier(name)
-        candidates = [
-            item
-            for item in self.assignments.get(call.owner, ())
-            if item.name_key == folded
-            and item.module_path == module_path
-            and item.offset < call.offset
-            and (item.active_until is None or call.offset < item.active_until)
-        ]
-        if not candidates:
+        self._ensure_assignment_index()
+        key = (call.owner, call.module_path, fold_identifier(name))
+        items = self.assignment_index.get(key)
+        offsets = self.assignment_offsets.get(key)
+        if not items or offsets is None:
             return None
-        return max(candidates, key=lambda item: item.offset)
+        limit = bisect_left(offsets, call.offset)
+        for index in range(limit - 1, -1, -1):
+            item = items[index]
+            if item.active_until is None or call.offset < item.active_until:
+                return item
+        return None
 
     def latest_assignment(self, site: SemanticCallSite, name: str) -> InitValue | None:
         assignment = self._latest_assignment_record(site, name)
@@ -1702,12 +1806,8 @@ class _FactBuilder:
         )
 
     def record_definition_key_for(self, record_name: str, owner: str) -> str | None:
-        folded = fold_identifier(record_name)
-        matches = [
-            definition
-            for definition in self.definitions_list
-            if definition.kind is SymbolKind.DATATYPE and fold_identifier(definition.name) == folded
-        ]
+        self._ensure_definition_indexes()
+        matches = self.datatype_definitions_by_name.get(fold_identifier(record_name), ())
         if not matches:
             return None
         for definition in matches:
@@ -1718,18 +1818,11 @@ class _FactBuilder:
         return None
 
     def field_definition_key_for(self, record_name: str, field_name: str, owner: str) -> str | None:
-        folded_field = fold_identifier(field_name)
-        folded_record = fold_identifier(record_name)
-        matches: list[ResolvedDefinition] = []
-        for definition in self.definitions_list:
-            if definition.kind is not SymbolKind.FIELD or fold_identifier(definition.name) != folded_field:
-                continue
-            if not definition.module_path:
-                continue
-            record_segment = definition.module_path[-1]
-            record_key = record_segment.removeprefix("TypeDef:")
-            if fold_identifier(record_key) == folded_record:
-                matches.append(definition)
+        self._ensure_definition_indexes()
+        matches = self.field_definitions_by_key.get(
+            (fold_identifier(record_name), fold_identifier(field_name)),
+            (),
+        )
         if not matches:
             return None
         for definition in matches:
@@ -1767,16 +1860,11 @@ class _FactBuilder:
         owner = record.owner
         if owner[0] != "unit" or owner[1] is None:
             return fallback
-        folded_mapping = fold_identifier(owner[1])
-        folded_record = fold_identifier(record.name)
-        for definition in self.definitions_list:
-            if definition.kind is not SymbolKind.DATATYPE:
-                continue
-            if fold_identifier(definition.name) != folded_record:
-                continue
-            if fold_identifier(definition.owner) == folded_mapping:
-                return definition.owner
-        return fallback
+        self._ensure_definition_indexes()
+        owners = self.datatype_owners_by_name.get(fold_identifier(record.name))
+        if owners is None:
+            return fallback
+        return owners.get(fold_identifier(owner[1]), fallback)
 
     def make_layout(self, graph: TypeGraph, datatype: str, owner: str) -> JournalRecordLayout | None:
         record = graph.record_in_context(datatype)
@@ -2482,14 +2570,13 @@ class _FactBuilder:
             if parameter.direction == "out":
                 continue
             value = self.resolve_argument_value(site, position)
-            name = (
-                value if isinstance(value, str) else (self.written_argument(site, position) if value is None else None)
-            )
+            name = value if isinstance(value, str) else None
             fact = event_condition_name_fact(
                 name,
                 call=call,
                 argument_position=position,
                 parameter=parameter.name,
+                written=self.written_argument(site, position),
             )
             self.event_names.append(fact)
             if fact.identifier_valid is False:
@@ -3198,6 +3285,95 @@ class _FactBuilder:
             missing_roles=missing,
         )
 
+    def _layout_read_entries(
+        self,
+        reads: Sequence[JournalCallLayoutFact],
+    ) -> tuple[
+        list[tuple[int, JournalCallLayoutFact, JournalIdentity, JournalTag]],
+        dict[
+            bytes,
+            tuple[
+                dict[tuple[str, str], list[int]],
+                dict[StorageIdentity, list[int]],
+                list[int],
+                list[int],
+            ],
+        ],
+    ]:
+        read_entries: list[tuple[int, JournalCallLayoutFact, JournalIdentity, JournalTag]] = []
+        reads_by_tag: dict[bytes, list[int]] = {}
+        for index, read in enumerate(reads):
+            tag = self.tag_by_call.get(_layout_call_key(read))
+            if tag is None:
+                continue
+            read_entries.append((index, read, self._canonical_journal_identity(read.journal), tag))
+            reads_by_tag.setdefault(tag.key, []).append(len(read_entries) - 1)
+        buckets_by_tag: dict[
+            bytes,
+            tuple[
+                dict[tuple[str, str], list[int]],
+                dict[StorageIdentity, list[int]],
+                list[int],
+                list[int],
+            ],
+        ] = {}
+        for tag_key, entry_indices in reads_by_tag.items():
+            explicit: dict[tuple[str, str], list[int]] = {}
+            channel: dict[StorageIdentity, list[int]] = {}
+            no_channel: list[int] = []
+            for entry_index in entry_indices:
+                _read_index, _read, identity, _tag = read_entries[entry_index]
+                if (
+                    identity.has_journal_name
+                    and identity.journal_node is not None
+                    and identity.journal_name is not None
+                ):
+                    explicit.setdefault((identity.journal_node, identity.journal_name), []).append(entry_index)
+                if identity.channel_storage is not None:
+                    channel.setdefault(identity.channel_storage, []).append(entry_index)
+                else:
+                    no_channel.append(entry_index)
+            buckets_by_tag[tag_key] = (explicit, channel, no_channel, entry_indices)
+        return read_entries, buckets_by_tag
+
+    @staticmethod
+    def _layout_candidate_indices(
+        write_identity: JournalIdentity,
+        read_entries: Sequence[tuple[int, JournalCallLayoutFact, JournalIdentity, JournalTag]],
+        bucket: tuple[
+            dict[tuple[str, str], list[int]],
+            dict[StorageIdentity, list[int]],
+            list[int],
+            list[int],
+        ],
+    ) -> list[int]:
+        explicit, channel, no_channel, entry_indices = bucket
+        candidates: list[int] = []
+        if write_identity.has_journal_name:
+            journal_node = write_identity.journal_node
+            journal_name = write_identity.journal_name
+            if journal_node is not None and journal_name is not None:
+                candidates.extend(explicit.get((journal_node, journal_name), ()))
+            if write_identity.channel_storage is not None:
+                candidates.extend(
+                    entry_index
+                    for entry_index in channel.get(write_identity.channel_storage, ())
+                    if not read_entries[entry_index][2].has_journal_name
+                )
+                candidates.extend(
+                    entry_index for entry_index in no_channel if not read_entries[entry_index][2].has_journal_name
+                )
+            else:
+                candidates.extend(
+                    entry_index for entry_index in entry_indices if not read_entries[entry_index][2].has_journal_name
+                )
+        elif write_identity.channel_storage is not None:
+            candidates.extend(channel.get(write_identity.channel_storage, ()))
+            candidates.extend(no_channel)
+        else:
+            candidates.extend(entry_indices)
+        return sorted(set(candidates))
+
     def build_layout_comparisons(self) -> None:
         writes = [fact for fact in self.journal_layouts if fact.role is JournalLayoutRole.WRITE_ENTRY]
         reads = [
@@ -3205,33 +3381,18 @@ class _FactBuilder:
             for fact in self.journal_layouts
             if fact.role in {JournalLayoutRole.READ_DESTINATION, JournalLayoutRole.FILTERED_DESTINATION}
         ]
+        read_entries, buckets_by_tag = self._layout_read_entries(reads)
         for write in writes:
-            write_key = (
-                write.call.owner,
-                write.call.source,
-                write.call.offset,
-                write.call.name,
-                write.call.instance_path,
-            )
-            tag = self.tag_by_call.get(write_key)
+            tag = self.tag_by_call.get(_layout_call_key(write))
             if tag is None:
                 continue
-            for read in reads:
-                read_key = (
-                    read.call.owner,
-                    read.call.source,
-                    read.call.offset,
-                    read.call.name,
-                    read.call.instance_path,
-                )
-                read_tag = self.tag_by_call.get(read_key)
-                if read_tag is None or not tag.matches(read_tag):
-                    continue
-                association = _associate_journals(
-                    self._canonical_journal_identity(write.journal),
-                    self._canonical_journal_identity(read.journal),
-                    tag,
-                )
+            bucket = buckets_by_tag.get(tag.key)
+            if bucket is None:
+                continue
+            write_identity = self._canonical_journal_identity(write.journal)
+            for entry_index in self._layout_candidate_indices(write_identity, read_entries, bucket):
+                _read_index, read, read_identity, _read_tag = read_entries[entry_index]
+                association = _associate_journals(write_identity, read_identity, tag)
                 if association.status is JournalAssociationStatus.DIFFERENT:
                     continue
                 if association.status is JournalAssociationStatus.UNRESOLVED:
@@ -3340,9 +3501,10 @@ def build_semantic_facts(
     call_sites: Sequence[SemanticCallSite],
     definitions: Sequence[ResolvedDefinition],
     instance_calls: Sequence[ResolvedCall] = (),
+    expanded_code_blocks: Sequence[tuple[str, tuple[str, ...], ModuleCode]] = (),
 ) -> SemanticFacts:
     """Build all journal and event facts from resolved call sites."""
-    builder = _FactBuilder.create(units, definitions)
+    builder = _FactBuilder.create(units, definitions, expanded_code_blocks)
     builder.instance_calls.extend(instance_calls)
     ordered_sites = sorted(
         call_sites,

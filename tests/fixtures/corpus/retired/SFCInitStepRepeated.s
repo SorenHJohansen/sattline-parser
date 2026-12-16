@@ -1,10 +1,9 @@
 "Syntax version 2.23, date: 2026-04-23-12:00:00.000 N"
 "Original file date: ---"
-"Program date: 2026-04-23-12:00:00.000, name: SFCInitStepNotFirst"
-(* INVALID: A SEQINITSTEP is not the first element of the sequence. The
-   sequence opens with a SEQSTEP; the initial step must be the very first
-   element so the sequence has a defined entry point.
-   Expected: strict syntax-check fails at stage "validation" (SL-V022). *)
+"Program date: 2026-04-23-12:00:00.000, name: SFCInitStepRepeated"
+(* RETIRED: A sequence declares two SEQINITSTEP blocks.
+   The former SL-V022 uniqueness check is retired.
+   Expected: parses and validates with no diagnostics. *)
 
 BasePicture Invocation
    ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0
@@ -16,12 +15,12 @@ LOCALVARIABLES
 ModuleDef
 ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
 ModuleCode
-   SEQUENCE NotFirst COORD 0.0, 0.0 OBJSIZE 1.0, 1.0
-      SEQSTEP StepA
+   SEQUENCE TwoInits COORD 0.0, 0.0 OBJSIZE 1.0, 1.0
+      SEQINITSTEP First
          ACTIVECODE
             Output = 0;
       SEQTRANSITION TrA WAIT_FOR True
-      SEQINITSTEP WrongOrder
+      SEQINITSTEP Second
          ACTIVECODE
             Output = 1;
       SEQTRANSITION TrDone WAIT_FOR True

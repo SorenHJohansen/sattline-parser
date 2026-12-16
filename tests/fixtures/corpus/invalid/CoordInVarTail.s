@@ -7,8 +7,7 @@
    Corrected 2026-10-01: the bare-name form is REJECTED by the real tool
    ("DefineSym Expected" at `InVar_ PanelX`). An InVar_/OutVar_ coordinate tail
    must name a quoted DefineSym; a bare identifier is not accepted here.
-   Expected: rejected by the parser.
-   Expected: strict syntax-check passes. *)
+   Expected: rejected by the parser. *)
 
 BasePicture Invocation
    ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0

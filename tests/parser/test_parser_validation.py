@@ -15,6 +15,7 @@ from lark.exceptions import UnexpectedInput
 
 from sattline_parser import parse_and_validate
 from sattline_parser import parse_source_text as parser_core_parse_source_text
+from sattline_parser.api import PARSE_FAILURES, parse_source_file
 from sattline_parser.grammar import constants as const
 from sattline_parser.models.ast_model import (
     BasePicture,
@@ -73,7 +74,6 @@ from sattline_parser.models.expressions import (
 )
 from sattline_parser.models.tails import LitStringTail, VarTail
 from sattline_parser.names import fold_identifier, identifiers_equal
-from sattline_parser.preprocessing.compressed import PreprocessError
 from sattline_parser.validation import validate_basepicture
 from sattline_parser.validation.builtins import (
     BUILTIN_DATATYPE_NAMES,
@@ -159,10 +159,10 @@ _INVALID_VALIDATION_FIXTURES: dict[str, str] = {
     "BadTimeLiteral": "SL-V012",
 }
 
-#: Fixtures for rules the real parser does NOT enforce. Kept as files so the
-#: retirement stays visible and re-testable: the code must emit nothing for
-#: these, because the editor refuses to CREATE such a declaration but its
-#: parser ACCEPTS the same source loaded from disk.
+#: Fixtures for rules the real parser does NOT enforce. They live under
+#: ``corpus/retired/`` so the retirement stays visible and re-testable: the code
+#: must emit nothing for these, because the editor refuses to CREATE such a
+#: declaration but its parser ACCEPTS the same source loaded from disk.
 _RETIRED_VALIDATION_FIXTURES: dict[str, str] = {
     "DuplicateVariableNames": "SL-V003",
     "InitValueTypeMismatch": "SL-V008",
@@ -199,11 +199,9 @@ def _corpus(path: str) -> pathlib.Path:
     return _repo_path("tests", "fixtures", "corpus", path)
 
 
-def _raw(p: pathlib.Path) -> str:
-    try:
-        return p.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        return p.read_text(encoding="latin-1")
+def _parsed(path: pathlib.Path) -> tuple[BasePicture, tuple[Diagnostic, ...]]:
+    picture = parse_source_file(path, log_failures=False)
+    return picture, validate_basepicture(picture)
 
 
 def _var(
@@ -235,7 +233,7 @@ def _base_picture() -> BasePicture:
 
 def test_invalid_validation_fixtures_report_expected_codes() -> None:
     for stem, expected_code in _INVALID_VALIDATION_FIXTURES.items():
-        bp, diagnostics = parse_and_validate(_raw(_corpus(f"invalid/{stem}.s")))
+        bp, diagnostics = _parsed(_corpus(f"invalid/{stem}.s"))
         codes = {d.code.value for d in diagnostics}
         assert DiagnosticCode(expected_code) in {d.code for d in diagnostics}, f"{stem}: got {sorted(codes)}"
         assert bp is not None
@@ -249,7 +247,8 @@ def test_retired_validation_fixtures_report_nothing() -> None:
     ``RETIRED_CODES``.
     """
     for stem, expected_code in _RETIRED_VALIDATION_FIXTURES.items():
-        bp, diagnostics = parse_and_validate(_raw(_corpus(f"invalid/{stem}.s")))
+        group = "invalid" if stem in {"BadBareDurationString", "BadBareTimeString"} else "retired"
+        bp, diagnostics = _parsed(_corpus(f"{group}/{stem}.s"))
         codes = sorted({d.code.value for d in diagnostics})
         assert expected_code not in codes, f"{stem}: still reports {expected_code} (all: {codes})"
         assert bp is not None
@@ -264,11 +263,12 @@ def test_every_retired_code_is_documented_and_actually_unemitted() -> None:
     retired_values = {code.value for code in RETIRED_CODES}
     assert retired_values, "RETIRED_CODES must not be empty"
 
-    for subdir in ("valid", "edge_cases", "invalid"):
-        for path in sorted(_corpus(subdir).glob("*.s")):
+    for subdir in ("valid", "edge_cases", "retired", "semantic"):
+        directory = _corpus(subdir) if subdir != "semantic" else _repo_path("tests", "fixtures", "semantic")
+        for path in sorted(directory.glob("*.s")):
             try:
-                _bp, diagnostics = parse_and_validate(_raw(path))
-            except (UnexpectedInput, PreprocessError):
+                _bp, diagnostics = _parsed(path)
+            except PARSE_FAILURES:
                 # Parse- or decode-rejected files never reach validation, so they
                 # cannot leak a retired code either.
                 continue
@@ -277,21 +277,36 @@ def test_every_retired_code_is_documented_and_actually_unemitted() -> None:
 
 
 def test_cross_module_contract_mismatch_flagged() -> None:
-    _bp, diagnostics = parse_and_validate(_raw(_corpus("invalid/CrossModuleContractMismatch.s")))
+    _bp, diagnostics = _parsed(_corpus("invalid/CrossModuleContractMismatch.s"))
     assert "SL-V027" in {d.code.value for d in diagnostics}
     assert any("EnableFlag" in d.message and "CounterValue" in d.message for d in diagnostics)
 
 
 def test_parse_rejected_fixtures_still_raise_parse_errors() -> None:
     for stem in _PARSE_REJECTED_FIXTURES:
-        with pytest.raises(UnexpectedInput):
-            parser_core_parse_source_text(_raw(_corpus(f"invalid/{stem}.s")))
+        with pytest.raises(PARSE_FAILURES):
+            parse_source_file(_corpus(f"invalid/{stem}.s"), log_failures=False)
 
 
-def test_valid_and_edge_corpus_have_no_validation_diagnostics() -> None:
-    for subdir in ("valid", "edge_cases"):
+def test_ambiguous_sequence_fork_target_reports_message_and_span() -> None:
+    _bp, diagnostics = _parsed(_corpus("invalid/AmbiguousForkTarget.s"))
+    ambiguous = [d for d in diagnostics if d.code is DiagnosticCode.SEQUENCE_AMBIGUOUS_FORK_TARGET]
+    assert len(ambiguous) == 1
+    diagnostic = ambiguous[0]
+    assert diagnostic.message == "SEQFORK target 'TrSame' is declared more than once in the module"
+    assert diagnostic.span is not None
+    assert (diagnostic.span.line, diagnostic.span.column) == (25, 7)
+
+
+def test_unambiguous_sequence_fork_target_is_accepted() -> None:
+    _bp, diagnostics = _parsed(_corpus("valid/OpenSequenceSeqFork.s"))
+    assert DiagnosticCode.SEQUENCE_AMBIGUOUS_FORK_TARGET not in {d.code for d in diagnostics}
+
+
+def test_valid_edge_and_retired_corpus_have_no_validation_diagnostics() -> None:
+    for subdir in ("valid", "edge_cases", "retired"):
         for path in sorted(_corpus(subdir).glob("*.s")):
-            bp, diagnostics = parse_and_validate(_raw(path))
+            bp, diagnostics = _parsed(path)
             assert diagnostics == (), f"{subdir}/{path.name}: {[(d.code.value, d.message) for d in diagnostics]}"
             assert bp is not None
 
@@ -304,7 +319,7 @@ def test_valid_and_edge_corpus_have_no_validation_diagnostics() -> None:
 
 
 def _codes(subdir: str, stem: str) -> set[str]:
-    return {d.code.value for d in parse_and_validate(_raw(_corpus(f"{subdir}/{stem}.s")))[1]}
+    return {d.code.value for d in _parsed(_corpus(f"{subdir}/{stem}.s"))[1]}
 
 
 def test_temporal_comparisons_reject_numeric_and_temporal_operands() -> None:
@@ -1758,7 +1773,7 @@ def test_operand_rule_rejects_temporal_against_numeric_and_temporal() -> None:
 
 def test_operand_diagnostics_point_at_each_operand_not_the_whole_comparison() -> None:
     """Each operand finding carries its own span and names its operand."""
-    _bp, diagnostics = parse_and_validate(_raw(_corpus("invalid/TemporalVsTemporalCompare.s")))
+    _bp, diagnostics = _parsed(_corpus("invalid/TemporalVsTemporalCompare.s"))
     operand_findings = [d for d in diagnostics if d.code is DiagnosticCode.OPERAND_NOT_NUMERIC]
 
     assert len(operand_findings) == 12

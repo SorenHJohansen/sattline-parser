@@ -7,6 +7,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Protocol, runtime_checkable
 
 import pytest
 from lark import Token, Tree
@@ -40,6 +41,7 @@ from sattline_parser.preprocessing.compressed import (
     decode_compressed,
 )
 from sattline_parser.source_document import (
+    GENERATED,
     SourceDocument,
     is_remapped,
     remap_parse_error,
@@ -64,9 +66,18 @@ from sattline_parser.transformer._sfc_mixin import SFCMixin
 from sattline_parser.transformer._tokens_mixin import TokensMixin
 from sattline_parser.transformer.sl_transformer import SLTransformer
 
-from .._typing_support import invalid_value
+from .._typing_support import assert_isinstance, invalid_value
 from ._parser_core_test_support import _GraphicsHarness, _meta, _repo_path, _SFCHarness
 from .test_parser_core_provenance import _COMPRESSED
+
+
+@runtime_checkable
+class _FuzzerTarget(Protocol):
+    def test_one_input(self, data: bytes) -> None: ...
+
+
+def _load_fuzzer(name: str) -> _FuzzerTarget:
+    return assert_isinstance(importlib.import_module(f"fuzzing.{name}"), _FuzzerTarget)
 
 
 class _LineError(ValueError):
@@ -382,7 +393,17 @@ def test_is_expected_parse_error_public_wrapper() -> None:
 # ---- Atheris fuzzer entry modules ----
 
 
-@pytest.mark.parametrize("module_name", ["decode_fuzzer", "parser_fuzzer"])
+@pytest.mark.parametrize(
+    "module_name",
+    [
+        "companions_fuzzer",
+        "decode_fuzzer",
+        "format_fuzzer",
+        "parser_fuzzer",
+        "project_fuzzer",
+        "validate_fuzzer",
+    ],
+)
 def test_fuzzer_entry_modules(monkeypatch: pytest.MonkeyPatch, module_name: str) -> None:
     calls: list[str] = []
 
@@ -403,28 +424,64 @@ def test_fuzzer_entry_modules(monkeypatch: pytest.MonkeyPatch, module_name: str)
 
 
 def test_decode_fuzzer_absorbs_only_expected_preprocess_errors() -> None:
-    # Lazy import: the target module imports optional atheris at module scope.
-    from fuzzing import decode_fuzzer  # noqa: PLC0415
+    decode_fuzzer = _load_fuzzer("decode_fuzzer")
 
     # Unknown marker -> PreprocessError -> absorbed, no crash.
     decode_fuzzer.test_one_input(b"#00")
-    # Plain text -> no error.
+    # Plain text -> decodes and preprocesses with no error.
     decode_fuzzer.test_one_input(b"just text")
+    # Undecodable cp1252 bytes outside a comment -> UnicodeError -> absorbed.
+    decode_fuzzer.test_one_input(b"\x81\x81")
+    # A coded prefix with malformed framing is a typed PreprocessError.
+    decode_fuzzer.test_one_input(b"\x803.1")
+
+
+def test_decode_fuzzer_propagates_internal_exceptions(monkeypatch: pytest.MonkeyPatch) -> None:
+    decode_fuzzer = _load_fuzzer("decode_fuzzer")
+
+    def _explode(_text: str) -> object:
+        raise RuntimeError("internal decoder failure")
+
+    monkeypatch.setattr("fuzzing.decode_fuzzer.preprocess_source", _explode)
+    with pytest.raises(RuntimeError, match="internal decoder failure"):
+        decode_fuzzer.test_one_input(b"just text")
 
 
 def test_parser_fuzzer_propagates_internal_exceptions(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Lazy import: the target module imports optional atheris at module scope.
-    from fuzzing import parser_fuzzer  # noqa: PLC0415
+    parser_fuzzer = _load_fuzzer("parser_fuzzer")
 
     class InternalTransformerError(ValueError):
         pass
 
-    def _explode(_source: str, **kwargs: object) -> object:
+    def _explode(_data: bytes, **kwargs: object) -> object:
         raise InternalTransformerError("internal transformer failure")
 
-    monkeypatch.setattr(parser_fuzzer, "parse_source_text", _explode)
+    monkeypatch.setattr("fuzzing.parser_fuzzer.parse_source_bytes", _explode)
     with pytest.raises(InternalTransformerError, match="internal transformer failure"):
         parser_fuzzer.test_one_input(b"anything")
+
+
+def test_parser_fuzzer_absorbs_invalid_bytes_and_parses_valid_bytes() -> None:
+    parser_fuzzer = _load_fuzzer("parser_fuzzer")
+
+    parser_fuzzer.test_one_input(b"\x81\x81")
+    parser_fuzzer.test_one_input(b"garbage")
+
+
+def test_validate_format_companion_and_project_fuzz_targets_smoke() -> None:
+    for name in ("companions_fuzzer", "format_fuzzer", "project_fuzzer", "validate_fuzzer"):
+        _load_fuzzer(name).test_one_input(b"garbage")
+
+
+def test_companions_fuzzer_propagates_internal_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    companions_fuzzer = _load_fuzzer("companions_fuzzer")
+
+    def _explode(_text: str) -> object:
+        raise RuntimeError("internal graphics failure")
+
+    monkeypatch.setattr("fuzzing.companions_fuzzer.parse_graphics_text", _explode)
+    with pytest.raises(RuntimeError, match="internal graphics failure"):
+        companions_fuzzer.test_one_input(b"garbage")
 
 
 def test_parameter_mapping_str_variable_source() -> None:
@@ -458,27 +515,27 @@ def test_source_document_map_position_negative_returns_none() -> None:
 
 
 def test_source_document_map_position_fully_generated_anchors_to_zero() -> None:
-    doc = SourceDocument("X", "GGG", (-1, -1, -1))
+    doc = SourceDocument("X", "GGG", (GENERATED, GENERATED, GENERATED))
     assert doc.map_position(0) == 0
     assert doc.map_position(2) == 0
 
 
 def test_source_document_map_range_fully_generated_uses_whole_original() -> None:
-    doc = SourceDocument("hello", "GGGGG", (-1, -1, -1, -1, -1))
+    doc = SourceDocument("hello", "GGGGG", (GENERATED, GENERATED, GENERATED, GENERATED, GENERATED))
     assert doc.map_range(0, 5) == (0, 5)
-    doc2 = SourceDocument("hello world", "GGGGG", (-1, -1, -1, -1, -1))
+    doc2 = SourceDocument("hello world", "GGGGG", (GENERATED, GENERATED, GENERATED, GENERATED, GENERATED))
     assert doc2.map_range(0, 5) == (0, 11)
 
 
 def test_source_document_map_range_generated_suffix_walks_forward() -> None:
     # "ab" original, normalized "abGG" where "GG" is generated.
-    doc = SourceDocument("ab", "abGG", (0, 1, -1, -1))
+    doc = SourceDocument("ab", "abGG", (0, 1, GENERATED, GENERATED))
     assert doc.map_range(2, 4) == (1, 2)
     # Fully generated range extends to the end of the original text.
-    doc2 = SourceDocument("abc", "GGG", (-1, -1, -1))
+    doc2 = SourceDocument("abc", "GGG", (GENERATED, GENERATED, GENERATED))
     assert doc2.map_range(0, 3) == (0, 3)
     # Forward walk passes over a generated char before finding a mapped anchor.
-    doc3 = SourceDocument("A", "XGG", (0, -1, -1))
+    doc3 = SourceDocument("A", "XGG", (0, GENERATED, GENERATED))
     assert doc3.map_range(1, 2) == (0, 1)
 
 
@@ -495,7 +552,7 @@ def test_source_document_map_range_spanning_deleted_text_includes_deleted_region
 
 def test_source_document_map_range_with_generated_text_anchors() -> None:
     # generated "G" between real "X" and "Y": "XY" -> "XGY".
-    doc = SourceDocument("XY", "XGY", (0, -1, 1))
+    doc = SourceDocument("XY", "XGY", (0, GENERATED, 1))
     assert doc.map_range(0, 3) == (0, 2)
     assert doc.map_range(0, 1) == (0, 1)
     assert doc.map_range(2, 3) == (1, 2)
@@ -503,7 +560,7 @@ def test_source_document_map_range_with_generated_text_anchors() -> None:
 
 def test_source_document_map_range_ending_at_eof_maps_to_original_boundary() -> None:
     # Trailing generated ";" must not extend the range past the last real char.
-    doc = SourceDocument("ENDDEF", "ENDDEF;", (0, 1, 2, 3, 4, 5, -1))
+    doc = SourceDocument("ENDDEF", "ENDDEF;", (0, 1, 2, 3, 4, 5, GENERATED))
     assert doc.map_range(0, 7) == (0, 6)
     assert doc.map_range(0, 6) == (0, 6)
     # A fully-real text ending at EOF maps to the full original range.
@@ -518,7 +575,7 @@ def test_source_document_map_range_empty_ranges_map_to_zero_width_boundary() -> 
     assert doc.map_range(0, 0) == (0, 0)
     assert doc.map_range(2, 2) == (2, 2)
     # Empty range at EOF over trailing generated text anchors to the boundary.
-    doc2 = SourceDocument("ENDDEF", "ENDDEF;", (0, 1, 2, 3, 4, 5, -1))
+    doc2 = SourceDocument("ENDDEF", "ENDDEF;", (0, 1, 2, 3, 4, 5, GENERATED))
     assert doc2.map_range(7, 7) == (6, 6)
     # Inverted (norm_start > norm_end) ranges are treated as empty.
     assert doc.map_range(3, 1) == (3, 3)
@@ -532,12 +589,12 @@ def test_source_document_map_position_maps_eof_to_original_boundary() -> None:
     assert doc.map_position(2) == 2  # EOF boundary, not the last char (1)
     assert doc.map_position(100) == 2
     # Trailing generated characters: the boundary is after the last REAL char.
-    doc2 = SourceDocument("X", "XGG", (0, -1, -1))
+    doc2 = SourceDocument("X", "XGG", (0, GENERATED, GENERATED))
     assert doc2.map_position(3) == 1
     doc3 = SourceDocument("ENDDEF;", "ENDDEF", (0, 1, 2, 3, 4, 5))
     assert doc3.map_position(6) == 6
     # Fully generated text: no real anchor exists, so the boundary is 0.
-    doc4 = SourceDocument("X", "GG", (-1, -1))
+    doc4 = SourceDocument("X", "GG", (GENERATED, GENERATED))
     assert doc4.map_position(2) == 0
     empty = SourceDocument("", "", ())
     assert empty.map_position(0) == 0
@@ -598,7 +655,7 @@ def test_remap_parse_error_remaps_token_end_fields() -> None:
 
 def test_remap_tree_handles_negative_token_positions() -> None:
     # A token with a negative start_pos cannot be mapped; the walk must not crash.
-    doc = SourceDocument("abcdef", "Xbcdef!", (0, 1, 2, 3, 4, 5, -1))
+    doc = SourceDocument("abcdef", "Xbcdef!", (0, 1, 2, 3, 4, 5, GENERATED))
     tree: Tree[Token] = Tree("wrapper", [Token("NAME", "x", start_pos=-5, end_pos=-4)])
     remap_tree_to_original(tree, doc)
     token = tree.children[0]
@@ -607,7 +664,7 @@ def test_remap_tree_handles_negative_token_positions() -> None:
 
 
 def test_remap_tree_skips_tokens_without_positions() -> None:
-    doc = SourceDocument("abcdef", "Xbcdef!", (0, 1, 2, 3, 4, 5, -1))
+    doc = SourceDocument("abcdef", "Xbcdef!", (0, 1, 2, 3, 4, 5, GENERATED))
     tree: Tree[Token] = Tree("wrapper", [Token("NAME", "x")])
     remap_tree_to_original(tree, doc)
     token = tree.children[0]
@@ -616,7 +673,7 @@ def test_remap_tree_skips_tokens_without_positions() -> None:
 
 
 def test_remap_tree_handles_negative_meta_positions() -> None:
-    doc = SourceDocument("abcdef", "Xbcdef!", (0, 1, 2, 3, 4, 5, -1))
+    doc = SourceDocument("abcdef", "Xbcdef!", (0, 1, 2, 3, 4, 5, GENERATED))
     tree: Tree[Token] = Tree("wrapper", [Token("NAME", "x", start_pos=0, end_pos=1)])
     tree.meta.start_pos = -3
     tree.meta.end_pos = -2
@@ -710,9 +767,9 @@ def test_decode_keeps_a_literal_nul_sequence_as_text() -> None:
 
 
 def test_compressed_golden_file_decodes() -> None:
-    """The compressed golden file decodes all markers without error."""
-    golden = _repo_path("tests", "fixtures", "CompressedFullGrammar.s")
-    text = golden.read_text(encoding="latin-1")
+    """The compressed corpus fixture decodes all markers without error."""
+    golden = _repo_path("tests", "fixtures", "corpus", "valid", "CompressedFullGrammar.s")
+    text = parser_api.decode_source_bytes(golden.read_bytes())
     decoded = decode_compressed(text, SCANNER_TOKENS)
     assert "TestCompress" in decoded
     assert "SUBSEQSTEP" in decoded
@@ -720,8 +777,8 @@ def test_compressed_golden_file_decodes() -> None:
 
 
 def test_uncompressed_golden_file_parses() -> None:
-    golden = _repo_path("tests", "fixtures", "UnCompressedFullGrammar.s")
-    bp = parser_core_parse_source_text(golden.read_text(encoding="latin-1"))
+    golden = _repo_path("tests", "fixtures", "corpus", "valid", "UnCompressedFullGrammar.s")
+    bp = parser_api.parse_source_file(golden, log_failures=False)
     assert bp.header.name == "BasePicture"
 
 

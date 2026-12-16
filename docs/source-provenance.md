@@ -43,7 +43,7 @@ equals `len(normalized_text)`, and it is `None` for an identity document, where
 there is nothing to map. Each entry is either:
 
 - a real original offset (`>= 0`), or
-- `GENERATED`, the first-class sentinel `Generated(-1)`.
+- `GENERATED`, the first-class sentinel `Generated()` whose `int` value is `-1`.
 
 The constructor validates the map: every real entry must be an offset inside
 `original_text`, and the real entries must strictly increase, because that is
@@ -237,9 +237,13 @@ not in any rewritten intermediate text.
 
 `preprocessing/scanner_tokens.json` is the scanner enum: the ordinal `n` is
 encoded as `'#' + chr(48 + n // 16) + chr(48 + n % 16)` and the row `id` is
-`n + 8`. The table covers keywords and operators; literal source text is
-emitted unencoded. A code is added only with a fixture that decodes it, because
-the ordinal alone does not prove which word an export used.
+`n + 8`. The table covers the keyword and operator tokens that have observed
+encoded rows; literal source text is emitted unencoded. A few grammar
+operators and punctuation characters, including `+`, `-`, `/`, and `;`, have no
+scanner row: a compressed document writes them literally, and an invented
+`#NN` code for one is an unknown marker and raises `PreprocessError`. A code is
+added only with a fixture that decodes it, because the ordinal alone does not
+prove which word an export used.
 
 Two grammar keywords have no row: `EQUATIONS` and `IntObjPickButton`. No encoded
 form of them has been observed, and the ordinal alone would not prove the word,

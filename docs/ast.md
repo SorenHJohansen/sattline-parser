@@ -427,9 +427,9 @@ The `Layer_` entry is a plain `int`, while a literal body value keeps the
 span-carrying `IntLiteral` the token coerces to. The two are different
 constructs, and `type(entry) is int` is how a reader tells them apart.
 
-`InteractObject.type` is the interactor keyword exactly as written, for every
-interactor: `ComBut_`, `OptBut_`, `CheckBox_`, `TextBox_`, `MenuInteract`,
-`SimpleInteract`, `ComButProc_`, `ProcedureInteract`, or a free-form name. The
+`InteractObject.type` is the interactor keyword exactly as written: the grammar
+accepts the fixed spellings `ComBut_`, `OptBut_`, `CheckBox_`, `TextBox_`,
+`MenuInteract`, `SimpleInteract`, `ComButProc_`, and `ProcedureInteract`. The
 two procedure spellings are kept apart because the source wrote different
 keywords and their effect is not modelled. `InteractObject.kind` is that
 spelling folded through the language identifier table (`fold_identifier`, which
@@ -1030,8 +1030,8 @@ for event in walk(picture):
 A `VarTail` whose value is a `LitStringTail` is a quoted symbol, not a variable
 path, so the collector skips it.
 
-The non-node keys (`coords`, `segment_point`, `polygon_type`, `layer`, `enable`,
-`text_vars`, and `layers`) stay in the order tuple so a new property forces a
+The non-node keys (`coords`, `segment_point`, `polygon_type`, `layer`,
+`enable`, and `layers`) stay in the order tuple so a new property forces a
 walker decision, but they produce no nodes. `text_vars` holds `VarRef` values,
 which are nodes, and the walk visits them after the clauses.
 
@@ -1094,7 +1094,9 @@ doubled. The SFC
 renderer chooses the closing keyword from the node kind, so a `SUBSEQSTEP`
 renders `Substep ... EndSubstep` while a `SUBSEQUENCE` renders
 `Subsequence ... EndSubsequence`. The SFC labels are display text, not source
-keywords; only `format_expr` output is round-trip parseable.
+keywords. `format_source` writes whole-file source that parses back to an equal
+tree, and `format_expr` writes expressions and statements in parseable source
+spelling; `format_seq_nodes` is display text.
 
 Every reference that the grammar spells as a `variable_name`, including
 `ModuleHeader.groupconn` and the source side of a `ParameterMapping`, is

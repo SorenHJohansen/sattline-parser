@@ -276,6 +276,7 @@ class _RawReference:
     target_name: str | None = None
     namespace: DefinitionNamespace | None = None
     tree_record: _TreeRecord | None = None
+    mapping_target: bool = False
 
 
 @dataclass(slots=True)
@@ -421,6 +422,7 @@ class ProjectIndex:
         self._unit_by_mapping: dict[str, str] = {}
         self._mapping_by_unit: dict[str, str] = {}
         self._program_by_unit: dict[str, SattLineProgram] = {}
+        self._unit_by_folded: dict[str, str] = {}
         for mapping_key, program in ordered:
             unit_key = UnitIdentity.of(program.name).key
             if unit_key in self._program_by_unit:
@@ -428,6 +430,11 @@ class ProjectIndex:
             self._unit_by_mapping[mapping_key] = unit_key
             self._mapping_by_unit[unit_key] = mapping_key
             self._program_by_unit[unit_key] = program
+            self._unit_by_folded.setdefault(fold_identifier(unit_key), unit_key)
+            self._unit_by_folded.setdefault(fold_identifier(program.name), unit_key)
+        self._merge_view_cache: dict[str, OrderedMergeView] = {}
+        self._loading_closure_cache: dict[str, frozenset[str]] = {}
+        self._definition_suffix_cache: dict[tuple[str, SymbolKind | None], tuple[ResolvedDefinition, ...]] = {}
         self._dependency_entries = dependency_entries_from_programs(
             self._programs,
             resolve_spelling=resolve_spelling,
@@ -462,6 +469,9 @@ class ProjectIndex:
         self._contexts.clear()
         self._definitions_by_node_id.clear()
         self._definitions_by_location.clear()
+        self._finalize_index()
+
+    def _finalize_index(self) -> None:
         self._definitions = self._sorted_definitions()
         defs_by_name: dict[str, list[ResolvedDefinition]] = {}
         for definition in self._definitions:
@@ -469,6 +479,15 @@ class ProjectIndex:
         self._definitions_by_name: dict[str, tuple[ResolvedDefinition, ...]] = {
             key: tuple(value) for key, value in defs_by_name.items()
         }
+        self._finalize_definition_indexes()
+        self._finalize_references()
+        self._finalize_calls()
+        self._canonical_sources: dict[str, str] = {}
+        for source in self._source_aliases.values():
+            self._canonical_sources.setdefault(_normalize_file_key(source), source)
+        self._index_storage_views()
+
+    def _finalize_references(self) -> None:
         unique_references = {
             (
                 ref.owner,
@@ -498,10 +517,20 @@ class ProjectIndex:
         )
         self._references_list = list(self._references)
         refs_by_target: dict[str, list[ResolvedReference]] = {}
+        refs_by_source: dict[str, list[ResolvedReference]] = {}
         for reference in self._references:
             if reference.target_key is not None:
                 refs_by_target.setdefault(reference.target_key, []).append(reference)
+            refs_by_source.setdefault(reference.source, []).append(reference)
         self._reference_map = {key: tuple(value) for key, value in refs_by_target.items()}
+        self._references_by_source: dict[str, tuple[ResolvedReference, ...]] = {
+            key: tuple(value) for key, value in refs_by_source.items()
+        }
+        self._references_by_text: dict[str, list[ResolvedReference]] = {}
+        for reference in self._references:
+            self._references_by_text.setdefault(fold_identifier(reference.text), []).append(reference)
+
+    def _finalize_calls(self) -> None:
         unique_calls = {
             (
                 call.owner,
@@ -521,9 +550,49 @@ class ProjectIndex:
             )
         )
         self._calls_list = list(self._calls)
-        self._references_by_text: dict[str, list[ResolvedReference]] = {}
-        for reference in self._references:
-            self._references_by_text.setdefault(fold_identifier(reference.text), []).append(reference)
+        calls_by_source: dict[str, list[ResolvedCall]] = {}
+        calls_by_name: dict[str, list[ResolvedCall]] = {}
+        for call in self._calls:
+            calls_by_source.setdefault(call.source, []).append(call)
+            calls_by_name.setdefault(fold_identifier(call.name), []).append(call)
+        self._calls_by_source: dict[str, tuple[ResolvedCall, ...]] = {
+            key: tuple(value) for key, value in calls_by_source.items()
+        }
+        self._calls_by_folded_name: dict[str, tuple[ResolvedCall, ...]] = {
+            key: tuple(value) for key, value in calls_by_name.items()
+        }
+
+    def _finalize_definition_indexes(self) -> None:
+        defs_by_owner: dict[str, list[ResolvedDefinition]] = {}
+        defs_by_source: dict[str, list[ResolvedDefinition]] = {}
+        folded_definitions: list[tuple[ResolvedDefinition, str, str]] = []
+        for definition in self._definitions:
+            defs_by_owner.setdefault(definition.owner, []).append(definition)
+            defs_by_source.setdefault(definition.source, []).append(definition)
+            folded_definitions.append(
+                (definition, fold_identifier(definition.name), fold_identifier(definition.display_path))
+            )
+        self._definitions_by_owner: dict[str, tuple[ResolvedDefinition, ...]] = {
+            key: tuple(value) for key, value in defs_by_owner.items()
+        }
+        self._definitions_by_source: dict[str, tuple[ResolvedDefinition, ...]] = {
+            key: tuple(value) for key, value in defs_by_source.items()
+        }
+        self._folded_definitions = tuple(folded_definitions)
+
+    def _index_storage_views(self) -> None:
+        instances_by_unit: dict[str, list[ExpandedModuleInstance]] = {}
+        locations_by_unit: dict[str, list[StorageLocation]] = {}
+        unresolved_by_unit: dict[str, list[StorageUnresolvedFact]] = {}
+        for item in self._storage_inventory.instances:
+            instances_by_unit.setdefault(item.unit, []).append(item)
+        for location in self._storage_inventory.locations:
+            locations_by_unit.setdefault(location.unit, []).append(location)
+        for fact in self._storage_inventory.unresolved:
+            unresolved_by_unit.setdefault(fact.unit, []).append(fact)
+        self._storage_instances_by_unit = {key: tuple(value) for key, value in instances_by_unit.items()}
+        self._storage_locations_by_unit = {key: tuple(value) for key, value in locations_by_unit.items()}
+        self._storage_unresolved_by_unit = {key: tuple(value) for key, value in unresolved_by_unit.items()}
 
     def _init_type_graph_caches(self) -> None:
         self._type_graphs: dict[str, TypeGraph] = {}
@@ -535,14 +604,10 @@ class ProjectIndex:
         if unit in self._program_by_unit:
             return unit
         folded = fold_identifier(unit)
-        for unit_key, program in self._program_by_unit.items():
-            if unit_key == folded or fold_identifier(program.name) == folded:
-                return unit_key
-        for mapping_key, unit_key in self._unit_by_mapping.items():
-            program = self._programs[mapping_key]
-            if mapping_key == unit or fold_identifier(program.name) == folded:
-                return unit_key
-        return None
+        found = self._unit_by_folded.get(folded)
+        if found is not None:
+            return found
+        return self._unit_by_mapping.get(unit)
 
     def _register_alias(self, alias: str, canonical: str) -> None:
         self._source_aliases.setdefault(_normalize_file_key(alias), canonical)
@@ -696,6 +761,9 @@ class ProjectIndex:
             call_sites=(*generic_sites, *instance_sites),
             definitions=tuple(self._definitions_list),
             instance_calls=tuple(site.call for site in instance_sites),
+            expanded_code_blocks=tuple(
+                (block.owner, block.module_path, block.modulecode) for block in expansion.code_blocks
+            ),
         )
 
     def _project_record_resolver(self, type_name: str, owner: OwnerKey) -> RecordDef | None:
@@ -785,7 +853,7 @@ class ProjectIndex:
         counter_key = (
             kind.value,
             fold_identifier(name),
-            ".".join((*module_path, *field_path)),
+            "/".join(fold_identifier(segment) for segment in (*module_path, *field_path)),
         )
         ordinal = ctx.key_counts.get(counter_key, 0)
         ctx.key_counts[counter_key] = ordinal + 1
@@ -1149,6 +1217,7 @@ class ProjectIndex:
                     line=mapping.span.line,
                     column=mapping.span.column,
                 )
+        mapping = next((item for item in reversed(parents) if isinstance(item, ParameterMapping)), None)
         ctx.raw_references.append(
             _RawReference(
                 unit_key=ctx.unit_key,
@@ -1162,6 +1231,7 @@ class ProjectIndex:
                 ref=node,
                 scope=scope,
                 global_start_scope=global_scope,
+                mapping_target=mapping is not None and mapping.target is node,
             )
         )
 
@@ -1313,6 +1383,7 @@ class ProjectIndex:
                 raw.ref,
                 raw.scope,
                 raw.global_start_scope,
+                mapping_target=raw.mapping_target,
             )
         reference = self._make_reference(ctx, raw, target_key, reason)
         self._references_list.append(reference)
@@ -1388,6 +1459,8 @@ class ProjectIndex:
         ref: VarRef | None,
         scope: Scope | None,
         global_start_scope: Scope | None = None,
+        *,
+        mapping_target: bool = False,
     ) -> tuple[str | None, UnresolvedReason | None]:
         if ref is None or scope is None:
             return None, UnresolvedReason.NO_SELECTED_OWNER
@@ -1397,6 +1470,9 @@ class ProjectIndex:
         match: tuple[Scope, Variable] | None
         if global_start_scope is not None:
             match = self._lookup_global(global_start_scope, segments[0])
+        elif mapping_target and scope.kind is ScopeKind.FRAME:
+            declared = scope.declarations.get(segments[0].folded)
+            match = (scope, declared) if declared is not None else None
         else:
             match = scope.lookup_declaration(segments[0])
         if match is None:
@@ -1725,15 +1801,18 @@ class ProjectIndex:
         end of the display path.
         """
         folded_suffix = fold_identifier(suffix)
-        matches: list[ResolvedDefinition] = []
-        for definition in self._definitions:
-            if kind is not None and definition.kind is not kind:
-                continue
-            folded_name = fold_identifier(definition.name)
-            folded_path = fold_identifier(definition.display_path)
-            if folded_name.endswith(folded_suffix) or folded_path.endswith(folded_suffix):
-                matches.append(definition)
-        return tuple(matches)
+        cache_key = (folded_suffix, kind)
+        cached = self._definition_suffix_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        matches = tuple(
+            definition
+            for definition, folded_name, folded_path in self._folded_definitions
+            if (kind is None or definition.kind is kind)
+            and (folded_name.endswith(folded_suffix) or folded_path.endswith(folded_suffix))
+        )
+        self._definition_suffix_cache[cache_key] = matches
+        return matches
 
     def definitions_at(
         self,
@@ -1751,8 +1830,8 @@ class ProjectIndex:
             return ()
         return tuple(
             definition
-            for definition in self._definitions
-            if definition.source == source and _span_contains(definition.span, line, column)
+            for definition in self._definitions_by_source.get(source, ())
+            if _span_contains(definition.span, line, column)
         )
 
     def references_to(self, key: str) -> tuple[ResolvedReference, ...]:
@@ -1771,8 +1850,8 @@ class ProjectIndex:
             return ()
         return tuple(
             reference
-            for reference in self._references
-            if reference.source == source and _span_contains(reference.span, line, column)
+            for reference in self._references_by_source.get(source, ())
+            if _span_contains(reference.span, line, column)
         )
 
     def usages_of(
@@ -1793,15 +1872,14 @@ class ProjectIndex:
 
     def calls_by_name(self, name: str) -> tuple[ResolvedCall, ...]:
         """Calls whose written name matches *name* under the language fold."""
-        folded = fold_identifier(name)
-        return tuple(call for call in self._calls if fold_identifier(call.name) == folded)
+        return self._calls_by_folded_name.get(fold_identifier(name), ())
 
     def calls_by_file(self, file_key: str) -> tuple[ResolvedCall, ...]:
         """Calls whose source file matches *file_key*."""
         source = self._resolve_file_key(file_key)
         if source is None:
             return ()
-        return tuple(call for call in self._calls if call.source == source)
+        return self._calls_by_source.get(source, ())
 
     def defined_names(self, *, kind: SymbolKind | None = None) -> tuple[str, ...]:
         """Every defined spelling that has at least one declaration site."""
@@ -1819,10 +1897,7 @@ class ProjectIndex:
         normalized = _normalize_file_key(file_key)
         if normalized in self._source_aliases:
             return self._source_aliases[normalized]
-        for source in set(self._source_aliases.values()):
-            if _normalize_file_key(source) == normalized:
-                return source
-        return None
+        return self._canonical_sources.get(normalized)
 
     def target_view(self, unit: str) -> TargetView:
         """The ordered target view for *unit*."""
@@ -1859,10 +1934,12 @@ class ProjectIndex:
     def storage_inventory_for(self, unit: str) -> StorageInventory:
         """The expanded storage inventory restricted to one loaded unit."""
         unit_key = self._optional_unit_key(unit)
+        if unit_key is None:
+            return self._storage_inventory
         return StorageInventory(
-            instances=tuple(item for item in self._storage_inventory.instances if item.unit == unit_key),
-            locations=tuple(item for item in self._storage_inventory.locations if item.unit == unit_key),
-            unresolved=tuple(item for item in self._storage_inventory.unresolved if item.unit == unit_key),
+            instances=self._storage_instances_by_unit.get(unit_key, ()),
+            locations=self._storage_locations_by_unit.get(unit_key, ()),
+            unresolved=self._storage_unresolved_by_unit.get(unit_key, ()),
         )
 
     def expanded_module_instances(
@@ -1873,21 +1950,21 @@ class ProjectIndex:
         unit_key = self._optional_unit_key(unit)
         if unit_key is None:
             return self._storage_inventory.instances
-        return tuple(item for item in self._storage_inventory.instances if item.unit == unit_key)
+        return self._storage_instances_by_unit.get(unit_key, ())
 
     def storage_locations(self, unit: str | None = None) -> tuple[StorageLocation, ...]:
         """Unique effective leaf storage locations, optionally for one unit."""
         unit_key = self._optional_unit_key(unit)
         if unit_key is None:
             return self._storage_inventory.locations
-        return tuple(item for item in self._storage_inventory.locations if item.unit == unit_key)
+        return self._storage_locations_by_unit.get(unit_key, ())
 
     def unresolved_storage(self, unit: str | None = None) -> tuple[StorageUnresolvedFact, ...]:
         """Explicit expanded-storage coverage gaps, optionally for one unit."""
         unit_key = self._optional_unit_key(unit)
         if unit_key is None:
             return self._storage_inventory.unresolved
-        return tuple(item for item in self._storage_inventory.unresolved if item.unit == unit_key)
+        return self._storage_unresolved_by_unit.get(unit_key, ())
 
     def target_visible_definitions(self, unit: str) -> tuple[ResolvedDefinition, ...]:
         """Winning definitions visible to *unit*, in merge order."""
@@ -1907,6 +1984,9 @@ class ProjectIndex:
         unit_key = self._resolve_unit(unit)
         if unit_key is None:
             raise KeyError(f"no loaded program {unit!r} in this project")
+        cached = self._merge_view_cache.get(unit_key)
+        if cached is not None:
+            return cached
         mapping_key = self._mapping_by_unit[unit_key]
         owner_mapping_keys = (mapping_key, *self._lookup_dependencies.get(mapping_key, ()))
         seen_owners: set[str] = set()
@@ -1921,17 +2001,11 @@ class ProjectIndex:
             if owner_unit is None:
                 continue
             owners.append(owner_unit)
-            owner_definitions = sorted(
-                (
-                    definition
-                    for definition in self._definitions
-                    if definition.owner == owner_unit
-                    and (
-                        owner_mapping == mapping_key
-                        or definition.namespace in {DefinitionNamespace.DATATYPE, DefinitionNamespace.MODULETYPE}
-                    )
-                ),
-                key=lambda definition: (definition.offset, definition.key),
+            owner_definitions = tuple(
+                definition
+                for definition in self._definitions_by_owner.get(owner_unit, ())
+                if owner_mapping == mapping_key
+                or definition.namespace in {DefinitionNamespace.DATATYPE, DefinitionNamespace.MODULETYPE}
             )
             for definition in owner_definitions:
                 selected = True
@@ -1959,13 +2033,18 @@ class ProjectIndex:
                         shadowed_by=shadowed_by,
                     )
                 )
-        return OrderedMergeView(target=unit_key, owners=tuple(owners), entries=tuple(entries))
+        result = OrderedMergeView(target=unit_key, owners=tuple(owners), entries=tuple(entries))
+        self._merge_view_cache[unit_key] = result
+        return result
 
     def loading_closure(self, unit: str) -> frozenset[str]:
         """Transitive loading-closure unit keys reachable from *unit*."""
         unit_key = self._resolve_unit(unit)
         if unit_key is None:
             raise KeyError(f"no loaded program {unit!r} in this project")
+        cached = self._loading_closure_cache.get(unit_key)
+        if cached is not None:
+            return cached
         closure: set[str] = set()
         pending = [unit_key]
         while pending:
@@ -1980,7 +2059,9 @@ class ProjectIndex:
                 dependency_unit = self._unit_by_mapping.get(dependency)
                 if dependency_unit is not None and dependency_unit not in closure:
                     pending.append(dependency_unit)
-        return frozenset(closure)
+        result = frozenset(closure)
+        self._loading_closure_cache[unit_key] = result
+        return result
 
     def module_tree(self, unit: str) -> ModuleTree:
         """The module tree for *unit*."""

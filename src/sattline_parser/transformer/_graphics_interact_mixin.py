@@ -12,7 +12,7 @@ from lark import Token, Tree
 from lark.tree import Meta
 
 from sattline_parser.grammar import constants as const
-from sattline_parser.models.ast_model import CodeComment, GraphObject, InteractObject, SourceSpan
+from sattline_parser.models.ast_model import CodeComment, GraphObject, InteractObject, IntLiteral, LayerInfo, SourceSpan
 from sattline_parser.models.clauses import (
     Alignment,
     AssignClause,
@@ -124,10 +124,19 @@ def _coords_value(coords: object) -> CoordPair | CoordBox:
     raise ValueError(f"Expected a coordinate pair or box; got {type(coords).__name__}")
 
 
-def _tails_of(node: object) -> list[Tail]:
-    """Collect every tail carried by a clause, coordinate, or nested tree."""
+def _tails_of(node: object, *, bare_literals: bool = False) -> list[Tail]:
+    """Collect every tail carried by a clause, coordinate, or nested tree.
+
+    ``bare_literals`` admits a direct value entry such as an interactor body
+    line. Structural type-name lists (for example a polygon's ``Polyline``) use
+    the default and do not turn their spellings into tails.
+    """
+    if isinstance(node, Token):
+        return []
     if isinstance(node, (TailedClause, EnableClause, ModuleInViewClause, AssignClause, FlagClause)):
         return [node.tail] if node.tail is not None else []
+    if isinstance(node, ProcedureCall):
+        return list(node.args)
     if isinstance(node, (ColourSpec, CommonProperties)):
         return list(node.tails)
     if isinstance(node, InterimCoords):
@@ -135,14 +144,35 @@ def _tails_of(node: object) -> list[Tail]:
     if is_tree(node):
         tails: list[Tail] = []
         for child in tree_children(node):
-            tails.extend(_tails_of(child))
+            tails.extend(_tails_of(child, bare_literals=bare_literals))
         return tails
     if is_item_list(node):
         tails = []
         for child in node:
-            tails.extend(_tails_of(child))
+            tails.extend(_tails_of(child, bare_literals=bare_literals))
         return tails
+    if not bare_literals:
+        return []
+    if isinstance(node, LayerInfo):
+        return []
+    if type(node) is int:
+        # A bare ``int`` in an interactor body is ``layer_info``, not a value.
+        return []
+    if is_tail(node):
+        return [node]
     return []
+
+
+def _combutproc_tails(items: list[TransformerItem], procedure: ProcedureCall | None) -> list[Tail]:
+    """Collect combutproc tails, keeping only the stored procedure's arguments."""
+    tails: list[Tail] = []
+    for item in items:
+        if isinstance(item, ProcedureCall):
+            if item is procedure:
+                tails.extend(item.args)
+            continue
+        tails.extend(_tails_of(item))
+    return tails
 
 
 def _coordinate_groups(items: list[TransformerItem]) -> tuple[tuple[Tail, ...], ...]:
@@ -261,6 +291,7 @@ class _GraphicsInteractMixin:
         layer: int | None = None
         enable: EnableClause | None = None
         colours: list[ColourSpec] = []
+        ordered_tails: list[Tail] = []
         connection_node: GraphObject | None = None
         for item in items:
             if is_comment_tree(item):
@@ -278,13 +309,17 @@ class _GraphicsInteractMixin:
                 if enable is not None:
                     raise ValueError("graph object has more than one Enable_ clause")
                 enable = item
+                if item.tail is not None:
+                    ordered_tails.append(item.tail)
             elif isinstance(item, ColourSpec):
                 colours.append(item)
+                ordered_tails.extend(item.tails)
         return CommonProperties(
             layer=layer,
             enable=enable,
             colours=tuple(colours),
             connection_node=connection_node,
+            ordered_tails=tuple(ordered_tails),
         )
 
     @staticmethod
@@ -602,7 +637,11 @@ class _GraphicsInteractMixin:
 
     def connection_node(self, items: list[TransformerItem]) -> GraphObject:
         """Grammar connection_node -> positioned ConnectionNode graph object."""
-        values = [float(item) for item in items if isinstance(item, (int, float)) and not isinstance(item, bool)]
+        values = [
+            item if isinstance(item, float) else float(item)
+            for item in items
+            if isinstance(item, (int, float)) and not isinstance(item, bool)
+        ]
         if len(values) < 2:
             types = ", ".join(type(x).__name__ for x in items)
             raise ValueError(f"connection_node expected two REAL coordinates; got: {types}")
@@ -716,7 +755,7 @@ class _GraphicsInteractMixin:
             properties[const.KEY_FLAGS] = flags
         if colours:
             properties[const.KEY_COLOURS] = colours
-        tails = _tails_of(items)
+        tails = _combutproc_tails(items, procedure)
         if tails:
             properties[const.KEY_TAILS] = tails
         return InteractObject(
@@ -747,12 +786,14 @@ class _GraphicsInteractMixin:
 
     def _enable_clause(self, items: list[TransformerItem], span: SourceSpan | None = None) -> EnableClause:
         enabled = True
+        saw_flag = False
         tail: Tail | None = None
         for item in items:
             if isinstance(item, Token):
                 continue
-            if isinstance(item, bool):
+            if isinstance(item, bool) and not saw_flag:
                 enabled = item
+                saw_flag = True
             else:
                 tail = require_tail(item, "enable")
         return EnableClause(enabled=enabled, tail=tail, span=span)
@@ -791,12 +832,14 @@ class _GraphicsInteractMixin:
         Module_In_View and Enable_ are distinct properties.
         """
         in_view = False
+        saw_flag = False
         tail: Tail | None = None
         for item in items:
             if isinstance(item, Token):
                 continue
-            if isinstance(item, bool):
+            if isinstance(item, bool) and not saw_flag:
                 in_view = item
+                saw_flag = True
             else:
                 tail = require_tail(item, "module_in_view")
         return ModuleInViewClause(in_view=in_view, tail=tail, span=meta_span(meta))
@@ -813,6 +856,9 @@ class _GraphicsInteractMixin:
         for item in items:
             if isinstance(item, Token):
                 return str(item)
+        for item in items:
+            if isinstance(item, str):
+                return item
         raise ValueError(f"interact_type_simple expected an interactor token; got: {items!r}")
 
     def interact_body(self, items: list[TransformerItem]) -> InteractBodyEntry:
@@ -862,7 +908,7 @@ class _GraphicsInteractMixin:
         clipping_groups = _coordinate_clipping_groups(items)
         if any(clipping_groups):
             properties[const.KEY_COORD_CLIPPINGS] = clipping_groups
-        tails = _tails_of(items)
+        tails = _tails_of(items[1:], bare_literals=True)
         if tails:
             properties[const.KEY_TAILS] = tails
         return InteractObject(type=itype, properties=properties, span=meta_span(meta))
@@ -976,13 +1022,17 @@ class _GraphicsInteractMixin:
         raise ValueError(f"interact_value_line expected a value; got: {items!r}")
 
     def layer_info(self, items: list[TransformerItem]) -> int:
-        """Grammar layer_info -> int layer number.
+        """Grammar layer_info -> int layer number with literal metadata.
 
-        The number is stored as a plain ``int``, not the ``IntLiteral`` the
-        token coerces to. A formatter can then tell a ``Layer_ = 2`` line from a
-        literal ``2`` body value, which is a different construct.
+        The value is a :class:`LayerInfo`, an ``IntLiteral`` subclass, so a
+        formatter can still tell a ``Layer_ = 2`` line from a literal ``2``
+        body value while a clamped source token keeps its span and written text.
         """
         for it in items:
+            if isinstance(it, IntLiteral):
+                if it.clamped:
+                    return LayerInfo(int(it), it.span, it.clamped, it.written)
+                return int(it)
             if isinstance(it, int) and not isinstance(it, bool):
                 return int(it)
         raise ValueError(f"layer_info expected an int; got: {items}")

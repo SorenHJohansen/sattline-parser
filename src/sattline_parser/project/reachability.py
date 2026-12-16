@@ -44,11 +44,13 @@ ModuleNode = SingleModule | FrameModule | ModuleTypeInstance
 
 def iter_moduletype_refs(nodes: Iterable[ModuleNode]) -> Iterable[str]:
     """Yield every module-type name referenced below ``nodes``."""
-    for node in nodes:
+    stack = list(reversed(tuple(nodes)))
+    while stack:
+        node = stack.pop()
         if isinstance(node, ModuleTypeInstance):
             yield node.moduletype_name
         else:
-            yield from iter_moduletype_refs(node.submodules)
+            stack.extend(reversed(node.submodules))
 
 
 def _key_space(programs: Mapping[str, SattLineProgram]) -> dict[str, str]:

@@ -1541,7 +1541,9 @@ def test_a_failure_excerpt_is_absent_when_the_source_cannot_be_decoded() -> None
 def test_a_worker_cache_hit_reports_its_debug_message(tmp_path: Path) -> None:
     code = write_file(tmp_path, "Cached.s", _CODE)
     cache_dir = tmp_path / "cache"
-    project_loader.FileASTCache(cache_dir).save(code, LoadMode.DRAFT.value, parse_source_file(code))
+    project_loader.FileASTCache(cache_dir).save(
+        code, LoadMode.DRAFT.value, parse_source_file(code), snapshot=source_snapshot(code)
+    )
 
     outcome = parse_code_file((str(code), LoadMode.DRAFT.value, str(cache_dir), True, True))
 
@@ -1552,7 +1554,9 @@ def test_a_worker_cache_hit_reports_its_debug_message(tmp_path: Path) -> None:
 def test_parse_code_file_serves_a_warm_entry_without_reparsing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     code = write_file(tmp_path, "Cached.s", _CODE)
     cache_dir = tmp_path / "cache"
-    project_loader.FileASTCache(cache_dir).save(code, LoadMode.DRAFT.value, parse_source_file(code))
+    project_loader.FileASTCache(cache_dir).save(
+        code, LoadMode.DRAFT.value, parse_source_file(code), snapshot=source_snapshot(code)
+    )
 
     def refuse(*args: object, **kwargs: object) -> object:
         raise AssertionError("a warm entry must not be reparsed")
@@ -1635,7 +1639,7 @@ def test_a_daemonic_parent_parses_in_process(tmp_path: Path, monkeypatch: pytest
 def test_parse_code_file_returns_a_cached_body_without_parsing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     code = write_file(tmp_path, "Cached.s", _CODE)
     cache_dir = tmp_path / "cache"
-    FileASTCache(cache_dir).save(code, LoadMode.DRAFT.value, parse_source_file(code))
+    FileASTCache(cache_dir).save(code, LoadMode.DRAFT.value, parse_source_file(code), snapshot=source_snapshot(code))
 
     def no_parse(*args: object, **kwargs: object) -> None:
         raise AssertionError("a cached body must not be parsed again")

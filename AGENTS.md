@@ -34,10 +34,15 @@
 | `.opencode/commands/` | Repo-local commands: `verify`, `release`, `review` |
 | `.opencode/agents/parser-reviewer.md` | Read-only review subagent |
 | `.github/pull_request_template.md` | PR checklist for boundary, tests, docs, generated files |
-| `scripts/check_docs.py` | Link, prose, and Mermaid checks for the docs set |
-| `scripts/check_typing_ratchet.py` | Allowlisted escape-hatch and suppression ratchet for `src` and `tests` |
+| `scripts/check_docs.py` | Link, anchor, prose, and Mermaid checks for `docs/`, `.opencode/`, `changelog.d/`, the root Markdown files, and the PR template |
+| `scripts/check_typing_ratchet.py` | Allowlisted escape-hatch and suppression ratchet for `src`, `tests`, `benchmarks`, `fuzzing`, and `scripts` |
+| `scripts/build_changelog.py` | Validate `changelog.d/` fragments, preview `[Unreleased]`, or cut a dated release |
+| `changelog.d/` | One fragment per user-visible change, named `<slug>.<type>.md` |
+| `opencode.json` | OpenCode LSP, formatter, edit-deny, and shell-permission guardrails |
+| `.github/workflows/ci.yml` | Lint, typecheck, tests, coverage, fuzzing, security, docs, packaging, compatibility |
+| `.github/workflows/publish.yml` | Tag validation and PyPI trusted publishing |
 | `.github/workflows/docs.yml` | Docs CI: links, prose, and Mermaid rendering |
-| `src/sattline_parser/api.py` | Public façade: re-exports the parse pipeline from `source_io`, `render_ide_text` from `preprocessing`, and `validate_basepicture` |
+| `src/sattline_parser/api.py` | Public parser-core façade: re-exports the parse pipeline from `source_io`, `PARSE_FAILURES`, `ParseErrorDetails`, `SourceTooDeepError`, `source_line_at`, `split_source_lines`, `build_lark_parser`, `decode_source_bytes`, `load_source_text`, `read_text_cp1252`, `source_text_for_parse`, `render_ide_text`, `semantic_fingerprint`, `validate_basepicture`, and owns `parse_and_validate` |
 | `src/sattline_parser/ast.py` | Supported AST surface: every node, clause, tail, `SourceSpan`, and the walker |
 | `src/sattline_parser/source_io.py` | Parser cache, source decoding, and the source→`BasePicture` pipeline |
 | `src/sattline_parser/names.py` | Identifier identity: the CP1252 fold table used by every layer |
@@ -80,6 +85,13 @@
   reader for an earlier cache shape.
 - Cache formats are versioned. Bump the cache version and discard older entries;
   never decode an older payload into the current model.
+- Every user-visible change adds one `changelog.d/<slug>.<type>.md` fragment. Never
+  edit the `[Unreleased]` section of `CHANGELOG.md` by hand. `python
+  scripts/build_changelog.py --check` validates fragments, and a release cuts the
+  dated version with `python scripts/build_changelog.py --release <version> --date <date>`.
+- Generated files are never hand-edited: regenerate `builtins/catalogue.json` with
+  `scripts/gen_builtin_catalogue.py`, refresh the rule table with
+  `scripts/gen_rule_table.py`, and keep generated checks passing.
 
 ## Documentation Rules
 
@@ -105,11 +117,13 @@
   multi-file change, a new public API, or a behavior change as major. Apply the
   findings, re-run the verification ladder, and stop; request a second review
   only when the user asks for one.
-- The pull request template is the smallest checklist a change must satisfy.
+- The pull request template is the checklist every change must satisfy; it
+  mirrors the verification ladder in `.opencode/commands/verify.md` and the
+  `sattline-parser` skill.
 - `scripts/check_docs.py` checks relative links, `#anchors`, and dash
-  punctuation across `docs/`, `changelog.d/`, `SECURITY.md`, the root Markdown
-  files, and the PR template, and extracts Mermaid blocks for rendering. The
-  Docs workflow renders every block.
+  punctuation across `docs/`, `.opencode/`, `changelog.d/`, `SECURITY.md`, the
+  root Markdown files, and the PR template, and extracts Mermaid blocks for
+  rendering. The Docs workflow renders every block.
 
 ## Public Tree Rule
 
@@ -137,4 +151,4 @@ This repository is public. Describe behavior, not origin.
 
 ## Last Updated
 
-2026-11-04
+2026-12-16

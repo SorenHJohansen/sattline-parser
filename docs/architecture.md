@@ -10,13 +10,16 @@ importing the public façade back, and so validation can run without a project.
 flowchart TB
     subgraph L6["Presentation"]
         CLI["cli/"]
+        MAIN["__main__.py"]
     end
 
     subgraph L5["Public façade"]
+        INIT["__init__.py"]
         API["api.py"]
         ASTSURF["ast.py"]
         TYPEFACTS["types.py"]
-        INIT["__init__.py"]
+        FORMATTING["formatting/"]
+        SERIAL["serialization.py"]
     end
 
     subgraph L4["Project layer"]
@@ -26,7 +29,6 @@ flowchart TB
     subgraph L3["Language semantics"]
         VALIDATION["validation/"]
         BUILTINS["builtins/"]
-        FORMATTING["formatting/"]
     end
 
     subgraph L2["Parse core"]
@@ -41,55 +43,83 @@ flowchart TB
         PREPROCESS["preprocessing/"]
         SOURCE_DOC["source_document.py"]
         NAMES["names.py"]
+        JSON_TYPES["_json_types.py"]
+        LARK_ERRORS["_lark_errors.py"]
+        CACHE_SECURITY["_cache_security.py"]
     end
 
+    MAIN --> CLI
+    CLI --> INIT
     CLI --> API
+    CLI --> ASTSURF
     CLI --> PROJECT
     CLI --> VALIDATION
-    CLI -->|graphics| PROJECT
+    CLI --> PREPROCESS
+    CLI --> SERIAL
+    CLI --> ERRORS
+    CLI --> NAMES
+    CLI --> JSON_TYPES
+    INIT --> API
+    INIT --> MODELS
+    INIT --> PREPROCESS
+    INIT --> TRANSFORMER
+    INIT --> VALIDATION
+    INIT --> SERIAL
+    INIT --> GRAMMAR
+    INIT -.->|lazy first access| PROJECT
     API --> SOURCE_IO
+    API --> ERRORS
     API --> PREPROCESS
     API --> VALIDATION
     API --> MODELS
     API --> TRANSFORMER
-    INIT --> API
-    INIT --> ASTSURF
-    INIT --> TRANSFORMER
-    INIT --> PREPROCESS
-    INIT --> VALIDATION
+    API --> SOURCE_DOC
     ASTSURF --> MODELS
+    TYPEFACTS --> MODELS
     TYPEFACTS --> VALIDATION
-
+    FORMATTING --> MODELS
+    FORMATTING --> GRAMMAR
+    SERIAL --> MODELS
     PROJECT --> SOURCE_IO
     PROJECT --> VALIDATION
     PROJECT --> MODELS
+    PROJECT --> BUILTINS
     PROJECT --> GRAMMAR
-    PROJECT --> SOURCE_DOC
-
+    PROJECT --> TRANSFORMER
+    PROJECT --> PREPROCESS
+    PROJECT --> ERRORS
+    PROJECT --> NAMES
+    PROJECT --> JSON_TYPES
+    PROJECT --> LARK_ERRORS
     VALIDATION --> MODELS
     VALIDATION --> BUILTINS
     VALIDATION --> NAMES
+    VALIDATION --> GRAMMAR
+    VALIDATION --> ERRORS
     BUILTINS --> MODELS
     BUILTINS --> NAMES
-    FORMAT["sattline_parser.formatting"] --> MODELS
-    SERIAL["sattline_parser.serialization"] --> MODELS
-
+    BUILTINS --> JSON_TYPES
     SOURCE_IO --> TRANSFORMER
     SOURCE_IO --> MODELS
     SOURCE_IO --> ERRORS
     SOURCE_IO --> GRAMMAR
     SOURCE_IO --> PREPROCESS
     SOURCE_IO --> SOURCE_DOC
-
+    SOURCE_IO --> CACHE_SECURITY
     TRANSFORMER --> MODELS
     TRANSFORMER --> GRAMMAR
-    TRANSFORMER --> FORMATTING
+    TRANSFORMER --> NAMES
+    TRANSFORMER --> JSON_TYPES
     MODELS --> GRAMMAR
     MODELS --> NAMES
+    MODELS -.->|lazy display render| FORMATTING
+    ERRORS --> GRAMMAR
+    ERRORS --> SOURCE_DOC
+    ERRORS --> LARK_ERRORS
+    SOURCE_DOC --> LARK_ERRORS
     PREPROCESS --> SOURCE_DOC
     PREPROCESS --> GRAMMAR
-    PREPROCESS --> NAMES
-    ERRORS --> GRAMMAR
+    PREPROCESS --> JSON_TYPES
 ```
 
 The important import-direction rules:
@@ -102,12 +132,12 @@ The important import-direction rules:
   `unit_names.py` holds the shared bare unit-name rule, and `resolution.py`
   provides the ordered definition selector used by `scope.py`, `reachability.py`,
   `index.py`, and the project view. `index.py` builds the resolved project index
-  once from the immutable snapshot using that shared resolver and the Wave 3
+  once from the immutable snapshot using that shared resolver and the
   `ScopeBuilder`; `introspection.py` holds the resolved fact and module-tree
   value types, `storage.py` expands concrete module instances and recursive
   storage, and `instance_semantics.py` specializes module-type call facts. The
-  package imports `source_io.parse_source_bytes` and
-  `validation.validate_basepicture`. It never imports `api`.
+  package imports parser-core modules such as `source_io.parse_source_bytes`
+  and `validation.validate_basepicture`. It never imports `api`.
 - `api.py` re-exports `source_io`, `errors`, `preprocessing`, and `validation`,
   and owns `parse_and_validate`, the one entry point that composes parsing with
   the validator. `source_io` therefore stays parse-only and never imports the
@@ -138,7 +168,10 @@ The important import-direction rules:
 
 | Path | Responsibility | Read when |
 | --- | --- | --- |
-| `src/sattline_parser/__init__.py` | Public names and version | You need the stable import surface |
+| `src/sattline_parser/__init__.py` | Public names and version, with lazy project graphics and distribution exports | You need the stable import surface |
+| `src/sattline_parser/__version__.py` | Calendar package version | You cut a release |
+| `src/sattline_parser/__main__.py` | `python -m sattline_parser` entry point | You change module invocation |
+| `src/sattline_parser/_cache_security.py` | Private cache directory checks and platform-specific cache security | You change cache privacy or Windows ACL handling |
 | `src/sattline_parser/api.py` | Public façade over `source_io`, `errors`, `models`, `transformer`, and `validation`; owns `parse_and_validate` | You add a public parse or validation entry point |
 | `src/sattline_parser/ast.py` | Supported AST surface: every node, clause, tail, and the walker | You import or document the model |
 | `src/sattline_parser/types.py` | Public scalar type facts and literal inference | You import a type fact in a consumer |
@@ -165,8 +198,20 @@ The important import-direction rules:
 | `src/sattline_parser/builtins/` | Generated function catalogue and record specs | You change builtin facts |
 | `src/sattline_parser/builtins/strings.py` | Native string operation specs, effects, and bounded values | You change string operation facts |
 | `src/sattline_parser/formatting/` | `__str__`, public expression rendering, and whole-file source formatting | You change rendered output |
-| `src/sattline_parser/serialization.py` | JSON-friendly data for the model | You export AST data |
 | `src/sattline_parser/project/` | Discovery, identity, planning, parsing, assembly, validation scope, graphics, distribution, caches | You change project behaviour |
+| `src/sattline_parser/project/project.py` | `SattLineProject` registry, graph, lazy index, and project-level entry points | You change the loaded project view |
+| `src/sattline_parser/project/models.py` | Project value models: `SattLineProgram`, `DependencyGraph`, `ProgramFormat`, distribution models | You change a project model |
+| `src/sattline_parser/project/discovery.py` | Ordered roots, `ProjectLookup`, `SourceIndex`, and path resolution | You change discovery |
+| `src/sattline_parser/project/formats.py` | Extension tables, mode selection, and companion index | You change artifact format rules |
+| `src/sattline_parser/project/errors.py` | Structured project load errors | You change load failure types |
+| `src/sattline_parser/project/ast_cache.py` | HMAC-signed per-file AST cache | You change AST cache format, keys, or pruning |
+| `src/sattline_parser/project/lookup_cache.py` | JSON lookup cache for ordered artifact resolutions | You change lookup cache behavior |
+| `src/sattline_parser/project/parallel.py` | Worker pool start-method selection and nested-load detection | You change parallel loading |
+| `src/sattline_parser/project/plan.py` | Plan representation shared by planner, executor, and assembler | You change plan data gathered during discovery |
+| `src/sattline_parser/project/reachability.py` | Invoked module-type reachability walk | You change validation scoping |
+| `src/sattline_parser/project/distribution.py` | Distribution companion parser and pairing | You change distribution parsing |
+| `src/sattline_parser/project/_atomic.py` | Atomic file writes and private directory operations | You change cache file I/O |
+| `src/sattline_parser/project/_cycles.py` | Dependency cycle enumeration and canonicalization | You change cycle reporting |
 | `src/sattline_parser/project/graphics_cursor.py` | Sequential graphics cursor with typed reads and source offsets | You change record positioning |
 | `src/sattline_parser/project/graphics_bindings.py` | Binding scanner, typed literal parsing, expression keyword tokenising, payload position maps | You change binding payloads or expression parsing |
 | `src/sattline_parser/project/graphics_paths.py` | Graphical module navigation grammar, resolver, candidates, and dependency facts | You change module path navigation |
@@ -205,16 +250,15 @@ sequenceDiagram
     participant TR as SLTransformer
     participant VAL as validation
 
-    Caller->>API: parse_source_file(path)
-    API->>IO: source_text_for_parse(path)
-    IO->>IO: read bytes
+    Caller->>API: parse_source_file(code_path)
+    API->>IO: parse_source_file(code_path)
+    IO->>IO: read bytes, strip UTF-8 BOM
     alt coded stream
         IO->>PRE: decode_coded_stream
     else cp1252 text
         IO->>IO: decode cp1252, tolerate undefined bytes in comments only
     end
-    IO-->>API: source text (possibly still marker-compressed)
-    API->>IO: parse_source_text(text)
+    IO->>IO: parse_source_bytes -> parse_source_text
     IO->>PRE: preprocess_source(text)
     PRE->>DOC: SourceDocument(original, normalized, char_map)
     IO->>LARK: parse(normalized_text)

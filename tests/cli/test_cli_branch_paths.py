@@ -123,7 +123,13 @@ def test_project_text_without_diagnostics_and_a_row_without_a_line(capsys: pytes
         {"program": "Unit", "code": "SL-V019", "message": "Missing name", "line": None, "column": None}
     ]
 
-    _emit_programs(programs, [], [], validation, args=argparse.Namespace(json=False, jsonl=False))
+    _emit_programs(
+        programs,
+        [],
+        [],
+        validation,
+        args=argparse.Namespace(json=False, jsonl=False, mode=None, of=None),
+    )
 
     out = capsys.readouterr().out
     assert "programs: 0" in out

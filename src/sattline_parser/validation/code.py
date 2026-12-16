@@ -83,6 +83,7 @@ from sattline_parser.validation.typing import (
 __all__ = [
     "ValidationContext",
     "_temporal_numeric_pair",
+    "check_generated_sequence_field",
     "check_old_new",
     "walk_code_item",
     "walk_equation_block",
@@ -175,6 +176,11 @@ def _check_generated_sequence_field(ref: VarRef, context: ValidationContext) -> 
     return True
 
 
+def check_generated_sequence_field(ref: VarRef, context: ValidationContext) -> bool:
+    """Public spelling for the generated SFC field capability check."""
+    return _check_generated_sequence_field(ref, context)
+
+
 def walk_code_item(item: object, context: ValidationContext) -> None:
     if isinstance(item, Assignment):
         _check_assignment(item, context)
@@ -199,7 +205,7 @@ def walk_expression(expr: SLExpression, context: ValidationContext) -> None:
         if _check_generated_sequence_field(expr, context):
             return
         resolved = resolve_var(expr, context.scope, context.records, context.type_graph)
-        check_old_new(expr, None if resolved is None else bool(resolved.state), context.errors)
+        check_old_new(expr, None if resolved is None else resolved.state, context.errors)
         if resolved is None and unresolved_reference_is_a_defect(expr, context.scope, context.type_graph):
             context.errors.append(
                 Diagnostic(
@@ -455,7 +461,7 @@ def _check_assignment(assignment: Assignment, context: ValidationContext) -> Non
                 span=assignment.span,
             )
         )
-    check_old_new(assignment.target, bool(resolved.state), context.errors)
+    check_old_new(assignment.target, resolved.state, context.errors)
     _check_old_write_target(assignment.target, resolved, context.errors)
     if is_string_simple_type(resolved.datatype):
         # Scope: every native string family. ``String``, ``IdentString``,
@@ -522,10 +528,11 @@ def check_old_new(ref: VarRef, is_state: bool | None, errors: list[Diagnostic]) 
     is_field = len(tuple(segment for segment in ref.segments if segment.spelling)) > 1
     code = DiagnosticCode.OLD_NEW_ON_NON_STATE_FIELD if is_field else DiagnosticCode.OLD_NEW_ON_NON_STATE_VARIABLE
     kind = "field" if is_field else "variable"
+    suffix = "Old" if ref.state == "old" else "New"
     errors.append(
         Diagnostic(
             code=code,
-            message=f":{ref.state} is only valid on State {kind}s; '{ref.name}' is not declared State",
+            message=f":{suffix} is only valid on State {kind}s; '{ref.name}' is not declared State",
             span=ref.span,
         )
     )

@@ -8,46 +8,30 @@ block does not work here: importing this module as ``python -m ...`` loads the
 ``sattline_parser`` package, including ``api``/``preprocessing``, before the
 fuzzer body runs, so the modules are already imported and never instrumented.)
 
-This target parses input directly and lets **unexpected** exceptions escape so
-atheris/ClusterFuzzLite reports them. Only expected invalid-input errors (Lark
-``UnexpectedInput`` and :class:`~sattline_parser.preprocessing.PreprocessError`)
-are absorbed; an internal ``ValueError``/``TypeError``/``KeyError`` from the
-transformer or parser internals is treated as a fuzz failure.
+This target parses raw input bytes through ``parse_source_bytes`` so coded
+streams, compressed markers, and Windows-1252 bytes exercise the real decoding
+path. It lets **unexpected** exceptions escape so atheris/ClusterFuzzLite
+reports them. Only expected invalid-input errors (Lark ``UnexpectedInput``,
+``PreprocessError``, and undecodable source bytes) are absorbed; an internal
+``ValueError``/``TypeError``/``KeyError`` from the transformer or parser
+internals is treated as a fuzz failure.
 """
 
-import importlib
 import sys
-from collections.abc import Callable
-from typing import Protocol, runtime_checkable
 
 from lark.exceptions import UnexpectedInput
 
-from sattline_parser.api import parse_source_text
+from fuzzing._atheris import load_atheris
+from sattline_parser.api import parse_source_bytes
 from sattline_parser.preprocessing import PreprocessError
 
-
-@runtime_checkable
-class _AtherisModule(Protocol):
-    instrument_all: Callable[[], None]
-    Setup: Callable[[list[str], Callable[[bytes], None]], None]
-    Fuzz: Callable[[], None]
-
-
-def _load_atheris() -> _AtherisModule:
-    module = importlib.import_module("atheris")
-    if not isinstance(module, _AtherisModule):
-        raise RuntimeError("atheris module does not expose the expected fuzzing API")
-    return module
-
-
-atheris = _load_atheris()
+atheris = load_atheris()
 
 
 def test_one_input(data: bytes) -> None:
-    source = data.decode("utf-8", errors="replace")
     try:
-        parse_source_text(source, log_failures=False)
-    except (UnexpectedInput, PreprocessError):
+        parse_source_bytes(data, log_failures=False)
+    except (UnexpectedInput, PreprocessError, UnicodeDecodeError):
         # Expected invalid SattLine input: not a crash.
         return
 
