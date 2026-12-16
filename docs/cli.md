@@ -41,7 +41,7 @@ flowchart TB
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Clean |
-| `1` | Findings (or a diff that changed, or a query with no rows) |
+| `1` | Findings (or a diff that changed) |
 | `2` | Usage, input, or output problem (including a closed stdout) |
 | `3` | Internal error (a bug) |
 | `130` | Interrupted (Ctrl-C), following the shell convention of 128 + SIGINT |
@@ -141,14 +141,14 @@ parameter, datatype, and record-field rows carry the declaration span in
 as the `module` value. Filters are case-insensitive:
 `--name` folds with the language name table, so `Straße` and `STRASSE` stay two
 names, `--module` matches a slash-separated module path, and `--limit N` stops
-after `N` rows. A query with no rows exits `1`, because "nothing found" is a
-finding for a caller that expected a hit.
+after `N` rows. A query with no rows exits `0` and reports an empty result:
+`ok: true`, no findings, and `rows: []`.
 
 `--json` emits one document with `file`, `ok`, `counts`, `findings`, and `rows`,
 so a success and a parse failure are read the same way. A successful query has
 `ok: true`, `counts: {"error": 0}`, and an empty `findings`. `--jsonl` streams
-the rows only on success; on a parse failure it streams the finding and then the
-summary object, like `parse`.
+each row object followed by a summary object on success; on a parse failure it
+streams the finding and then the summary object, like `parse`.
 
 `references` includes variable uses in header, graphics, interact, and
 module-layout annotation tails. A bare bound `InVar_`/`OutVar_` name is reported
@@ -354,7 +354,7 @@ reports one unit has nothing to stream:
 | --- | --- |
 | `check` | One finding object per line, then a summary object |
 | `rules` | One rule object per line, then a summary object |
-| `query` | One row object per line on success; the finding then a summary object on failure |
+| `query` | One row object per line then a summary object on success; the finding then a summary object on failure |
 | `parse` | One compact summary document on success; the finding then a summary object on failure |
 | `project` | One compact document |
 | `graphics` | One compact document |
@@ -474,8 +474,8 @@ Each `--json` document, and each single compact document emitted by a
 single-unit command, carries a top-level `schema` tag of
 `sattline.v1.<command>`. In `--jsonl` streams, the per-line finding, row, and
 rule objects are untagged; summary objects emitted by `check`, `rules`, and
-failure streams carry the schema tag. A successful `query --jsonl` stream
-contains only row objects and no schema tag.
+failure streams carry the schema tag. A successful `query --jsonl` stream emits
+untagged row objects followed by a schema-tagged summary object.
 
 | Command | Schema |
 | --- | --- |

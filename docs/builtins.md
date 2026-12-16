@@ -218,14 +218,14 @@ confirmed.
 - `OPAQUE_BUILTIN_RECORD_NAMES`: native handles whose fields are not
   addressable;
 - `FIELDLESS_BUILTIN_RECORD_NAMES`: names with no fields at all;
-- `BUILTIN_DECLARED_DATATYPE_NAMES`: every builtin scalar and record datatype
-  name declared in `builtins/records.py`.
+- `BUILTIN_DECLARED_DATATYPE_NAMES`: every builtin scalar, record, and accepted
+  system datatype name declared in `builtins/records.py`.
 
 The tables cover the builtin datatype reference in the public manuals and the
 datatype declarations a system configuration ships. `BUILTIN_DECLARED_DATATYPE_NAMES`
-holds the scalar and record names; validation also accepts the system datatype
-aliases `AnyType`, `TextFile`, and `Window` as builtin unresolved datatypes, so
-they resolve but are not record specs.
+holds the scalar names, the record names, and the system datatype names
+`AnyType`, `TextFile`, and `Window`; those three resolve as builtin datatypes
+without record specs.
 
 An empty spec means "declared, shape not modelled". Six names carry one:
 `tObject`, `ArrayObject`, and `QueueObject` are native object handles with no
@@ -331,8 +331,8 @@ for an exact match, which is already normalized to `ScalarDatatype` by
    behaviour.
 6. Update this document if the counts or the provenance rules change.
 
-The generator rejects a parameter or return datatype that is not a scalar, a
-declared builtin record, or `AnyType`. A signature cannot name a type the
+The generator rejects a parameter or return datatype that is not in the
+declared builtin datatype set or `AnyType`. A signature cannot name a type the
 validator would never resolve, which is how a name such as `ComliMessage` has to
 be declared before a signature may use it.
 

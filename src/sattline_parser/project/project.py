@@ -150,7 +150,9 @@ class SattLineProject:
 
         ``cache_dir`` optionally enables the parser-owned lookup and AST caches
         so repeated loads skip re-discovery and re-parsing. When ``None`` the
-        load is fully in-memory and hermetic.
+        project layer reads and writes neither project cache and shares no
+        project cache state; the separate compiled Lark grammar cache may still
+        be written.
 
         ``workers`` parses program bodies in that many processes. Discovery
         resolves every artifact first, so the closure is complete before any

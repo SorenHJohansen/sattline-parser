@@ -289,6 +289,9 @@ def test_a_mapped_context_window_splits_lines_on_a_lone_cr() -> None:
 
 def test_sampled_pattern_terminals_have_friendly_display_names() -> None:
     spellings = parser_errors._terminal_spellings()
+    assert "BOOL" not in spellings
+    assert parser_errors._terminal_label("BOOL", spellings) == "a boolean"
+    assert parser_errors._terminal_label("BOOL_NOTAIL", spellings) == "a boolean"
     for name in (
         "REAL_NOTAIL",
         "SIGNED_INT_NOTAIL",

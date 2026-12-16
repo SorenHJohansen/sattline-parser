@@ -73,6 +73,12 @@ def test_shared_scalar_types_are_exported() -> None:
     assert sl_ast.MappingSource.VALUE.value == "value"
 
 
+def test_layer_info_is_exported_on_the_public_surface() -> None:
+    assert sl_ast.LayerInfo is ast_model.LayerInfo
+    assert "LayerInfo" in sl_ast.__all__
+    assert issubclass(sl_ast.LayerInfo, sl_ast.IntLiteral)
+
+
 def test_identifier_segment_api_is_exported() -> None:
     for name in ("IdentifierSegment", "parse_identifier_segments"):
         assert name in sl_ast.__all__, name

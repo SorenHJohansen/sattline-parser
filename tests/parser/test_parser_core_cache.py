@@ -361,6 +361,9 @@ def test_private_cache_dir_refuses_an_unproven_parent_before_creating_the_leaf(t
     try:
         assert private_cache_dir(leaf) is None
         assert not leaf.exists()
+        nested = shared / "missing" / "cache"
+        assert private_cache_dir(nested) is None
+        assert not (shared / "missing").exists()
     finally:
         os.chmod(shared, 0o700)
 
@@ -372,3 +375,59 @@ def test_private_cache_dir_refuses_a_loose_leaf_without_changing_its_mode(tmp_pa
 
     assert private_cache_dir(directory) is None
     assert stat.S_IMODE(directory.stat().st_mode) == 0o755
+
+
+def test_private_cache_dir_refuses_when_no_ancestor_exists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real_lstat = Path.lstat
+    anchor = Path(tmp_path.anchor)
+
+    def fake_lstat(self: Path) -> os.stat_result:
+        if self == anchor:
+            raise FileNotFoundError(self)
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
+    missing = anchor / f"opencode-missing-{os.getpid()}" / "child" / "cache"
+
+    assert private_cache_dir(missing) is None
+
+
+def test_private_cache_dir_refuses_an_ancestor_probe_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real_lstat = Path.lstat
+
+    def fake_lstat(self: Path) -> os.stat_result:
+        if self == tmp_path:
+            raise PermissionError("denied")
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
+
+    assert private_cache_dir(tmp_path / "missing" / "cache") is None
+
+
+def test_private_cache_dir_refuses_a_parent_mkdir_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real_mkdir = Path.mkdir
+    target = tmp_path / "missing"
+
+    def fake_mkdir(self: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+        if self == target:
+            raise PermissionError("denied")
+        real_mkdir(self, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(Path, "mkdir", fake_mkdir)
+
+    assert private_cache_dir(target / "cache") is None
+
+
+def test_private_cache_dir_refuses_a_parent_mkdir_race(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real_mkdir = Path.mkdir
+    target = tmp_path / "missing"
+
+    def fake_mkdir(self: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+        if self == target:
+            raise FileExistsError("raced")
+        real_mkdir(self, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(Path, "mkdir", fake_mkdir)
+
+    assert private_cache_dir(target / "cache") is None

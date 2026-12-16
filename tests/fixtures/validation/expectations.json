@@ -341,7 +341,7 @@
         "exception": "lark.exceptions.UnexpectedToken",
         "expected": [
           "'LitString'",
-          "'True'",
+          "a boolean",
           "a number",
           "a string",
           "an integer"
@@ -349,7 +349,7 @@
         "found": "PanelX",
         "hint": null,
         "line": 37,
-        "message": "unexpected 'PanelX'; expected 'LitString', 'True', a number, a string or an integer",
+        "message": "unexpected 'PanelX'; expected 'LitString', a boolean, a number, a string or an integer",
         "parse_error": true,
         "severity": "error"
       }
@@ -914,7 +914,7 @@
         "column": 34,
         "exception": "lark.exceptions.UnexpectedToken",
         "expected": [
-          "'True'",
+          "a boolean",
           "a number",
           "a string",
           "an integer"
@@ -922,7 +922,7 @@
         "found": "Flag",
         "hint": null,
         "line": 26,
-        "message": "unexpected 'Flag'; expected 'True', a number, a string or an integer",
+        "message": "unexpected 'Flag'; expected a boolean, a number, a string or an integer",
         "parse_error": true,
         "severity": "error"
       }

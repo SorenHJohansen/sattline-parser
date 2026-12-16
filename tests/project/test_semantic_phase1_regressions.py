@@ -455,6 +455,46 @@ def _expansion_for_source(source: str, name: str = "Main") -> storage_module.Sto
     return build_storage_expansion([unit], moduletype_resolver=resolver)
 
 
+def test_x18_expansion_limit_facts_are_kept_per_unit(monkeypatch: pytest.MonkeyPatch) -> None:
+    typedefs = ["TYPEDEFINITIONS"]
+    typedefs.append("   R0 = RECORD DateCode_ 1\n      Leaf: integer;\n   ENDDEF (*R0*);")
+    for level in range(1, 5):
+        typedefs.append(
+            f"   R{level} = RECORD DateCode_ {level + 1}\n"
+            f"      Left: R{level - 1};\n"
+            f"      Right: R{level - 1};\n"
+            f"   ENDDEF (*R{level}*);"
+        )
+    body = "\n".join(typedefs) + "\nLOCALVARIABLES\n   Big: R4;\n"
+    source_a = _source("First", body)
+    source_b = _source("Second", body)
+    programs: dict[str, SattLineProgram] = {}
+    for name, source in (("First", source_a), ("Second", source_b)):
+        picture = parse_source_text(source, log_failures=False)
+        programs[name.casefold()] = SattLineProgram(name=name, code=picture)
+    entries = dependency_entries_from_programs(programs)
+    lookup = {key: tuple(owners) for key, owners in entries.items()}
+    resolver = moduletype_resolver(programs, lookup, dependency_entries=entries)
+    units: list[storage_module.StorageUnitInput] = []
+    for name in ("First", "Second"):
+        program = programs[name.casefold()]
+        records, _moduletypes = unit_declarations(program.code)
+        units.append(
+            storage_module.StorageUnitInput(
+                mapping_key=name.casefold(),
+                unit_key=UnitIdentity.of(name).key,
+                program=program,
+                type_graph=TypeGraph.from_datatypes(records),
+            )
+        )
+    monkeypatch.setattr(storage_module, "_MAX_STORAGE_LOCATIONS", 5)
+    expansion = build_storage_expansion(units, moduletype_resolver=resolver)
+    limit_units = {
+        fact.unit for fact in expansion.inventory.unresolved if fact.reason is StorageUnresolvedReason.EXPANSION_LIMIT
+    }
+    assert limit_units == {UnitIdentity.of("First").key, UnitIdentity.of("Second").key}
+
+
 def test_x18_record_expansion_and_instance_expansion_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     typedefs = ["TYPEDEFINITIONS"]
     typedefs.append("   R0 = RECORD DateCode_ 1\n      Leaf: integer;\n   ENDDEF (*R0*);")

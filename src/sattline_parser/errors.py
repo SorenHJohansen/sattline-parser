@@ -139,8 +139,14 @@ class ParseErrorDetails:
 _TERMINAL_DEF_RE = re.compile(r"^(?P<name>[A-Z][A-Z0-9_]*)(?:\.[0-9]+)?:[ \t]*(?P<definition>.+?)[ \t]*$", re.MULTILINE)
 #: ``";"`` — punctuation terminals keep their literal spelling.
 _QUOTED_TERMINAL_RE = re.compile(r'^"(?P<text>[^"\\]+)"$')
-#: ``/(?i:ENDDEF(?![...]))/`` — a keyword after case folding.
-_CASE_FOLDED_KEYWORD_RE = re.compile(r"^/\(\?i:(?P<text>[A-Za-z_][A-Za-z0-9_]*).*\)/$")
+#: ``/(?i:ENDDEF(?![...]))/``: a single keyword literal after case folding.
+#: An alternation terminal such as ``BOOL`` has several spellings and must not
+#: collapse to its first alternative.
+_CASE_FOLDED_KEYWORD_RE = re.compile(
+    r"^/\(\?i:(?P<text>[A-Za-z_][A-Za-z0-9_]*)"
+    r"(?:\(\?!\[[^\]]*\]\)|\(\?:\(\?!\[[^\]]*\]\)\|\(\?=\\d\)\))"
+    r"\)/$"
+)
 #: Friendly names for terminals that are patterns, not literal spellings.
 #: Every variant a parser state can expect is listed, including the ``_NOTAIL``
 #: twins, so a real failure never names a Lark terminal.
