@@ -142,10 +142,9 @@ RULES: tuple[Rule, ...] = (
             "A module-type instance is scoped by its module type, so two instances of different "
             "types may share a label. A single module and a frame module are each scoped by kind, "
             "so one container may hold a module-type instance, a single module, and a frame module "
-            "under one label. Only siblings that share a label and a scope clash. "
-            "`tests/fixtures/corpus/edge_cases/SiblingLabelAcrossKinds.s` proves the cross-kind "
-            "case and `invalid/DuplicateSiblingFrameModules.s` the same-kind case. The label is an "
-            "instance name, not a resolvable symbol."
+            "under one label. Only siblings that share a label and a scope clash, including two "
+            "frame modules with the same label. The label is an instance name, not a resolvable "
+            "symbol."
         ),
     ),
     _rule(
@@ -166,9 +165,7 @@ RULES: tuple[Rule, ...] = (
             "The caller-write rule covers a direct assignment and a builtin output argument. "
             "`setioattribute`'s `Variable` parameter is exempt: it names the object member the "
             "call writes, so the argument is a value written into the addressed object rather than "
-            "a caller variable the callee assigns. `tests/fixtures/corpus/edge_cases/"
-            "SetIoAttributeConstArgument.s` proves the exemption; every other output argument is "
-            "still checked."
+            "a caller variable the callee assigns. Every other output argument is still checked."
         ),
     ),
     _rule(
@@ -516,10 +513,9 @@ RULES: tuple[Rule, ...] = (
         scope=RuleScope.CODE,
         details=(
             "The builtin catalogue records each call as a function or a procedure; a procedure "
-            "carries no return type. `tests/fixtures/corpus/invalid/ProcedureAsValue.s` writes "
-            "`I = CopyString(S1, S2, I);`, an IF sentence, an arithmetic operand, and a ternary "
-            "branch, all of which the catalogue marks as a procedure called for a value. Only a "
-            "resolved procedure is reported; an unknown callee stays unproven."
+            "carries no return type. A resolved procedure called in an assignment, condition, "
+            "arithmetic operand, or ternary branch is reported. Only a resolved procedure is "
+            "reported; an unknown callee stays unproven."
         ),
     ),
     _rule(
@@ -528,10 +524,9 @@ RULES: tuple[Rule, ...] = (
         scope=RuleScope.CODE,
         details=(
             "The builtin catalogue records each call as a function or a procedure; a function "
-            "supplies a value and its result cannot stand alone as a statement. "
-            "`tests/fixtures/corpus/invalid/FunctionAsStatement.s` calls `Abs(I);` as a statement. "
-            "Only a resolved function is reported; an unknown callee stays unresolved because it "
-            "may be a procedure defined elsewhere."
+            "supplies a value and its result cannot stand alone as a statement. Only a resolved "
+            "function is reported; an unknown callee stays unresolved because it may be a "
+            "procedure defined elsewhere."
         ),
     ),
     _rule(

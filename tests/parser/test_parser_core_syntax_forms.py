@@ -555,9 +555,12 @@ def test_equations_keyword_is_accepted_like_equationblock() -> None:
 
 def test_keyword_terminals_are_case_insensitive() -> None:
     text = 'FOO.10: "Foo"\nSEMI: ";"\nBAR: /Ba+r/\nBAZ: /(?i:Quux)/\n'
-    assert make_keywords_case_insensitive(text) == (
-        'FOO.10: /(?i:Foo\\b)/\nSEMI: ";"\nBAR: /(?i:Ba+r)/\nBAZ: /(?i:Quux)/\n'
-    )
+    rewritten = make_keywords_case_insensitive(text)
+    assert "FOO.10: /(?i:Foo(?![" in rewritten
+    assert 'SEMI: ";"' in rewritten
+    assert "BAR: /(?i:Ba+r)/" in rewritten
+    assert "BAZ: /(?i:Quux)/" in rewritten
+    assert "\\b" not in rewritten
 
 
 def test_lowercase_keywords_parse_like_canonical_case() -> None:

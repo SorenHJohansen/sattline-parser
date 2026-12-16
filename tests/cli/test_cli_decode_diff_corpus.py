@@ -276,7 +276,9 @@ def test_corpus_reports_unreadable_files(tmp_path: Path, capsys: pytest.CaptureF
     write_source(tmp_path, "Clean.s", VALID_SOURCE)
 
     assert main(["corpus", str(tmp_path), "--fail-on", "error"]) == ExitCode.FINDINGS
-    assert "READ_ERROR: 1" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "DECODE_ERROR: 1" in out
+    assert "not valid Windows-1252" in out
 
 
 def test_corpus_needs_a_directory(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

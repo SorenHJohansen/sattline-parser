@@ -2241,7 +2241,7 @@
           "ownership": "RO"
         },
         {
-          "name": "JournalChannel1",
+          "name": "JournalChannel2",
           "datatype": "JChannelType",
           "direction": "in var",
           "sorting": "RS",

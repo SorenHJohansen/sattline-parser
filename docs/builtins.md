@@ -29,15 +29,18 @@ A test runs the `--check` path, so a stale catalogue fails the suite.
 
 | Bucket | Count at the time of writing | Meaning |
 | --- | --- | --- |
-| Documented functions | 171 | Full signature transcribed from the public manuals |
+| Documented total | 171 | Manual-documented names (`documented_total`); 169 typed plus 2 untyped |
+| Documented, typed | 169 | Full signature transcribed from the public manuals |
 | Documented, untyped | 2 | `GetPrivilegeFlag`, `ResetPrivilegeFlag`; no transcribed parameter list, and their recorded arity is zero arguments |
+| Typed entries | 369 | Typed entries across every carried bucket (`typed_entries`) |
+| Carried total | 371 | Every entry in `BUILTIN_FUNCTIONS` (`carried_total`); 171 + 191 + 9 |
 | Internal registrations | 191 | Names the system binds for compiled programs; no public manual describes them |
 | Not located | 9 | Names kept only so arity checks keep working; listed under `meta.not_located` |
-| Documented total | 171 | Counts only the manual-documented names |
 
 The generated header records these numbers. `documented_total` excludes
 `not_located` and `internal` so it stays comparable with the manual's own
-count.
+count. `typed_entries` counts the typed rows across all 371 carried names, so it
+equals `carried_total - untyped_entries`.
 
 ### Catalogue availability and completeness
 
@@ -215,10 +218,14 @@ confirmed.
 - `OPAQUE_BUILTIN_RECORD_NAMES`: native handles whose fields are not
   addressable;
 - `FIELDLESS_BUILTIN_RECORD_NAMES`: names with no fields at all;
-- `BUILTIN_DECLARED_DATATYPE_NAMES`: every declared builtin datatype name.
+- `BUILTIN_DECLARED_DATATYPE_NAMES`: every builtin scalar and record datatype
+  name declared in `builtins/records.py`.
 
 The tables cover the builtin datatype reference in the public manuals and the
-datatype declarations a system configuration ships.
+datatype declarations a system configuration ships. `BUILTIN_DECLARED_DATATYPE_NAMES`
+holds the scalar and record names; validation also accepts the system datatype
+aliases `AnyType`, `TextFile`, and `Window` as builtin unresolved datatypes, so
+they resolve but are not record specs.
 
 An empty spec means "declared, shape not modelled". Six names carry one:
 `tObject`, `ArrayObject`, and `QueueObject` are native object handles with no
@@ -291,6 +298,8 @@ for an exact match, which is already normalized to `ScalarDatatype` by
 | `BuiltinFunction` | Signature value object |
 | `BuiltinParameter` | Parameter value object |
 | `BuiltinReturnRule` | Argument-dependent return rule value object |
+| `BuiltinKind`, `BuiltinDirection`, `BuiltinSorting`, `BuiltinOwnership` | Annotation aliases for signature fields |
+| `BuiltinArgumentEffect`, `BuiltinCollectionRole` | Annotation aliases for parameter effects and collection roles |
 | `BuiltinAvailability` | Catalogue availability value object |
 | `BuiltinNameResolution`, `BuiltinNameStatus` | Call-name classification result and status |
 | `classify_builtin_call(name, ...)` | Classify a name as known, configuration-bound, unresolved, or unknown |

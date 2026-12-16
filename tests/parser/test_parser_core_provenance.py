@@ -25,7 +25,7 @@ from sattline_parser.models.ast_model import BasePicture, CodeComment
 from sattline_parser.models.expressions import Assignment
 from sattline_parser.preprocessing import SCANNER_TOKENS, preprocess_source
 from sattline_parser.preprocessing.compressed import PreprocessError, scan_opaque_regions
-from sattline_parser.source_document import SourceDocument, is_remapped, remap_tree_to_original
+from sattline_parser.source_document import GENERATED, SourceDocument, is_remapped, remap_tree_to_original
 
 from .._typing_support import assert_isinstance
 
@@ -167,7 +167,7 @@ def test_source_document_derives_line_and_column_from_original_text() -> None:
 
 def test_source_document_map_position_anchors_generated_chars_backward() -> None:
     # "XY" is original, "G" is generated between X and Y.
-    doc = SourceDocument("XY", "XGY", (0, -1, 1))
+    doc = SourceDocument("XY", "XGY", (0, GENERATED, 1))
     assert doc.map_position(1) == 0
     assert doc.map_position(2) == 1
     assert doc.map_range(1, 2) == (0, 2)
@@ -175,7 +175,7 @@ def test_source_document_map_position_anchors_generated_chars_backward() -> None
 
 def test_source_document_map_range_fully_inside_generated_run() -> None:
     # A two-character generated run ";;" sits between the real chars "A" and "B".
-    doc = SourceDocument("AB", "A;;B", (0, -1, -1, 1))
+    doc = SourceDocument("AB", "A;;B", (0, GENERATED, GENERATED, 1))
     # Entirely generated range: never invents an exact position; the start
     # anchors to the nearest preceding real char, the end to the following one.
     assert doc.map_range(1, 3) == (0, 2)
@@ -539,7 +539,7 @@ class _CountingCharMap(tuple[int, ...]):
 
 def _generated_run_document(length: int) -> SourceDocument:
     """A document whose normalized text is one long generated run."""
-    return SourceDocument("X", "G" * length, _CountingCharMap([-1] * length))
+    return SourceDocument("X", "G" * length, _CountingCharMap([GENERATED] * length))
 
 
 def test_map_position_does_not_rescan_a_generated_run() -> None:

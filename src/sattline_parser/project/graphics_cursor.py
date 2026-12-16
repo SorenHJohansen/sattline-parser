@@ -8,10 +8,17 @@ file order and never slice fixed line positions or rescan the source text.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import StrEnum
 
 from sattline_parser.models.ast_model import SourceSpan
+
+from ._lines import split_lines_keepends, strip_line_ending
+
+#: Upper bound on a numeric token accepted by the graphics cursor. Longer
+#: tokens are refused before Python's integer conversion limit can raise.
+MAX_GRAPHICS_NUMBER_TOKEN_LENGTH = 64
 
 
 class GraphicsParseMode(StrEnum):
@@ -51,8 +58,8 @@ class _Line:
 def _split_lines(text: str) -> tuple[_Line, ...]:
     lines: list[_Line] = []
     offset = 0
-    for raw in text.splitlines(keepends=True):
-        content = raw.rstrip("\r\n")
+    for raw in split_lines_keepends(text):
+        content = strip_line_ending(raw)
         lines.append(_Line(content=content, start_offset=offset, terminator=raw[len(content) :]))
         offset += len(raw)
     return tuple(lines)
@@ -218,6 +225,8 @@ class GraphicsCursor:
                 exponent_digits += 1
             if exponent_digits == 0:
                 position = exponent_mark
+        if position - start > MAX_GRAPHICS_NUMBER_TOKEN_LENGTH:
+            raise self._raise("numeric token is too long")
         self._position = position
         return content[start:position]
 
@@ -225,11 +234,20 @@ class GraphicsCursor:
         text = self._read_number_text()
         if not text or text in {"+", "-"} or any(character in text for character in ".eE"):
             raise self._raise(f"expected an integer, got {text!r}")
-        return int(text)
+        try:
+            return int(text)
+        except (ValueError, OverflowError) as exc:
+            raise self._raise(f"integer token is out of range: {text[:32]!r}") from exc
 
     def read_real(self) -> float:
         text = self._read_number_text()
-        return float(text)
+        try:
+            value = float(text)
+        except (ValueError, OverflowError) as exc:
+            raise self._raise(f"real token is out of range: {text[:32]!r}") from exc
+        if not math.isfinite(value):
+            raise self._raise(f"real token is not finite: {text[:32]!r}")
+        return value
 
     def read_bool(self) -> bool:
         text = self.read_word().casefold()

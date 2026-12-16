@@ -27,12 +27,11 @@ The signatures are transcribed from the public SattLine builtin documentation:
 
 The generated header records the numbers. At the time of writing:
 
-- 171 documented functions are carried with a full signature.
-- 2 documented functions are carried without a typed parameter list
-  (`GetPrivilegeFlag`, `ResetPrivilegeFlag`). Their known arity is recorded as
-  zero arguments. An untyped entry must record `arity` as an integer or `null`;
-  the generator rejects an entry that omits it, and rejects an `arity` on a
-  typed entry so the two copies cannot drift.
+- 171 documented functions are carried: 169 with a full signature and 2
+  without a typed parameter list (`GetPrivilegeFlag`, `ResetPrivilegeFlag`).
+  Their known arity is recorded as zero arguments. An untyped entry must record
+  `arity` as an integer or `null`; the generator rejects an entry that omits it,
+  and rejects an `arity` on a typed entry so the two copies cannot drift.
 - 191 further registrations are carried under `meta.internal`. They are not
   language built-ins: the system binds them for compiled programs and shipped
   library sources call them, so they are kept for arity and argument checks.
@@ -94,9 +93,10 @@ reference in the SattLine General and Graphics User manual and the SattLine
 I/O and Communication User manual, both System Version 3.1, together with the
 datatype declarations a system configuration ships.
 
-Only three entries carry an empty spec: `tObject`, `ArrayObject` and
-`QueueObject`. They are native object handles with no addressable fields, so an
-empty spec there is the complete answer rather than a missing one. Every other
-name in the table has its declared fields. Consumers resolve a field path
-against these specs; the package does not decide whether a field access is
-valid.
+Six entries carry an empty spec: the native object handles `tObject`,
+`ArrayObject` and `QueueObject`, and the declared system records `ByteRecord`,
+`ComliMessage` and `PidType`. The handles have no addressable fields, and the
+system records are declared opaque records whose fields are not specified in
+the reference set. Every other name in the table has its declared fields.
+Consumers resolve a field path against these specs; the package does not decide
+whether a field access is valid.

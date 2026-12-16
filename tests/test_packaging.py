@@ -21,6 +21,7 @@ from pathlib import Path
 
 import lark
 import pytest
+import regex
 from lark.exceptions import UnexpectedInput
 
 import sattline_parser
@@ -34,6 +35,7 @@ from sattline_parser import (
     parse_source_text,
     preprocess_source,
 )
+from sattline_parser._json_types import json_int_field, json_string_field, require_json_list, require_json_object
 from sattline_parser.api import parse_source_bytes as api_parse_source_bytes
 from sattline_parser.models.ast_model import BasePicture
 
@@ -87,9 +89,18 @@ def test_grammar_resources_are_packaged() -> None:
 def test_scanner_token_resource_is_packaged() -> None:
     token_path = importlib.resources.files("sattline_parser").joinpath("preprocessing", "scanner_tokens.json")
     assert token_path.is_file()
-    rows = json.loads(token_path.read_text(encoding="utf-8"))
-    assert len(rows) == 174
-    assert rows[0]["code"] == "#01"
+    decoded: object = json.loads(token_path.read_text(encoding="utf-8"))
+    rows = require_json_list(decoded, path="scanner_tokens")
+    assert rows
+    ids: set[int] = set()
+    codes: set[str] = set()
+    for index, row in enumerate(rows):
+        entry = require_json_object(row, path=f"scanner_tokens[{index}]")
+        ids.add(json_int_field(entry, "id", path=f"scanner_tokens[{index}]"))
+        codes.add(json_string_field(entry, "code", path=f"scanner_tokens[{index}]"))
+        assert json_string_field(entry, "text", path=f"scanner_tokens[{index}]")
+    assert len(ids) == len(rows)
+    assert len(codes) == len(rows)
 
 
 def test_installed_package_parses_small_valid_program() -> None:
@@ -135,15 +146,15 @@ def _version_tuple(value: str) -> tuple[int, ...]:
     return tuple(int(part) for part in re.findall(r"\d+", value.split("+", 1)[0]))
 
 
-def _declared_lark_requirement() -> str:
-    """The ``lark`` requirement string from ``pyproject.toml``."""
+def _declared_requirement(name: str) -> str:
+    """Return the named runtime requirement string from ``pyproject.toml``."""
     data = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     dependencies = data["project"]["dependencies"]
-    return next(entry for entry in dependencies if entry.startswith("lark"))
+    return next(entry for entry in dependencies if entry.startswith(name))
 
 
 def test_installed_lark_version_satisfies_declared_range() -> None:
-    requirement = _declared_lark_requirement()
+    requirement = _declared_requirement("lark")
     match = _REQUIREMENT_BOUNDS.search(requirement)
     assert match is not None, requirement
     lower = _version_tuple(match["lower"])
@@ -153,6 +164,31 @@ def test_installed_lark_version_satisfies_declared_range() -> None:
     # The declaration is the source of truth: a bound change is a packaging
     # decision and must be re-evaluated, not silently accepted.
     assert version < upper, f"lark {lark.__version__} is outside the declared {requirement}"
+
+
+def test_installed_regex_version_satisfies_declared_floor() -> None:
+    requirement = _declared_requirement("regex")
+    match = re.search(r">=(?P<lower>[\d.]+)", requirement)
+    assert match is not None, requirement
+    lower = _version_tuple(match["lower"])
+    version = _version_tuple(regex.__version__)
+    assert version >= lower, f"regex {regex.__version__} is below the declared {requirement}"
+
+
+def test_build_requirements_are_exactly_pinned() -> None:
+    data = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    requirements = data["build-system"]["requires"]
+    assert requirements
+    assert all("==" in requirement for requirement in requirements), requirements
+
+
+def test_fuzz_extra_restricts_atheris_to_linux_x86_64() -> None:
+    data = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    requirement = next(
+        entry for entry in data["project"]["optional-dependencies"]["fuzz"] if entry.startswith("atheris")
+    )
+    assert "sys_platform == 'linux'" in requirement
+    assert "platform_machine == 'x86_64'" in requirement
 
 
 def test_pep561_marker_is_packaged() -> None:

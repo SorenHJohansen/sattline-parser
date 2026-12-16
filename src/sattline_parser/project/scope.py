@@ -92,6 +92,7 @@ class ProjectValidator:
         #: Loading closures are used only to decide which owners a structural
         #: check covers. Definition selection uses the ordered direct resolver.
         self._closure_cache: dict[frozenset[str], frozenset[str]] = {}
+        self._reachable_from_cache: dict[str, frozenset[str]] = {}
         self._visible_key_cache: dict[str, frozenset[str]] = {}
         self._visible_definitions_cache: dict[str, tuple[tuple[DataType, ...], tuple[ModuleTypeDef, ...]]] = {}
         self._private_moduletype_cache: dict[tuple[str, int], frozenset[str]] = {}
@@ -193,7 +194,6 @@ class ProjectValidator:
         exponentially many elementary cycles, so the search stops as soon as it
         finds one.
         """
-        visible_by_key = {key: self.visible_plan_keys(key) for key in self._registry}
         edges_by_owner, labels, owners = _moduletype_edges(self._registry, self._moduletype_resolver)
         # One global search decides whether any closure needs the per-unit walk.
         # A project with no recursive module type, which is the normal case,
@@ -203,6 +203,7 @@ class ProjectValidator:
             return
         # A global cycle guarantees that at least one unit closure contains it;
         # the global cycle is only a fallback if that closure search finds none.
+        visible_by_key = {key: self.visible_plan_keys(key) for key in self._registry}
         cycle = _first_closure_cycle(visible_by_key, edges_by_owner) or global_cycle
         display = tuple(labels[node] for node in cycle)
         raise ModuleTypeCycleError(owners[cycle[0]], display)
@@ -269,6 +270,22 @@ class ProjectValidator:
             self._registry[key] = replace(program, diagnostics=(*program.diagnostics, *extra))
         self.validate_invoked()
 
+    def _reachable_from(self, key: str) -> frozenset[str]:
+        cached = self._reachable_from_cache.get(key)
+        if cached is not None:
+            return cached
+        seen: set[str] = set()
+        pending = [key]
+        while pending:
+            current = pending.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            pending.extend(self._resolved_dependencies.get(current, ()))
+        result = frozenset(seen)
+        self._reachable_from_cache[key] = result
+        return result
+
     def closure(self, dependencies: Sequence[str]) -> frozenset[str]:
         """Loading-closure plan keys reached by a set of resolved dependencies."""
         memo_key = frozenset(dependencies)
@@ -276,13 +293,8 @@ class ProjectValidator:
         if cached is not None:
             return cached
         closure: set[str] = set()
-        pending = list(memo_key)
-        while pending:
-            key = pending.pop()
-            if key in closure:
-                continue
-            closure.add(key)
-            pending.extend(self._resolved_dependencies.get(key, ()))
+        for dependency in memo_key:
+            closure.update(self._reachable_from(dependency))
         result = frozenset(closure)
         self._closure_cache[memo_key] = result
         return result
@@ -490,7 +502,8 @@ def _moduletype_edges(
 
     for owner_key, program in programs.items():
         outgoing = edges_by_owner.setdefault(owner_key, [])
-        for moduletype in program.code.moduletype_defs:
+        _datatypes, moduletypes = unit_declarations(program.code)
+        for moduletype in moduletypes:
             node = node_for(owner_key, moduletype)
             for reference in iter_moduletype_refs(moduletype.submodules):
                 selection = resolver.select(owner_key, reference, namespace=DefinitionNamespace.MODULETYPE)

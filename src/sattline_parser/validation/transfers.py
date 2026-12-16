@@ -76,7 +76,7 @@ def check_resolved_parameter_transfers(
     for storage, binding in resolved:
         if not storage.selected or storage.target is None:
             continue
-        if storage.source_kind is not MappingSourceKind.VARIABLE:
+        if storage.source_kind not in {MappingSourceKind.VARIABLE, MappingSourceKind.GLOBAL}:
             continue
         formal = storage.target
         if storage.field_offset:

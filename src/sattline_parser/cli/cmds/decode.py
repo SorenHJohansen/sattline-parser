@@ -37,7 +37,11 @@ def run(args: argparse.Namespace) -> int:
         raise CliError(f"{source.name}: {exc}") from exc
     report = {
         "schema": f"{SCHEMA_PREFIX}.decode",
-        "file": display_path(source.name, absolute=args.path_style == "absolute"),
+        "file": display_path(
+            source.name,
+            absolute=args.path_style == "absolute",
+            stdin=source.from_stdin,
+        ),
         "encoding": encoding_name(source.text, coded=source.coded),
         "original_length": source.original_length,
         "decoded_length": len(document.normalized_text),

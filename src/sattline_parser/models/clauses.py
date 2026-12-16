@@ -165,8 +165,12 @@ class ColourSpec:
 
     @property
     def tails(self) -> tuple[Tail, ...]:
-        """Every tail carried by the width, assignment, or style clauses."""
-        parts = [self.width, self.style, *self.assignments]
+        """Every tail carried by the width, assignment, or style clauses.
+
+        The grammar order is width, assignments, style, so the flat view keeps
+        that order rather than grouping the style ahead of the assignments.
+        """
+        parts = [self.width, *self.assignments, self.style]
         return tuple(part.tail for part in parts if part is not None and part.tail is not None)
 
 

@@ -24,6 +24,19 @@ DURATION_VALUE_SENTINEL = object()
 _TRUE_BOOL_SPELLINGS = frozenset(spelling.casefold() for spelling in const.BOOL_TRUE_SPELLINGS)
 _FALSE_BOOL_SPELLINGS = frozenset(spelling.casefold() for spelling in const.BOOL_FALSE_SPELLINGS)
 
+#: Longest source token text quoted in a transformer rejection message. A
+#: rejected token can be arbitrarily long, so a message must not echo it in
+#: full.
+_MAX_REJECTION_TOKEN_CHARS = 64
+
+
+def _bounded_token_repr(value: object) -> str:
+    """Quote a token value, truncating an oversized spelling."""
+    text = str(value)
+    if len(text) > _MAX_REJECTION_TOKEN_CHARS:
+        text = text[:_MAX_REJECTION_TOKEN_CHARS] + "..."
+    return repr(text)
+
 
 def token_span(tok: Token) -> SourceSpan | None:
     """Return the source span of ``tok``, or ``None`` when it carries no position."""
@@ -187,7 +200,7 @@ class TokensMixin:
                 try:
                     return int(it.value)
                 except (TypeError, ValueError) as exc:
-                    raise ValueError(f"Invalid {const.KEY_SL_DATECODE} value: {it.value!r}") from exc
+                    raise ValueError(f"Invalid {const.KEY_SL_DATECODE} value: {_bounded_token_repr(it.value)}") from exc
             if isinstance(it, int):
                 return it
         raise ValueError(f"sl_datecode expected int or {const.KEY_SL_DATECODE} Token; got: {items}")

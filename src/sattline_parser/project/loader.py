@@ -40,7 +40,7 @@ from . import parallel as _parallel
 from .assembler import ProjectAssembler
 from .ast_cache import FileASTCache
 from .discovery import ProjectLookup, ordered_lookup_bases
-from .errors import ProjectLoadError
+from .errors import PlanFailureError, ProjectLoadError, clone_load_error
 from .executor import ParseExecutor
 from .formats import CompanionIndex
 from .identity import UnitIdentity
@@ -90,16 +90,31 @@ class ProjectLoader:
         defer_validation: bool = False,
         strict: bool = True,
     ) -> None:
+        # Validate the roots before constructing either cache, so a bad root is
+        # reported as a root error instead of a cache side effect.
+        _assert_roots_are_directories(roots)
         # The whole cache root has to be private: the AST cache stores pickles,
         # and the lookup cache shares the same directory. Fail closed by
-        # disabling both caches when the directory is not ours.
-        secure_cache_dir = private_cache_dir(cache_dir) if cache_dir is not None else None
+        # disabling both caches when the directory is not ours or a cache handle
+        # cannot be constructed.
+        try:
+            secure_cache_dir = private_cache_dir(cache_dir) if cache_dir is not None else None
+        except OSError:
+            secure_cache_dir = None
         self._cache_dir = cache_dir
         self._secure_cache_dir = secure_cache_dir
         self._defer_validation = defer_validation
-        self._lookup_cache = FileLookupCache(secure_cache_dir) if secure_cache_dir is not None else None
-        self._ast_cache = FileASTCache(secure_cache_dir) if secure_cache_dir is not None else None
-        _assert_roots_are_directories(roots)
+        self._lookup_cache: FileLookupCache | None = None
+        self._ast_cache: FileASTCache | None = None
+        if secure_cache_dir is not None:
+            try:
+                self._lookup_cache = FileLookupCache(secure_cache_dir)
+            except OSError:
+                self._lookup_cache = None
+            try:
+                self._ast_cache = FileASTCache(secure_cache_dir)
+            except OSError:
+                self._ast_cache = None
         lookup = ProjectLookup(roots, mode, cache=self._lookup_cache, debug=debug, strict=strict)
         #: The parser logs a failure with its traceback. A plain load reports the
         #: problem once as a structured finding, so only a debug run asks for the
@@ -107,6 +122,8 @@ class ProjectLoader:
         log_failures = debug is not None
         self._validate = validate
         self._resolved = False
+        self._phase = "discovery"
+        self._diagnostic_phases: dict[LoadDiagnostic, str] = {}
         #: Non-fatal load findings, and the set that keeps them unique.
         self._diagnostics: list[LoadDiagnostic] = []
         self._diagnostic_set: set[LoadDiagnostic] = set()
@@ -121,7 +138,8 @@ class ProjectLoader:
         self._companions = CompanionIndex(diagnose=self._diagnose)
         #: Whether this loader was constructed while another load was resolving.
         #: A nested load parses in this process rather than starting a second pool.
-        self._nested = _parallel.loads_in_progress() > 0
+        self._construction_depth = _parallel.loads_in_progress()
+        self._nested = self._construction_depth > 0
 
         self._planner = ProjectPlanner(
             lookup=lookup,
@@ -166,16 +184,41 @@ class ProjectLoader:
             diagnose=self._diagnose,
             strict=strict,
         )
-        self._executor = ParseExecutor(
-            mode=mode,
-            workers=workers,
-            log_failures=log_failures,
-            debug=debug,
+        self._executor_mode = mode
+        self._executor_workers = workers
+        self._executor_log_failures = log_failures
+        self._executor_debug = debug
+        self._executor = self._make_executor(nested=self._nested)
+
+    def _make_executor(self, *, nested: bool) -> ParseExecutor:
+        """Build the parse executor for the current nesting and cache state.
+
+        A disabled parent AST cache must not hand its directory to workers: the
+        workers build a fresh read-only handle, which could be enabled even when
+        the parent handle was disabled, so serial and parallel loads would
+        disagree about cache reads.
+        """
+        worker_cache_dir = self._secure_cache_dir if self._ast_cache is not None and self._ast_cache.enabled else None
+        return ParseExecutor(
+            mode=self._executor_mode,
+            workers=self._executor_workers,
+            log_failures=self._executor_log_failures,
+            debug=self._executor_debug,
             ast_cache=self._ast_cache,
-            secure_cache_dir=secure_cache_dir,
+            secure_cache_dir=worker_cache_dir,
             pool_factory=_parallel.process_pool,
-            nested=self._nested,
+            nested=nested,
         )
+
+    def _reset_for_resolve(self) -> None:
+        """Refresh per-resolve executor state before planning or parsing starts.
+
+        Nesting is decided at resolve time from the current load depth, so a
+        loader constructed before an outer load started is still recognised as
+        nested when it is resolved inside that load.
+        """
+        nested = self._nested or _parallel.loads_in_progress() > self._construction_depth
+        self._executor = self._make_executor(nested=nested)
 
     @property
     def diagnostics(self) -> tuple[LoadDiagnostic, ...]:
@@ -232,6 +275,7 @@ class ProjectLoader:
             return
         self._diagnostics.append(diagnostic)
         self._diagnostic_set.add(diagnostic)
+        self._diagnostic_phases[diagnostic] = self._phase
 
     def resolve(self, targets: Sequence[str]) -> dict[str, SattLineProgram]:
         """Load every target and its dependencies; return the folded registry."""
@@ -240,9 +284,12 @@ class ProjectLoader:
         if self._defer_validation:
             raise RuntimeError("this ProjectLoader defers validation; use resolve_many for a batch load")
         self._resolved = True
+        self._reset_for_resolve()
         try:
             with _parallel.load_in_progress():
+                self._phase = "discovery"
                 self._planner.resolve(targets)
+                self._phase = "assembly"
                 outcomes = self._executor.parse(self._planner.plans)
                 self._assembler.assemble(self._planner.plans, outcomes=outcomes)
                 self._assert_registry_post_order()
@@ -274,18 +321,24 @@ class ProjectLoader:
         if not self._defer_validation:
             raise RuntimeError("resolve_many requires a loader constructed with defer_validation=True")
         self._resolved = True
+        self._reset_for_resolve()
         loaded: dict[str, LoadedTarget] = {}
         failures: dict[str, ProjectLoadError] = {}
         try:
             with _parallel.load_in_progress():
-                successes, planning_failures = self._planner.resolve_many(targets)
+                self._phase = "discovery"
+                try:
+                    successes, planning_failures = self._planner.resolve_many(targets)
+                except ProjectLoadError as exc:
+                    return loaded, {target: clone_load_error(exc) for target in targets}
                 failures.update(planning_failures)
+                self._phase = "assembly"
                 outcomes = self._executor.parse(self._planner.plans)
                 assembly_failures = self._assembler.assemble_collecting(self._planner.plans, outcomes=outcomes)
                 self._assert_registry_post_order()
                 for target, target_key in successes.items():
                     closure = self._closure(target_key)
-                    failure = self._first_closure_failure(closure, assembly_failures)
+                    failure = self._closure_failure(target, target_key, closure, assembly_failures)
                     if failure is not None:
                         failures[target] = failure
                         continue
@@ -311,13 +364,54 @@ class ProjectLoader:
             pending.extend(self._planner.resolved_dependencies.get(current, ()))
         return frozenset(seen)
 
-    def _first_closure_failure(
-        self, closure: frozenset[str], failures: Mapping[str, ProjectLoadError]
+    def _preorder(self, root_key: str, closure: frozenset[str]) -> tuple[str, ...]:
+        """Plan keys of *closure* in root-first dependency traversal order."""
+        order: list[str] = []
+        seen: set[str] = set()
+        stack = [root_key]
+        while stack:
+            key = stack.pop()
+            if key in seen or key not in closure:
+                continue
+            seen.add(key)
+            order.append(key)
+            for dependency in reversed(self._planner.resolved_dependencies.get(key, ())):
+                stack.append(dependency)
+        return tuple(order)
+
+    def _requester_key(self, target_key: str, closure: frozenset[str], failed_key: str) -> str:
+        """The plan in *closure* whose dependency edge first reaches *failed_key*."""
+        for key in self._preorder(target_key, closure):
+            if failed_key in self._planner.resolved_dependencies.get(key, ()):
+                return key
+        return target_key
+
+    def _closure_failure(
+        self,
+        target: str,
+        target_key: str,
+        closure: frozenset[str],
+        failures: Mapping[str, PlanFailureError | ProjectLoadError],
     ) -> ProjectLoadError | None:
-        """The first failed plan in plan order inside *closure*, if any."""
+        """Build one target's error from the first failed plan in its closure."""
+        del target
+        plans_by_key = {plan.key: plan for plan in self._planner.plans}
         for plan in self._planner.plans:
-            if plan.key in closure and plan.key in failures:
-                return failures[plan.key]
+            if plan.key not in closure or plan.key not in failures:
+                continue
+            blocker = failures[plan.key]
+            if not isinstance(blocker, PlanFailureError):
+                return clone_load_error(blocker)
+            if plan.key == target_key:
+                program = plan.name
+                dependency = None
+            else:
+                requester_key = self._requester_key(target_key, closure, plan.key)
+                requester = plans_by_key.get(requester_key, plan)
+                program = requester.name
+                entry = self._planner.dependency_entries.get(requester_key, {}).get(plan.key)
+                dependency = entry.logical_name if entry is not None else plan.name
+            return blocker.to_error(program=program, dependency=dependency)
         return None
 
     def _target_loaded(self, target_key: str, closure: frozenset[str]) -> LoadedTarget | ProjectLoadError:
@@ -359,27 +453,47 @@ class ProjectLoader:
         return LoadedTarget(
             programs=programs,
             identity_views=self._identity_view_registry(registry, view_of_plan),
-            diagnostics=self._diagnostics_for(closure),
+            diagnostics=self._diagnostics_for(closure, target_key),
             cache_info=self.cache_info,
         )
 
-    def _diagnostics_for(self, closure: frozenset[str]) -> tuple[LoadDiagnostic, ...]:
+    def _diagnostics_for(self, closure: frozenset[str], target_key: str) -> tuple[LoadDiagnostic, ...]:
         """Load findings that belong to *closure*, plus skipped-file findings.
 
         A finding about a loaded unit is included only for a target whose
-        closure holds that unit. A skipped file has no loaded unit and is
-        reported for every target.
+        closure holds that unit. Emission is grouped by owning plan so shared
+        dependency findings appear in a deterministic order independent of which
+        target caused the dependency to be discovered.
         """
         closure_identities = {UnitIdentity.of(self._registry[key].name).key for key in closure}
-        for spelling, (plan_key) in self._planner.resolved_names.values():
+        plan_by_identity: dict[str, str] = {}
+        for key in closure:
+            plan_by_identity[UnitIdentity.of(self._registry[key].name).key] = key
+        for spelling, plan_key in self._planner.resolved_names.values():
             if plan_key in closure:
                 closure_identities.add(UnitIdentity.of(spelling).key)
-        return tuple(
-            diagnostic
-            for diagnostic in self._diagnostics
-            if diagnostic.kind is LoadDiagnosticKind.SKIPPED_FILE
-            or UnitIdentity.of(diagnostic.program).key in closure_identities
-        )
+                plan_by_identity.setdefault(UnitIdentity.of(spelling).key, plan_key)
+        preorder_rank = {key: rank for rank, key in enumerate(self._preorder(target_key, closure))}
+        postorder_rank = {plan.key: rank for rank, plan in enumerate(self._planner.plans) if plan.key in closure}
+        entries: list[tuple[tuple[int, int, int], LoadDiagnostic]] = []
+        for sequence, diagnostic in enumerate(self._diagnostics):
+            if diagnostic.kind is LoadDiagnosticKind.SKIPPED_FILE:
+                owner = None
+            else:
+                identity = UnitIdentity.of(diagnostic.program).key
+                if identity not in closure_identities:
+                    continue
+                owner = plan_by_identity.get(identity)
+            phase = self._diagnostic_phases.get(diagnostic, "discovery")
+            if phase == "discovery":
+                owner_rank = -1 if owner is None else preorder_rank.get(owner, len(preorder_rank))
+                sort_key = (0, owner_rank, sequence)
+            else:
+                owner_rank = -1 if owner is None else postorder_rank.get(owner, len(postorder_rank))
+                sort_key = (1, owner_rank, sequence)
+            entries.append((sort_key, diagnostic))
+        entries.sort(key=lambda item: item[0])
+        return tuple(diagnostic for _sort_key, diagnostic in entries)
 
     def _name_registry(
         self, registry: Mapping[str, SattLineProgram]

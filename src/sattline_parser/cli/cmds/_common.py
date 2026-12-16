@@ -8,12 +8,17 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
 
-from ...project.formats import ALL_DISTRIBUTION_EXTENSIONS, ALL_GRAPHICS_EXTENSIONS
+from ...project.formats import (
+    ALL_DEPS_EXTENSIONS,
+    ALL_DISTRIBUTION_EXTENSIONS,
+    ALL_GRAPHICS_EXTENSIONS,
+)
 from ...validation.rules import RuleStatus, UnknownRuleError, require_rule
 from .._errors import CliError
 from .._findings import Finding
 from .._json import SCHEMA_PREFIX, dumps
 from .._sarif import sarif_json
+from .._text import sanitize_text
 
 __all__ = [
     "FAIL_ON_CHOICES",
@@ -91,6 +96,8 @@ def reject_companion(target: str, *, stdin_name: str | None = None) -> None:
         raise CliError(f"{name} is a distribution companion ({suffix}); this command reads SattLine source units")
     if suffix in ALL_GRAPHICS_EXTENSIONS:
         raise CliError(f"{name} is a graphics companion ({suffix}); this command reads SattLine source units")
+    if suffix in ALL_DEPS_EXTENSIONS:
+        raise CliError(f"{name} is a dependency sidecar ({suffix}); this command reads SattLine source units")
 
 
 def require_companion(target: str, *, stdin_name: str | None = None) -> None:
@@ -285,16 +292,18 @@ def emit_findings(
     schema: str,
     extra: Mapping[str, object] | None = None,
     include_warnings: bool = False,
+    compact: bool = False,
+    jsonl_as_document: bool = False,
 ) -> None:
     """Write findings as text, one JSON document, or JSON lines."""
     limited = _limited(findings, args)
-    if args.json:
+    if args.json or (args.jsonl and jsonl_as_document):
         payload: dict[str, object] = {
             "schema": f"{SCHEMA_PREFIX}.{schema}",
             **finding_fields(findings, args=args, include_warnings=include_warnings, limited=limited),
         }
         payload.update(extra or {})
-        print(dumps(payload))
+        print(dumps(payload, compact=compact or (bool(args.jsonl) and jsonl_as_document)))
         return
     if args.jsonl:
         for finding in limited:
@@ -360,11 +369,15 @@ def _counts(findings: Sequence[Finding], *, include_warnings: bool = False) -> d
 
 
 def _print_finding_text(finding: Finding) -> None:
-    print(f"{finding.location()}{finding.message}")
+    location = sanitize_text(finding.location())
+    print(f"{location}{sanitize_text(finding.message)}")
     if finding.hint is not None:
-        print(f"    help: {finding.hint}")
+        print(f"    help: {sanitize_text(finding.hint)}")
     if finding.source_line is not None:
-        print(f"    {finding.source_line.strip()}")
+        source_line = sanitize_text(finding.source_line)
+        print(f"    {source_line.strip()}")
         if finding.column is not None:
-            offset = max(0, finding.column - 1 - (len(finding.source_line) - len(finding.source_line.lstrip())))
+            leading = len(source_line) - len(source_line.lstrip())
+            prefix = sanitize_text(finding.source_line[: max(0, finding.column - 1)])
+            offset = max(0, len(prefix) - leading)
             print(f"    {' ' * offset}^")

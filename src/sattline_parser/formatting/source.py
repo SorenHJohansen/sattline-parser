@@ -46,6 +46,7 @@ from sattline_parser.models.ast_model import (
     GraphObject,
     InteractObject,
     IntLiteral,
+    LayerInfo,
     ModuleCode,
     ModuleDef,
     ModuleHeader,
@@ -140,13 +141,12 @@ class _Printer:
     def emit_verbatim(self, level: int, text: str) -> None:
         """Emit token text whose own line breaks and indentation are significant.
 
-        Only the first line takes the level prefix. A preserved comment keeps
-        the continuation lines exactly as the token carried them, so a second
-        format pass does not shift them.
+        The entry takes the level prefix once, before the first line. A
+        preserved comment keeps every continuation line and its exact line
+        terminator inside the entry, so a second format pass does not shift or
+        normalise it.
         """
-        lines = text.splitlines() or [text]
-        self.emit(level, lines[0])
-        self.lines.extend(lines[1:])
+        self.emit(level, text)
 
     def render(self) -> str:
         return "\n".join(self.lines).rstrip("\n") + "\n"
@@ -736,13 +736,27 @@ def _emit_code_items(printer: _Printer, items: list[CodeItem], level: int) -> No
 
 
 def _emit_code_item(printer: _Printer, item: CodeItem, level: int) -> None:
-    text = format_expr(item, indent=printer.indent)
     if isinstance(item, CodeComment):
         # The comment's own line breaks and indentation are part of the token,
         # so re-indenting each line would change the preserved text.
-        printer.emit_verbatim(level, text)
+        printer.emit_verbatim(level, item.text)
         return
-    printer.emit_block(level, text)
+    if isinstance(item, IfStmt):
+        _emit_if_stmt(printer, item, level)
+        return
+    printer.emit_block(level, format_expr(item, indent=printer.indent))
+
+
+def _emit_if_stmt(printer: _Printer, statement: IfStmt, level: int) -> None:
+    for index, (condition, body) in enumerate(statement.branches):
+        keyword = "IF" if index == 0 else "ELSIF"
+        printer.emit(level, f"{keyword} {format_expr(condition, indent=printer.indent)}")
+        printer.emit(level, "THEN")
+        _emit_code_items(printer, list(body), level + 1)
+    if statement.else_block is not None:
+        printer.emit(level, "ELSE")
+        _emit_code_items(printer, list(statement.else_block), level + 1)
+    printer.emit(level, "ENDIF")
 
 
 def _emit_graph_object(printer: _Printer, graph_object: GraphObject, level: int) -> None:
@@ -973,6 +987,8 @@ def _emit_interact_object(printer: _Printer, interact_object: InteractObject, le
     procedure = properties.get(const.KEY_PROCEDURE)
     if procedure is not None:
         parts.append(_procedure_text(procedure))
+        for argument in procedure.args:
+            used.add(id(argument))
     printer.emit(level, " ".join(parts))
     for layer in properties.get(const.KEY_LAYERS, ()):
         printer.emit(level + 1, _layer_text(layer))
@@ -1049,10 +1065,16 @@ def _interact_clause_lines(
 
 def _entry_tails(entry: object) -> tuple[Tail, ...]:
     """The tails an interactor body entry owns."""
+    if isinstance(entry, LayerInfo) or type(entry) is int:
+        return ()
     if isinstance(entry, TailedClause | AssignClause | EnableClause | FlagClause):
         return (entry.tail,) if entry.tail is not None else ()
     if isinstance(entry, ColourSpec):
         return _colour_tails(entry)
+    if isinstance(entry, ProcedureCall):
+        return tuple(entry.args)
+    if isinstance(entry, (bool, int, float, str)):
+        return (entry,)
     if isinstance(entry, VarTail | LitStringTail | VarRef | BinOp | BoolOp | Compare | NotOp | TernaryOp | UnaryOp):
         return (entry,)
     return ()
@@ -1077,10 +1099,10 @@ def _tail_arg_text(value: object) -> str:
 
 
 def _interact_body_text(entry: object) -> str:
-    # ``layer_info`` is a plain int. A literal integer body value is an
-    # ``IntLiteral``, which is an int subclass, so the exact type is what
-    # separates the two.
-    if type(entry) is int:
+    # ``layer_info`` is a ``LayerInfo`` (or a legacy hand-built plain int). A
+    # literal integer body value is an ``IntLiteral``, an int subclass, so the
+    # type is what separates the two.
+    if isinstance(entry, LayerInfo) or type(entry) is int:
         return _layer_text(entry)
     if isinstance(entry, (bool, int, float, str)):
         return _value_text(entry)
@@ -1095,7 +1117,11 @@ def _interact_body_text(entry: object) -> str:
     if isinstance(entry, EnableClause):
         return _enable_text(entry, parenthesised=False)
     if isinstance(entry, FlagClause):
-        return entry.name + ("" if entry.tail is None else _tail_text(entry.tail, parenthesised=False))
+        if entry.tail is not None:
+            raise UnsupportedFormattingError(
+                f"{entry.name}: a flag clause has no grammar tail, so its tail cannot be written"
+            )
+        return entry.name
     if isinstance(entry, PickButton):
         reference = f" {const.GRAMMAR_VALUE_VARNAME}" if entry.reference is not None else ""
         return f"{const.GRAMMAR_VALUE_INTOBJPICKBUTTON} = {_string(entry.value)}{reference}"

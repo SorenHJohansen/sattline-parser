@@ -21,6 +21,8 @@ from collections.abc import Generator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 
+from sattline_parser.source_io import warm_default_parser
+
 __all__ = [
     "POOL_WORKER_ENV",
     "load_in_progress",
@@ -59,6 +61,12 @@ _POOL_WORKER_VALUE = "1"
 def _mark_pool_worker() -> None:
     """Mark this process as one of a parser pool's workers."""
     os.environ[POOL_WORKER_ENV] = _POOL_WORKER_VALUE
+
+
+def _initialize_pool_worker() -> None:
+    """Mark a worker and prepare its parser before its first task."""
+    _mark_pool_worker()
+    warm_default_parser()
 
 
 def loads_in_progress() -> int:
@@ -126,11 +134,16 @@ def process_pool(max_workers: int) -> ProcessPoolExecutor:
     """A process pool shaped for the current process.
 
     Every worker is marked with :data:`POOL_WORKER_ENV` before it runs a task, so
-    a load that somehow runs inside one does not start a second pool.
+    a load that somehow runs inside one does not start a second pool. A host
+    whose worker start is not ``fork`` (Python 3.14, macOS, a threaded process,
+    or an explicit ``spawn``/``forkserver`` context) re-imports the main module
+    in each worker, so a script using more than one worker must guard its entry
+    point with ``if __name__ == "__main__":``. The unsafe fork workaround is
+    never used when another thread exists.
     """
     method = start_method(multiprocessing.get_all_start_methods(), threaded=threading.active_count() > 1)
     return ProcessPoolExecutor(
         max_workers=max_workers,
         mp_context=multiprocessing.get_context(method),
-        initializer=_mark_pool_worker,
+        initializer=_initialize_pool_worker,
     )

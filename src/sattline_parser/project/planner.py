@@ -33,7 +33,13 @@ from sattline_parser.source_io import read_text_cp1252
 from ._cycles import canonical_cycle
 from .dependencies import DependencyDeclarations, DependencyEntry, parse_dependency_text
 from .discovery import ProjectLookup
-from .errors import DependencyCycleError, DependencyNotFoundError, DependencyParseError, ProjectLoadError
+from .errors import (
+    DependencyCycleError,
+    DependencyNotFoundError,
+    DependencyParseError,
+    ProjectLoadError,
+    clone_load_error,
+)
 from .formats import ALL_DEPS_EXTENSIONS, CompanionIndex, code_ext_candidates, find_companion_beside
 from .identity import ArtifactIdentity
 from .models import LoadDiagnosticKind, LoadMode, SidecarState
@@ -147,6 +153,9 @@ class ProjectPlanner:
         #: The active plan stack: artifact identity -> the name that entered it.
         #: Insertion order is the dependency chain.
         self._loading: dict[ArtifactIdentity, str] = {}
+        #: Keys inserted into ``resolved_names`` by the active planning
+        #: transaction, so a failed target rolls its aliases back.
+        self._name_log: list[str] | None = None
 
     def _dbg(self, message: str) -> None:
         if self._debug is not None:
@@ -168,7 +177,10 @@ class ProjectPlanner:
         is ``(successes, failures)``, each keyed by the target spelling the
         caller supplied.
         """
-        self._report_unusable_names()
+        try:
+            self._report_unusable_names()
+        except ProjectLoadError as exc:
+            return {}, {target: clone_load_error(exc) for target in targets}
         successes: dict[str, str] = {}
         failures: dict[str, ProjectLoadError] = {}
         for target in targets:
@@ -209,11 +221,16 @@ class ProjectPlanner:
         Python call stack. Plans are appended when a frame finishes, which keeps
         :attr:`plans` post-order.
         """
-        root = self._open(name, declared_by=declared_by)
-        if isinstance(root, str):
-            return root
-        stack = [root]
+        previous_log = self._name_log
+        name_log: list[str] = []
+        self._name_log = name_log
+        plan_count = len(self.plans)
+        stack: list[_Pending] = []
         try:
+            root = self._open(name, declared_by=declared_by)
+            if isinstance(root, str):
+                return root
+            stack.append(root)
             while True:
                 frame = stack[-1]
                 if frame.pending:
@@ -232,14 +249,27 @@ class ProjectPlanner:
                     return key
                 stack[-1].resolved.append(key)
         except BaseException:
-            # A frame never closed has no plan, so it must not stay marked as
-            # planned: a later target would reuse a key the plan list cannot
-            # answer. Plans that did close stay planned and are shared.
+            # Roll the whole failed target transaction back: no frame, closed
+            # plan, sidecar record, or alias name from a failed target may stay
+            # visible to a later target.
             for frame in stack:
                 self._planned.discard(frame.identity)
                 self._read_sidecars.pop(frame.identity.key, None)
+            created = self.plans[plan_count:]
+            del self.plans[plan_count:]
+            created_keys = {plan.key for plan in created}
+            for key in created_keys:
+                self.resolved_dependencies.pop(key, None)
+                self.lookup_dependencies.pop(key, None)
+                self.dependency_entries.pop(key, None)
+                self._read_sidecars.pop(key, None)
+            if created_keys:
+                self._planned = {identity for identity in self._planned if identity.key not in created_keys}
+            for recorded_key in reversed(name_log):
+                self.resolved_names.pop(recorded_key, None)
             raise
         finally:
+            self._name_log = previous_log
             # A failed load leaves no active chain behind, so the cycle report of
             # a later visit starts from that visit's own root.
             self._loading.clear()
@@ -381,6 +411,8 @@ class ProjectPlanner:
         existing = self.resolved_names.get(key)
         if existing is None:
             self.resolved_names[key] = (spelling, plan_key)
+            if self._name_log is not None:
+                self._name_log.append(key)
             return
         if existing[1] == plan_key:
             return
@@ -408,7 +440,7 @@ class ProjectPlanner:
         Everything else about the artifact is resolved here.
         """
         library = resolved_base.name
-        self._report_collisions(name, program_name, resolved_base)
+        self._report_collisions(name, resolved_base)
         # The sidecar belongs to the selected body's prefix; see
         # ProjectLookup.find_deps_beside.
         deps_path = self._lookup.find_deps_beside(code_path, name)
@@ -462,13 +494,13 @@ class ProjectPlanner:
             dependency_declarations=declarations,
         )
 
-    def _report_collisions(self, name: str, program_name: str, base: Path) -> None:
+    def _report_collisions(self, name: str, base: Path) -> None:
         """Report files in *base* whose stems fold to *name*'s unit identity."""
         for collision in self._lookup.collisions_for(name, base):
             names = ", ".join(repr(path.name) for path in collision.paths)
             self._diagnose(
                 LoadDiagnosticKind.FOLDED_NAME_COLLISION,
-                program_name,
+                name,
                 f"{names} fold to one unit name; using {collision.winner.name!r}",
                 collision.winner,
             )

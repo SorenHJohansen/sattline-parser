@@ -15,17 +15,18 @@ into findings in the scope that encloses the container:
 
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Iterator
+from typing import TypeGuard
+
 from sattline_parser.grammar import constants as const
-from sattline_parser.models import WalkEvent, walk
 from sattline_parser.models import ast_model as m
 from sattline_parser.models.ast_model import SourceSpan
 from sattline_parser.models.clauses import (
     AssignClause,
-    ClippingClause,
     ColourSpec,
     EnableClause,
     FlagClause,
-    ModuleInViewClause,
     PolygonPoint,
     ProcedureCall,
     TailedClause,
@@ -41,7 +42,7 @@ from sattline_parser.models.expressions import (
     UnaryOp,
     VarRef,
 )
-from sattline_parser.models.tails import is_expression_tail
+from sattline_parser.models.tails import LitStringTail, Tail, VarTail, is_expression_tail
 from sattline_parser.names import fold_identifier
 from sattline_parser.validation.code import ValidationContext, walk_expression
 from sattline_parser.validation.diagnostics import Diagnostic, DiagnosticCode
@@ -56,58 +57,185 @@ _ENABLE = "enable"
 _COORDINATE = "coordinate"
 
 
-def _tail_context(event: WalkEvent) -> str | None:
-    """Name the rule context for a tail, or return ``None`` for a non-tail child.
+def _is_object_sequence(value: object) -> TypeGuard[list[object] | tuple[object, ...]]:
+    return isinstance(value, (list, tuple))
 
-    ``WalkEvent.field`` names the model field or property key that holds the
-    value: a clause tail is ``tail``, a procedure argument ``args``, a header
-    coordinate tail ``invoke_coord_tails``, a clipping tail ``tails``, and a
-    property tail the property key (``enable_tail`` or ``tails``).
-    """
-    if not event.parents:
-        return None
-    parent = event.parents[-1]
-    field = event.field
 
-    if isinstance(parent, m.ModuleHeader):
-        # Only the five invocation coordinates live here now. Enable_,
-        # Module_In_View, and assignment tails are children of their clauses
-        # under ``arguments``, so each gets its own rule below.
-        return _COORDINATE if field == "invoke_coord_tails" else None
+def _is_body_tail(value: object) -> bool:
+    """True for a tail value in an interactor body, excluding a layer number."""
+    if isinstance(value, m.LayerInfo):
+        return False
+    if type(value) is int:
+        # A bare ``int`` is the ``Layer_`` body entry, not a literal tail.
+        return False
+    return isinstance(value, (VarTail, LitStringTail)) or is_expression_tail(value)
 
-    if isinstance(parent, m.GraphObject):
-        if field == "enable_tail":
-            return _ENABLE
-        if field == "tails":
-            # The flat list mixes coordinate tails with attribute tails that
-            # are not modelled as clauses, so no position rule applies here.
-            return "annotation"
-        return None
 
-    if isinstance(parent, m.InteractObject):
-        if field in {"tails", "body"}:
-            return "annotation"
-        return None
+def _point_tails(point: PolygonPoint) -> tuple[Tail, ...]:
+    """Every tail written on one polygon coordinate pair."""
+    tails = (*point.x_tails, *point.y_tails)
+    if tails:
+        return tails
+    clipped: list[Tail] = []
+    for clipping in (*point.x_clippings, *point.y_clippings):
+        clipped.extend(clipping.tails)
+    return tuple(clipped)
 
-    if isinstance(parent, EnableClause):
-        return _ENABLE if field == "tail" else None
 
-    if isinstance(parent, ModuleInViewClause):
-        return "annotation" if field == "tail" else None
+def _coordinate_groups(node: m.GraphObject | m.InteractObject) -> tuple[tuple[Tail, ...], ...]:
+    """The coordinate tail groups a graph or interact object carries."""
+    raw = node.properties.get(const.KEY_COORD_TAILS)
+    if raw:
+        return tuple(tuple(group) for group in raw)
+    clippings = node.properties.get(const.KEY_COORD_CLIPPINGS)
+    if not clippings:
+        return ()
+    groups: list[tuple[Tail, ...]] = []
+    for clipping_group in clippings:
+        tails: list[Tail] = []
+        for clipping in clipping_group:
+            tails.extend(clipping.tails)
+        groups.append(tuple(tails))
+    return tuple(groups)
 
-    if isinstance(parent, (TailedClause, AssignClause, FlagClause)):
-        return "annotation" if field == "tail" else None
 
-    if isinstance(parent, ProcedureCall):
-        return "annotation" if field == "args" else None
+def _tail_occurrences(tails: list[tuple[object, str]]) -> Counter[int]:
+    return Counter(id(tail) for tail, _context in tails)
 
-    if isinstance(parent, ClippingClause):
-        return _COORDINATE if field == "tails" else None
 
-    if isinstance(parent, PolygonPoint):
-        return _COORDINATE if field in {"x_tails", "y_tails"} else None
+def _yield_tail_list(
+    structured: list[tuple[object, str]],
+    flat: object,
+    coordinate_ids: set[int],
+) -> Iterator[tuple[object, str]]:
+    """Yield structured tails, then any unowned entry in the flat view."""
+    for tail, context in structured:
+        yield tail, context
+    if not _is_object_sequence(flat):
+        return
+    remaining = _tail_occurrences(structured)
+    for tail in flat:
+        identity = id(tail)
+        if remaining[identity] > 0:
+            remaining[identity] -= 1
+            continue
+        context = _COORDINATE if identity in coordinate_ids else "annotation"
+        yield tail, context
 
-    return None
+
+def _graph_object_tails(node: m.GraphObject) -> Iterator[tuple[object, str]]:
+    """Every tail reachable from one graph object, in walk order."""
+    properties = node.properties
+    structured: list[tuple[object, str]] = []
+    enable_tail = properties.get(const.KEY_ENABLE_TAIL)
+    if enable_tail is not None:
+        structured.append((enable_tail, _ENABLE))
+    for key in (const.KEY_WIDTH, const.KEY_VALUE_FRACTION, const.KEY_FORMAT_STRING):
+        clause = properties.get(key)
+        if isinstance(clause, TailedClause) and clause.tail is not None:
+            structured.append((clause.tail, "annotation"))
+    for colour in properties.get(const.KEY_COLOURS) or ():
+        for tail in colour.tails:
+            structured.append((tail, "annotation"))
+    for point in properties.get(const.KEY_POINTS) or ():
+        for tail in _point_tails(point):
+            structured.append((tail, _COORDINATE))
+    groups = _coordinate_groups(node)
+    for group in groups:
+        for tail in group:
+            structured.append((tail, _COORDINATE))
+    coordinate_ids = {id(tail) for group in groups for tail in group}
+    yield from _yield_tail_list(structured, properties.get(const.KEY_TAILS), coordinate_ids)
+    connection = properties.get(const.KEY_CONNECTION_NODE)
+    if isinstance(connection, m.GraphObject):
+        yield from _graph_object_tails(connection)
+
+
+def _interact_object_tails(node: m.InteractObject) -> Iterator[tuple[object, str]]:
+    """Every tail reachable from one interact object."""
+    properties = node.properties
+    structured: list[tuple[object, str]] = []
+    procedure = properties.get(const.KEY_PROCEDURE)
+    if isinstance(procedure, ProcedureCall):
+        for argument in procedure.args:
+            structured.append((argument, "annotation"))
+    for key, context in (
+        (const.KEY_ASSIGNS, "annotation"),
+        (const.KEY_ENABLES, _ENABLE),
+        (const.KEY_FLAGS, "annotation"),
+    ):
+        for clause in properties.get(key) or ():
+            if isinstance(clause, (TailedClause, AssignClause, FlagClause, EnableClause)) and clause.tail is not None:
+                structured.append((clause.tail, context))
+    for colour in properties.get(const.KEY_COLOURS) or ():
+        for tail in colour.tails:
+            structured.append((tail, "annotation"))
+    for entry in properties.get(const.KEY_BODY) or ():
+        if isinstance(entry, EnableClause):
+            if entry.tail is not None:
+                structured.append((entry.tail, _ENABLE))
+        elif isinstance(entry, (TailedClause, AssignClause, FlagClause)):
+            if entry.tail is not None:
+                structured.append((entry.tail, "annotation"))
+        elif isinstance(entry, ColourSpec):
+            for tail in entry.tails:
+                structured.append((tail, "annotation"))
+        elif isinstance(entry, ProcedureCall):
+            for argument in entry.args:
+                structured.append((argument, "annotation"))
+        elif _is_body_tail(entry):
+            structured.append((entry, "annotation"))
+    groups = _coordinate_groups(node)
+    for group in groups:
+        for tail in group:
+            structured.append((tail, _COORDINATE))
+    coordinate_ids = {id(tail) for group in groups for tail in group}
+    yield from _yield_tail_list(structured, properties.get(const.KEY_TAILS), coordinate_ids)
+
+
+def _module_header_tails(header: m.ModuleHeader) -> Iterator[tuple[object, str]]:
+    coordinate_tails: list[Tail] = list(header.invoke_coord_tails)
+    if not coordinate_tails:
+        for group in header.coordinate_tails:
+            coordinate_tails.extend(group)
+    for tail in coordinate_tails:
+        yield tail, _COORDINATE
+    arguments = header.arguments
+    if arguments.enable is not None and arguments.enable.tail is not None:
+        yield arguments.enable.tail, _ENABLE
+    if arguments.module_in_view is not None and arguments.module_in_view.tail is not None:
+        yield arguments.module_in_view.tail, "annotation"
+    for assign in arguments.assigns:
+        if assign.tail is not None:
+            yield assign.tail, "annotation"
+
+
+def _module_def_tails(module_def: m.ModuleDef) -> Iterator[tuple[object, str]]:
+    clipping = module_def.clipping
+    if clipping is not None:
+        tails: list[Tail] = list(clipping.tails)
+        if not tails:
+            for group in clipping.corner_tails:
+                tails.extend(group)
+        for tail in tails:
+            yield tail, _COORDINATE
+    for graph_object in module_def.graph_objects:
+        yield from _graph_object_tails(graph_object)
+    for interact_object in module_def.interact_objects:
+        yield from _interact_object_tails(interact_object)
+
+
+def _iter_container_tails(
+    container: m.ModuleHeader | m.ModuleDef | m.GraphObject | m.InteractObject,
+) -> Iterator[tuple[object, str]]:
+    if isinstance(container, m.ModuleHeader):
+        yield from _module_header_tails(container)
+    elif isinstance(container, m.ModuleDef):
+        yield from _module_def_tails(container)
+    elif isinstance(container, m.GraphObject):
+        yield from _graph_object_tails(container)
+    else:
+        yield from _interact_object_tails(container)
 
 
 def _check_coordinate_real(
@@ -177,7 +305,7 @@ def _check_enable_condition(
 
 def _module_header_may_have_tail(header: m.ModuleHeader) -> bool:
     """True when walking *header* can reach an expression tail."""
-    if header.invoke_coord_tails:
+    if header.invoke_coord_tails or any(header.coordinate_tails):
         return True
     arguments = header.arguments
     if arguments.enable is not None and arguments.enable.tail is not None:
@@ -192,6 +320,8 @@ def _graph_object_may_have_tail(node: m.GraphObject) -> bool:
     properties = node.properties
     if properties.get(const.KEY_TAILS):
         return True
+    if properties.get(const.KEY_COORD_TAILS) or properties.get(const.KEY_COORD_CLIPPINGS):
+        return True
     if properties.get(const.KEY_ENABLE_TAIL) is not None:
         return True
     for clause in (
@@ -205,7 +335,7 @@ def _graph_object_may_have_tail(node: m.GraphObject) -> bool:
         if colour.tails:
             return True
     for point in properties.get(const.KEY_POINTS) or ():
-        if point.x_tails or point.y_tails:
+        if _point_tails(point):
             return True
     connection = properties.get(const.KEY_CONNECTION_NODE)
     return isinstance(connection, m.GraphObject) and _graph_object_may_have_tail(connection)
@@ -240,7 +370,7 @@ def _interact_object_may_have_tail(node: m.InteractObject) -> bool:
         elif isinstance(entry, ProcedureCall):
             if any(is_expression_tail(arg) for arg in entry.args):
                 return True
-        elif is_expression_tail(entry) and not isinstance(entry, (bool, int, float, str)):
+        elif _is_body_tail(entry):
             return True
     return False
 
@@ -280,13 +410,9 @@ def check_annotation_tails(
         errors=errors,
         sequence_declarations=scope.sequence_declarations,
     )
-    for event in walk(container):
-        context = _tail_context(event)
-        if context is None:
+    for tail, context in _iter_container_tails(container):
+        if not is_expression_tail(tail):
             continue
-        if not is_expression_tail(event.node):
-            continue
-        tail = event.node
         walk_expression(tail, walk_context)
         if context == _ENABLE:
             _check_enable_condition(tail, scope, records, type_graph, errors)

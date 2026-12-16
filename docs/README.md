@@ -184,8 +184,10 @@ flowchart TB
 ## Core invariants
 
 1. **Strict, no silent fallback.** An unknown compressed marker raises
-   `PreprocessError`. A source that does not parse raises. A project load
-   failure raises, so a project is either complete or not returned. Nothing is
+   `PreprocessError`. A source that does not parse raises. `SattLineProject.load`
+   is all or nothing: a project load failure raises instead of returning a
+   partial project. `load_many` is the explicit per-target form, returning a
+   result for each target and keeping the targets that succeeded. Nothing is
    silently dropped.
 2. **Positions refer to the original text.** Marker-compressed text keeps a
    per-character map, so every `SourceSpan`, diagnostic, and parse error points
@@ -204,7 +206,9 @@ flowchart TB
    codes are the contract.
 6. **Layers point downward.** `source_io` imports neither `api` nor `project`,
    so the project layer can build on it without a cycle. The project layer may
-   import the parser core. The public `api` façade re-exports both.
+   import the parser core. The public `api` façade re-exports the parser core
+   only; the top-level package adds the graphics and distribution entry points
+   from `project` lazily on first access.
 
 ## Documentation maintenance
 

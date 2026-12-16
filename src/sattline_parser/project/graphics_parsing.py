@@ -19,13 +19,16 @@ from sattline_parser.models.ast_model import (
     SourceSpan,
     build_graphics_payload_position_map,
 )
-from sattline_parser.source_io import read_text_cp1252
 
+from ._lines import split_lines_keepends, strip_line_ending
 from .formats import (
     ALL_GRAPHICS_EXTENSIONS,
     CompanionIndex,
+    CompanionReadError,
     companion_extensions_for_code,
+    decode_companion_bytes,
     find_companion_beside,
+    read_bounded_companion_bytes,
 )
 from .graphics_bindings import (
     _coerce_graphics_literal,
@@ -36,12 +39,19 @@ from .graphics_bindings import (
     parse_graphics_expression_payload,
     parse_graphics_literal_payload,
 )
-from .graphics_cursor import CursorMark, GraphicsCursor, GraphicsCursorError, GraphicsParseMode
+from .graphics_cursor import (
+    MAX_GRAPHICS_NUMBER_TOKEN_LENGTH,
+    CursorMark,
+    GraphicsCursor,
+    GraphicsCursorError,
+    GraphicsParseMode,
+)
 from .graphics_paths import (
     GraphicsModuleDependency,
     GraphicsModulePathError,
     parse_graphics_module_path,
 )
+from .identity import resolved_is_within
 from .models import (
     GRAPHICS_SELECTOR_EDITOR_LIMIT,
     GraphicsAlarmListRecord,
@@ -104,7 +114,7 @@ class _RecordPositionError(ValueError):
 
 
 def resolve_graphics_companion_path(
-    code_path: Path,
+    code_path: Path | str,
     *,
     mode: LoadMode,
     index: CompanionIndex | None = None,
@@ -119,9 +129,10 @@ def resolve_graphics_companion_path(
     ``Straße`` never pairs with ``STRASSE``. *index* is the per-load directory
     index that keeps companion resolution to one scan per directory.
     """
-    if code_path.suffix.lower() in ALL_GRAPHICS_EXTENSIONS:
-        return code_path
-    return find_companion_beside(code_path, companion_extensions_for_code(code_path.suffix, mode), index=index)
+    body_path = Path(code_path)
+    if body_path.suffix.lower() in ALL_GRAPHICS_EXTENSIONS:
+        return body_path
+    return find_companion_beside(body_path, companion_extensions_for_code(body_path.suffix, mode), index=index)
 
 
 def _raw_line(line: int, offset: int, text: str, column: int = 1) -> GraphicsRawLine:
@@ -138,8 +149,8 @@ def _raw_lines_between(
     result: list[GraphicsRawLine] = []
     offset = start_offset
     line_number = start_line
-    for raw in text[start_offset:end_offset].splitlines(keepends=True):
-        content = raw.rstrip("\r\n")
+    for raw in split_lines_keepends(text[start_offset:end_offset]):
+        content = strip_line_ending(raw)
         result.append(_raw_line(line_number, offset, content))
         offset += len(raw)
         line_number += 1
@@ -455,6 +466,15 @@ def _read_curve_bindings_line(
     return bindings
 
 
+def _is_history_group_size(token: str) -> bool:
+    if not token.isdigit() or len(token) > MAX_GRAPHICS_NUMBER_TOKEN_LENGTH:
+        return False
+    try:
+        return int(token) in _HISTORY_GROUP_SIZES
+    except (ValueError, OverflowError):
+        return False
+
+
 def _parse_history_curve(
     cursor: GraphicsCursor,
     *,
@@ -503,7 +523,7 @@ def _parse_history_curve(
         if stripped == _RECORD_TERMINATOR:
             break
         first_word = stripped.split(None, 1)[0] if stripped else ""
-        if first_word.isdigit() and int(first_word) in _HISTORY_GROUP_SIZES:
+        if _is_history_group_size(first_word):
             break
         raw_line, _text = _read_raw_line(cursor, context="HistoryGraph curve")
         raw_lines.append(raw_line)
@@ -1509,7 +1529,7 @@ def parse_graphics_text(text: str, *, mode: GraphicsParseMode = GraphicsParseMod
 
 
 def parse_graphics_file(
-    file_path: Path,
+    file_path: Path | str,
     *,
     mode: GraphicsParseMode = GraphicsParseMode.STRICT,
 ) -> GraphicsModel:
@@ -1517,15 +1537,19 @@ def parse_graphics_file(
 
     ``OSError`` and ``UnicodeError`` propagate to the caller (the loader maps
     them onto load errors); unreadable binding content becomes a
-    ``GraphicsMessage``. A companion larger than
-    :data:`MAX_GRAPHICS_COMPANION_BYTES` raises :class:`GraphicsParseError`,
-    which the loader also maps onto a load error.
+    ``GraphicsMessage``. The file is opened once, checked through its
+    descriptor, and read with a hard byte bound; a non-regular file or a
+    companion larger than :data:`MAX_GRAPHICS_COMPANION_BYTES` raises
+    :class:`GraphicsParseError`, which the loader also maps onto a load error.
     """
-    size = file_path.stat().st_size
-    if size > MAX_GRAPHICS_COMPANION_BYTES:
-        raise GraphicsParseError(f"companion is {size} bytes, over the {MAX_GRAPHICS_COMPANION_BYTES} byte limit")
-    text = read_text_cp1252(file_path)
-    return parse_graphics_text(text, mode=mode)
+    path = Path(file_path)
+    if not resolved_is_within(path, path.parent):
+        raise GraphicsParseError("companion path escapes its directory")
+    try:
+        raw = read_bounded_companion_bytes(path, limit=MAX_GRAPHICS_COMPANION_BYTES)
+    except CompanionReadError as exc:
+        raise GraphicsParseError(str(exc)) from exc
+    return parse_graphics_text(decode_companion_bytes(raw), mode=mode)
 
 
 __all__ = [

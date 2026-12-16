@@ -23,6 +23,11 @@ import stat
 import time
 from pathlib import Path
 
+from sattline_parser._cache_security import (
+    close_windows_handle,
+    open_windows_directory_handle,
+    windows_handle_is_private,
+)
 from sattline_parser.source_io import private_cache_dir
 
 __all__ = [
@@ -166,14 +171,21 @@ class PrivateDirectory:
         owner: int,
         parent: PrivateDirectory | None = None,
         name: str | None = None,
+        win_handle: int | None = None,
     ) -> None:
         self.path = path
         self._descriptor = descriptor
+        self._win_handle = win_handle
         self._identity = identity
         self._owner = owner
         self._parent = parent
         self._name = name
         self._closed = False
+
+    @property
+    def identity(self) -> tuple[int, int]:
+        """The recorded ``(st_dev, st_ino)`` of the held directory."""
+        return self._identity
 
     @classmethod
     def open(cls, path: Path, *, create: bool) -> PrivateDirectory | None:
@@ -195,7 +207,18 @@ class PrivateDirectory:
         if not _USES_DIRECTORY_DESCRIPTOR:
             if not info.st_ino:
                 return None
-            return cls(validated, descriptor=None, identity=identity, owner=info.st_uid)
+            win_handle: int | None = None
+            if os.name == "nt":
+                win_handle = open_windows_directory_handle(validated)
+                if win_handle is None:
+                    return None
+            return cls(
+                validated,
+                descriptor=None,
+                identity=identity,
+                owner=info.st_uid,
+                win_handle=win_handle,
+            )
         try:
             descriptor = os.open(validated, _DIRECTORY_FLAGS)
         except OSError:
@@ -267,6 +290,8 @@ class PrivateDirectory:
             return False
         if self._descriptor is None:
             if self._parent is not None and not self._parent.revalidate():
+                return False
+            if self._win_handle is not None and not windows_handle_is_private(self._win_handle):
                 return False
             if private_cache_dir(self.path, create=False) is None:
                 return False
@@ -438,12 +463,15 @@ class PrivateDirectory:
             pass
 
     def close(self) -> None:
-        """Release the held descriptor, if any."""
+        """Release the held descriptor or Windows handle, if any."""
         self._closed = True
         descriptor, self._descriptor = self._descriptor, None
         if descriptor is not None:
             with contextlib.suppress(OSError):
                 os.close(descriptor)
+        win_handle, self._win_handle = self._win_handle, None
+        if win_handle is not None:
+            close_windows_handle(win_handle)
 
     def __del__(self) -> None:
         # The descriptor is a process resource, not memory, so releasing it must

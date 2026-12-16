@@ -46,851 +46,1493 @@
       {
         "code": "SL-V020",
         "column": 4,
+        "hint": null,
         "length": 7,
-        "line": 15
+        "line": 15,
+        "message": "Datatype 'magstring' is neither a built-in datatype nor a declared DATATYPE",
+        "severity": "error"
       }
     ],
     "invalid/AmbiguousForkTarget.s": [
       {
         "code": "SL-V021",
         "column": 7,
+        "hint": null,
         "length": 34,
-        "line": 33
+        "line": 33,
+        "message": "SFC element name 'TrSame' is used by more than one step or transition",
+        "severity": "error"
       },
       {
         "code": "SL-V056",
         "column": 7,
+        "hint": null,
         "length": 80,
-        "line": 25
+        "line": 25,
+        "message": "SEQFORK target 'TrSame' is declared more than once in the module",
+        "severity": "error"
       }
     ],
     "invalid/AnnotationTailUndefined.s": [
       {
         "code": "SL-V019",
         "column": 13,
+        "hint": null,
         "length": 11,
-        "line": 11
+        "line": 11,
+        "message": "Reference to undefined variable 'HeaderCoord'",
+        "severity": "error"
       },
       {
         "code": "SL-V019",
         "column": 38,
+        "hint": null,
         "length": 13,
-        "line": 22
+        "line": 22,
+        "message": "Reference to undefined variable 'MissingColour'",
+        "severity": "error"
       },
       {
         "code": "SL-V019",
         "column": 25,
+        "hint": null,
         "length": 13,
-        "line": 24
+        "line": 24,
+        "message": "Reference to undefined variable 'MissingEnable'",
+        "severity": "error"
       },
       {
         "code": "SL-V019",
         "column": 20,
+        "hint": null,
         "length": 13,
-        "line": 28
+        "line": 28,
+        "message": "Reference to undefined variable 'MissingAssign'",
+        "severity": "error"
       }
     ],
     "invalid/AssignmentFamilyMismatch.s": [
       {
         "code": "SL-V029",
         "column": 7,
+        "hint": null,
         "length": 14,
-        "line": 29
+        "line": 29,
+        "message": "Datatype error in assignment: Output is of type integer but is assigned a value of type boolean",
+        "severity": "error"
       },
       {
         "code": "SL-V045",
         "column": 7,
+        "hint": null,
         "length": 11,
-        "line": 30
+        "line": 30,
+        "message": "Cannot assign to string variable Tag; use CopyString() or CopyVar() to copy strings",
+        "severity": "error"
       },
       {
         "code": "SL-V029",
         "column": 7,
+        "hint": null,
         "length": 14,
-        "line": 31
+        "line": 31,
+        "message": "Datatype error in assignment: DurFull is of type duration but is assigned a value of type time",
+        "severity": "error"
       }
     ],
     "invalid/AssignmentTemporalAndRecordSameType.s": [
       {
         "code": "SL-V029",
         "column": 7,
+        "hint": null,
         "length": 20,
-        "line": 24
+        "line": 24,
+        "message": "Datatype error in assignment: FirstRec is of type Rec but is assigned a value of type Rec",
+        "severity": "error"
       },
       {
         "code": "SL-V029",
         "column": 7,
+        "hint": null,
         "length": 22,
-        "line": 25
+        "line": 25,
+        "message": "Datatype error in assignment: FirstTime is of type time but is assigned a value of type time",
+        "severity": "error"
       },
       {
         "code": "SL-V029",
         "column": 7,
+        "hint": null,
         "length": 30,
-        "line": 26
+        "line": 26,
+        "message": "Datatype error in assignment: FirstDuration is of type duration but is assigned a value of type duration",
+        "severity": "error"
       }
     ],
     "invalid/BadBareDurationString.s": [
       {
         "code": "SL-V011",
         "column": 4,
+        "hint": null,
         "length": 7,
-        "line": 13
+        "line": 13,
+        "message": "Duration literal '5xyz' for variable 'Timeout' is not well formed",
+        "severity": "error"
       }
     ],
     "invalid/BadBareTimeString.s": [
       {
         "code": "SL-V012",
         "column": 4,
+        "hint": null,
         "length": 9,
-        "line": 13
+        "line": 13,
+        "message": "Time literal '2026/04/23 12:00:00' for variable 'Timestamp' is not well formed",
+        "severity": "error"
       }
     ],
     "invalid/BadDurationLiteral.s": [
       {
         "code": "SL-V011",
         "column": 4,
+        "hint": null,
         "length": 7,
-        "line": 14
+        "line": 14,
+        "message": "Duration literal 'not-a-duration' for variable 'Timeout' is not well formed",
+        "severity": "error"
       }
     ],
     "invalid/BadTimeLiteral.s": [
       {
         "code": "SL-V012",
         "column": 4,
+        "hint": null,
         "length": 9,
-        "line": 14
+        "line": 14,
+        "message": "Time literal 'not-a-timestamp' for variable 'Timestamp' is not well formed",
+        "severity": "error"
       }
     ],
     "invalid/BuiltinDatatypeTypo.s": [
       {
         "code": "SL-V018",
         "column": 4,
+        "hint": null,
         "length": 7,
-        "line": 14
+        "line": 14,
+        "message": "Datatype 'intege' looks like a typo for built-in datatype 'integer'",
+        "severity": "error"
       }
     ],
     "invalid/BuiltinOutArgNotVariable.s": [
       {
         "code": "SL-V014",
         "column": 7,
+        "hint": null,
         "length": 71,
-        "line": 26
+        "line": 26,
+        "message": "Argument 2 of built-in copytime is an output and must be a plain variable reference",
+        "severity": "error"
       },
       {
         "code": "SL-V044",
         "column": 28,
+        "hint": null,
         "length": 49,
-        "line": 26
+        "line": 26,
+        "message": "IF-expression branches must have compatible datatypes; got time",
+        "severity": "error"
       }
     ],
     "invalid/BuiltinWrongArity.s": [
       {
         "code": "SL-V013",
         "column": 15,
+        "hint": null,
         "length": 26,
-        "line": 22
+        "line": 22,
+        "message": "Built-in equalstrings expects 3 arguments but was given 2",
+        "severity": "error"
       }
     ],
     "invalid/CodedRawKeyword.s": [
       {
-        "parse_error": true
+        "column": 19,
+        "exception": "lark.exceptions.UnexpectedToken",
+        "expected": [
+          "'SeqControl'",
+          "'SeqTimer'"
+        ],
+        "found": "SeqControl",
+        "hint": "did you mean 'SeqControl'?",
+        "line": 22,
+        "message": "unexpected 'SeqControl'; expected 'SeqControl' or 'SeqTimer'",
+        "parse_error": true,
+        "severity": "error"
       }
     ],
     "invalid/ComparisonEqualityBoolean.s": [
       {
         "code": "SL-V028",
         "column": 14,
+        "hint": null,
         "length": 5,
-        "line": 16
+        "line": 16,
+        "message": "Only integer and real allowed for this operator ==; operand 'FlagA' is of type boolean",
+        "severity": "error"
       },
       {
         "code": "SL-V028",
         "column": 23,
+        "hint": null,
         "length": 5,
-        "line": 16
+        "line": 16,
+        "message": "Only integer and real allowed for this operator ==; operand 'FlagB' is of type boolean",
+        "severity": "error"
       }
     ],
     "invalid/ConditionalBranchTypes.s": [
       {
         "code": "SL-V044",
         "column": 14,
+        "hint": null,
         "length": 34,
-        "line": 16
+        "line": 16,
+        "message": "IF-expression branches must have compatible datatypes; got boolean, integer",
+        "severity": "error"
       }
     ],
     "invalid/ConsecutiveSeqSteps.s": [
       {
         "code": "SL-V016",
         "column": 7,
+        "hint": null,
         "length": 57,
-        "line": 27
+        "line": 27,
+        "message": "Consecutive SFC steps without an intervening SEQTRANSITION",
+        "severity": "error"
       }
     ],
     "invalid/ConstVarAsBuiltinOutArg.s": [
       {
         "code": "SL-V007",
         "column": 7,
+        "hint": null,
         "length": 27,
-        "line": 22
+        "line": 22,
+        "message": "Cannot use Const variable 'Fixed' as output argument 2 of built-in copytime",
+        "severity": "error"
       }
     ],
     "invalid/ConstantFormalParameter.s": [
       {
         "code": "SL-V062",
         "column": 4,
+        "hint": null,
         "length": 9,
-        "line": 10
+        "line": 10,
+        "message": "Formal parameter 'FixedGain' cannot be declared Const",
+        "severity": "error"
       }
     ],
     "invalid/CoordInVarTail.s": [
       {
-        "parse_error": true
+        "column": 22,
+        "exception": "lark.exceptions.UnexpectedToken",
+        "expected": [
+          "'LitString'",
+          "'True'",
+          "a number",
+          "a string",
+          "an integer"
+        ],
+        "found": "PanelX",
+        "hint": null,
+        "line": 37,
+        "message": "unexpected 'PanelX'; expected 'LitString', 'True', a number, a string or an integer",
+        "parse_error": true,
+        "severity": "error"
       }
     ],
     "invalid/CoordinateInvarTail.s": [
       {
         "code": "SL-V032",
         "column": 28,
+        "hint": null,
         "length": 10,
-        "line": 21
+        "line": 21,
+        "message": "Coordinate position is of an invalid type: it is integer, but a coordinate must be a real",
+        "severity": "error"
       }
     ],
     "invalid/CrossModuleContractMismatch.s": [
       {
         "code": "SL-V027",
         "column": 7,
+        "hint": null,
         "length": 26,
-        "line": 37
+        "line": 37,
+        "message": "Submodule Child, parameter EnableFlag: Variable CounterValue is an invalid type (integer for boolean)",
+        "severity": "error"
       }
     ],
-    "invalid/DatatypeShadowsBuiltinName.s": [],
     "invalid/DeepExpressionChain.s": [
       {
-        "parse_error": true
+        "column": 11,
+        "exception": "sattline_parser.errors.SourceTooDeepError",
+        "expected": [],
+        "found": null,
+        "hint": "split the expression into intermediate variables or reduce the nesting",
+        "line": 20,
+        "message": "the parsed structure is nested too deeply to analyze safely (limit 256 levels)",
+        "parse_error": true,
+        "severity": "error"
       }
     ],
     "invalid/DirectStringAssignment.s": [
       {
         "code": "SL-V045",
         "column": 7,
+        "hint": null,
         "length": 14,
-        "line": 23
+        "line": 23,
+        "message": "Cannot assign to string variable Text; use CopyString() or CopyVar() to copy strings",
+        "severity": "error"
       }
     ],
     "invalid/DottedMappingFieldMismatch.s": [
       {
-        "parse_error": true
+        "column": 15,
+        "exception": "lark.exceptions.UnexpectedToken",
+        "expected": [],
+        "found": ".",
+        "hint": null,
+        "line": 42,
+        "message": "unexpected '.'",
+        "parse_error": true,
+        "severity": "error"
       }
     ],
     "invalid/DuplicateDatatypeFieldType.s": [
       {
         "code": "SL-V001",
         "column": 4,
+        "hint": null,
         "length": 65,
-        "line": 17
+        "line": 17,
+        "message": "Datatype 'Rec' is declared more than once in this unit",
+        "severity": "error"
       }
     ],
     "invalid/DuplicateDatatypeName.s": [
       {
         "code": "SL-V001",
         "column": 4,
+        "hint": null,
         "length": 149,
-        "line": 19
+        "line": 19,
+        "message": "Datatype 'SensorType' is declared more than once in this unit",
+        "severity": "error"
       }
     ],
     "invalid/DuplicateModuletypeName.s": [
       {
         "code": "SL-V002",
         "column": 4,
+        "hint": null,
         "length": 215,
-        "line": 21
+        "line": 21,
+        "message": "Module type 'ControllerType' is declared more than once in this unit",
+        "severity": "error"
       }
     ],
-    "invalid/DuplicateRecordFieldName.s": [],
     "invalid/DuplicateSFCElementNames.s": [
       {
         "code": "SL-V021",
         "column": 7,
+        "hint": null,
         "length": 56,
-        "line": 28
+        "line": 28,
+        "message": "SFC element name 'Work' is used by more than one step or transition",
+        "severity": "error"
       }
     ],
     "invalid/DuplicateSiblingFoldedModuleType.s": [
       {
         "code": "SL-V004",
         "column": 4,
+        "hint": null,
         "length": 49,
-        "line": 19
+        "line": 19,
+        "message": "Sibling module-type instance 'Shared' of 'childtype' is already declared in the same container",
+        "severity": "error"
       }
     ],
     "invalid/DuplicateSiblingFrameModules.s": [
       {
         "code": "SL-V004",
         "column": 4,
+        "hint": null,
         "length": 62,
-        "line": 21
+        "line": 21,
+        "message": "Sibling frame module 'FrameA' is already declared in the same container",
+        "severity": "error"
       }
     ],
     "invalid/DuplicateSiblingSubmodules.s": [
       {
         "code": "SL-V004",
         "column": 4,
+        "hint": null,
         "length": 63,
-        "line": 28
+        "line": 28,
+        "message": "Sibling module-type instance 'SensorA' of 'ChildType' is already declared in the same container",
+        "severity": "error"
       }
     ],
-    "invalid/DuplicateVariableNames.s": [],
     "invalid/DurationStandaloneNumber.s": [
       {
         "code": "SL-V011",
         "column": 4,
+        "hint": null,
         "length": 5,
-        "line": 10
+        "line": 10,
+        "message": "Duration literal '3600' for variable 'Delay' is not well formed",
+        "severity": "error"
       }
     ],
     "invalid/DurationTrailingAfterFraction.s": [
       {
         "code": "SL-V011",
         "column": 4,
+        "hint": null,
         "length": 5,
-        "line": 10
+        "line": 10,
+        "message": "Duration literal '1.5h30m' for variable 'Delay' is not well formed",
+        "severity": "error"
       }
     ],
     "invalid/DurationUnorderedComponents.s": [
       {
         "code": "SL-V011",
         "column": 4,
+        "hint": null,
         "length": 5,
-        "line": 10
+        "line": 10,
+        "message": "Duration literal '30m1h' for variable 'Delay' is not well formed",
+        "severity": "error"
       }
     ],
     "invalid/EmptyRecordFieldAccess.s": [
       {
         "code": "SL-V019",
         "column": 11,
+        "hint": null,
         "length": 14,
-        "line": 26
+        "line": 26,
+        "message": "Reference to undefined variable 'Holder.Missing'",
+        "severity": "error"
       }
     ],
     "invalid/EnableTailNotBoolean.s": [
       {
         "code": "SL-V030",
         "column": 25,
+        "hint": null,
         "length": 9,
-        "line": 23
+        "line": 23,
+        "message": "Enable_ tail condition is not boolean; expression is of type integer",
+        "severity": "error"
       }
     ],
     "invalid/EncodingStress.s": [
       {
-        "parse_error": true
+        "column": 65,
+        "exception": "lark.exceptions.UnexpectedToken",
+        "expected": [
+          "'('",
+          "'DateCode_'",
+          "'ENDDEF'",
+          "'LOCALVARIABLES'",
+          "'ModuleCode'"
+        ],
+        "found": "EncodingStress_",
+        "hint": null,
+        "line": 4,
+        "message": "unexpected 'EncodingStress_'; expected '(', 'DateCode_', 'ENDDEF', 'LOCALVARIABLES' or 'ModuleCode'",
+        "parse_error": true,
+        "severity": "error"
       }
     ],
     "invalid/FrameModuleParameterMappings.s": [
       {
         "code": "SL-V027",
         "column": 23,
+        "hint": null,
         "length": 13,
-        "line": 25
+        "line": 25,
+        "message": "Submodule FrameA, parameter Value: Variable Flag is an invalid type (boolean for integer)",
+        "severity": "error"
       },
       {
         "code": "SL-V049",
         "column": 38,
+        "hint": null,
         "length": 14,
-        "line": 25
+        "line": 25,
+        "message": "Parameter mapping target 'Value' is mapped more than once",
+        "severity": "error"
       }
     ],
     "invalid/FreestandingCommentInModuleCode.s": [
       {
-        "parse_error": true
+        "column": 4,
+        "exception": "lark.exceptions.UnexpectedToken",
+        "expected": [
+          "'ENDDEF'",
+          "'EQUATIONBLOCK'",
+          "'EQUATIONS'",
+          "'LOCALVARIABLES'",
+          "'ModuleCode'"
+        ],
+        "found": "(*",
+        "hint": null,
+        "line": 20,
+        "message": "unexpected '(*'; expected 'ENDDEF', 'EQUATIONBLOCK', 'EQUATIONS', 'LOCALVARIABLES' or 'ModuleCode'",
+        "parse_error": true,
+        "severity": "error"
       }
     ],
     "invalid/FunctionAsStatement.s": [
       {
         "code": "SL-V061",
         "column": 4,
+        "hint": null,
         "length": 6,
-        "line": 21
+        "line": 21,
+        "message": "Built-in abs is a function and returns a value; its result cannot form a statement",
+        "severity": "error"
       }
     ],
     "invalid/GraphObjectsDoubleLayer.s": [
       {
-        "parse_error": true
+        "column": 16,
+        "exception": "lark.exceptions.UnexpectedToken",
+        "expected": [
+          "'CompositeObject'",
+          "'ConnectionNode'",
+          "'LineObject'",
+          "'OvalObject'",
+          "'PolygonObject'"
+        ],
+        "found": "Layer_",
+        "hint": null,
+        "line": 14,
+        "message": "unexpected 'Layer_'; expected 'CompositeObject', 'ConnectionNode', 'LineObject', 'OvalObject' or 'PolygonObject'",
+        "parse_error": true,
+        "severity": "error"
       }
     ],
     "invalid/GraphObjectsSectionLayer.s": [
       {
-        "parse_error": true
+        "column": 16,
+        "exception": "lark.exceptions.UnexpectedToken",
+        "expected": [
+          "'CompositeObject'",
+          "'ConnectionNode'",
+          "'LineObject'",
+          "'OvalObject'",
+          "'PolygonObject'"
+        ],
+        "found": "Layer_",
+        "hint": null,
+        "line": 24,
+        "message": "unexpected 'Layer_'; expected 'CompositeObject', 'ConnectionNode', 'LineObject', 'OvalObject' or 'PolygonObject'",
+        "parse_error": true,
+        "severity": "error"
       }
     ],
     "invalid/IdentifierTooLong.s": [
       {
         "code": "SL-V038",
         "column": 4,
+        "hint": null,
         "length": 21,
-        "line": 13
+        "line": 13,
+        "message": "Variable name 'AAAAAAAAAAAAAAAAAAAAA' exceeds 20 bytes",
+        "severity": "error"
       },
       {
         "code": "SL-V038",
         "column": 4,
+        "hint": null,
         "length": 95,
-        "line": 16
+        "line": 16,
+        "message": "Submodule name 'AQuotedIdentifierBodyLongerThanTwenty' exceeds 20 bytes",
+        "severity": "error"
       }
     ],
     "invalid/IfConditionNotBoolean.s": [
       {
         "code": "SL-V030",
         "column": 10,
+        "hint": null,
         "length": 1,
-        "line": 24
+        "line": 24,
+        "message": "Condition in IF-sentence is not boolean; condition is of type integer",
+        "severity": "error"
       },
       {
         "code": "SL-V030",
         "column": 13,
+        "hint": null,
         "length": 5,
-        "line": 26
+        "line": 26,
+        "message": "Condition in IF-sentence is not boolean; condition is of type integer",
+        "severity": "error"
       }
     ],
-    "invalid/InitValueTypeMismatch.s": [],
     "invalid/Malformed.s": [
       {
-        "parse_error": true
+        "column": 1,
+        "exception": "lark.exceptions.UnexpectedToken",
+        "expected": [
+          "a string"
+        ],
+        "found": "BasePicture",
+        "hint": "a unit starts with three quoted header lines (syntax version, original file date, program date)",
+        "line": 1,
+        "message": "unexpected 'BasePicture'; expected a string",
+        "parse_error": true,
+        "severity": "error"
       }
     ],
     "invalid/MappedLiteralRealToInteger.s": [
       {
         "code": "SL-V050",
         "column": 7,
+        "hint": null,
         "length": 12,
-        "line": 19
+        "line": 19,
+        "message": "Maps 1.5 with datatype 'real' to parameter target 'Count' with datatype 'integer'",
+        "severity": "error"
       }
     ],
     "invalid/MappedVariableRealFromInteger.s": [
       {
         "code": "SL-V027",
         "column": 7,
+        "hint": null,
         "length": 15,
-        "line": 22
+        "line": 22,
+        "message": "Submodule Child, parameter Gain: Variable Counter is an invalid type (integer for real)",
+        "severity": "error"
       }
     ],
     "invalid/ModuleDefNoTrailingEnddef.s": [
       {
-        "parse_error": true
+        "column": 1,
+        "exception": "lark.exceptions.UnexpectedToken",
+        "expected": [
+          "';'"
+        ],
+        "found": null,
+        "hint": "the unit ends before a required ';'; the last construct is incomplete",
+        "line": 21,
+        "message": "unexpected end of file; expected ';'",
+        "parse_error": true,
+        "severity": "error"
       }
     ],
     "invalid/NonNumericComparisonOperand.s": [
       {
         "code": "SL-V028",
         "column": 18,
+        "hint": null,
         "length": 5,
-        "line": 27
+        "line": 27,
+        "message": "Only integer and real allowed for this operator >; operand 'Flag1' is of type boolean",
+        "severity": "error"
       },
       {
         "code": "SL-V028",
         "column": 27,
+        "hint": null,
         "length": 7,
-        "line": 27
+        "line": 27,
+        "message": "Only integer and real allowed for this operator ==; operand 'DurFull' is of type duration",
+        "severity": "error"
       },
       {
         "code": "SL-V028",
         "column": 38,
+        "hint": null,
         "length": 7,
-        "line": 27
+        "line": 27,
+        "message": "Only integer and real allowed for this operator ==; operand 'DurFull' is of type duration",
+        "severity": "error"
       }
     ],
     "invalid/NotSattLine.s": [
       {
-        "parse_error": true
+        "column": 1,
+        "exception": "lark.exceptions.UnexpectedToken",
+        "expected": [
+          "a string"
+        ],
+        "found": "This",
+        "hint": "a unit starts with three quoted header lines (syntax version, original file date, program date)",
+        "line": 1,
+        "message": "unexpected 'This'; expected a string",
+        "parse_error": true,
+        "severity": "error"
       }
     ],
     "invalid/OldNewOnNonState.s": [
       {
         "code": "SL-V005",
         "column": 10,
+        "hint": null,
         "length": 11,
-        "line": 20
+        "line": 20,
+        "message": ":Old is only valid on State variables; 'Counter' is not declared State",
+        "severity": "error"
       }
     ],
     "invalid/OldNewOnNonStateRecordField.s": [
       {
         "code": "SL-V006",
         "column": 16,
+        "hint": null,
         "length": 13,
-        "line": 30
+        "line": 30,
+        "message": ":Old is only valid on State fields; 'CMD.Other' is not declared State",
+        "severity": "error"
       }
     ],
     "invalid/OldOnMappingSource.s": [
       {
         "code": "SL-V005",
         "column": 27,
+        "hint": null,
         "length": 9,
-        "line": 24
+        "line": 24,
+        "message": ":Old is only valid on State variables; 'Plain' is not declared State",
+        "severity": "error"
       }
     ],
     "invalid/OpSaveAndStateCombined.s": [
       {
         "code": "SL-V031",
         "column": 4,
+        "hint": null,
         "length": 13,
-        "line": 19
+        "line": 19,
+        "message": "Variable 'SavedStateVar' uses the invalid combination of attributes OpSave State",
+        "severity": "error"
       },
       {
         "code": "SL-V031",
         "column": 4,
+        "hint": null,
         "length": 14,
-        "line": 20
+        "line": 20,
+        "message": "Variable 'SavedStateBool' uses the invalid combination of attributes OpSave State",
+        "severity": "error"
       }
     ],
     "invalid/OpSaveConstCombined.s": [
       {
         "code": "SL-V031",
         "column": 4,
+        "hint": null,
         "length": 5,
-        "line": 25
+        "line": 25,
+        "message": "Variable 'Mixed' uses the invalid combination of attributes OpSave Const",
+        "severity": "error"
       }
     ],
     "invalid/OversizedInput.s": [
       {
-        "parse_error": true
+        "column": 65,
+        "exception": "lark.exceptions.UnexpectedToken",
+        "expected": [
+          "'('",
+          "'DateCode_'",
+          "'ENDDEF'",
+          "'LOCALVARIABLES'",
+          "'ModuleCode'"
+        ],
+        "found": "OversizedInput_",
+        "hint": null,
+        "line": 4,
+        "message": "unexpected 'OversizedInput_'; expected '(', 'DateCode_', 'ENDDEF', 'LOCALVARIABLES' or 'ModuleCode'",
+        "parse_error": true,
+        "severity": "error"
       }
     ],
     "invalid/ProcedureAsValue.s": [
       {
         "code": "SL-V060",
         "column": 8,
+        "hint": null,
         "length": 21,
-        "line": 25
+        "line": 25,
+        "message": "Built-in copystring is a procedure and returns no value; its call cannot be used where a value is required",
+        "severity": "error"
       },
       {
         "code": "SL-V060",
         "column": 7,
+        "hint": null,
         "length": 21,
-        "line": 26
+        "line": 26,
+        "message": "Built-in copystring is a procedure and returns no value; its call cannot be used where a value is required",
+        "severity": "error"
       },
       {
         "code": "SL-V060",
         "column": 16,
+        "hint": null,
         "length": 21,
-        "line": 29
+        "line": 29,
+        "message": "Built-in copystring is a procedure and returns no value; its call cannot be used where a value is required",
+        "severity": "error"
       },
       {
         "code": "SL-V060",
         "column": 21,
+        "hint": null,
         "length": 21,
-        "line": 30
+        "line": 30,
+        "message": "Built-in copystring is a procedure and returns no value; its call cannot be used where a value is required",
+        "severity": "error"
       }
     ],
     "invalid/PropertyInVarBareName.s": [
       {
-        "parse_error": true
+        "column": 34,
+        "exception": "lark.exceptions.UnexpectedToken",
+        "expected": [
+          "'True'",
+          "a number",
+          "a string",
+          "an integer"
+        ],
+        "found": "Flag",
+        "hint": null,
+        "line": 26,
+        "message": "unexpected 'Flag'; expected 'True', a number, a string or an integer",
+        "parse_error": true,
+        "severity": "error"
       }
     ],
     "invalid/RepeatedMappingTarget.s": [
       {
         "code": "SL-V049",
         "column": 7,
+        "hint": null,
         "length": 16,
-        "line": 39
+        "line": 39,
+        "message": "Parameter mapping target 'InletY' is mapped more than once",
+        "severity": "error"
       }
     ],
     "invalid/ReservedNameVarOff.s": [
       {
-        "parse_error": true
+        "column": 4,
+        "exception": "lark.exceptions.UnexpectedToken",
+        "expected": [
+          "a name"
+        ],
+        "found": "Off",
+        "hint": null,
+        "line": 16,
+        "message": "unexpected 'Off'; expected a name",
+        "parse_error": true,
+        "severity": "error"
       }
     ],
     "invalid/ReservedNameVarOn.s": [
       {
-        "parse_error": true
+        "column": 4,
+        "exception": "lark.exceptions.UnexpectedToken",
+        "expected": [
+          "a name"
+        ],
+        "found": "On",
+        "hint": null,
+        "line": 16,
+        "message": "unexpected 'On'; expected a name",
+        "parse_error": true,
+        "severity": "error"
       }
     ],
     "invalid/SFCAlternativeBranchStartsWithStep.s": [
       {
         "code": "SL-V036",
         "column": 7,
+        "hint": null,
         "length": 224,
-        "line": 25
+        "line": 25,
+        "message": "Expected a SEQSTEP before this element, found another transition; steps and transitions must alternate",
+        "severity": "error"
       },
       {
         "code": "SL-V036",
         "column": 7,
+        "hint": null,
         "length": 34,
-        "line": 33
+        "line": 33,
+        "message": "Expected a SEQSTEP before this element, found another transition; steps and transitions must alternate",
+        "severity": "error"
       },
       {
         "code": "SL-V023",
         "column": 10,
+        "hint": null,
         "length": 73,
-        "line": 26
+        "line": 26,
+        "message": "Each ALTERNATIVESEQ branch must start with a SEQTRANSITION, not a step",
+        "severity": "error"
       }
     ],
-    "invalid/SFCInitStepNotFirst.s": [],
-    "invalid/SFCInitStepRepeated.s": [],
     "invalid/SFCParallelBranchStartsWithTransition.s": [
       {
         "code": "SL-V024",
         "column": 10,
+        "hint": null,
         "length": 37,
-        "line": 25
+        "line": 25,
+        "message": "Each PARALLELSEQ branch must start with a SEQSTEP",
+        "severity": "error"
       }
     ],
     "invalid/SeqForkUnknownTarget.s": [
       {
         "code": "SL-V017",
         "column": 10,
+        "hint": null,
         "length": 80,
-        "line": 30
+        "line": 30,
+        "message": "SEQFORK targets unknown SFC element 'MissingTarget' in module",
+        "severity": "error"
       }
     ],
     "invalid/SequenceParallel.s": [
       {
         "code": "SL-V033",
         "column": 7,
+        "hint": null,
         "length": 12,
-        "line": 27
+        "line": 27,
+        "message": "A sequence must not end with a step; it must end with a SEQTRANSITION before ENDSEQUENCE",
+        "severity": "error"
       }
     ],
     "invalid/StandaloneSeqBreak.s": [
       {
-        "parse_error": true
+        "column": 7,
+        "exception": "lark.exceptions.UnexpectedToken",
+        "expected": [
+          "'ALTERNATIVEBRANCH'",
+          "'ALTERNATIVESEQ'",
+          "'ENDALTERNATIVE'",
+          "'ENDOPENSEQUENCE'",
+          "'ENDPARALLEL'"
+        ],
+        "found": "SEQBREAK",
+        "hint": null,
+        "line": 31,
+        "message": "unexpected 'SEQBREAK'; expected 'ALTERNATIVEBRANCH', 'ALTERNATIVESEQ', 'ENDALTERNATIVE', 'ENDOPENSEQUENCE' or 'ENDPARALLEL'",
+        "parse_error": true,
+        "severity": "error"
       }
     ],
     "invalid/StringFamilyAssignment.s": [
       {
         "code": "SL-V045",
         "column": 7,
+        "hint": null,
         "length": 14,
-        "line": 28
+        "line": 28,
+        "message": "Cannot assign to string variable Plain; use CopyString() or CopyVar() to copy strings",
+        "severity": "error"
       },
       {
         "code": "SL-V045",
         "column": 7,
+        "hint": null,
         "length": 14,
-        "line": 29
+        "line": 29,
+        "message": "Cannot assign to string variable Ident; use CopyString() or CopyVar() to copy strings",
+        "severity": "error"
       },
       {
         "code": "SL-V045",
         "column": 7,
+        "hint": null,
         "length": 12,
-        "line": 30
+        "line": 30,
+        "message": "Cannot assign to string variable Tag; use CopyString() or CopyVar() to copy strings",
+        "severity": "error"
       },
       {
         "code": "SL-V045",
         "column": 7,
+        "hint": null,
         "length": 12,
-        "line": 31
+        "line": 31,
+        "message": "Cannot assign to string variable Max; use CopyString() or CopyVar() to copy strings",
+        "severity": "error"
       },
       {
         "code": "SL-V045",
         "column": 7,
+        "hint": null,
         "length": 13,
-        "line": 32
+        "line": 32,
+        "message": "Cannot assign to string variable Line; use CopyString() or CopyVar() to copy strings",
+        "severity": "error"
       }
     ],
     "invalid/StringLiteralInCallArgument.s": [
       {
         "code": "SL-V015",
         "column": 7,
+        "hint": null,
         "length": 25,
-        "line": 22
+        "line": 22,
+        "message": "String literal argument 'Expected' is not allowed in call to UserProcedure",
+        "severity": "error"
       }
     ],
     "invalid/SubSequenceDefinition.s": [
       {
         "code": "SL-V033",
         "column": 7,
+        "hint": null,
         "length": 14,
-        "line": 24
+        "line": 24,
+        "message": "A sequence must not end with a step; it must end with a SEQTRANSITION before ENDSEQUENCE",
+        "severity": "error"
       }
     ],
     "invalid/TemporalUnknownAccessor.s": [
       {
         "code": "SL-V019",
         "column": 14,
+        "hint": null,
         "length": 11,
-        "line": 16
+        "line": 16,
+        "message": "Reference to undefined variable 'Stamp.Bogus'",
+        "severity": "error"
       },
       {
         "code": "SL-V019",
         "column": 14,
+        "hint": null,
         "length": 18,
-        "line": 17
+        "line": 17,
+        "message": "Reference to undefined variable 'Elapsed.Days.Bogus'",
+        "severity": "error"
       }
     ],
     "invalid/TemporalVsNumericCompare.s": [
       {
         "code": "SL-V028",
         "column": 18,
+        "hint": null,
         "length": 7,
-        "line": 37
+        "line": 27,
+        "message": "Only integer and real allowed for this operator ==; operand 'Elapsed' is of type duration",
+        "severity": "error"
       },
       {
         "code": "SL-V028",
         "column": 36,
+        "hint": null,
         "length": 7,
-        "line": 37
+        "line": 27,
+        "message": "Only integer and real allowed for this operator >; operand 'Elapsed' is of type duration",
+        "severity": "error"
       },
       {
         "code": "SL-V028",
         "column": 55,
+        "hint": null,
         "length": 5,
-        "line": 37
+        "line": 27,
+        "message": "Only integer and real allowed for this operator ==; operand 'Stamp' is of type time",
+        "severity": "error"
       }
     ],
     "invalid/TemporalVsTemporalCompare.s": [
       {
         "code": "SL-V028",
         "column": 14,
+        "hint": null,
         "length": 7,
-        "line": 44
+        "line": 44,
+        "message": "Only integer and real allowed for this operator ==; operand 'ZeroDur' is of type duration",
+        "severity": "error"
       },
       {
         "code": "SL-V028",
         "column": 25,
+        "hint": null,
         "length": 8,
-        "line": 44
+        "line": 44,
+        "message": "Only integer and real allowed for this operator ==; operand 'ZeroFull' is of type duration",
+        "severity": "error"
       },
       {
         "code": "SL-V028",
         "column": 14,
+        "hint": null,
         "length": 7,
-        "line": 45
+        "line": 45,
+        "message": "Only integer and real allowed for this operator ==; operand 'NegFive' is of type duration",
+        "severity": "error"
       },
       {
         "code": "SL-V028",
         "column": 25,
+        "hint": null,
         "length": 7,
-        "line": 45
+        "line": 45,
+        "message": "Only integer and real allowed for this operator ==; operand 'NegHour' is of type duration",
+        "severity": "error"
       },
       {
         "code": "SL-V028",
         "column": 14,
+        "hint": null,
         "length": 8,
-        "line": 46
+        "line": 46,
+        "message": "Only integer and real allowed for this operator ==; operand 'NegSmall' is of type duration",
+        "severity": "error"
       },
       {
         "code": "SL-V028",
         "column": 26,
+        "hint": null,
         "length": 7,
-        "line": 46
+        "line": 46,
+        "message": "Only integer and real allowed for this operator ==; operand 'NegFive' is of type duration",
+        "severity": "error"
       },
       {
         "code": "SL-V028",
         "column": 14,
+        "hint": null,
         "length": 7,
-        "line": 47
+        "line": 47,
+        "message": "Only integer and real allowed for this operator ==; operand 'DurFull' is of type duration",
+        "severity": "error"
       },
       {
         "code": "SL-V028",
         "column": 25,
+        "hint": null,
         "length": 7,
-        "line": 47
+        "line": 47,
+        "message": "Only integer and real allowed for this operator ==; operand 'DurBare' is of type duration",
+        "severity": "error"
       },
       {
         "code": "SL-V028",
         "column": 14,
+        "hint": null,
         "length": 8,
-        "line": 48
+        "line": 48,
+        "message": "Only integer and real allowed for this operator ==; operand 'TimeFull' is of type time",
+        "severity": "error"
       },
       {
         "code": "SL-V028",
         "column": 26,
+        "hint": null,
         "length": 8,
-        "line": 48
+        "line": 48,
+        "message": "Only integer and real allowed for this operator ==; operand 'TimeBare' is of type time",
+        "severity": "error"
       },
       {
         "code": "SL-V028",
         "column": 14,
+        "hint": null,
         "length": 7,
-        "line": 49
+        "line": 49,
+        "message": "Only integer and real allowed for this operator ==; operand 'DurZero' is of type duration",
+        "severity": "error"
       },
       {
         "code": "SL-V028",
         "column": 25,
+        "hint": null,
         "length": 8,
-        "line": 49
+        "line": 49,
+        "message": "Only integer and real allowed for this operator ==; operand 'DurHours' is of type duration",
+        "severity": "error"
       }
     ],
     "invalid/TerminalSeqStep.s": [
       {
         "code": "SL-V033",
         "column": 7,
+        "hint": null,
         "length": 12,
-        "line": 20
+        "line": 20,
+        "message": "A sequence must not end with a step; it must end with a SEQTRANSITION before ENDSEQUENCE",
+        "severity": "error"
       }
     ],
     "invalid/TimeOutOfRange.s": [
       {
         "code": "SL-V012",
         "column": 4,
+        "hint": null,
         "length": 5,
-        "line": 10
+        "line": 10,
+        "message": "Time literal '2026-02-30-25:61:61.000' for variable 'Stamp' is not well formed",
+        "severity": "error"
       }
     ],
     "invalid/TransitionConditionNotBoolean.s": [
       {
         "code": "SL-V030",
         "column": 38,
+        "hint": null,
         "length": 5,
-        "line": 20
+        "line": 20,
+        "message": "Condition in transition guard is not boolean; condition is of type integer",
+        "severity": "error"
       }
     ],
     "invalid/UndefinedMappingSource.s": [
       {
         "code": "SL-V019",
         "column": 7,
+        "hint": null,
         "length": 28,
-        "line": 33
+        "line": 33,
+        "message": "Parameter mapping source 'NoSuchVariable' is not a defined variable",
+        "severity": "error"
       }
     ],
     "invalid/UndefinedVariableRef.s": [
       {
         "code": "SL-V019",
         "column": 24,
+        "hint": null,
         "length": 5,
-        "line": 22
+        "line": 22,
+        "message": "Reference to undefined variable 'Ghost'",
+        "severity": "error"
       }
     ],
     "invalid/UnknownDatatypeName.s": [
       {
         "code": "SL-V020",
         "column": 4,
+        "hint": null,
         "length": 4,
-        "line": 14
+        "line": 14,
+        "message": "Datatype 'Zzzyx' is neither a built-in datatype nor a declared DATATYPE",
+        "severity": "error"
       }
     ],
     "invalid/UnknownRecordField.s": [
       {
         "code": "SL-V019",
         "column": 7,
+        "hint": null,
         "length": 18,
-        "line": 27
+        "line": 27,
+        "message": "Assignment to undefined variable 'Sample.Missing'",
+        "severity": "error"
       },
       {
         "code": "SL-V019",
         "column": 14,
+        "hint": null,
         "length": 14,
-        "line": 28
+        "line": 28,
+        "message": "Reference to undefined variable 'Sample.Missing'",
+        "severity": "error"
       }
     ],
     "invalid/UnterminatedComment.s": [
       {
-        "parse_error": true
+        "column": 23,
+        "exception": "lark.exceptions.UnexpectedToken",
+        "expected": [
+          "'*)'",
+          "a comment"
+        ],
+        "found": null,
+        "hint": "the unit ends unexpectedly; the last construct is incomplete",
+        "line": 14,
+        "message": "unexpected end of file; expected '*)' or a comment",
+        "parse_error": true,
+        "severity": "error"
       }
     ],
     "invalid/WriteToConstVariable.s": [
       {
         "code": "SL-V007",
         "column": 7,
+        "hint": null,
         "length": 20,
-        "line": 21
+        "line": 21,
+        "message": "Cannot assign to Const variable MaxLimit in module code",
+        "severity": "error"
       }
     ],
     "invalid/WriteToOldState.s": [
       {
         "code": "SL-V035",
         "column": 7,
+        "hint": null,
         "length": 11,
-        "line": 27
+        "line": 27,
+        "message": "Cannot write to Counter:Old; the Old state of a State variable is read-only",
+        "severity": "error"
+      }
+    ],
+    "retired/DatatypeShadowsBuiltinName.s": [],
+    "retired/DuplicateRecordFieldName.s": [],
+    "retired/DuplicateVariableNames.s": [],
+    "retired/InitValueTypeMismatch.s": [],
+    "retired/SFCInitStepNotFirst.s": [],
+    "retired/SFCInitStepRepeated.s": [],
+    "semantic/journal_event_facts.s": [
+      {
+        "code": "SL-V015",
+        "column": 7,
+        "hint": null,
+        "length": 72,
+        "line": 136,
+        "message": "String literal argument '$Bad' is not allowed in call to TriggerEvent",
+        "severity": "error"
+      },
+      {
+        "code": "SL-V046",
+        "column": 7,
+        "hint": null,
+        "length": 72,
+        "line": 136,
+        "message": "Argument 1 of built-in triggerevent must be a variable reference because parameter 'EventConditionName' is 'in var'",
+        "severity": "error"
+      },
+      {
+        "code": "SL-V015",
+        "column": 7,
+        "hint": null,
+        "length": 99,
+        "line": 137,
+        "message": "String literal argument 'ABCDEFGHIJKLMNOPQRSTUVWXYZ12345' is not allowed in call to TriggerEvent",
+        "severity": "error"
+      },
+      {
+        "code": "SL-V046",
+        "column": 7,
+        "hint": null,
+        "length": 99,
+        "line": 137,
+        "message": "Argument 1 of built-in triggerevent must be a variable reference because parameter 'EventConditionName' is 'in var'",
+        "severity": "error"
+      },
+      {
+        "code": "SL-V015",
+        "column": 7,
+        "hint": null,
+        "length": 77,
+        "line": 138,
+        "message": "String literal argument '_Event_1' is not allowed in call to TriggerEvent",
+        "severity": "error"
+      },
+      {
+        "code": "SL-V046",
+        "column": 7,
+        "hint": null,
+        "length": 77,
+        "line": 138,
+        "message": "Argument 1 of built-in triggerevent must be a variable reference because parameter 'EventConditionName' is 'in var'",
+        "severity": "error"
+      },
+      {
+        "code": "SL-V015",
+        "column": 7,
+        "hint": null,
+        "length": 76,
+        "line": 139,
+        "message": "String literal argument '_Event_1' is not allowed in call to TriggerEvent",
+        "severity": "error"
+      },
+      {
+        "code": "SL-V046",
+        "column": 7,
+        "hint": null,
+        "length": 76,
+        "line": 139,
+        "message": "Argument 1 of built-in triggerevent must be a variable reference because parameter 'EventConditionName' is 'in var'",
+        "severity": "error"
+      },
+      {
+        "code": "SL-V015",
+        "column": 7,
+        "hint": null,
+        "length": 76,
+        "line": 140,
+        "message": "String literal argument '_Event_1' is not allowed in call to TriggerEvent",
+        "severity": "error"
+      },
+      {
+        "code": "SL-V046",
+        "column": 7,
+        "hint": null,
+        "length": 76,
+        "line": 140,
+        "message": "Argument 1 of built-in triggerevent must be a variable reference because parameter 'EventConditionName' is 'in var'",
+        "severity": "error"
+      },
+      {
+        "code": "SL-V015",
+        "column": 7,
+        "hint": null,
+        "length": 76,
+        "line": 141,
+        "message": "String literal argument '_Event_1' is not allowed in call to TriggerEvent",
+        "severity": "error"
+      },
+      {
+        "code": "SL-V046",
+        "column": 7,
+        "hint": null,
+        "length": 76,
+        "line": 141,
+        "message": "Argument 1 of built-in triggerevent must be a variable reference because parameter 'EventConditionName' is 'in var'",
+        "severity": "error"
+      },
+      {
+        "code": "SL-V015",
+        "column": 7,
+        "hint": null,
+        "length": 76,
+        "line": 142,
+        "message": "String literal argument '_Event_1' is not allowed in call to TriggerEvent",
+        "severity": "error"
+      },
+      {
+        "code": "SL-V046",
+        "column": 7,
+        "hint": null,
+        "length": 76,
+        "line": 142,
+        "message": "Argument 1 of built-in triggerevent must be a variable reference because parameter 'EventConditionName' is 'in var'",
+        "severity": "error"
       }
     ],
     "valid/AdjacentDatecode.s": [],

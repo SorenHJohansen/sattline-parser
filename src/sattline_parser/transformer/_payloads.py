@@ -8,7 +8,7 @@ than on the model surface.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sattline_parser.models.ast_model import GraphObject
 from sattline_parser.models.clauses import ColourSpec, EnableClause, ZoomLimits
@@ -38,10 +38,16 @@ class CommonProperties:
     enable: EnableClause | None = None
     colours: tuple[ColourSpec, ...] = ()
     connection_node: GraphObject | None = None
+    #: Tails in source order across interleaved ``Enable_`` and colour clauses.
+    #: ``None`` means the payload was assembled without ordering information, so
+    #: ``tails`` falls back to the grouped fields.
+    ordered_tails: tuple[Tail, ...] | None = field(default=None, compare=False, repr=False)
 
     @property
     def tails(self) -> tuple[Tail, ...]:
-        """Every tail carried by the enable or colour clauses."""
+        """Every tail carried by the enable or colour clauses, in source order."""
+        if self.ordered_tails is not None:
+            return self.ordered_tails
         tails: list[Tail] = []
         if self.enable is not None and self.enable.tail is not None:
             tails.append(self.enable.tail)
@@ -90,7 +96,7 @@ class ModuleOptions:
         if isinstance(option, Grid):
             return cls(grid=option.spacing)
         if isinstance(option, (int, float)):
-            return cls(grid=float(option))
+            return cls(grid=option if isinstance(option, float) else float(option))
         return cls()
 
     def merge(self, other: ModuleOptions) -> ModuleOptions:

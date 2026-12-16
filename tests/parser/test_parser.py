@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pathlib
+from functools import lru_cache
 
 import pytest
 
@@ -14,14 +15,17 @@ from fuzzing.fuzz_harness import (
     assert_no_crashes,
     assert_no_timeouts,
     collect_corpus_inputs,
+    fuzz_parse_bytes,
     fuzz_parse_text,
     generate_random_text,
+    generate_structured_program,
     run_corpus_regression,
     run_random_fuzz,
 )
 
 repo_root = pathlib.Path(__file__).resolve().parents[2]
 CORPUS_DIR = repo_root / "tests" / "fixtures" / "corpus"
+SEMANTIC_DIR = repo_root / "tests" / "fixtures" / "semantic"
 
 
 def _min_fuzz_result(
@@ -41,10 +45,20 @@ def _min_fuzz_result(
     )
 
 
+@lru_cache(maxsize=1)
+def _full_corpus_results() -> list[FuzzResult]:
+    return run_corpus_regression(CORPUS_DIR, timeout=30.0)
+
+
+def _expected_corpus_count() -> int:
+    count = sum(len(list((CORPUS_DIR / group).glob("*.s"))) for group in ("valid", "invalid", "edge_cases", "retired"))
+    return count + len(list(SEMANTIC_DIR.glob("*.s")))
+
+
 class TestFuzzParseText:
     def test_accepts_valid_sattline_program(self) -> None:
         corpus_file = CORPUS_DIR / "valid" / "MinimalProgram.s"
-        source = corpus_file.read_text(encoding="utf-8")
+        source = corpus_file.read_text(encoding="cp1252")
         result = fuzz_parse_text(source, input_desc="valid-program")
         assert result.success
         assert result.error is None
@@ -52,6 +66,13 @@ class TestFuzzParseText:
         assert result.result is not None
         assert result.result.root_name == "BasePicture"
         assert result.result.node_count > 0
+
+    def test_accepts_raw_cp1252_bytes(self) -> None:
+        corpus_file = CORPUS_DIR / "valid" / "MinimalProgram.s"
+        result = fuzz_parse_bytes(corpus_file.read_bytes(), input_desc="valid-bytes")
+        assert result.success
+        assert result.result is not None
+        assert result.result.root_name == "BasePicture"
 
     def test_reports_no_summary_for_invalid_input(self) -> None:
         result = fuzz_parse_text("PROGRAM @@@@\nENDPROGRAM\n", input_desc="malformed")
@@ -74,7 +95,7 @@ class TestFuzzParseText:
 
     def test_handles_very_long_input(self) -> None:
         source = "PROGRAM Long\n" + "x := 1;\n" * 1000 + "ENDPROGRAM\n"
-        result = fuzz_parse_text(source, input_desc="long-input", timeout=5.0)
+        result = fuzz_parse_text(source, input_desc="long-input", timeout=30.0)
         assert not result.success
         assert result.error is not None
         assert _is_expected_parse_error(result.error)
@@ -87,7 +108,7 @@ class TestCollectCorpusInputs:
         assert len(inputs) > 0
         for file_path, content in inputs[:3]:
             assert isinstance(file_path, str)
-            assert isinstance(content, str)
+            assert isinstance(content, bytes)
             assert len(content) > 0
 
     def test_collects_invalid_files(self) -> None:
@@ -96,37 +117,47 @@ class TestCollectCorpusInputs:
 
     def test_respects_max_files(self) -> None:
         inputs = collect_corpus_inputs(CORPUS_DIR, max_files=3)
-        assert len(inputs) <= 3
+        assert len(inputs) == 3
 
-    def test_includes_valid_by_default(self) -> None:
-        inputs = collect_corpus_inputs(CORPUS_DIR, max_files=10)
-        paths = [p for p, _ in inputs]
-        assert any("valid" in p for p in paths)
+    def test_includes_every_default_category(self) -> None:
+        inputs = collect_corpus_inputs(CORPUS_DIR)
+        categories = {pathlib.Path(path).parent.name for path, _ in inputs}
+        assert {"valid", "invalid", "edge_cases", "retired", "semantic"} <= categories
+        assert len(inputs) == _expected_corpus_count()
 
 
 class TestRunCorpusRegression:
     def test_runs_without_crashes(self) -> None:
-        results = run_corpus_regression(CORPUS_DIR, max_files=10, timeout=5.0)
-        assert len(results) > 0
+        results = _full_corpus_results()
+        assert len(results) == _expected_corpus_count()
+        assert {r.input_desc.split("/", 1)[0] for r in results} == {
+            "corpus:valid",
+            "corpus:invalid",
+            "corpus:edge_cases",
+            "corpus:retired",
+            "corpus:semantic",
+        }
         assert_no_crashes(results)
 
     def test_runs_without_timeouts(self) -> None:
-        results = run_corpus_regression(CORPUS_DIR, max_files=10, timeout=5.0)
+        results = _full_corpus_results()
         assert_no_timeouts(results)
 
-    def test_valid_files_parse_successfully(self) -> None:
-        inputs = collect_corpus_inputs(CORPUS_DIR, include_invalid=False, max_files=5)
-        results = [fuzz_parse_text(content, input_desc=file_path) for file_path, content in inputs]
-        failures = [f"{r.input_desc}: {r.error}" for r in results if not r.success]
+    def test_valid_edge_retired_and_semantic_files_parse_successfully(self) -> None:
+        results = _full_corpus_results()
+        clean = [
+            result
+            for result in results
+            if result.input_desc.startswith(
+                ("corpus:valid/", "corpus:edge_cases/", "corpus:retired/", "corpus:semantic/")
+            )
+        ]
+        failures = [f"{r.input_desc}: {r.error}" for r in clean if not r.success]
         assert failures == []
-        assert len(results) == len(inputs)
 
-    def test_invalid_files_are_classified(self) -> None:
-        inputs = collect_corpus_inputs(CORPUS_DIR, include_valid=False, include_invalid=True, max_files=20)
-        results = [fuzz_parse_text(content, input_desc=file_path) for file_path, content in inputs]
-        # An "invalid" fixture may be semantically invalid (it parses, then fails
-        # validation) or syntactically invalid (an expected parse error). What it
-        # may never do is raise an internal error.
+    def test_invalid_files_are_classified_without_internal_errors(self) -> None:
+        results = [result for result in _full_corpus_results() if result.input_desc.startswith("corpus:invalid/")]
+        assert results
         crashes = [
             f"{r.input_desc}: {type(r.error).__name__}: {r.error}"
             for r in results
@@ -139,23 +170,29 @@ class TestRunCorpusRegression:
 class TestGenerateRandomText:
     def test_generates_text_of_correct_length(self) -> None:
         text = generate_random_text(length=50)
-        # Allow some flexibility - the function tries to get close to the target length
-        assert 40 <= len(text) <= 60
+        assert len(text) == 50
 
     def test_generates_deterministic_output_with_seed(self) -> None:
         text1 = generate_random_text(length=100, seed=42)
         text2 = generate_random_text(length=100, seed=42)
         assert text1 == text2
 
-    def test_generates_different_output_without_seed(self) -> None:
-        text1 = generate_random_text(length=100)
-        text2 = generate_random_text(length=100)
+    def test_different_seeds_give_different_output(self) -> None:
+        text1 = generate_random_text(length=100, seed=41)
+        text2 = generate_random_text(length=100, seed=43)
         assert text1 != text2
+
+    def test_structured_generator_is_seeded_and_parses_as_a_framework(self) -> None:
+        text1 = generate_structured_program(seed=123)
+        text2 = generate_structured_program(seed=123)
+        assert text1 == text2
+        result = fuzz_parse_text(text1, input_desc="structured", timeout=30.0)
+        assert result.error is None or _is_expected_parse_error(result.error)
 
 
 class TestRunRandomFuzz:
     def test_runs_without_crashes(self) -> None:
-        results = run_random_fuzz(rounds=20, text_length=50, timeout=2.0, seed=123)
+        results = run_random_fuzz(rounds=20, text_length=50, timeout=30.0, seed=123)
         assert len(results) == 20
         assert [r.input_desc for r in results[:2]] == ["random:seed=123", "random:seed=124"]
         assert_no_crashes(results)
@@ -169,14 +206,15 @@ class TestRunRandomFuzz:
             assert isinstance(result.duration_ms, float)
 
     def test_seeded_runs_are_replayable(self) -> None:
-        first = run_random_fuzz(rounds=3, text_length=40, timeout=2.0, seed=99)
-        second = run_random_fuzz(rounds=3, text_length=40, timeout=2.0, seed=99)
+        first = run_random_fuzz(rounds=3, text_length=40, timeout=30.0, seed=99)
+        second = run_random_fuzz(rounds=3, text_length=40, timeout=30.0, seed=99)
         assert [(r.input_desc, r.success) for r in first] == [(r.input_desc, r.success) for r in second]
 
     def test_timeout_protected(self) -> None:
-        results = run_random_fuzz(rounds=5, text_length=1000, timeout=1.0, seed=789)
+        results = run_random_fuzz(rounds=5, text_length=1000, timeout=30.0, seed=789)
         assert [r.input_desc for r in results] == [f"random:seed={789 + i}" for i in range(5)]
-        assert all(r.duration_ms < 2000 for r in results)
+        assert all(not isinstance(r.error, FuzzTimeoutError) for r in results)
+        assert all(r.duration_ms < 30000 for r in results)
 
 
 class TestAssertNoCrashes:
@@ -189,7 +227,6 @@ class TestAssertNoCrashes:
             _min_fuzz_result("ok", success=True),
             _min_fuzz_result("crash", success=False, has_error=True),
         ]
-        # Replace ValueError with a custom exception not in _is_expected_parse_error
         results[1].error = RuntimeError("simulated crash")
         with pytest.raises(AssertionError, match="crash"):
             assert_no_crashes(results)

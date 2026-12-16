@@ -21,14 +21,15 @@ from sattline_parser.builtins.functions import (
     BuiltinReturnRule,
     get_function_signature,
 )
+from sattline_parser.builtins.records import BUILTIN_DECLARED_DATATYPE_NAMES
 from sattline_parser.models.ast_model import ScalarDatatype
 from sattline_parser.names import fold_identifier
 from sattline_parser.validation.typing import suggest_datatype_name
 
-#: Canonical (casefolded) names of all primitive datatypes. ``Variable`` normalises
-#: recognised names to ``ScalarDatatype`` at init; anything left as ``str`` after
-#: parsing is a custom (record) type name, so only those strings are candidates for a
-#: built-in-name typo.
+#: Canonical names of the primitive datatypes. ``Variable`` normalises recognised
+#: names to ``ScalarDatatype`` at init; a near miss of any declared builtin name,
+#: including a builtin record or system datatype, is still a typo candidate when
+#: the name is not an exact match.
 BUILTIN_DATATYPE_NAMES: Final[frozenset[str]] = frozenset(member.value for member in ScalarDatatype)
 
 
@@ -101,7 +102,10 @@ def _adapt(signature: _BuiltinFunction) -> BuiltinFunction:
     )
 
 
-_FOLDED_DATATYPE_NAMES: Final[dict[str, str]] = {fold_identifier(name): name for name in BUILTIN_DATATYPE_NAMES}
+_SCALAR_DATATYPE_NAMES: Final[tuple[str, ...]] = tuple(sorted(BUILTIN_DATATYPE_NAMES))
+_RECORD_DATATYPE_NAMES: Final[tuple[str, ...]] = tuple(
+    sorted(name for name in BUILTIN_DECLARED_DATATYPE_NAMES if name not in BUILTIN_DATATYPE_NAMES)
+)
 
 
 def builtin_function_signature(name: str) -> BuiltinFunction | None:
@@ -113,11 +117,16 @@ def builtin_function_signature(name: str) -> BuiltinFunction | None:
 def builtin_datatype_typo(datatype: str) -> str | None:
     """Return the built-in datatype name a custom datatype string seems to misspell.
 
-    Only fires for names that are not exact matches (those are already normalised
-    to ``ScalarDatatype`` by ``Variable``) and that sit within the bounded edit
-    distance of exactly one built-in; otherwise ``None``.
+    Only fires for names that are not exact matches (exact matches return early
+    in the declaration check). Scalars keep the two-edit bound; builtin record
+    and system names are longer and are only suggested within one edit, so a
+    short custom record name is not reported as a typo of an unrelated long
+    builtin record.
     """
-    return suggest_datatype_name(datatype, sorted(_FOLDED_DATATYPE_NAMES.values()))
+    scalar = suggest_datatype_name(datatype, _SCALAR_DATATYPE_NAMES)
+    if scalar is not None:
+        return scalar
+    return suggest_datatype_name(datatype, _RECORD_DATATYPE_NAMES, max_distance=1)
 
 
 __all__ = [

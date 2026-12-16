@@ -18,7 +18,7 @@ from sattline_parser.models.ast_model import BasePicture
 from sattline_parser.models.freeze import copy_frozen_ast, freeze_ast
 
 from ._cycles import dependency_cycles
-from .errors import ProjectLoadError
+from .errors import ProjectLoadError, clone_load_error
 from .identity import UnitIdentity
 from .index import ProjectIndex
 from .loader import ProjectLoader
@@ -227,10 +227,21 @@ class SattLineProject:
                 strict=strict,
             )
         except ProjectLoadError as exc:
-            return {target: TargetLoadResult(target=target, error=exc) for target in targets}
-        loaded, failures = loader.resolve_many(targets)
-        results = {target: TargetLoadResult(target=target, error=error) for target, error in failures.items()}
-        for target, payload in loaded.items():
+            return {target: TargetLoadResult(target=target, error=clone_load_error(exc)) for target in targets}
+        try:
+            loaded, failures = loader.resolve_many(targets)
+        except ProjectLoadError as exc:
+            return {target: TargetLoadResult(target=target, error=clone_load_error(exc)) for target in targets}
+        results: dict[str, TargetLoadResult] = {}
+        for target in targets:
+            if target in results:
+                continue
+            if target in failures:
+                results[target] = TargetLoadResult(target=target, error=failures[target])
+                continue
+            if target not in loaded:
+                continue
+            payload = loaded[target]
             project = cls()
             project._attach(payload.programs, copy_ast=False, identity_views=payload.identity_views)
             project._diagnostics = payload.diagnostics

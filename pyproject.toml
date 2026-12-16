@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=82.0.1", "wheel"]
+requires = ["setuptools==82.0.1", "wheel==0.48.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -26,7 +26,7 @@ classifiers = [
 ]
 dependencies = [
     "lark[interegular]>=1.3.1,<1.4",
-    "regex>=2023.12.25",
+    "regex>=2025.9.18",
 ]
 
 [project.scripts]
@@ -39,7 +39,7 @@ Issues = "https://github.com/SorenHJohansen/sattline-parser/issues"
 
 [project.optional-dependencies]
 fuzz = [
-    "atheris>=2.3.0",
+    "atheris>=2.3.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 
 test = [
@@ -93,16 +93,19 @@ exclude_lines = [
     "#\\s*(pragma|PRAGMA)[:\\s]?\\s*(no|NO)\\s*(cover|COVER)",
     "if TYPE_CHECKING:",
 ]
-# Protocol and overload stubs whose entire body is `...` on the signature line.
-# Keep this pattern narrow and write concrete functions with a real body.
+# Only one-line function definitions whose entire body is `...` are excluded
+# (Protocol and overload stubs). Standalone `...` statements and multi-line
+# bodies are measured; concrete functions must use a real body or a typed
+# helper instead of an ellipsis stub.
 exclude_also = [
-    '^\s*(?:async\s+)?def\b.*:\s*\.\.\.\s*(?:#.*)?$',
+    '^[ \t]*(?:async[ \t]+)?def\b.*:[ \t]*\.\.\.[ \t]*(?:#.*)?$',
 ]
 fail_under = 100
 
 [tool.ruff]
 line-length = 120
 target-version = "py312"
+required-version = "0.17.6"
 # Markdown is documentation. `ruff format` would rewrite fenced examples and
 # collapse the aligned comments the docs use deliberately, so keep it out.
 extend-exclude = ["*.md"]

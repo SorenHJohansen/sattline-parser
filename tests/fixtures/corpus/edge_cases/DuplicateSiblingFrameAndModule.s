@@ -1,10 +1,10 @@
 "Syntax version 2.23, date: 2026-04-23-12:00:00.000 N"
 "Original file date: ---"
 "Program date: 2026-04-23-12:00:00.000, name: DuplicateSiblingFrameAndModule"
-(* INVALID: A frame module and an inline module sharing one instance label.
-   The container uniqueness rule is about the instance label, not the module
-   kind, so a frame module and a single module that fold to one label clash.
-   Expected: strict syntax-check fails at stage "validation" (SL-V004). *)
+(* EDGE: A frame module and an inline module sharing one instance label.
+   The sibling uniqueness rule is scoped by module kind, so a frame module
+   and a single module under one label are distinct scopes.
+   Expected: strict syntax-check passes with no diagnostics (SL-V004 not emitted). *)
 
 BasePicture Invocation
    ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0

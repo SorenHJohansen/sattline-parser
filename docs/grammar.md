@@ -463,9 +463,11 @@ so a raw prefix with a digit after it stays the keyword half of the
 decision reads the text after the token rather than lexing ahead, so the parser
 stays in charge of the lexer state.
 
-Three keywords have no scanner code: `EQUATIONS`, `IntObjPickButton`, and
-`NewWindow`. A compact document cannot spell them, and the failure is clean; see
-[source-provenance.md](source-provenance.md).
+Two grammar keywords have no scanner code: `EQUATIONS` and `IntObjPickButton`.
+A compact document cannot spell them, and the failure is clean; see
+[source-provenance.md](source-provenance.md). `NewWindow` is not a keyword
+terminal: it is a procedure name that an interactor calls, so a compressed
+document writes it literally.
 
 This is a lexical decision, not a grammar one.
 

@@ -27,7 +27,7 @@ chooses a validation scope: `INVOKED` (default), `FULL`, or `NONE`.
 | --- | --- |
 | `INVOKED` | Declaration type-reference binding in every loaded file; each target in full; transitively invoked dependency module types |
 | `FULL` | Every loaded program |
-| `NONE` | Declaration type-reference binding in every loaded file; no executable-body validation |
+| `NONE` | Declaration type-reference binding in every loaded file; no additional body validation |
 
 `INVOKED` exists because a library file usually defines far more than any one
 consumer uses. Blaming the consumer for an unused library module type is not a
@@ -236,7 +236,9 @@ typing that needs a validation scope stays in this layer.
 ### Module code and expressions
 
 - `:Old` and `:New` require a `State` variable, or a field whose declaration is
-  state.
+  state. A builtin record field transcription carries field datatypes only, so
+  its `State` modifier is unknown rather than false, and `:Old`/`:New` on a
+  builtin record field stays silent.
 - A write to a `Const` variable is rejected. The `Const` modifier is read from
   every segment of a dotted target, so `Rec.Field := 1` is rejected when `Rec`
   is `Const`, and the same rule covers a builtin output argument. The
@@ -410,8 +412,10 @@ reuse the name of an element inside its own body.
   aliases. Unknown module capability, malformed mapping cycles, and reaching the
   top without a match return explicit unresolved results.
 - Every live mapping is checked for an unknown target, a source that does not
-  resolve, and literal or variable type mismatch. The checks are the same for a
-  plain submodule as for a module-type instance. A mapping target is one formal
+  resolve, and literal or variable type mismatch. A `GLOBAL` source that does
+  not resolve is reported as an undefined variable, and a resolved `GLOBAL`
+  source takes part in transfer type checking just like a variable source. The
+  checks are the same for a plain submodule as for a module-type instance. A mapping target is one formal
   identifier; a dotted text such as `Settings.Flag` is not a formal identifier
   and is rejected by grammar. A hand-built model carrying a dotted target still
   resolves through the record fields, and an unresolved field is the
@@ -677,6 +681,6 @@ where the source is merely unproven.
 | `tests/parser/test_validation_types.py` | Type rules, duration and time payloads, temporal accessors, and literal inference |
 | `tests/parser/test_wave4_validation.py` | Operation decision tables, duplicate declarations, constant formals, aliases, duration and time ranges, datecode reduction, and private invocation |
 | `tests/parser/test_validation_expectations.py` | Golden manifest agreement |
-| `tests/parser/test_parser_sequence_positions.py` | SFC body shapes |
+| `tests/parser/test_parser_core_sequence_positions.py` | SFC body shapes |
 | `tests/parser/test_moduletype_declarations.py` | Declarations and transfers |
 | `tests/project/test_project_validation.py` | Project-scope validation |

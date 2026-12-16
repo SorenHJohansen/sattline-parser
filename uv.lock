@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 
 [[package]]
@@ -1221,7 +1221,7 @@ dev = [
     { name = "twine" },
 ]
 fuzz = [
-    { name = "atheris" },
+    { name = "atheris", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
 ]
 test = [
     { name = "pytest" },
@@ -1234,7 +1234,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "atheris", marker = "extra == 'fuzz'", specifier = ">=2.3.0" },
+    { name = "atheris", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'fuzz'", specifier = ">=2.3.0" },
     { name = "bandit", marker = "extra == 'dev'", specifier = ">=1.8.0" },
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.2.2" },
     { name = "lark", extras = ["interegular"], specifier = ">=1.3.1,<1.4" },
@@ -1247,7 +1247,7 @@ requires-dist = [
     { name = "pytest-mock", marker = "extra == 'test'", specifier = ">=3.10.0" },
     { name = "pytest-timeout", marker = "extra == 'test'", specifier = ">=2.3.1" },
     { name = "pytest-xdist", marker = "extra == 'test'", specifier = ">=3.0.0" },
-    { name = "regex", specifier = ">=2023.12.25" },
+    { name = "regex", specifier = ">=2025.9.18" },
     { name = "ruff", marker = "extra == 'dev'", specifier = "==0.17.6" },
     { name = "sattline-parser", extras = ["test"], marker = "extra == 'dev'" },
     { name = "twine", marker = "extra == 'dev'", specifier = ">=5.1.1" },

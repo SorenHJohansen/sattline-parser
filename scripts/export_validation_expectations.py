@@ -2,9 +2,10 @@
 
 This is a development helper, not shipped package code. It runs the validator
 over every corpus fixture and writes ``tests/fixtures/validation/expectations.json``
-with one entry per fixture and one record per diagnostic. The parser's test suite
-reads the manifest, so a behaviour change is visible as a diff instead of a
-silent pass.
+with one entry per fixture. Each parse rejection records the exact public
+exception class, sentence, hint, and position; each diagnostic records its
+code, span, message, severity, and hint. The parser's test suite reads the
+manifest, so a behaviour change is visible as a diff instead of a silent pass.
 
 Usage::
 
@@ -19,22 +20,47 @@ import sys
 from pathlib import Path
 from typing import Final
 
-from sattline_parser.api import PARSE_FAILURES, parse_source_file
-from sattline_parser.validation import validate_basepicture
-
 _ROOT: Final[Path] = Path(__file__).resolve().parents[1]
+_SRC: Final[Path] = _ROOT / "src"
+sys.path.insert(0, str(_SRC))
+
+from sattline_parser.api import (  # noqa: E402
+    PARSE_FAILURES,
+    describe_parse_error,
+    parse_source_file,
+    source_text_for_parse,
+)
+from sattline_parser.validation import validate_basepicture  # noqa: E402
+
 _CORPUS: Final[Path] = _ROOT / "tests" / "fixtures" / "corpus"
+_SEMANTIC: Final[Path] = _ROOT / "tests" / "fixtures" / "semantic"
 _OUT: Final[Path] = _ROOT / "tests" / "fixtures" / "validation" / "expectations.json"
+
+_GROUPS: Final[tuple[str, ...]] = ("invalid", "valid", "edge_cases", "retired")
+
+
+def _exception_name(exc: BaseException) -> str:
+    return f"{type(exc).__module__}.{type(exc).__qualname__}"
 
 
 def _diagnostics_parser(path: Path) -> list[dict[str, object]]:
     try:
         bp = parse_source_file(path, log_failures=False)
-    except PARSE_FAILURES:
-        # A parse failure is a manifest entry, not a crash.
-        # Lark's "expected token" list is unordered, so the exception text is not
-        # stable across runs. The manifest only records that parsing failed.
-        return [{"parse_error": True}]
+    except PARSE_FAILURES as exc:
+        details = describe_parse_error(exc, source_text_for_parse(path, log_failures=False))
+        return [
+            {
+                "parse_error": True,
+                "exception": _exception_name(exc),
+                "message": details.sentence,
+                "hint": details.hint,
+                "line": details.line,
+                "column": details.column,
+                "found": details.found,
+                "expected": list(details.expected),
+                "severity": "error",
+            }
+        ]
     records: list[dict[str, object]] = []
     for diagnostic in validate_basepicture(bp):
         span = diagnostic.span
@@ -44,6 +70,9 @@ def _diagnostics_parser(path: Path) -> list[dict[str, object]]:
                 "line": None if span is None else span.line,
                 "column": None if span is None else span.column,
                 "length": None if span is None else max(span.end - span.start, 0),
+                "message": diagnostic.message,
+                "severity": "error",
+                "hint": None,
             }
         )
     return records
@@ -51,12 +80,15 @@ def _diagnostics_parser(path: Path) -> list[dict[str, object]]:
 
 def _build_fixtures() -> dict[str, list[dict[str, object]]]:
     fixtures: dict[str, list[dict[str, object]]] = {}
-    for group in ("invalid", "valid", "edge_cases"):
+    for group in _GROUPS:
         directory = _CORPUS / group
         if not directory.is_dir():
             continue
         for path in sorted(directory.glob("*.s")):
             fixtures[f"{group}/{path.name}"] = _diagnostics_parser(path)
+    if _SEMANTIC.is_dir():
+        for path in sorted(_SEMANTIC.glob("*.s")):
+            fixtures[f"semantic/{path.name}"] = _diagnostics_parser(path)
     return fixtures
 
 
@@ -71,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
         "fixtures": fixtures,
     }
     _OUT.parent.mkdir(parents=True, exist_ok=True)
-    _OUT.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    _OUT.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     print(f"wrote {_OUT} ({len(fixtures)} fixtures)")
     return 0
 

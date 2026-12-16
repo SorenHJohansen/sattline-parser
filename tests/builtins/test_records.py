@@ -13,7 +13,7 @@ from sattline_parser.models.ast_model import ScalarDatatype
 
 def test_record_specs_and_declared_names_are_complete() -> None:
     assert len(BUILTIN_RECORD_SPECS) == 111
-    assert len(BUILTIN_DECLARED_DATATYPE_NAMES) == 121
+    assert len(BUILTIN_DECLARED_DATATYPE_NAMES) == 124
     assert len(set(BUILTIN_DECLARED_DATATYPE_NAMES)) == len(BUILTIN_DECLARED_DATATYPE_NAMES)
 
 

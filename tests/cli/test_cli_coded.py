@@ -93,13 +93,13 @@ def test_stdin_accepts_a_coded_stream(monkeypatch: pytest.MonkeyPatch, capsys: p
     assert json.loads(capsys.readouterr().out)["encoding"] == "coded"
 
 
-def test_malformed_coded_stream_is_a_usage_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_malformed_coded_stream_is_a_decode_finding(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     broken = tmp_path / "Broken.x"
     broken.write_bytes(b"\x80 3.1\r\n" + b"\x80" * 3)
 
-    assert main(["check", str(broken)]) == ExitCode.USAGE
+    assert main(["check", str(broken)]) == ExitCode.FINDINGS
 
-    assert "cannot decode" in capsys.readouterr().err
+    assert "cannot decode" in capsys.readouterr().out
 
 
 def test_a_coded_source_that_does_not_parse_reports_a_finding(
@@ -118,9 +118,9 @@ def test_an_undefined_byte_outside_a_comment_is_still_refused(
     plain = tmp_path / "HighByte.s"
     plain.write_bytes(b'"Syntax version 2.23"\nA \x81 B\n')
 
-    assert main(["check", str(plain)]) == ExitCode.USAGE
+    assert main(["check", str(plain)]) == ExitCode.FINDINGS
 
-    assert "not valid Windows-1252" in capsys.readouterr().err
+    assert "not valid Windows-1252" in capsys.readouterr().out
 
 
 def test_an_undefined_byte_inside_a_comment_is_tolerated(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

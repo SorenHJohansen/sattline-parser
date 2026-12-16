@@ -27,12 +27,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
-from lark import Token, Tree
+_ROOT = Path(__file__).resolve().parents[1]
+_SRC = _ROOT / "src"
+sys.path.insert(0, str(_SRC))
 
-from sattline_parser import api
-from sattline_parser.preprocessing import decode_coded_stream, is_coded, preprocess_source
-from sattline_parser.source_document import SourceDocument, remap_tree_to_original
-from sattline_parser.transformer.sl_transformer import SLTransformer
+from lark import Token, Tree  # noqa: E402
+
+from sattline_parser import api  # noqa: E402
+from sattline_parser.preprocessing import decode_coded_stream, is_coded, preprocess_source  # noqa: E402
+from sattline_parser.source_document import SourceDocument, remap_tree_to_original  # noqa: E402
+from sattline_parser.transformer.sl_transformer import SLTransformer  # noqa: E402
 
 STAGE_NAMES = ("read_decode", "preprocess", "parse", "remap", "transform", "total")
 
@@ -62,22 +66,23 @@ def _timed(fn: Callable[[], object]) -> float:
     return time.perf_counter() - start
 
 
-def _profile_once(
-    path: Path,
-    parser: _TextParser,
-    *,
-    transform_only: bool,
-) -> dict[str, float]:
-    """Run a single staged pass and return per-stage seconds."""
+def _profile_once(path: Path, parser: _TextParser) -> tuple[dict[str, float], int]:
+    """Run a single staged pass and return per-stage seconds and source length."""
     results: dict[str, float] = {}
-    text = _load_text(path)
+    started = time.perf_counter()
+    loaded: dict[str, str] = {}
 
-    results["read_decode"] = 0.0  # attributed once per file below
+    def do_read() -> None:
+        loaded["text"] = _load_text(path)
+
+    results["read_decode"] = _timed(do_read)
+    text = loaded["text"]
 
     doc: SourceDocument | None = None
     tree: Tree[Token] | None = None
+    transformer = SLTransformer()
 
-    def do_preprocess_holder() -> None:
+    def do_preprocess() -> None:
         nonlocal doc
         doc = preprocess_source(text)
 
@@ -92,33 +97,17 @@ def _profile_once(
             raise RuntimeError("remap stage requires a preprocessed document and parsed tree")
         remap_tree_to_original(tree, doc)
 
-    transformer = SLTransformer()
-
     def do_transform() -> None:
         if tree is None:
             raise RuntimeError("transform stage requires a parsed tree")
         transformer.transform(tree)
 
-    if transform_only:
-        # Time read+decode separately from the single shared preprocess result.
-        results["read_decode"] = _timed(lambda: _load_text(path))
-        results["preprocess"] = _timed(do_preprocess_holder)
-        results["parse"] = _timed(do_parse)
-        results["remap"] = _timed(do_remap)
-        results["transform"] = _timed(do_transform)
-        results["total"] = (
-            results["read_decode"] + results["preprocess"] + results["parse"] + results["remap"] + results["transform"]
-        )
-        return results
-
-    # Full-pipeline timing for the total; each stage individually.
-    results["read_decode"] = _timed(lambda: _load_text(path))
-    results["preprocess"] = _timed(do_preprocess_holder)
+    results["preprocess"] = _timed(do_preprocess)
     results["parse"] = _timed(do_parse)
     results["remap"] = _timed(do_remap)
     results["transform"] = _timed(do_transform)
-    results["total"] = sum(results[name] for name in ("read_decode", "preprocess", "parse", "remap", "transform"))
-    return results
+    results["total"] = time.perf_counter() - started
+    return results, len(text)
 
 
 def _profile_file(
@@ -127,26 +116,25 @@ def _profile_file(
     *,
     repeat: int,
     memory: bool,
-    transform_only: bool,
-) -> dict[str, list[float]]:
+) -> tuple[dict[str, list[float]], int]:
     collected: dict[str, list[float]] = {name: [] for name in STAGE_NAMES}
+    text_length = 0
+
+    for _ in range(repeat):
+        res, text_length = _profile_once(path, parser)
+        for stage in STAGE_NAMES:
+            collected[stage].append(res[stage])
 
     if memory:
         tracemalloc.start()
+        try:
+            _profile_once(path, parser)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        collected["_peak_memory"] = [float(peak)]
 
-    for _ in range(repeat):
-        res = _profile_once(path, parser, transform_only=transform_only)
-        for name in STAGE_NAMES:
-            collected[name].append(res[name])
-
-    peak = tracemalloc.get_traced_memory()[1] if memory else 0
-    if memory:
-        tracemalloc.stop()
-    collected["_peak_memory"] = [float(peak)]
-
-    # read_decode is reloaded on every repeat; drop it from total for the total
-    # measurement to avoid double counting I/O that is not part of the parse.
-    return collected
+    return collected, text_length
 
 
 def _fmt_seconds(value: float) -> str:
@@ -155,8 +143,8 @@ def _fmt_seconds(value: float) -> str:
     return f"{value:.3f}s"
 
 
-def _report(path: Path, collected: dict[str, list[float]]) -> None:
-    print(f"\n== {path} ({_load_text(path).__len__() * 1e-6:.1f} MB) ==")
+def _report(path: Path, collected: dict[str, list[float]], text_length: int) -> None:
+    print(f"\n== {path} ({text_length * 1e-6:.1f} MB) ==")
     header = f"{'stage':<14}{'min':>12}{'median':>12}{'share(med)':>12}"
     print(header)
     print("-" * len(header))
@@ -180,36 +168,39 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repeat", type=int, default=3, help="timing repeats per file")
     parser.add_argument("--memory", action="store_true", help="track peak memory (tracemalloc)")
     parser.add_argument("--profile", type=Path, default=None, help="dump a cProfile pstats file of the full pipeline")
-    parser.add_argument(
-        "--transform-only",
-        action="store_true",
-        help="time read+decode only once and share one preprocess result across stages",
-    )
     args = parser.parse_args(argv)
 
+    if args.repeat <= 0:
+        parser.error("--repeat must be a positive integer")
+
+    paths: list[Path] = []
+    for path in args.paths:
+        if not path.is_file():
+            print(f"skip: {path} is not a file")
+            continue
+        paths.append(path)
+    if not paths:
+        print("profile: no input files", file=sys.stderr)
+        return 1
+
     build_start = time.perf_counter()
-    parser = api.build_lark_parser()
+    text_parser = api.build_lark_parser()
     print(f"lark parser built in {time.perf_counter() - build_start:.3f}s (not counted in stages)")
 
     if args.profile is not None:
         profiler = cProfile.Profile()
         profiler.enable()
-        for path in args.paths:
-            _profile_once(path, parser, transform_only=args.transform_only)
+        for path in paths:
+            _profile_once(path, text_parser)
         profiler.disable()
         args.profile.parent.mkdir(parents=True, exist_ok=True)
         profiler.dump_stats(str(args.profile))
         pstats.Stats(str(args.profile)).sort_stats("cumulative").print_stats(30)
         return 0
 
-    for path in args.paths:
-        if not path.is_file():
-            print(f"skip: {path} is not a file")
-            continue
-        collected = _profile_file(
-            path, parser, repeat=args.repeat, memory=args.memory, transform_only=args.transform_only
-        )
-        _report(path, collected)
+    for path in paths:
+        collected, text_length = _profile_file(path, text_parser, repeat=args.repeat, memory=args.memory)
+        _report(path, collected, text_length)
     return 0
 
 

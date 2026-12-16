@@ -178,9 +178,10 @@ language byte-fold table.
 The expression text is parsed on its own, then every span in the resulting node
 is rebased into companion coordinates through the payload position map. A
 failure to parse an expression becomes a `GraphicsMessage`, not an exception.
-The expression-level failure set matches the source parser's classification: a
-grammar error, a recursion limit, or a transformer `ValueError`, `TypeError`, or
-`IndexError`.
+The expression-level failure set is deliberately broader than the source
+parser's `PARSE_FAILURES`: it catches Lark errors, `RecursionError`,
+`ValueError`, `TypeError`, and `IndexError` so companion scanning stays
+non-throwing, and it does not mirror the source defect classification.
 
 ## Header consistency and syntax version provenance
 
@@ -199,10 +200,10 @@ consistency facts. It never consults filesystem modification times.
 ### Legacy stages
 
 Legacy national character translation and legacy colour conversion are not
-implemented and remain deferred and unproven. No translation stage runs on
-modern companions, and a payload that contains bracket, backslash, or brace
-characters keeps its exact text and parsed value. Syntax version and timestamp
-are preserved as provenance facts above; the parser does not invent a legacy
+implemented; both remain unproven. No translation stage runs on modern
+companions, and a payload that contains bracket, backslash, or brace characters
+keeps its exact text and parsed value. Syntax version and timestamp are
+preserved as provenance facts above; the parser does not invent a legacy
 translation table or a colour version mapping without a confirmed source table.
 
 ## Records

@@ -37,6 +37,7 @@ LOCALVARIABLES
    LocalSetpoint: real  := 75.0;
    LocalGain: real  := 0.5;
    LocalEnable: boolean  := True;
+   GlobalBias: real  := 0.25;
 
 SUBMODULES
    Ctrl Invocation

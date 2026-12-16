@@ -134,16 +134,15 @@ class _ExpressionsMixin:
     @v_args(meta=True)
     def litstring_tail(self, meta: Meta, items: list[TransformerItem]) -> LitStringTail:
         """Grammar litstring_tail -> the quoted-symbol tail."""
-        keyword = ""
         text: str | None = None
         for item in items:
             if isinstance(item, Token):
-                keyword = str(item)
-            elif isinstance(item, str):
+                continue
+            if isinstance(item, str):
                 text = item
         if text is None:
             raise ValueError(f"litstring_tail expected a STRING; got: {items!r}")
-        return LitStringTail(keyword=keyword, text=text, span=meta_span(meta))
+        return LitStringTail(keyword=const.GRAMMAR_VALUE_LITSTRING, text=text, span=meta_span(meta))
 
     def plain_value(self, items: list[TransformerItem]) -> SLExpression:
         """Grammar plain_value -> the literal without tail detection."""

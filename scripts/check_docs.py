@@ -18,6 +18,7 @@ import argparse
 import re
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 _ROOT_FILES = ("README.md", "AGENTS.md", "CHANGELOG.md", "SECURITY.md")
 _DASHES = ("\u2014", "\u2013")
@@ -31,13 +32,14 @@ _SLUG_STRIP_RE = re.compile(r"[^\w\- ]", re.UNICODE)
 def _markdown_files(root: Path) -> list[Path]:
     """Every Markdown file the documentation gate owns."""
     files = sorted((root / "docs").rglob("*.md"))
+    files.extend(sorted((root / "src").rglob("*.md")))
     files.extend(sorted((root / ".opencode").rglob("*.md")))
     files.extend(sorted((root / "changelog.d").glob("*.md")))
     template = root / ".github" / "pull_request_template.md"
     if template.is_file():
         files.append(template)
     files.extend(root / name for name in _ROOT_FILES if (root / name).is_file())
-    return files
+    return sorted(set(files))
 
 
 def _without_fences(text: str) -> str:
@@ -104,11 +106,17 @@ def _check_dashes(path: Path, root: Path) -> list[str]:
     return errors
 
 
+def _mermaid_prefix(path: Path, root: Path) -> str:
+    """Return a collision-free file stem for one Markdown path."""
+    relative = path.relative_to(root).with_suffix("").as_posix()
+    return quote(relative, safe="")
+
+
 def _extract_mermaid(path: Path, destination: Path, root: Path) -> int:
-    prefix = "-".join(path.relative_to(root).with_suffix("").parts)
+    prefix = _mermaid_prefix(path, root)
     blocks = _MERMAID_RE.findall(path.read_text(encoding="utf-8"))
     for index, block in enumerate(blocks, 1):
-        (destination / f"{prefix}-{index}.mmd").write_text(block, encoding="utf-8")
+        (destination / f"{prefix}-{index}.mmd").write_text(block, encoding="utf-8", newline="\n")
     return len(blocks)
 
 
@@ -129,11 +137,22 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
+    if not root.is_dir():
+        print(f"documentation checks failed: root {root} is not a directory", file=sys.stderr)
+        return 1
+    if not (root / "docs").is_dir():
+        print(f"documentation checks failed: {root / 'docs'} is missing", file=sys.stderr)
+        return 1
     files = _markdown_files(root)
+    if not files:
+        print(f"documentation checks failed: no Markdown files found under {root}", file=sys.stderr)
+        return 1
     errors: list[str] = []
     diagrams = 0
     if args.mermaid_dir is not None:
         args.mermaid_dir.mkdir(parents=True, exist_ok=True)
+        for stale in args.mermaid_dir.glob("*.mmd"):
+            stale.unlink()
     for path in files:
         errors.extend(_check_links(path, root))
         errors.extend(_check_dashes(path, root))

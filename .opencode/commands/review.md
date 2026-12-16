@@ -4,7 +4,9 @@ agent: parser-reviewer
 ---
 
 Review `$ARGUMENTS`. If the argument is empty, review the uncommitted changes
-and the current branch diff against `main`.
+and the current branch diff against `main`. The reviewer has no shell access,
+so when the prompt does not include the diff or changed file paths, ask the
+parent for them instead of guessing.
 
 Report findings in severity order, with `file:line` references. Do not edit
 files.
@@ -18,10 +20,16 @@ Check:
 3. Tests: is there a focused test, a corpus fixture, and a golden expectation
    for new syntax or rules?
 4. Generated files: was `builtins/catalogue.json`, a build artifact, a coverage
-   report, or `uv.lock` edited by hand?
-5. Documentation: did the matching `docs/` page and `CHANGELOG.md` change?
-6. Quality: Ruff, Pyright strict, Bandit, and coverage gates.
-7. Public tree: third-party names, paths, build numbers, or dash punctuation in
+   report, or `uv.lock` edited by hand? Do the generated freshness checks pass?
+5. Documentation: did the matching `docs/` page change, and is there a
+   `changelog.d/<slug>.<type>.md` fragment for every user-visible change? Do not
+   expect hand edits to `CHANGELOG.md`.
+6. Quality: Ruff, Pyright strict over `src`, `tests`, `benchmarks`, `fuzzing`,
+   and `scripts`, Bandit, the typing ratchet, and the coverage gates.
+7. Typing invariants: no file-level pyright suppression, and no new unallowlisted
+   `Any`, `cast`, `getattr`, `hasattr`, `setattr`, inline ignore, `noqa`, or
+   `pragma: no cover` away from a documented boundary.
+8. Public tree: third-party names, paths, build numbers, or dash punctuation in
    prose.
 
 If something is clean, say so. If a check cannot be run, say what is missing.

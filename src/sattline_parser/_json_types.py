@@ -10,6 +10,7 @@ of the offending value.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from typing import NoReturn, cast
 
@@ -64,7 +65,11 @@ def validate_json(value: object, *, path: str = "value") -> JsonValue:
     keys must be strings; unsupported runtime types raise
     :class:`JsonShapeError`.
     """
-    if value is None or isinstance(value, (bool, int, float, str)):
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            _expect(value, "a finite number", path=path)
         return value
     if isinstance(value, list):
         items = cast("list[object]", value)

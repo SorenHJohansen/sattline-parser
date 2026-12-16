@@ -32,23 +32,23 @@ positions. A consumer applies its own policy on top.
 
 ## Documentation
 
-The internals are documented in [`docs/`](https://github.com/SorenHJohansen/sattline-parser/blob/main/docs/README.md):
+The internals are documented in [`docs/`](docs/README.md):
 
-- [Architecture](https://github.com/SorenHJohansen/sattline-parser/blob/main/docs/architecture.md): layers, module map, and import rules
-- [Parse pipeline](https://github.com/SorenHJohansen/sattline-parser/blob/main/docs/parse-pipeline.md): bytes to `BasePicture`
-- [Grammar and tokenization](https://github.com/SorenHJohansen/sattline-parser/blob/main/docs/grammar.md): `sattline.lark`, the lexer, comments
-- [Source provenance](https://github.com/SorenHJohansen/sattline-parser/blob/main/docs/source-provenance.md): original-source positions
-- [AST models](https://github.com/SorenHJohansen/sattline-parser/blob/main/docs/ast.md): the tree and its invariants
-- [Transformer](https://github.com/SorenHJohansen/sattline-parser/blob/main/docs/transformer.md): how the tree is built
-- [Validation](https://github.com/SorenHJohansen/sattline-parser/blob/main/docs/validation.md): the strict single-source rules
-- [Project layer](https://github.com/SorenHJohansen/sattline-parser/blob/main/docs/project.md): discovery, dependencies, caches
-- [Graphics companions](https://github.com/SorenHJohansen/sattline-parser/blob/main/docs/graphics.md): `.g` / `.y` parsing
-- [Distribution companions](https://github.com/SorenHJohansen/sattline-parser/blob/main/docs/project.md#distribution-companion): `.p` / `.q` parsing
-- [Command line](https://github.com/SorenHJohansen/sattline-parser/blob/main/docs/cli.md): commands, exit codes, JSON schemas
-- [Builtins](https://github.com/SorenHJohansen/sattline-parser/blob/main/docs/builtins.md): function signatures and record fields
-- [Public API](https://github.com/SorenHJohansen/sattline-parser/blob/main/docs/api.md): the stable import surface
-- [Testing and CI](https://github.com/SorenHJohansen/sattline-parser/blob/main/docs/testing.md): suites, coverage, fuzzing
-- [Development](https://github.com/SorenHJohansen/sattline-parser/blob/main/docs/development.md): setup, workflow, conventions
+- [Architecture](docs/architecture.md): layers, module map, and import rules
+- [Parse pipeline](docs/parse-pipeline.md): bytes to `BasePicture`
+- [Grammar and tokenization](docs/grammar.md): `sattline.lark`, the lexer, comments
+- [Source provenance](docs/source-provenance.md): original-source positions
+- [AST models](docs/ast.md): the tree and its invariants
+- [Transformer](docs/transformer.md): how the tree is built
+- [Validation](docs/validation.md): the strict single-source rules
+- [Project layer](docs/project.md): discovery, dependencies, caches
+- [Graphics companions](docs/graphics.md): `.g` / `.y` parsing
+- [Distribution companions](docs/project.md#distribution-companion): `.p` / `.q` parsing
+- [Command line](docs/cli.md): commands, exit codes, JSON schemas
+- [Builtins](docs/builtins.md): function signatures and record fields
+- [Public API](docs/api.md): the stable import surface
+- [Testing and CI](docs/testing.md): suites, coverage, fuzzing
+- [Development](docs/development.md): setup, workflow, conventions
 
 ## Provenance
 
@@ -73,7 +73,7 @@ This package owns the Lark grammar, the strict single-file syntax behavior, the 
 - Parse errors described as sentences about the source, with a location, the
   expected spellings and an actionable hint (`describe_parse_error`)
 - AST models in `sattline_parser.ast`
-- `SLTransformer` tree transformer in `sattline_parser.transformer`
+- `SLTransformer`, exported at the top level of `sattline_parser`
 - `sattline` command line over the parser, project and graphics layers
   (`check`, `parse`, `query`, `project`, `graphics`, `decode`, `diff`, `corpus`,
   `rules`, `version`) with JSON-first output; it never edits a tree, and
@@ -81,7 +81,8 @@ This package owns the Lark grammar, the strict single-file syntax behavior, the 
 - PEP 561 typed: `py.typed` ships, so downstream type checkers use the inline
   annotations
 - Standalone fuzz harness with hard subprocess timeouts and corpus regression
-- Three runtime dependencies: `lark` (with the `interegular` extra it pulls in)
+- Two declared runtime dependencies, `lark[interegular]>=1.3.1,<1.4` and
+  `regex>=2023.12.25`, which install three distributions: `lark`, `interegular`,
   and `regex`
 
 ## Install
@@ -127,22 +128,42 @@ basepicture = parse_source_file(Path("program.s"))
 ```python
 from sattline_parser import parse_source_text
 
-source = open("program.x", encoding="cp1252").read()
+source = (
+    '"SyntaxVersion"\n'
+    '"OriginalFileDate"\n'
+    '"ProgramDate"\n'
+    "BasePicture Invocation (0.0,0.0,0.0,1.0,1.0) : MODULEDEFINITION DateCode_ 1\n"
+    "ModuleDef\n"
+    "ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+    "ENDDEF;\n"
+)
 basepicture = parse_source_text(source)
 ```
 
-`parse_source_file` and `parse_source_text` both return a `BasePicture` (the module-level model) with the full AST attached.
+### Parse source bytes
+
+```python
+from pathlib import Path
+from sattline_parser import parse_source_bytes
+
+basepicture = parse_source_bytes(Path("program.x").read_bytes())
+```
+
+`parse_source_file`, `parse_source_bytes`, and `parse_source_text` all return a `BasePicture` (the module-level model) with the full AST attached.
 
 ### Choosing an entry point
 
-`parse_source_file` is for when you have a path on disk. It handles the file I/O for you: it reads the file as **Windows-1252** (`cp1252`, the only encoding the real SattLine parser accepts, with no fallback to `utf-8` or `latin-1`) and passes the path along so error messages can name the source file.
+`parse_source_file` is for when you have a path on disk. It reads the raw bytes and passes them to `parse_source_bytes`, which handles the file I/O for you: a byte-coded stream (`.x` files with the binary header) is decoded first, and plain or marker-compressed text is decoded as **Windows-1252** (`cp1252`, the only encoding the real SattLine parser accepts, with no fallback to `utf-8` or `latin-1`). Undefined Windows-1252 bytes are tolerated only inside a comment body, and a leading UTF-8 byte-order mark is stripped before classification. The path is passed along so error messages can name the source file.
 
-`parse_source_text` is for when you already hold the source as a string: a snippet, an editor buffer, a response from an API, or content read by your own code. The two are interchangeable in behavior; `parse_source_file(path)` is equivalent to `parse_source_text(path.read_bytes().decode("cp1252"))` plus path-aware error reporting. Start with `parse_source_file` when you have a path, `parse_source_text` otherwise.
+`parse_source_bytes` is for when you already hold the raw bytes, such as a file read by your own code or a cache key. It decodes coded streams, strips a leading byte-order mark, and applies the same comment-tolerant cp1252 rule as `parse_source_file`.
 
-Both entry points handle cleanup automatically, so you do not need to pre-process the source:
+`parse_source_text` is for when you already hold the source as a string: a snippet, an editor buffer, a response from an API, or content read by your own code. It preprocesses marker compression and parses, but it does not decode byte-coded streams and does not strip a leading `U+FEFF`; pass bytes through `parse_source_bytes` when the input comes from a file on disk. `parse_source_file(path)` is equivalent to `parse_source_bytes(path.read_bytes(), source_path=path)` with path-aware error reporting. Start with `parse_source_file` when you have a path, `parse_source_bytes` for raw bytes, and `parse_source_text` for an existing string.
+
+All three entry points handle cleanup automatically, so you do not need to pre-process the source:
 
 - **Comments are parsed structurally** (`(* ... *)`, including nested ones) and preserved on the AST as `CodeComment` nodes.
 - **Compressed sources are detected and decoded** automatically.
+- **Coded streams are decoded** automatically by `parse_source_file`, `parse_source_bytes`, and the project loader.
 
 The exposed helpers below exist for the rare case where you are building tooling that needs the intermediate stages (for example, to tokenize, diff, or re-emit sources). For ordinary parsing you can ignore them.
 
@@ -256,7 +277,7 @@ print(visitor.names)
 node. `walk(..., emit_leave=True)` adds matching leave events for scope stacks,
 and `iter_literal_leaves` reads the literal values a node holds. `NodeVisitor`
 dispatches on the class name and supports `leave_<ClassName>` hooks. See
-[the AST document](https://github.com/SorenHJohansen/sattline-parser/blob/main/docs/ast.md)
+[the AST document](docs/ast.md)
 for the covered fields and the parts of the model it deliberately does not
 descend into.
 
@@ -269,7 +290,7 @@ The resolved body decides the artifact family, so every other file comes from
 the same family: a `.s` body pairs only with `.l`, `.g`, and `.p`, and an `.x`
 body only with `.z`, `.y`, and `.q`. A missing sidecar is reported as a
 diagnostic and a missing companion is recorded as absent, never invented. See
-[the artifact formats](https://github.com/SorenHJohansen/sattline-parser/blob/main/docs/project.md#artifact-formats)
+[the artifact formats](docs/project.md#artifact-formats)
 for the extension table.
 
 ### Project layer: load a whole project
@@ -311,23 +332,28 @@ if program.graphics is not None:  # GraphicsMessage values, never raised
   instantiates itself raises `ModuleTypeCycleError`, so `SattLineProject.load`
   never returns a cyclic project. `SattLineProject.cycles()` still reports the
   declared cycles of a project you assemble directly from programs.
-- A missing or unparseable artifact fails the load, so a project is either
-  complete or not returned. Failures surface as structured errors
-  (`ProjectLoadError`, `ArtifactLoadError`, `DependencyNotFoundError`,
-  `DependencyParseError`, `DependencyCycleError`, `ModuleTypeCycleError`).
+- `SattLineProject.load` is all or nothing: a missing or unparseable artifact
+  fails the load, so a project is either complete or not returned. Failures
+  surface as structured errors (`ProjectLoadError`, `ArtifactLoadError`,
+  `DependencyNotFoundError`, `DependencyParseError`, `DependencyCycleError`,
+  `ModuleTypeCycleError`). `SattLineProject.load_many` shares discovery and
+  parsing across targets and returns one result per target instead.
 - `validate=LoadValidation.INVOKED` (default) validates each target in full and
   limits a dependency file to the module types that target invokes,
   transitively, so an imported library's unused module types are never checked
   on the consumer's behalf. `FULL` validates every loaded program, which is what
-  a whole-tree audit wants; `NONE` parses only. On the command line this is
-  `--validate invoked|full|none`.
+  a whole-tree audit wants. `NONE` runs declaration type-reference binding in
+  every loaded file and no additional body validation. On the command line this
+  is `--validate invoked|full|none`.
 - `cache_dir=...` optionally enables the parser-owned lookup and per-file AST
   caches (`FileLookupCache` / `FileASTCache`) so repeated loads skip
-  re-discovery and re-parsing. When `cache_dir=None` (default) the load is
-  fully in-memory and hermetic: no disk writes, no shared cache state.
+  re-discovery and re-parsing. When `cache_dir=None` (default) only those
+  project-owned caches are disabled: the load reads and writes neither one and
+  shares no cache state, but the separate compiled Lark grammar cache under the
+  system temporary directory may still be written on the first parse.
 
 ```python
-# Hermetic callers (no disk cache) are the recommended default:
+# Callers with no project cache are the recommended default:
 project = SattLineProject.load(
     roots=[Path("programs"), Path("libs")],
     mode=LoadMode.DRAFT,
@@ -342,7 +368,7 @@ Releases use calendar versioning (`YYYY.M.N`). The version orders releases; it
 does not encode semantic-version compatibility.
 
 The supported public surface is documented in
-[`docs/api.md`](https://github.com/SorenHJohansen/sattline-parser/blob/main/docs/api.md):
+[`docs/api.md`](docs/api.md):
 the names in the documented `__all__` sets, the `sattline` command, and its JSON
 schemas. Submodule paths and names not listed there are internal and may change
 between releases.
@@ -366,7 +392,10 @@ ruff format --check src tests scripts benchmarks fuzzing
 pyright src tests benchmarks fuzzing scripts
 bandit -q -r src fuzzing -x tests -c pyproject.toml
 pip-audit
+python scripts/check_typing_ratchet.py
 python scripts/check_branch_coverage.py     # line >= 100%, branch >= 100%
+python scripts/check_docs.py                # Markdown links, anchors, prose, Mermaid
+python scripts/build_changelog.py --check
 ```
 
 `pyproject.toml` configures pytest to run in parallel through xdist with
@@ -379,11 +408,13 @@ The repository also ships an OpenCode workspace in `.opencode/`: the
 read-only `parser-reviewer` subagent. `AGENTS.md` is the control plane, and
 `docs/development.md` describes the workflow.
 
-`dev` never pulls the `fuzz` extra, because the fuzzing engine is Linux and
-FreeBSD only. Add it explicitly where it is supported:
+`dev` never pulls the `fuzz` extra, because the Atheris wheels published for
+this project target Linux x86_64 only. The `fuzz` extra cannot be installed from
+PyPI on Windows, macOS, FreeBSD, or other architectures. Add it explicitly only
+where it is supported:
 
 ```bash
-pip install -e ".[dev,fuzz]"                # Linux / FreeBSD only
+pip install -e ".[dev,fuzz]"                # Linux x86_64 only
 ```
 
 Line and branch coverage are enforced at 100% after `pragma: no cover` and the
@@ -404,21 +435,23 @@ Fuzzing runs in three tiers, each enforced separately:
   ClusterFuzzLite (`.github/workflows/fuzz.yml`).
 
 The fuzz harness enforces timeouts with a worker subprocess (killed on timeout,
-reused across inputs) and classifies expected invalid-input errors (`UnexpectedInput`,
-`PreprocessError`) separately from internal bugs: a `ValueError`/`TypeError`
-from the transformer is treated as a crash, not as ordinary invalid input.
+reused across inputs). Expected invalid-input errors are `UnexpectedInput`
+(including `SourceTooDeepError`), `PreprocessError`, and a transformer
+`ValueError` that rejects the source; `RuntimeError` and other unexpected
+exceptions are defects and are treated as crashes. See
+[testing.md](docs/testing.md#fuzzing).
 
 ## Dependencies
 
 The declared runtime dependencies are `lark[interegular]>=1.3.1,<1.4` and
 `regex>=2023.12.25`. The `interegular` extra pulls in `interegular` itself, so
 an install has three runtime distributions: `lark`, `interegular`, and `regex`.
-The parser does not call `regex` or `interegular` directly; Lark's `regex`
-engine and its grammar checks do. The floor is the first release with the Python
-3.12 wheels used by CI, not a feature requirement. CI tests both the locked
-minimum (lark 1.3.1) and the latest lark that satisfies the range, so the
-supported range is actually exercised. Installs use `uv.lock` for
-reproducibility.
+The parser imports and calls `regex` directly in preprocessing and in the AST
+cache key; `interegular` is used only by Lark's grammar checks. The development
+and CI environments install from `uv.lock` with `uv sync --frozen --all-extras`
+for a reproducible set of versions; `pip install sattline-parser` resolves the
+declared ranges from the package metadata. CI tests the locked versions plus
+the latest `lark` below 1.4 that the declared range allows.
 
 ## Project layout
 

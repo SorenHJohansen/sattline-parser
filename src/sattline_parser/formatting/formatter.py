@@ -15,6 +15,7 @@ from ..models.expressions import (
     Assignment,
     BinOp,
     BoolOp,
+    CodeComment,
     Compare,
     FuncCall,
     FuncCallStmt,
@@ -102,11 +103,37 @@ def format_optional(obj: object) -> str:
     return "None" if obj is None else str(obj)
 
 
+def _format_body_statements(
+    statements: Sequence[object],
+    *,
+    indent: str,
+    prefix: str,
+) -> list[str]:
+    """Indent a branch body while preserving preserved-comment continuation lines."""
+    lines: list[str] = []
+    for statement in statements:
+        if isinstance(statement, CodeComment):
+            lines.append(prefix + statement.text)
+        elif isinstance(statement, IfStmt):
+            lines.append(
+                _branch_block(
+                    statement.branches,
+                    indent=indent,
+                    else_block=statement.else_block,
+                    base=prefix,
+                )
+            )
+        else:
+            lines.append(textwrap.indent(format_expr(statement, indent), prefix))
+    return lines
+
+
 def _branch_block(
     branches: Sequence[tuple[object, Sequence[object]]],
     *,
     indent: str,
     else_block: Sequence[object] | None,
+    base: str = "",
 ) -> str:
     """Render one IF/ELSIF/THEN/ELSE/ENDIF chain.
 
@@ -115,13 +142,13 @@ def _branch_block(
     """
     lines: list[str] = []
     for index, (cond, body) in enumerate(branches):
-        lines.append(f"{'IF' if index == 0 else 'ELSIF'} {format_expr(cond, indent)}")
-        lines.append("THEN")
-        lines.extend(textwrap.indent(format_expr(stmt, indent), indent) for stmt in body)
+        lines.append(f"{base}{'IF' if index == 0 else 'ELSIF'} {format_expr(cond, indent)}")
+        lines.append(f"{base}THEN")
+        lines.extend(_format_body_statements(body, indent=indent, prefix=base + indent))
     if else_block is not None:
-        lines.append("ELSE")
-        lines.extend(textwrap.indent(format_expr(stmt, indent), indent) for stmt in else_block)
-    lines.append("ENDIF")
+        lines.append(f"{base}ELSE")
+        lines.extend(_format_body_statements(else_block, indent=indent, prefix=base + indent))
+    lines.append(f"{base}ENDIF")
     return "\n".join(lines)
 
 

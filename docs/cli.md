@@ -134,10 +134,11 @@ sattline query M.s --what sequences --json --limit 5
 
 `--what` accepts `symbols`, `references`, `writers`, `callers`,
 `graph-objects`, `interact-objects`, and `sequences`. `symbols` reports module
-types, submodules, module instances, variables, parameters, datatypes, and
-record fields. Variable, parameter, datatype, and record-field rows carry the
-declaration span in `line`, `column`, `start`, and `end`; a record-field row
-uses its datatype name as the `module` value. Filters are case-insensitive:
+types, submodules, module instances, variables, parameters, datatypes, record
+fields, and SFC steps, transitions, subsequences, and substeps. Variable,
+parameter, datatype, and record-field rows carry the declaration span in
+`line`, `column`, `start`, and `end`; a record-field row uses its datatype name
+as the `module` value. Filters are case-insensitive:
 `--name` folds with the language name table, so `Straße` and `STRASSE` stay two
 names, `--module` matches a slash-separated module path, and `--limit N` stops
 after `N` rows. A query with no rows exits `1`, because "nothing found" is a
@@ -192,7 +193,8 @@ holds one library per name, so a root whose directory name repeats an earlier
 root is shadowed entirely and contributes no units or targets. When two roots
 with different names hold a unit with the same name, only the earlier body is
 loaded. When `--targets` is omitted, every source directly under each effective
-root is a target.
+root whose stem is a valid unit name is a target; a file with an invalid stem is
+left out and reported as `SKIPPED_FILE`.
 A missing or unparseable artifact is a load failure: the command reports
 `cannot load project` with the underlying error and exits `1`, whatever
 `--fail-on` says. When the failure is a body that does not parse, the finding
@@ -215,12 +217,16 @@ empty list. See [project.md](project.md#distribution-companion).
 | `--search-path-base DIR` | Resolve relative `--search-path` entries under `DIR` |
 | `--mode draft\|official` | Which artifacts to resolve. Default `draft` |
 | `--strict` / `--no-strict` | Keep strict source selection (default), or allow official mode to fall back to a draft `.s` body when no `.x` exists |
-| `--targets A,B` | Only load these program names. Default: every source under the roots |
+| `--targets A,B` | Only load these program names. Default: every valid source under the roots |
 | `--workers N` | Parse bodies in `N` processes, 1 to 32. Default `min(8, cpu_count)`; `1` parses in this process |
 | `--cache-dir DIR` | Parser cache directory |
 | `--no-cache` | Bypass the project caches |
 | `--validate invoked\|full\|none` | Additional validation scope. Type references in all loaded files are checked even for `none`. Default `invoked`; see [validation scopes](project.md#validation-scopes) |
 | `--fail-on none\|error` | Whether a validation finding fails the run. Default `error` |
+| `--graph` | Print the dependency edges and validation rows instead of the program table |
+| `--of NAME` | Restrict the reported edge tree to the program `NAME` |
+| `--reverse` | With `--of`, follow dependents instead of dependencies |
+| `--depth N` | With `--of`, limit the graph traversal depth |
 
 The project caches live under `$XDG_CACHE_HOME/sattline-parser/project` (or
 `~/.cache/sattline-parser/project`) unless `--cache-dir` names another private
@@ -381,7 +387,7 @@ object per line, then one summary object with `summary: true`.
 
 | Field | Meaning |
 | --- | --- |
-| `severity` | `error` for parse, decode, project-load, and validation findings; `warning` for graphics scan messages |
+| `severity` | `error` for parse, decode, project-load, and validation findings, and for graphics scan errors; `warning` for graphics scan warnings |
 | `message` | A sentence about the source |
 | `rule` | Machine-only id: `PARSE_ERROR`, `DECODE_ERROR`, `PROJECT_LOAD_ERROR`, `PROJECT_QUERY_ERROR`, `GRAPHICS_SCAN`, a `DiagnosticCode` enum name such as `UNDEFINED_VARIABLE` (`SL-V019` is its id), or a corpus read error |
 | `file` | Display path |
@@ -390,8 +396,10 @@ object per line, then one summary object with `summary: true`.
 | `hint` | Actionable sentence, when one is known |
 | `source_line` | The original source line at `line`, or `null` |
 
-A rule id is never printed as prose. It exists for baselines, filters, and
-diffs.
+JSON and SARIF carry the machine rule id. Text output of `check`, `parse`,
+`query`, and `graphics` prints the sentence without a rule id; `sattline rules`
+lists ids and names, and `sattline diff` text prints rule names. Rule ids exist
+for baselines, filters, and diffs.
 
 The document-level `ok` field is present in every `check`, `parse`, and `query`
 JSON document, and is `true` only when the document carries no finding of any
@@ -402,6 +410,7 @@ code `1`, exactly like an error.
 
 | Key | Shape |
 | --- | --- |
+| `mode` | The requested load mode, `draft` or `official` |
 | `programs` | One row per loaded artifact: `name`, `code`, `graphics`, `deps`, `distribution`, `sidecar`, `dependencies`, `source`, `library`, `resolved_base`, `has_executing_system`, `executing_systems` |
 | `edges` | `{"from": dependent, "to": dependency}` over casefolded names |
 | `diagnostics` | One row per non-fatal load condition: `kind` (`sidecar-missing`, `sidecar-elsewhere`, `sidecar-empty`, `sidecar-family-mismatch`, `folded-name-collision`, `alias-declarations-unused`, `skipped-file`, `companion-family-mismatch`, or `graphics-missing`), `program`, `detail`, `path` |
@@ -461,7 +470,12 @@ input layer.
 
 ## JSON schemas
 
-Every payload is tagged with `sattline.v1.<command>`:
+Each `--json` document, and each single compact document emitted by a
+single-unit command, carries a top-level `schema` tag of
+`sattline.v1.<command>`. In `--jsonl` streams, the per-line finding, row, and
+rule objects are untagged; summary objects emitted by `check`, `rules`, and
+failure streams carry the schema tag. A successful `query --jsonl` stream
+contains only row objects and no schema tag.
 
 | Command | Schema |
 | --- | --- |

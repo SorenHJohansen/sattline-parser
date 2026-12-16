@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 
 from sattline_parser.builtins.functions import BuiltinFunction, get_function_signature
-from sattline_parser.models.ast_model import FloatLiteral, IntLiteral, SourceSpan
+from sattline_parser.models.ast_model import FloatLiteral, IntLiteral, ScalarDatatype, SourceSpan
 from sattline_parser.models.expressions import (
     BinOp,
     BoolOp,
@@ -25,8 +25,15 @@ from sattline_parser.models.expressions import (
     UnaryOp,
     VarRef,
 )
+from sattline_parser.models.identifiers import IdentifierSegment, parse_identifier_segments
 from sattline_parser.validation.mapping_storage import FieldPath, StorageIdentity, resolve_variable_storage
-from sattline_parser.validation.typing import format_datatype, infer_expression_datatype
+from sattline_parser.validation.type_graph import OwnerKey
+from sattline_parser.validation.typing import (
+    format_datatype,
+    merge_compatible_types,
+    merge_numeric_types,
+    normalize_builtin_datatype,
+)
 
 from .introspection import (
     ArgumentKind,
@@ -85,6 +92,13 @@ def _expression_span(value: object) -> SourceSpan | None:
     if isinstance(value, _EXPRESSION_WITH_SPAN):
         return value.span
     return None
+
+
+def _argument_segments(argument: VarRef) -> tuple[IdentifierSegment, ...]:
+    segments = tuple(segment for segment in argument.segments if segment.spelling)
+    if segments:
+        return segments
+    return tuple(segment for segment in parse_identifier_segments(argument.name) if segment.spelling)
 
 
 class _InstanceCallResolver:
@@ -168,7 +182,7 @@ class _InstanceCallResolver:
             if storage.datatype is not None:
                 datatype = format_datatype(storage.datatype)
             else:
-                inferred = infer_expression_datatype(argument, occurrence.scope, occurrence.type_graph)
+                inferred = self._instance_expression_datatype(occurrence, argument)
                 datatype = None if inferred is None else format_datatype(inferred)
             return CallArgumentFact(
                 position=position,
@@ -202,10 +216,90 @@ class _InstanceCallResolver:
             span=_expression_span(argument),
         )
 
-    @staticmethod
-    def _expression_datatype(occurrence: ExpandedCallOccurrence, expression: object) -> str | None:
-        inferred = infer_expression_datatype(expression, occurrence.scope, occurrence.type_graph)
+    def _expression_datatype(self, occurrence: ExpandedCallOccurrence, expression: object) -> str | None:
+        inferred = self._instance_expression_datatype(occurrence, expression)
         return None if inferred is None else format_datatype(inferred)
+
+    def _instance_expression_datatype(
+        self,
+        occurrence: ExpandedCallOccurrence,
+        expression: object,
+    ) -> ScalarDatatype | str | None:
+        if isinstance(expression, bool):
+            return ScalarDatatype.BOOLEAN
+        if isinstance(expression, (IntLiteral, int)) and not isinstance(expression, bool):
+            return ScalarDatatype.INTEGER
+        if isinstance(expression, (FloatLiteral, float)):
+            return ScalarDatatype.REAL
+        if isinstance(expression, str):
+            return ScalarDatatype.STRING
+        if isinstance(expression, VarRef):
+            storage = resolve_variable_storage(expression, occurrence.scope, None, occurrence.type_graph)
+            return storage.datatype
+        if isinstance(expression, (Compare, BoolOp, NotOp)):
+            return ScalarDatatype.BOOLEAN
+        if isinstance(expression, BinOp):
+            return merge_numeric_types(
+                [
+                    self._instance_expression_datatype(occurrence, expression.left),
+                    self._instance_expression_datatype(occurrence, expression.right),
+                ]
+            )
+        if isinstance(expression, UnaryOp):
+            return merge_numeric_types([self._instance_expression_datatype(occurrence, expression.operand)])
+        if isinstance(expression, TernaryOp):
+            branch_types = [
+                self._instance_expression_datatype(occurrence, value) for _condition, value in expression.branches
+            ]
+            if expression.else_expr is not None:
+                branch_types.append(self._instance_expression_datatype(occurrence, expression.else_expr))
+            return merge_compatible_types(branch_types)
+        if isinstance(expression, FuncCall):
+            signature = get_function_signature(expression.name)
+            if signature is None:
+                return None
+            if signature.return_rules:
+                argument_types = [self._instance_expression_datatype(occurrence, arg) for arg in expression.args]
+                resolved = signature.resolve_return_type(argument_types)
+                return None if resolved is None else normalize_builtin_datatype(resolved)
+            if signature.return_type is None:
+                return None
+            return normalize_builtin_datatype(signature.return_type)
+        return None
+
+    @staticmethod
+    def _definition_owner(
+        occurrence: ExpandedCallOccurrence,
+        owner: str,
+    ) -> OwnerKey | None:
+        graph = occurrence.type_graph
+        if occurrence.ast_unit.mapping_key == occurrence.runtime_unit.mapping_key:
+            return None
+        if owner == occurrence.ast_unit.unit_key:
+            return graph.owner_key_for_unit(occurrence.ast_unit.mapping_key)
+        if owner == occurrence.runtime_unit.unit_key:
+            return graph.owner_key_for_unit(occurrence.runtime_unit.mapping_key)
+        return None
+
+    def _field_chain_key(
+        self,
+        occurrence: ExpandedCallOccurrence,
+        root_variable_datatype: ScalarDatatype | str,
+        fields: tuple[str, ...],
+        owner: OwnerKey | None,
+    ) -> str | None:
+        if not fields:
+            return None
+        chain = occurrence.type_graph.resolve_field_path(root_variable_datatype, fields, owner=owner)
+        if chain is None:
+            if owner is not None:
+                chain = occurrence.type_graph.resolve_field_path(root_variable_datatype, fields)
+            if chain is None:
+                return None
+        field_variable = chain[-1].variable
+        if field_variable is None:
+            return None
+        return self._definition_key_for_node.get(id(field_variable))
 
     def _reference_key(
         self,
@@ -214,7 +308,8 @@ class _InstanceCallResolver:
         identity: StorageIdentity | None,
         field_offset: FieldPath,
     ) -> str | None:
-        del field_offset
+        segments = _argument_segments(argument)
+        fields = tuple(segment.spelling for segment in segments[1:])
         if identity is not None:
             root_name = identity.folded_segments[0] if identity.folded_segments else ""
             root_key = self._definition_key_for_location(
@@ -227,19 +322,28 @@ class _InstanceCallResolver:
                     return root_key
                 root_definition = self._definition_lookup(root_key)
                 if root_definition is not None and root_definition.datatype is not None:
-                    chain = occurrence.type_graph.resolve_field_path(
+                    owner = self._definition_owner(occurrence, root_definition.owner)
+                    field_key = self._field_chain_key(
+                        occurrence,
                         root_definition.datatype,
                         identity.field_offset.folded_segments,
+                        owner,
                     )
-                    if chain is not None and chain[-1].variable is not None:
-                        field_key = self._definition_key_for_node.get(id(chain[-1].variable))
-                        if field_key is not None:
-                            return field_key
-        segment = argument.segments[0] if argument.segments else None
+                    if field_key is not None:
+                        return field_key
+        segment = segments[0] if segments else None
         reference = occurrence.scope.lookup_declaration(segment if segment is not None else argument.name)
         if reference is None:
             return None
-        return self._definition_key_for_node.get(id(reference[1]))
+        root_key = self._definition_key_for_node.get(id(reference[1]))
+        if not fields:
+            return root_key
+        _, root_variable = reference
+        owner = None
+        if occurrence.ast_unit.mapping_key != occurrence.runtime_unit.mapping_key:
+            owner = occurrence.type_graph.owner_key_for_unit(occurrence.ast_unit.mapping_key)
+        field_key = self._field_chain_key(occurrence, root_variable.datatype, fields, owner)
+        return field_key if field_key is not None else root_key
 
 
 def build_instance_call_sites(

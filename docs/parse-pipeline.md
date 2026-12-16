@@ -46,12 +46,15 @@ flowchart TB
   cp1252 (`0x81 0x8D 0x8F 0x90 0x9D`) is tolerated **only inside a
   `(* ... *)` comment body**, where it becomes `U+FFFD`. Everywhere else the
   `UnicodeDecodeError` survives.
-- A leading UTF-8 byte-order mark (`EF BB BF`) is removed before the cp1252
-  decode. Some editors write one in front of an otherwise cp1252 file, and
-  decoding it as cp1252 would produce three characters the grammar rejects. The
-  decoded text therefore never starts with `U+FEFF`. Every entry point strips it
-  first, before the coded/compressed classification, so a mark in front of a
-  coded stream cannot hide the header.
+- A leading UTF-8 byte-order mark (`EF BB BF`) is removed by the byte entry
+  points (`parse_source_file`, `parse_source_bytes`, `decode_source_bytes`,
+  `source_text_for_parse`, and `load_source_text`) before the cp1252 decode.
+  Some editors write one in front of an otherwise cp1252 file, and decoding it
+  as cp1252 would produce three characters the grammar rejects. The decoded text
+  therefore never starts with `U+FEFF` on those paths. The mark is stripped
+  before the coded/compressed classification, so a mark in front of a coded
+  stream cannot hide the header. `parse_source_text` and `preprocess_source`
+  take a string as given and do not strip a leading `U+FEFF`.
 - A line break is CRLF, LF, or a lone CR for every string boundary. The grammar's
   string terminals, the compressed-source scanner, the coded decoder, and
   `SourceDocument.line_col` use that one definition, so line and column numbers

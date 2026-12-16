@@ -133,12 +133,16 @@ def test_main_checks_builds_and_releases(tmp_path: Path) -> None:
 
     assert changelog.main(common) == 0
     assert "### Added\n\n- **One.** body" in changelog_path.read_text(encoding="utf-8")
+    assert not list(tmp_path.glob(".*.tmp"))
 
+    # The build preview fills [Unreleased]; release requires it to be empty.
+    changelog_path.write_text(_MINIMAL, encoding="utf-8")
     assert changelog.main(["--release", "2026.12.0", "--date", "2026-12-01", *common]) == 0
     released = changelog_path.read_text(encoding="utf-8")
     assert "## [2026.12.0] - 2026-12-01" in released
     assert "### Added\n\n- **One.** body" in released
     assert not (fragment_dir / "one.added.md").exists()
+    assert not list(tmp_path.glob(".*.tmp"))
 
 
 def test_release_requires_the_version_month_to_match_the_release_date(tmp_path: Path) -> None:
@@ -162,4 +166,33 @@ def test_main_rejects_invalid_release_input(tmp_path: Path) -> None:
     common = ["--fragment-dir", str(fragment_dir), "--changelog", str(changelog_path)]
 
     assert changelog.main(["--release", "bad", *common]) == 1
+    assert changelog.main(["--release", "", *common]) == 1
     assert changelog.main(["--release", "2026.12.0", *common]) == 1
+
+
+def test_release_rejects_a_non_empty_unreleased_body_without_rewriting(tmp_path: Path) -> None:
+    fragment_dir = tmp_path / "changelog.d"
+    fragment_dir.mkdir()
+    fragment = fragment_dir / "one.added.md"
+    fragment.write_text("- **One.** body\n", encoding="utf-8")
+    changelog_path = tmp_path / "CHANGELOG.md"
+    original = "# Changelog\n\n## [Unreleased]\n\n- **Hand.** edit\n\n## [2026.1.1] - 2026-01-01\n"
+    changelog_path.write_text(original, encoding="utf-8")
+    common = ["--fragment-dir", str(fragment_dir), "--changelog", str(changelog_path)]
+
+    assert changelog.main(["--release", "2026.12.0", "--date", "2026-12-01", *common]) == 1
+    assert changelog_path.read_text(encoding="utf-8") == original
+    assert fragment.exists()
+
+
+def test_release_rejects_a_duplicate_version_heading(tmp_path: Path) -> None:
+    fragment_dir = tmp_path / "changelog.d"
+    fragment_dir.mkdir()
+    (fragment_dir / "one.added.md").write_text("- **One.** body\n", encoding="utf-8")
+    changelog_path = tmp_path / "CHANGELOG.md"
+    original = "# Changelog\n\n## [Unreleased]\n\n## [2026.12.0] - 2026-12-01\n\n- old\n"
+    changelog_path.write_text(original, encoding="utf-8")
+    common = ["--fragment-dir", str(fragment_dir), "--changelog", str(changelog_path)]
+
+    assert changelog.main(["--release", "2026.12.0", "--date", "2026-12-01", *common]) == 1
+    assert changelog_path.read_text(encoding="utf-8") == original

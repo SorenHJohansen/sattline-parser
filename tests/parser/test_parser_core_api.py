@@ -434,14 +434,14 @@ def test_private_cache_dir_creates_a_private_directory(tmp_path: Path) -> None:
         assert directory.stat().st_mode & 0o777 == 0o700
 
 
-def test_private_cache_dir_tightens_existing_permissions(tmp_path: Path) -> None:
+def test_private_cache_dir_rejects_existing_loose_permissions_without_changing_them(tmp_path: Path) -> None:
     directory = tmp_path / "lark-cache"
     directory.mkdir()
     directory.chmod(0o755)
 
-    assert parser_api.private_cache_dir(directory) == directory
+    assert parser_api.private_cache_dir(directory) is None
     if os.name == "posix":
-        assert directory.stat().st_mode & 0o777 == 0o700
+        assert directory.stat().st_mode & 0o777 == 0o755
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX owner check")
@@ -482,6 +482,12 @@ def test_private_cache_dir_accepts_when_the_windows_check_proves_privacy(
         return True
 
     monkeypatch.setattr(parser_api, "windows_directory_is_private", private)
+
+    def _ancestors_private(path: Path) -> bool:
+        del path
+        return True
+
+    monkeypatch.setattr(parser_api, "windows_ancestor_is_private", _ancestors_private)
     directory = tmp_path / "cache"
 
     assert parser_api.private_cache_dir(directory) == directory

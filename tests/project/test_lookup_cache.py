@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,12 +18,14 @@ from sattline_parser.project.formats import ArtifactKind
 from sattline_parser.project.lookup_cache import (
     DEFAULT_LOOKUP_CACHE_FLUSH_INTERVAL,
     LOOKUP_CACHE_VERSION,
+    MAX_LOOKUP_CACHE_FILE_BYTES,
     FileLookupCache,
     _as_file_lookup_entry,
     _load_file_lookup_entries,
     _normalize_base_dir,
     _remove_file,
 )
+from sattline_parser.source_io import private_cache_dir
 
 _CACHE_PATH = "sattline_parser.project.lookup_cache"
 
@@ -219,7 +222,7 @@ def test_remove_file(tmp_path: Path) -> None:
 def test_write_failure_is_tolerated_and_leaves_no_temporary_file(tmp_path: Path) -> None:
     cache = FileLookupCache(tmp_path, write_through=True)
 
-    with patch(f"{_CACHE_PATH}.os.replace", side_effect=OSError("boom")):
+    with patch("sattline_parser.project._atomic.PrivateDirectory.write_atomic", side_effect=OSError("boom")):
         cache.set("code", "Lib", "draft", base_dir=tmp_path, ext=".s")
 
     assert cache.get("code", "lib", "draft") is not None
@@ -300,7 +303,7 @@ def test_prune_keeps_the_file_when_the_rewrite_fails(tmp_path: Path, monkeypatch
     _write_raw(tmp_path, {"version": LOOKUP_CACHE_VERSION, "entries": entries})
     monkeypatch.setattr(f"{_CACHE_PATH}.MAX_LOOKUP_CACHE_ENTRIES", 1)
 
-    with patch(f"{_CACHE_PATH}.os.replace", side_effect=OSError("boom")):
+    with patch("sattline_parser.project._atomic.PrivateDirectory.write_atomic", side_effect=OSError("boom")):
         cache = FileLookupCache(tmp_path)
 
     assert cache.drain_startup_pruned_entries() == 0
@@ -335,4 +338,148 @@ def test_set_honours_a_zero_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
     cache.set("code", "A", "draft", base_dir=tmp_path, ext=".s")
 
+    assert cache.get("code", "A", "draft") is None
+
+
+def test_direct_constructor_refuses_a_non_private_directory(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    os.chmod(shared, 0o777)
+    try:
+        cache = FileLookupCache(shared / "cache")
+        assert not cache.enabled
+        cache.set("code", "A", "draft", base_dir=tmp_path, ext=".s")
+        assert not (shared / "cache").exists()
+    finally:
+        os.chmod(shared, 0o700)
+
+
+def test_constructor_fails_closed_when_the_private_open_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _fail(path: Path, *, create: bool) -> object:
+        del path, create
+        raise OSError("boom")
+
+    monkeypatch.setattr("sattline_parser.project.lookup_cache.PrivateDirectory.open", _fail)
+    cache = FileLookupCache(tmp_path / "cache")
+
+    assert not cache.enabled
+    cache.set("code", "A", "draft", base_dir=tmp_path, ext=".s")
+    assert cache.get("code", "A", "draft") is not None
+    cache.flush()
+    assert not (tmp_path / "cache").exists()
+
+
+def test_relative_cache_dir_is_normalized_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    cache = FileLookupCache(Path("relative-cache"))
+
+    assert cache.enabled
+    assert cache.cache_dir == (tmp_path / "relative-cache").resolve()
+
+
+def test_privacy_is_checked_before_creating_a_leaf_directory(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    os.chmod(shared, 0o777)
+    target = shared / "cache"
+    try:
+        assert private_cache_dir(target) is None
+        assert not target.exists()
+    finally:
+        os.chmod(shared, 0o700)
+
+
+def test_lookup_prune_removes_only_owned_temporary_names(tmp_path: Path) -> None:
+    cache = FileLookupCache(tmp_path)
+    old = time.time() - 7200
+    unrelated = tmp_path / "other.tmp"
+    unrelated.write_bytes(b"keep")
+    owned = tmp_path / "file_lookup_cache.json.123.abcdef.tmp"
+    owned.write_bytes(b"drop")
+    for path in (unrelated, owned):
+        os.utime(path, (old, old))
+
+    assert cache._prune_temporary_files() == 1
+    assert unrelated.exists()
+    assert not owned.exists()
+
+
+def test_an_oversized_snapshot_is_rejected_without_reading_it(tmp_path: Path) -> None:
+    (tmp_path / "file_lookup_cache.json").write_bytes(b" " * (MAX_LOOKUP_CACHE_FILE_BYTES + 1))
+
+    cache = FileLookupCache(tmp_path)
+
+    assert cache.enabled
+    assert cache.drain_startup_pruned_entries() == 1
+    assert not (tmp_path / "file_lookup_cache.json").exists()
+
+
+def test_a_deeply_nested_snapshot_is_unusable_not_a_crash(tmp_path: Path) -> None:
+    depth = 3000
+    (tmp_path / "file_lookup_cache.json").write_text("[" * depth + "]" * depth, encoding="utf-8")
+
+    cache = FileLookupCache(tmp_path)
+
+    assert cache.enabled
+    assert cache.drain_startup_pruned_entries() == 1
+    assert not (tmp_path / "file_lookup_cache.json").exists()
+
+
+def test_sequential_writers_merge_instead_of_overwriting(tmp_path: Path) -> None:
+    first = FileLookupCache(tmp_path, flush_interval=None)
+    second = FileLookupCache(tmp_path, flush_interval=None)
+    first.set("code", "A", "draft", base_dir=tmp_path, ext=".s")
+    second.set("code", "B", "draft", base_dir=tmp_path, ext=".s")
+
+    first.flush()
+    second.flush()
+
+    reloaded = FileLookupCache(tmp_path)
+    assert reloaded.get("code", "A", "draft") is not None
+    assert reloaded.get("code", "B", "draft") is not None
+
+
+def test_concurrent_threads_do_not_corrupt_the_snapshot(tmp_path: Path) -> None:
+    cache = FileLookupCache(tmp_path, write_through=True)
+
+    def _worker(worker: int) -> None:
+        for index in range(20):
+            name = f"N{worker}_{index}"
+            cache.set("code", name, "draft", base_dir=tmp_path, ext=".s")
+            cache.get("code", name, "draft")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(_worker, worker) for worker in range(4)]
+        for future in futures:
+            future.result()
+
+    payload = json.loads((tmp_path / "file_lookup_cache.json").read_text(encoding="utf-8"))
+    assert payload["version"] == LOOKUP_CACHE_VERSION
+    assert isinstance(payload["entries"], dict)
+
+
+def test_constructor_disables_a_cache_whose_directory_is_unreadable(tmp_path: Path) -> None:
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    os.chmod(cache_dir, 0o000)
+    try:
+        cache = FileLookupCache(cache_dir)
+        assert not cache.enabled
+        cache.set("code", "A", "draft", base_dir=tmp_path, ext=".s")
+    finally:
+        os.chmod(cache_dir, 0o700)
+    assert not (cache_dir / "file_lookup_cache.json").exists()
+
+
+def test_constructor_disables_the_cache_when_startup_prune_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _boom(self: FileLookupCache) -> int:
+        del self
+        raise OSError("boom")
+
+    monkeypatch.setattr(FileLookupCache, "_initial_load_and_prune", _boom)
+    cache = FileLookupCache(tmp_path / "cache")
+
+    assert not cache.enabled
     assert cache.get("code", "A", "draft") is None

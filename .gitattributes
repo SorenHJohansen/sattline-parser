@@ -18,3 +18,5 @@ LICENSE text eol=lf
 *.y text eol=lf
 *.l text eol=lf
 *.z text eol=lf
+*.p text eol=lf
+*.q text eol=lf

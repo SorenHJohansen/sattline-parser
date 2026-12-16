@@ -12,6 +12,7 @@ import getpass
 import os
 import stat
 import sys
+import time
 from collections.abc import Callable, Collection, Generator
 from contextlib import contextmanager, suppress
 from functools import lru_cache
@@ -20,6 +21,7 @@ from pathlib import Path
 from tempfile import gettempdir
 from typing import BinaryIO, NoReturn, Protocol, cast
 
+import regex as _regex
 from lark import Lark, Token, Tree
 from lark import __version__ as lark_version
 from lark.exceptions import UnexpectedInput, VisitError
@@ -40,7 +42,8 @@ from sattline_parser.source_document import (
 )
 from sattline_parser.transformer.sl_transformer import SLTransformer
 
-from ._cache_security import windows_directory_is_private
+from .__version__ import __version__
+from ._cache_security import windows_ancestor_is_private, windows_directory_is_private
 from .errors import (
     SourceTooDeepError,
 )
@@ -97,15 +100,20 @@ def _first_too_deep_structure(root: object, limit: int) -> object | None:
 
         if is_dataclass_instance(current) and not isinstance(current, Tree):
             use_sections = has_module_sections(current)
+            if not use_sections:
+                for _name, child in reversed(dataclass_field_items(current)):
+                    if child is not None and not isinstance(child, atomic) and not is_immutable_leaf(child):
+                        stack.append((child, depth + 1))
+                continue
             sections_emitted = False
             children: list[object] = []
             for name, child in dataclass_field_items(current):
-                if use_sections and name in MODULE_AGGREGATE_FIELDS:
+                if name in MODULE_AGGREGATE_FIELDS:
                     if not sections_emitted:
                         sections_emitted = True
                         children.append(dataclass_field_value(current, "sections"))
                     continue
-                if use_sections and name == "sections":
+                if name == "sections":
                     continue
                 if child is not None and not isinstance(child, atomic) and not is_immutable_leaf(child):
                     children.append(child)
@@ -210,24 +218,27 @@ def _ancestor_chain_is_private(path: Path) -> bool:
     """Whether every directory above *path* is private enough to hold it.
 
     The walk stops at the filesystem root, so a cache root whose parent chain
-    cannot be proven private is refused rather than trusted. This runs after the
-    level itself is created, because creating ``~/.cache/x`` requires ``.cache``
-    to exist first: the created level is left in place and the cache is
-    disabled.
+    cannot be proven private is refused rather than trusted. The path is
+    resolved first, so a platform symlink such as ``/var`` -> ``/private/var``
+    is evaluated through the real directory it names instead of being rejected
+    as a non-directory ``lstat``.
     """
-    if _IS_WINDOWS:
-        # Windows proves privacy through the security descriptor of the level
-        # itself; its inherited ACEs already describe the parent chain, and
-        # there is no portable owner/mode walk.
-        return True
-    current = path.parent
+    try:
+        canonical = path.expanduser().resolve()
+    except (OSError, RuntimeError):
+        return False
+    current = canonical.parent
     while True:
-        try:
-            info = current.lstat()
-        except OSError:
-            return False
-        if not stat.S_ISDIR(info.st_mode) or not _ancestor_is_private(info):
-            return False
+        if _IS_WINDOWS:
+            if not windows_ancestor_is_private(current):
+                return False
+        else:
+            try:
+                info = current.lstat()
+            except OSError:
+                return False
+            if not stat.S_ISDIR(info.st_mode) or not _ancestor_is_private(info):
+                return False
         parent = current.parent
         if parent == current:
             return True
@@ -239,11 +250,11 @@ def _private_directory(path: Path, *, create: bool = True) -> Path | None:
 
     ``lstat`` is deliberate: a symlink is never followed, so a planted link
     cannot redirect a cache write into a directory this user did not create. A
-    level that exists with the wrong owner, that cannot be tightened to
-    ``0700``, or whose Windows security descriptor cannot be proven private
-    disables the cache (fail closed). A platform with no privacy check at all
-    is refused rather than trusted. ``create=False`` is the read-only form: the
-    directory must already exist and is never created or tightened.
+    level that exists with the wrong owner or a mode other than ``0700``
+    disables the cache (fail closed) instead of tightening a path this process
+    may not own. A platform with no privacy check at all is refused rather than
+    trusted. ``create=False`` is the read-only form: the directory must already
+    exist and is never created or tightened.
     """
     if create:
         try:
@@ -269,50 +280,60 @@ def _private_directory(path: Path, *, create: bool = True) -> Path | None:
         return None
     if info.st_uid != _getuid():
         return None
-    if info.st_mode & 0o077:
-        if not create:
-            return None
-        try:
-            path.chmod(_CACHE_DIR_MODE)
-            info = path.lstat()
-        except OSError:
-            return None
-        if info.st_mode & 0o077:
-            return None
+    if (info.st_mode & 0o777) != _CACHE_DIR_MODE:
+        return None
     return path
 
 
 def private_cache_dir(path: Path, *, create: bool = True) -> Path | None:
     """Create ``path`` as a private directory, or return ``None``.
 
-    Parents are created with the process umask (so a missing ``.cache`` level
-    stays usable), and the final directory is created ``0700``. It is reused
-    only when the platform proves that this user owns it privately: on POSIX a
-    real directory owned by this user with no group or world bits, and on
-    Windows a real directory, not a reparse point, whose owner is this user and
-    whose DACL grants write access to nobody else. Anything else (a read-only
-    temp directory, a symlink, a directory planted by another user, a failed
-    security-descriptor read) disables the cache instead of following or
-    tightening a path this process does not own.
+    The path is normalised once at this boundary (``expanduser().resolve()``),
+    so relative paths, ``..``, ``~``, and symlinked system ancestors such as
+    ``/var`` on macOS are evaluated against one canonical location. A symlink
+    at the cache level itself is refused; a symlinked ancestor is accepted only
+    when the canonical directory it names is private. The resolved path is what
+    is created, validated, and returned, so every later operation uses the same
+    stable location even if the working directory changes or a link is swapped.
+
+    The final directory is created ``0700`` and reused only when it is a real
+    directory owned by this user with mode ``0700``. Anything else (a loose
+    directory, a read-only temp directory, a symlink, a directory planted by
+    another user, a failed security-descriptor read) disables the cache instead
+    of following or tightening a path this process does not own.
 
     Every directory above the level is checked too: whoever can write a parent
     can rename the whole cache tree and replace it, so a root under a
     group-writable or foreign-owned parent is refused even when the leaf itself
     looks private. A root-owned sticky parent such as the shared temporary
     directory is accepted, because another user cannot rename an entry they do
-    not own there.
+    not own there. All ancestor checks run before the leaf is created or
+    validated, so a refused location is never mutated.
 
     ``create=False`` is for a reader such as a worker process: the directory
     must already exist and be private, and this call never creates or changes
     it.
     """
+    try:
+        expanded = Path(path).expanduser()
+        try:
+            leaf_info = expanded.lstat()
+        except OSError:
+            leaf_info = None
+        if leaf_info is not None and stat.S_ISLNK(leaf_info.st_mode):
+            return None
+        canonical = expanded.resolve()
+    except (OSError, RuntimeError):
+        return None
     if create:
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
+            canonical.parent.mkdir(parents=True, exist_ok=True)
         except OSError:
             return None
-    validated = _private_directory(path, create=create)
-    if validated is None or not _ancestor_chain_is_private(validated):
+    if not _ancestor_chain_is_private(canonical):
+        return None
+    validated = _private_directory(canonical, create=create)
+    if validated is None:
         return None
     return validated
 
@@ -332,7 +353,7 @@ def _parser_cache_dir() -> Path | None:
     secure_root = private_cache_dir(root)
     if secure_root is None:
         return None
-    return private_cache_dir(root / "lark-cache")
+    return private_cache_dir(secure_root / "lark-cache")
 
 
 class _ParserProtocol(Protocol):
@@ -353,24 +374,73 @@ class _LarkCacheLoader(Protocol):
     load: Callable[[BinaryIO], Lark]
 
 
+class _LexerScannerSource(Protocol):
+    """One Lark basic lexer whose ``scanner`` property builds the matcher."""
+
+    @property
+    def scanner(self) -> object: ...
+
+
+#: Files whose behaviour shapes the compiled parser. Their contents are folded
+#: into the cache identity so a lexer fix, a decoder change, or a grammar
+#: constant edit invalidates an old pickle even without a version bump.
+_PARSER_KERNEL_FILES = (
+    Path(__file__),
+    Path(__file__).with_name("preprocessing") / "compressed.py",
+    Path(__file__).with_name("preprocessing") / "coded.py",
+    Path(__file__).with_name("grammar") / "resolved.py",
+    Path(__file__).with_name("grammar") / "sattline_lexer.py",
+    Path(__file__).with_name("grammar") / "constants.py",
+    Path(__file__).with_name("grammar") / "keywords.py",
+)
+
+#: Fixed parser options saved with the cache header. Whenever these change, the
+#: cache key changes too.
+_PARSER_OPTIONS = "parser=lalr;lexer=contextual;regex=True;cache_grammar=True"
+
+
+@lru_cache(maxsize=1)
+def _parser_kernel_fingerprint() -> str:
+    """A compact digest of the parser kernel files, read once per process."""
+    digest = sha256()
+    for path in _PARSER_KERNEL_FILES:
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        digest.update(path.name.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(data)
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _parser_cache_digest(*, start: str, propagate_positions: bool) -> str:
+    """The identity digest shared by the cache file name and its header."""
+    digest = sha256()
+    digest.update(f"version={__version__}\n".encode())
+    digest.update(f"kernel={_parser_kernel_fingerprint()}\n".encode("ascii"))
+    digest.update(f"grammar={grammar_fingerprint()}\n".encode("ascii"))
+    digest.update(f"lark={lark_version}\n".encode())
+    digest.update(f"regex={_regex.__version__}\n".encode())
+    digest.update(f"python={sys.version_info[0]}.{sys.version_info[1]}\n".encode("ascii"))
+    digest.update(f"start={start}\n".encode())
+    digest.update(f"propagate_positions={propagate_positions}\n".encode("ascii"))
+    digest.update(f"options={_PARSER_OPTIONS}\n".encode("ascii"))
+    return digest.hexdigest()
+
+
 def _parser_cache_path(
     *,
     start: str,
     propagate_positions: bool,
 ) -> str | None:
     """The cache file for this grammar and parser shape, or ``None`` if disabled."""
-    cache_key = sha256()
-    cache_key.update(grammar_fingerprint().encode("ascii"))
-    cache_key.update(start.encode("utf-8"))
-    cache_key.update(str(propagate_positions).encode("ascii"))
-    cache_key.update(lark_version.encode("utf-8"))
-    # Lark's own cache payload already includes sys.version_info[:2]; include it
-    # in the filename too so a cache written by another interpreter is never read.
-    cache_key.update(f"py-{sys.version_info[0]}.{sys.version_info[1]}".encode("ascii"))
     directory = _parser_cache_dir()
     if directory is None:
         return None
-    return str(directory / f"{cache_key.hexdigest()}.lark")
+    cache_key = _parser_cache_digest(start=start, propagate_positions=propagate_positions)
+    return str(directory / f"{cache_key}.lark")
 
 
 def _lark_staging_path(cache_path: Path) -> Path:
@@ -385,22 +455,22 @@ def _discard(path: Path) -> None:
 
 _LARK_CACHE_MAGIC = b"SATTLINE-LARK-CACHE-V1 "
 
+#: A staging file younger than this may belong to a running writer, so a
+#: cleanup pass leaves it alone.
+_LARK_STAGING_MAX_AGE_SECONDS = 3600.0
+
 
 def _lark_cache_header(*, start: str, propagate_positions: bool) -> bytes:
     """The header line that identifies the parser a cache file holds.
 
-    The file name already isolates the grammar, start rule, position mode, Lark
-    version, and interpreter version. The header repeats the same inputs inside
-    the file, so a file copied to the wrong name, written by an older format, or
-    cut short is discarded instead of loaded.
+    The file name already isolates the package, parser kernel, grammar, parser
+    options, Lark and regex versions, and interpreter version. The header
+    repeats the same identity digest inside the file, so a file copied to the
+    wrong name, written by an older format, or cut short is discarded instead
+    of loaded.
     """
-    digest = sha256()
-    digest.update(grammar_fingerprint().encode("ascii"))
-    digest.update(start.encode("utf-8"))
-    digest.update(str(propagate_positions).encode("ascii"))
-    digest.update(lark_version.encode("utf-8"))
-    digest.update(f"py-{sys.version_info[0]}.{sys.version_info[1]}".encode("ascii"))
-    return _LARK_CACHE_MAGIC + digest.hexdigest().encode("ascii") + b"\n"
+    digest = _parser_cache_digest(start=start, propagate_positions=propagate_positions)
+    return _LARK_CACHE_MAGIC + digest.encode("ascii") + b"\n"
 
 
 def _load_cached_lark_parser(
@@ -419,7 +489,9 @@ def _load_cached_lark_parser(
     expected = _lark_cache_header(start=start, propagate_positions=propagate_positions)
     try:
         with cache_path.open("rb") as handle:
-            if handle.readline() != expected:
+            # Read exactly one bounded header line; an unbounded ``readline``
+            # would allocate whatever length a hostile file puts before a newline.
+            if handle.read(len(expected)) != expected:
                 return None
             # ``Lark.load`` restores the parser and the options the writer
             # saved, including the contextual-lexer plugin.
@@ -453,9 +525,63 @@ def _publish_lark_parser(cache_path: Path, parser: Lark, *, start: str, propagat
         _discard(staging)
 
 
+def _prune_lark_staging_files(directory: Path) -> None:
+    """Remove abandoned staging siblings older than the writer grace period."""
+    try:
+        entries = list(os.scandir(directory))
+    except OSError:
+        return
+    cutoff = time.time() - _LARK_STAGING_MAX_AGE_SECONDS
+    for entry in entries:
+        if not entry.name.endswith(_LARK_STAGING_SUFFIX):
+            continue
+        try:
+            info = entry.stat(follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode) or info.st_mtime > cutoff:
+                continue
+            os.unlink(entry.path)
+        except OSError:
+            continue
+
+
+def _warm_lark_lexers(parser: Lark) -> None:
+    """Force every contextual lexer configuration's regex scanner to build.
+
+    Lark builds a ``BasicLexer`` scanner lazily on the first token, and the
+    grammar has hundreds of distinct per-state configurations, so the first
+    parse in a process otherwise pays their compilation. Forcing the scanners
+    when the parser is prepared lets a forked worker inherit the ready state
+    and lets a forkserver/spawn worker pay it once in its initializer instead of
+    interleaved with its first task. Failures are ignored: an unusual parser
+    shape still parses normally.
+    """
+    frontend = getattr(parser, "parser", None)
+    lexer = getattr(frontend, "lexer", None)
+    if lexer is None:
+        return
+    seen: set[int] = set()
+    candidates: list[object] = []
+    lexers = getattr(lexer, "lexers", None)
+    if isinstance(lexers, dict):
+        lexer_map = cast(dict[object, object], lexers)
+        candidates.extend(lexer_map.values())
+    for attribute in ("root_lexer", "_comment_lexer"):
+        candidate = getattr(lexer, attribute, None)
+        if candidate is not None:
+            candidates.append(candidate)
+    for basic in candidates:
+        identity = id(basic)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        with suppress(Exception):
+            _ = cast(_LexerScannerSource, basic).scanner
+
+
 def _build_cached_lark_parser(cache_path: str, *, start: str, propagate_positions: bool) -> Lark:
     """Load the saved parser when it is usable, otherwise build and publish one."""
     shared = Path(cache_path)
+    _prune_lark_staging_files(shared.parent)
     cached = _load_cached_lark_parser(shared, start=start, propagate_positions=propagate_positions)
     if cached is not None:
         return cached
@@ -502,12 +628,14 @@ def build_lark_parser(
     """
     cache_path = _parser_cache_path(start=start, propagate_positions=propagate_positions)
     if cache_path is None:
-        return _make_lark_parser(
+        parser = _make_lark_parser(
             cache=None,
             start=start,
             propagate_positions=propagate_positions,
         )
-    return _build_cached_lark_parser(cache_path, start=start, propagate_positions=propagate_positions)
+    else:
+        parser = _build_cached_lark_parser(cache_path, start=start, propagate_positions=propagate_positions)
+    return parser
 
 
 def create_parser() -> Lark:
@@ -518,6 +646,14 @@ def create_parser() -> Lark:
 @lru_cache(maxsize=1)
 def _default_parser() -> Lark:
     return create_parser()
+
+
+def warm_default_parser() -> None:
+    """Prepare the shared parser and its lexer scanners for worker processes."""
+    try:
+        _warm_lark_lexers(_default_parser())
+    except Exception:  # noqa: BLE001 - warming is an optimisation, never a load failure
+        return
 
 
 def _decode_compressed_source(
@@ -863,6 +999,7 @@ def parse_source_text(
     :func:`sattline_parser.api.parse_and_validate` to also run strict
     single-source validation.
     """
+    src = src[1:] if src.startswith("\ufeff") else src
     with _stage("decode", src=src, source_path=source_path, log_failures=log_failures):
         source_doc = preprocess_source(src)
     if debug is not None and not source_doc.is_identity():

@@ -209,7 +209,7 @@ def test_path_mode_revalidate_follows_the_path_policy(path_mode: None, tmp_path:
 
 def test_path_mode_revalidate_refuses_a_replaced_parent(path_mode: None, tmp_path: Path) -> None:
     root = tmp_path / "root"
-    root.mkdir()
+    root.mkdir(mode=0o700)
     parent = _open(root)
     child = PrivateDirectory.child(parent, "child", create=True)
     assert child is not None

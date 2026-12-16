@@ -171,10 +171,12 @@ def test_a_malformed_coded_stream_prints_no_traceback(tmp_path: Path) -> None:
         env={**os.environ, "PYTHONPATH": str(_SRC)},
     )
 
-    assert result.returncode == ExitCode.USAGE, result.stderr
-    assert "cannot decode" in result.stderr
+    assert result.returncode == ExitCode.FINDINGS, result.stderr
+    assert "cannot decode" in result.stdout
+    assert "Traceback" not in result.stdout
     assert "Traceback" not in result.stderr
-    assert "PreprocessError" not in result.stderr
+    assert "PreprocessError" not in result.stdout
+    assert result.stderr == ""
 
 
 def test_a_narrow_stdout_keeps_the_finding_and_the_content_exit(tmp_path: Path) -> None:

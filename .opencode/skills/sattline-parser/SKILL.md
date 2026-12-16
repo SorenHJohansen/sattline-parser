@@ -58,8 +58,9 @@ Do not read the whole `docs/` tree up front. Load the matching document.
 ## Invariants
 
 - Strict, no silent fallback. Unknown compressed markers raise
-  `PreprocessError`. A failed parse raises. A missing or unparseable project
-  artifact raises, so a project load is all or nothing.
+  `PreprocessError`. A failed parse raises. `SattLineProject.load` is all or
+  nothing: a missing or unparseable artifact raises. `SattLineProject.load_many`
+  returns per-target results and keeps the targets that succeed.
 - Every span and diagnostic points into the original source, even after
   decoding.
 - `grammar/sattline.lark` is the only grammar.
@@ -77,8 +78,9 @@ Do not read the whole `docs/` tree up front. Load the matching document.
 
 ## Verification ladder
 
-Use `.venv/bin/python` when the virtual environment exists. Otherwise use
-`uv run`.
+Use `.venv/bin/python` when the virtual environment exists and has the dev
+extras installed. If `.venv` exists without them, run
+`uv sync --frozen --all-extras` first or use `uv run` instead.
 
 ```bash
 # 1. The focused check for the file or subsystem you changed
@@ -91,16 +93,24 @@ Use `.venv/bin/python` when the virtual environment exists. Otherwise use
 # 3. Types
 .venv/bin/pyright src tests benchmarks fuzzing scripts
 
-# 4. Security
+# 4. Typing ratchet
+.venv/bin/python scripts/check_typing_ratchet.py
+
+# 5. Security
 .venv/bin/python -m bandit -q -r src fuzzing -x tests -c pyproject.toml
 
-# 5. Full suite plus both coverage gates
+# 6. Generated-file freshness checks
+.venv/bin/python scripts/build_changelog.py --check
+.venv/bin/python scripts/gen_builtin_catalogue.py --check
+.venv/bin/python scripts/gen_rule_table.py --check
+
+# 7. Full suite plus both coverage gates
 .venv/bin/python scripts/check_branch_coverage.py
 
-# 6. Benchmarks
+# 8. Benchmarks
 .venv/bin/python -m pytest benchmarks --no-cov -q -n 0
 
-# 7. Documentation checks when Markdown changed
+# 9. Documentation checks when Markdown changed
 .venv/bin/python scripts/check_docs.py
 ```
 
@@ -108,7 +118,7 @@ Use `.venv/bin/python` when the virtual environment exists. Otherwise use
 default. Pass `-n 0` for a serial run; benchmarks need it because
 pytest-benchmark disables measurements while xdist is active.
 
-The coverage script runs the full suite, so step 5 already proves the suite
+The coverage script runs the full suite, so step 7 already proves the suite
 passes. Report each command and its result. If a check fails, stop and report
 the failure before making more edits.
 
@@ -142,6 +152,13 @@ review. The `/release` command runs the release checklist.
 5. Add a corpus fixture.
 6. Add a test that asserts the constructed shape.
 7. Update `docs/grammar.md`, `docs/ast.md`, and `docs/transformer.md`.
+
+### Add a changelog fragment
+
+Every user-visible change adds one `changelog.d/<slug>.<type>.md` file with the
+bullet text only and a type of `added`, `changed`, `removed`, `fixed`, or
+`security`. Never edit the `[Unreleased]` section of `CHANGELOG.md` by hand.
+Check it with `scripts/build_changelog.py --check`.
 
 ### Add a corpus fixture
 

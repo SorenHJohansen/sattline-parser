@@ -30,7 +30,7 @@ from sattline_parser.models.expressions import VarRef
 from sattline_parser.models.identifiers import IdentifierSegment, parse_identifier_segments
 from sattline_parser.names import fold_identifier
 from sattline_parser.validation.symbols import Scope
-from sattline_parser.validation.type_graph import TypeGraph
+from sattline_parser.validation.type_graph import OwnerKey, TypeGraph
 from sattline_parser.validation.type_rules import TypeOutcome, mapped_literal_outcome, mapped_variable_outcome
 from sattline_parser.validation.typing import (
     FieldGraph,
@@ -369,10 +369,7 @@ def _mapping_source_scope(scope: Scope) -> Scope:
 
 
 def _is_parameter_declaration(scope: Scope, variable: Variable) -> bool:
-    key = fold_identifier(variable.name)
-    if key in scope.parameters:
-        return True
-    return str(scope.kind) == "module_type_instance" and key in scope.declarations
+    return fold_identifier(variable.name) in scope.parameters
 
 
 def _coerce_graph(
@@ -396,31 +393,33 @@ class _WalkResult:
 
 def _walk_type_fields(
     start_type: ScalarDatatype | str,
-    start_state: bool,
+    start_state: bool | None,
     start_const: bool,
     start_name: str,
     field_segments: Sequence[IdentifierSegment],
     records: Mapping[str, DataType] | None,
     graph: FieldGraph | None,
+    *,
+    owner: OwnerKey | None = None,
 ) -> tuple[_WalkResult | None, BindingReason | None]:
     current_type: ScalarDatatype | str = start_type
     current_state = start_state
     const = start_const
     leaf_name = start_name
-    owner: tuple[str | None, str | None, str | None] | None = None
+    current_owner: OwnerKey | None = owner
     for segment in field_segments:
         if isinstance(current_type, ScalarDatatype):
             return None, BindingReason.FIELD_UNKNOWN
         if graph is None:
             return None, BindingReason.FIELD_UNRESOLVED
         if isinstance(graph, TypeGraph):
-            record = graph.record_in_context(str(current_type), owner)
+            record = graph.record_in_context(str(current_type), current_owner)
             if record is None or not record.shape_known:
                 return None, BindingReason.FIELD_UNRESOLVED
             field = record.fields_by_key.get(fold_identifier(segment.spelling))
             if field is None:
                 return None, BindingReason.FIELD_UNKNOWN
-            owner = record.owner
+            current_owner = record.owner
         else:
             field = graph.field(str(current_type), segment.spelling)
             if field is None:
@@ -428,11 +427,17 @@ def _walk_type_fields(
                     return None, BindingReason.FIELD_UNKNOWN
                 return None, BindingReason.FIELD_UNRESOLVED
         next_type: ScalarDatatype | str = field.datatype
-        current_state = bool(field.state)
+        current_state = field.state
         const = const or bool(field.const)
         current_type = next_type
         leaf_name = segment.spelling
     return _WalkResult(current_type, current_state, const, leaf_name), None
+
+
+def _context_owner(graph: FieldGraph | None) -> OwnerKey | None:
+    if isinstance(graph, TypeGraph):
+        return graph.context_owner
+    return None
 
 
 def _walk_source_fields(
@@ -440,15 +445,18 @@ def _walk_source_fields(
     field_segments: Sequence[IdentifierSegment],
     records: Mapping[str, DataType] | None,
     graph: FieldGraph | None,
+    *,
+    owner: OwnerKey | None = None,
 ) -> tuple[_WalkResult | None, BindingReason | None]:
     return _walk_type_fields(
         root.datatype,
-        bool(root.state),
+        root.state,
         bool(root.const),
         root.name,
         field_segments,
         records,
         graph,
+        owner=owner,
     )
 
 
@@ -590,6 +598,8 @@ def _resolve_variable_source(
     records: Mapping[str, DataType] | None,
     graph: FieldGraph | None,
     active_aliases: frozenset[_AliasKey],
+    *,
+    owner: OwnerKey | None = None,
 ) -> _SourceResolution:
     if not segments:
         return _unresolved_source(BindingReason.SOURCE_MISSING)
@@ -608,7 +618,7 @@ def _resolve_variable_source(
         if key in active_aliases:
             return _unresolved_source(BindingReason.ALIAS_CYCLE)
         return _resolve_alias_source(alias, declaring_scope, remaining_fields, records, graph, active_aliases | {key})
-    walked, failure = _walk_source_fields(variable, field_segments, records, graph)
+    walked, failure = _walk_source_fields(variable, field_segments, records, graph, owner=owner)
     if walked is None:
         return _unresolved_source(failure or BindingReason.FIELD_UNRESOLVED)
     field_offset = FieldPath(tuple(segment.folded for segment in field_segments))
@@ -644,6 +654,7 @@ def _resolve_alias_source(
 ) -> _SourceResolution:
     mapping_scope = _mapping_source_scope(scope)
     outer_folded = tuple(segment.folded for segment in outer_fields)
+    caller_owner = _context_owner(graph)
     if alias.source_kind is MappingSourceKind.LITERAL:
         return _resolve_alias_literal(alias, outer_fields, graph)
     if alias.source_kind is MappingSourceKind.GLOBAL:
@@ -669,12 +680,13 @@ def _resolve_alias_source(
                 return _unresolved_source(BindingReason.UNKNOWN_DATATYPE)
             walked, failure = _walk_type_fields(
                 global_result.source_datatype,
-                bool(global_result.source_state),
+                global_result.source_state,
                 global_result.source_const,
                 global_name,
                 outer_fields,
                 records,
                 graph,
+                owner=caller_owner,
             )
             if walked is None:
                 return _unresolved_source(failure or BindingReason.FIELD_UNRESOLVED)
@@ -704,7 +716,14 @@ def _resolve_alias_source(
             field_offset=global_result.field_offset.extend(outer_folded),
             source_name=source_name,
         )
-    nested = _resolve_variable_source(alias.source_segments, mapping_scope, records, graph, active_aliases)
+    nested = _resolve_variable_source(
+        alias.source_segments,
+        mapping_scope,
+        records,
+        graph,
+        active_aliases,
+        owner=caller_owner,
+    )
     nested_chain = (alias, *nested.alias_chain)
     if nested.status not in {BindingStatus.RESOLVED, BindingStatus.LITERAL_CONVERSION}:
         return _SourceResolution(
@@ -728,12 +747,13 @@ def _resolve_alias_source(
             )
         walked, failure = _walk_type_fields(
             nested.datatype,
-            bool(nested.state),
+            nested.state,
             nested.const,
             nested.source_name or "",
             outer_fields,
             records,
             graph,
+            owner=caller_owner,
         )
         if walked is None:
             return _unresolved_source(failure or BindingReason.FIELD_UNRESOLVED)

@@ -31,14 +31,17 @@ import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from sattline_parser.source_io import read_text_cp1252
-
+from ._lines import line_break_length
 from .formats import (
     ALL_DISTRIBUTION_EXTENSIONS,
     CompanionIndex,
+    CompanionReadError,
+    decode_companion_bytes,
     distribution_extensions_for_code,
     find_companion_beside,
+    read_bounded_companion_bytes,
 )
+from .identity import resolved_is_within
 from .models import (
     DistributionData,
     DistributionDownloadSetting,
@@ -132,7 +135,7 @@ def _read_string(text: str, index: int, line: int, column: int) -> tuple[_Token,
     column += 1
     parts: list[str] = []
     while True:
-        if index >= len(text) or text[index] == "\n":
+        if index >= len(text) or line_break_length(text, index):
             raise DistributionParseError("unterminated string", line=start_line, column=start_column)
         char = text[index]
         if char == '"':
@@ -166,12 +169,13 @@ def _tokenize(text: str) -> tuple[_Token, ...]:
     length = len(text)
     while index < length:
         char = text[index]
-        if char == "\n":
-            index += 1
+        line_break = line_break_length(text, index)
+        if line_break:
+            index += line_break
             line += 1
             column = 1
             continue
-        if char in " \t\r\f":
+        if char in " \t\f":
             index += 1
             column += 1
             continue
@@ -399,7 +403,13 @@ def _family_from_version(version: str) -> DistributionVersionFamily:
     match = _VERSION_MAJOR_RE.search(version)
     if match is None:
         return DistributionVersionFamily.UNKNOWN
-    major = int(match.group(1))
+    digits = match.group(1)
+    if len(digits) > 32:
+        return DistributionVersionFamily.UNKNOWN
+    try:
+        major = int(digits)
+    except (ValueError, OverflowError):
+        return DistributionVersionFamily.UNKNOWN
     if major == 1:
         return DistributionVersionFamily.NAMED_SETTINGS
     if major == 2:
@@ -759,27 +769,28 @@ def parse_distribution_text(
 
 
 def parse_distribution_file(
-    path: Path,
+    path: Path | str,
     *,
     version_family: DistributionVersionFamily | str | None = None,
 ) -> DistributionData:
     """Parse the distribution companion at *path*.
 
     A companion larger than :data:`MAX_DISTRIBUTION_COMPANION_BYTES` is reported
-    as a parse error instead of being read into memory.
+    as a parse error instead of being read into memory. The file is opened once,
+    checked through its descriptor, and read with a hard byte bound.
     """
-    size = path.stat().st_size
-    if size > MAX_DISTRIBUTION_COMPANION_BYTES:
-        raise DistributionParseError(
-            f"companion is {size} bytes, over the {MAX_DISTRIBUTION_COMPANION_BYTES} byte limit",
-            line=1,
-            column=1,
-        )
-    return parse_distribution_text(read_text_cp1252(path), version_family=version_family)
+    file_path = Path(path)
+    if not resolved_is_within(file_path, file_path.parent):
+        raise DistributionParseError("companion path escapes its directory", line=1, column=1)
+    try:
+        raw = read_bounded_companion_bytes(file_path, limit=MAX_DISTRIBUTION_COMPANION_BYTES)
+    except CompanionReadError as exc:
+        raise DistributionParseError(str(exc), line=1, column=1) from exc
+    return parse_distribution_text(decode_companion_bytes(raw), version_family=version_family)
 
 
 def resolve_distribution_companion_path(
-    code_path: Path,
+    code_path: Path | str,
     *,
     mode: LoadMode,
     index: CompanionIndex | None = None,
@@ -794,6 +805,7 @@ def resolve_distribution_companion_path(
     while ``Straße`` never pairs with ``STRASSE``. *index* is the per-load
     directory index that keeps companion resolution to one scan per directory.
     """
-    if code_path.suffix.lower() in ALL_DISTRIBUTION_EXTENSIONS:
-        return code_path
-    return find_companion_beside(code_path, distribution_extensions_for_code(code_path.suffix, mode), index=index)
+    body_path = Path(code_path)
+    if body_path.suffix.lower() in ALL_DISTRIBUTION_EXTENSIONS:
+        return body_path
+    return find_companion_beside(body_path, distribution_extensions_for_code(body_path.suffix, mode), index=index)

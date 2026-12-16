@@ -157,9 +157,10 @@ dedicated worker subprocess:
 The worker protocol is length-prefixed UTF-8 on stdin and length-prefixed JSON
 on stdout.
 
-Expected invalid-input errors (`UnexpectedInput`, `PreprocessError`) are
-classified separately from internal bugs. A `ValueError` or `TypeError` from
-the transformer is a crash, not ordinary invalid input.
+Expected invalid-input errors (`UnexpectedInput`, including
+`SourceTooDeepError`, `PreprocessError`, and a transformer `ValueError` that
+rejects the source) are classified separately from internal bugs. A `RuntimeError`
+or `TypeError` from the transformer is a defect, not ordinary invalid input.
 
 ```bash
 python -c "from fuzzing.fuzz_harness import run_corpus_regression, assert_no_crashes, assert_no_timeouts; r = run_corpus_regression(); assert_no_crashes(r); assert_no_timeouts(r)"
@@ -175,11 +176,12 @@ successful parse also reports a small `FuzzSummary` (`root_name`, `node_count`)
 instead of a picture the subprocess cannot hand back.
 
 `fuzzing/parser_fuzzer.py` and `fuzzing/decode_fuzzer.py` are the Atheris entry points used by
-ClusterFuzzLite. The `fuzz` extra installs Atheris, and `dev` never pulls it,
-because Atheris is Linux and FreeBSD only:
+ClusterFuzzLite. The `fuzz` extra installs Atheris, and `dev` never pulls it.
+The published Atheris wheels target Linux x86_64 only, so the extra cannot be
+installed from PyPI on Windows, macOS, FreeBSD, or other architectures:
 
 ```bash
-pip install -e ".[dev,fuzz]"   # Linux / FreeBSD only
+pip install -e ".[dev,fuzz]"   # Linux x86_64 only
 ```
 
 ## CI jobs
@@ -265,6 +267,8 @@ pyright src tests benchmarks fuzzing scripts
 python scripts/check_typing_ratchet.py
 bandit -q -r src fuzzing -x tests -c pyproject.toml
 pip-audit
+python scripts/gen_builtin_catalogue.py --check
+python scripts/gen_rule_table.py --check
 pre-commit run --all-files
 ```
 

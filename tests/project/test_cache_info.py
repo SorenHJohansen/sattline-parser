@@ -17,6 +17,7 @@ from sattline_parser.project import (
 )
 from sattline_parser.project import ast_cache as ast_cache_module
 from sattline_parser.project import loader as loader_module
+from sattline_parser.project.ast_cache import source_snapshot
 
 from ._support import write_file
 
@@ -164,7 +165,7 @@ def test_ast_cache_exposes_hits_and_misses(tmp_path: Path) -> None:
     assert (cache.hits, cache.misses) == (0, 0)
 
     assert cache.load(code_path, "draft") is None
-    cache.save(code_path, "draft", parse_source_file(code_path))
+    cache.save(code_path, "draft", parse_source_file(code_path), snapshot=source_snapshot(code_path))
     assert cache.load(code_path, "draft") is not None
 
     assert (cache.hits, cache.misses) == (1, 1)

@@ -25,15 +25,7 @@ from urllib.parse import quote_from_bytes
 
 from sattline_parser.validation import Rule, find_rule
 
-from ._findings import (
-    DECODE_RULE,
-    GRAPHICS_SCAN_RULE,
-    PARSE_RULE,
-    PROJECT_LOAD_RULE,
-    PROJECT_QUERY_RULE,
-    READ_RULE,
-    Finding,
-)
+from ._findings import SYNTHETIC_RULE_SUMMARIES, Finding
 from ._json import dumps
 
 __all__ = ["SARIF_SCHEMA", "SARIF_VERSION", "sarif_document", "sarif_json"]
@@ -45,14 +37,7 @@ _RULE_DOCS_URI = f"{_TOOL_URI}/blob/main/docs/validation.md#diagnostics"
 _FINDING_DOCS_URI = f"{_TOOL_URI}/blob/main/docs/cli.md#the-finding-shape"
 
 #: Summaries for the finding ids that are not validation rules.
-_SYNTHETIC_RULES: dict[str, str] = {
-    PARSE_RULE: "The source does not parse.",
-    DECODE_RULE: "The source does not decode.",
-    PROJECT_LOAD_RULE: "The project tree does not load.",
-    PROJECT_QUERY_RULE: "The project graph has no such subject.",
-    READ_RULE: "The source cannot be read.",
-    GRAPHICS_SCAN_RULE: "A graphics companion reported a scan message.",
-}
+_SYNTHETIC_RULES = SYNTHETIC_RULE_SUMMARIES
 
 
 def sarif_document(findings: Sequence[Finding], *, version: str) -> dict[str, object]:
@@ -142,9 +127,19 @@ def _artifact_uri(file: str) -> str:
     outside the working directory becomes an absolute file URI rather than a
     ``../`` reference the service cannot map.
     """
-    path = Path(file).resolve()
     try:
-        relative = path.relative_to(Path.cwd().resolve())
+        path = Path(file).resolve()
+        cwd = Path.cwd().resolve()
+    except (OSError, RuntimeError):
+        # A symlink loop or an unreadable ancestor cannot be resolved. Keep
+        # the written path as a lexical absolute path instead of failing.
+        lexical = Path(file)
+        if not lexical.is_absolute():
+            lexical = Path.cwd() / lexical
+        path = Path(os.path.normpath(str(lexical)))
+        cwd = Path(os.path.normpath(str(Path.cwd())))
+    try:
+        relative = path.relative_to(cwd)
     except ValueError:
         return path.as_uri()
     # ``os.fsencode`` applies surrogateescape to a non-UTF-8 filename, so the

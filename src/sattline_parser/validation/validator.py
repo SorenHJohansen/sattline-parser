@@ -34,11 +34,13 @@ from sattline_parser.models.ast_model import (
     SingleModule,
     Variable,
 )
+from sattline_parser.models.expressions import VarRef
 from sattline_parser.models.walk import unit_declarations
 from sattline_parser.names import fold_identifier
 from sattline_parser.validation.annotations import check_annotation_tails
 from sattline_parser.validation.code import (
     ValidationContext,
+    check_generated_sequence_field,
     walk_module_code,
 )
 from sattline_parser.validation.declarations import (
@@ -90,7 +92,9 @@ def _builtin_record_datatypes() -> tuple[DataType, ...]:
             name=name,
             description=None,
             datecode=None,
-            var_list=[Variable(name=field_name, datatype=datatype) for field_name, datatype in specs],
+            var_list=[
+                Variable(name=field_name, datatype=datatype, state=None, const=None) for field_name, datatype in specs
+            ],
         )
         for name, specs in BUILTIN_RECORD_SPECS.items()
     )
@@ -134,6 +138,24 @@ def _check_annotation_tails(
     )
 
 
+def _check_mapping_source_sfc(
+    mappings: list[ParameterMapping],
+    resolved: tuple[tuple[MappingStorage, object], ...],
+    scope: Scope,
+    context: _ValidationContext,
+    errors: list[Diagnostic],
+) -> None:
+    """Report capability-gated generated SFC fields in live mapping sources."""
+    sfc_context = _code_context(scope, context, errors)
+    for storage, _binding in resolved:
+        if not storage.selected:
+            continue
+        mapping = mappings[storage.occurrence_index]
+        source = mapping.source
+        if isinstance(source, VarRef):
+            check_generated_sequence_field(source, sfc_context)
+
+
 def _scope_storages(scope: Scope) -> tuple[MappingStorage, ...]:
     return tuple(item for item in scope.mappings if isinstance(item, MappingStorage))
 
@@ -166,6 +188,7 @@ def _check_parameter_contract(
         caller_module=scope.owner,
         storages=storages or None,
     )
+    _check_mapping_source_sfc(mappings, resolved, scope, context, errors)
     check_resolved_parameter_transfers(
         mappings, parameters, subject, context.records, context.type_graph, errors, resolved
     )
@@ -182,6 +205,10 @@ def _check_numeric_literal_ranges(root: object, errors: list[Diagnostic]) -> Non
     while stack:
         value = stack.pop()
         if isinstance(value, (IntLiteral, FloatLiteral)):
+            identity = id(value)
+            if identity in seen:
+                continue
+            seen.add(identity)
             if value.clamped:
                 # ``value`` holds the clamped number, so the sentence quotes the text
                 # the source wrote instead. A hand-built literal may carry no written
@@ -438,6 +465,7 @@ def _walk_submodule(
                     caller_module=parent.owner,
                     storages=storages or None,
                 )
+                _check_mapping_source_sfc(child.parametermappings, resolved, parent, context, errors)
                 check_resolved_parameter_mappings(
                     child.parametermappings,
                     None,

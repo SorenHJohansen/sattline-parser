@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Iterator, Mapping
-from typing import TYPE_CHECKING, TypeGuard
+from typing import TYPE_CHECKING, TypeGuard, overload
 
 from ._reflection import dataclass_field_items, dataclass_field_values, is_dataclass_instance, is_immutable_leaf
 
@@ -45,6 +45,35 @@ def _is_object_tuple(value: object) -> TypeGuard[tuple[object, ...]]:
     return isinstance(value, tuple)
 
 
+def _is_object_mapping(value: object) -> TypeGuard[Mapping[object, object]]:
+    return isinstance(value, Mapping)
+
+
+def _is_frozen_mapping(value: object) -> TypeGuard[FrozenMapping[object, object]]:
+    return isinstance(value, FrozenMapping)
+
+
+@overload
+def _freeze_nested[K, V](value: Mapping[K, V]) -> FrozenMapping[K, V]: ...
+@overload
+def _freeze_nested(value: list[object]) -> tuple[object, ...]: ...
+@overload
+def _freeze_nested(value: tuple[object, ...]) -> tuple[object, ...]: ...
+@overload
+def _freeze_nested[T](value: T) -> T: ...
+def _freeze_nested(value: object) -> object:
+    """Recursively freeze nested mappings and sequences in a frozen mapping."""
+    if _is_frozen_mapping(value):
+        return value
+    if _is_object_mapping(value):
+        return FrozenMapping({key: _freeze_nested(item) for key, item in value.items()})
+    if _is_object_list(value):
+        return tuple(_freeze_nested(item) for item in value)
+    if _is_object_tuple(value):
+        return tuple(_freeze_nested(item) for item in value)
+    return value
+
+
 class FrozenMapping[Key, Value](Mapping[Key, Value]):
     """A read-only mapping that still pickles and deep-copies.
 
@@ -54,13 +83,14 @@ class FrozenMapping[Key, Value](Mapping[Key, Value]):
     assignment and deletion raise ``TypeError`` the way the proxy does, and
     ``__reduce__`` rebuilds it from a plain dict, so ``pickle`` and
     ``copy.deepcopy`` round-trip. It is immutable, so both copy protocols return
-    the same object.
+    the same object. Nested mappings and lists are frozen as well, so a
+    read-only view cannot hide a mutable child.
     """
 
     __slots__ = ("_data",)
 
     def __init__(self, data: Mapping[Key, Value] | None = None) -> None:
-        self._data: dict[Key, Value] = dict(data or {})
+        self._data: dict[Key, Value] = {key: _freeze_nested(item) for key, item in (data or {}).items()}
 
     def __getitem__(self, key: Key) -> Value:
         return self._data[key]

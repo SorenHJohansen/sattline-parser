@@ -106,11 +106,36 @@ def test_a_missing_parent_refuses_the_chain(tmp_path: Path) -> None:
     assert not _ancestor_chain_is_private(tmp_path / "missing" / "cache")
 
 
-def test_windows_proves_the_parent_chain_through_the_descriptor(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Windows ACLs already inherit down the chain, so the walk does not apply."""
+def test_windows_walks_the_parent_chain_through_the_descriptor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows checks every ancestor's DACL instead of trusting the chain."""
     monkeypatch.setattr(source_io, "_IS_WINDOWS", True)
+    seen: list[Path] = []
+
+    def _private(path: Path) -> bool:
+        seen.append(path)
+        return True
+
+    monkeypatch.setattr(source_io, "windows_ancestor_is_private", _private)
 
     assert _ancestor_chain_is_private(Path("/does/not/exist"))
+    assert seen[0] == Path("/does/not")
+
+
+def test_windows_refuses_a_loose_parent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(source_io, "_IS_WINDOWS", True)
+    private = {tmp_path, *tmp_path.parents}
+
+    def _in_private(path: Path) -> bool:
+        return path in private
+
+    monkeypatch.setattr(source_io, "windows_ancestor_is_private", _in_private)
+    assert _ancestor_chain_is_private(tmp_path / "child")
+
+    def _only_tmp(path: Path) -> bool:
+        return path != tmp_path
+
+    monkeypatch.setattr(source_io, "windows_ancestor_is_private", _only_tmp)
+    assert not _ancestor_chain_is_private(tmp_path / "child")
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX owner and mode bits")
@@ -290,3 +315,60 @@ def test_a_missing_cache_path_builds_without_a_cache(monkeypatch: pytest.MonkeyP
         parser = build_lark_parser()
 
     assert parser is not None
+
+
+def test_private_cache_dir_accepts_a_symlinked_ancestor_after_resolving_it(
+    tmp_path: Path, symlink_supported: None
+) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "cache").mkdir(mode=0o700)
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+
+    resolved = private_cache_dir(link / "cache")
+
+    assert resolved == (real / "cache").resolve()
+
+
+def test_private_cache_dir_creates_under_a_symlinked_ancestor_canonically(
+    tmp_path: Path, symlink_supported: None
+) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+
+    resolved = private_cache_dir(link / "cache")
+
+    assert resolved == (real / "cache").resolve()
+    assert resolved is not None and resolved.is_dir()
+
+
+def test_private_cache_dir_normalizes_a_relative_path_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    resolved = private_cache_dir(Path("relative-cache"))
+
+    assert resolved == (tmp_path / "relative-cache").resolve()
+
+
+def test_private_cache_dir_refuses_an_unproven_parent_before_creating_the_leaf(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    os.chmod(shared, 0o777)
+    leaf = shared / "cache"
+    try:
+        assert private_cache_dir(leaf) is None
+        assert not leaf.exists()
+    finally:
+        os.chmod(shared, 0o700)
+
+
+def test_private_cache_dir_refuses_a_loose_leaf_without_changing_its_mode(tmp_path: Path) -> None:
+    directory = tmp_path / "cache"
+    directory.mkdir()
+    os.chmod(directory, 0o755)
+
+    assert private_cache_dir(directory) is None
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o755
