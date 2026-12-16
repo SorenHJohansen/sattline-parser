@@ -499,4 +499,4 @@ jobs:
       # Elevated Windows tokens may default new objects to Administrators as
       # owner. Use the current user as owner without weakening the cache policy.
       - name: Run full pytest suite
-        run: uv run python scripts/windows_pytest.py
+        run: uv run python scripts/windows_pytest.py -n 0
