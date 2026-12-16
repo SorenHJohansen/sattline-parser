@@ -1609,7 +1609,7 @@ def test_a_shared_dependency_is_parsed_once(tmp_path: Path, workers: int, monkey
         (["fork", "spawn", "forkserver"], True, "linux", (3, 13), "forkserver"),
         (["fork", "spawn"], True, "linux", (3, 13), "spawn"),
         (["fork"], True, "linux", (3, 13), None),
-        (["fork", "spawn", "forkserver"], False, "darwin", (3, 13), None),
+        (["fork", "spawn", "forkserver"], False, "other", (3, 13), None),
         (["forkserver", "spawn", "fork"], False, "linux", (3, 14), None),
         ([], False, "linux", (3, 13), None),
     ],

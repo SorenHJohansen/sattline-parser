@@ -890,7 +890,7 @@ policy are documented in the README.
 
 - **The parse pool no longer forces `fork` on every Linux host.** `fork` is
   used only on Linux before Python 3.14 with no other Python thread, and the
-  platform default applies on macOS and newer Linux runtimes.
+  platform default applies on newer Linux runtimes and other platforms.
 
 - **Bounded process and thread counts.** `sattline project --workers` accepts
   1 to 32 and `sattline corpus --jobs` accepts 1 to 32; a larger value is a

@@ -219,9 +219,9 @@ def _ancestor_chain_is_private(path: Path) -> bool:
 
     The walk stops at the filesystem root, so a cache root whose parent chain
     cannot be proven private is refused rather than trusted. The path is
-    resolved first, so a platform symlink such as ``/var`` -> ``/private/var``
-    is evaluated through the real directory it names instead of being rejected
-    as a non-directory ``lstat``.
+    resolved first, so a symlinked system ancestor is evaluated through the
+    real directory it names instead of being rejected as a non-directory
+    ``lstat``.
     """
     try:
         canonical = path.expanduser().resolve()
@@ -289,8 +289,8 @@ def private_cache_dir(path: Path, *, create: bool = True) -> Path | None:
     """Create ``path`` as a private directory, or return ``None``.
 
     The path is normalised once at this boundary (``expanduser().resolve()``),
-    so relative paths, ``..``, ``~``, and symlinked system ancestors such as
-    ``/var`` on macOS are evaluated against one canonical location. A symlink
+    so relative paths, ``..``, ``~``, and symlinked system ancestors are
+    evaluated against one canonical location. A symlink
     at the cache level itself is refused; a symlinked ancestor is accepted only
     when the canonical directory it names is private. The resolved path is what
     is created, validated, and returned, so every later operation uses the same

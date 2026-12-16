@@ -19,8 +19,7 @@ uv sync --frozen --all-extras
 ```
 
 The `fuzz` extra is separate because the published Atheris wheels target Linux
-x86_64 only. It cannot be installed from PyPI on Windows, macOS, FreeBSD, or
-other architectures:
+x86_64 only. It is supported only on that platform:
 
 ```bash
 pip install -e ".[dev,fuzz]"   # Linux x86_64 only
