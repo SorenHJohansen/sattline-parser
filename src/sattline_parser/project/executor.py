@@ -526,7 +526,7 @@ class ParseExecutor:
             # ``ProcessPoolExecutor`` starts its workers on the first submit, so
             # a missing worker start method, a denied fork, or an exhausted
             # process limit surfaces here rather than from the constructor. A
-            # dead worker is the same story. On Python 3.14, macOS, and threaded
+            # dead worker is the same story. On Python 3.14 and threaded
             # callers the default worker start re-imports the main module, so a
             # script without an ``if __name__ == "__main__":`` guard fails here.
             pool.shutdown(wait=True, cancel_futures=True)

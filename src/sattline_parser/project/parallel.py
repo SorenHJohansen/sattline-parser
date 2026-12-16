@@ -97,10 +97,10 @@ def start_method(
     caller needs no ``__main__`` guard. Forking a process with other threads is
     deprecated in CPython and can inherit a lock another thread held at fork
     time, so a threaded host prefers ``forkserver``, then ``spawn``. Python 3.14
-    moved the Linux default away from ``fork`` for the same reason, and macOS
-    defaults to ``spawn``, so both keep the platform default instead of forcing
-    ``fork``. Platforms that offer only ``fork`` still get it through that
-    default: this is a preference, not a guarantee.
+    moved the Linux default away from ``fork`` for the same reason, so Python
+    3.14 and later keep the platform default instead of forcing ``fork``.
+    Platforms that offer only ``fork`` still get it through that default: this
+    is a preference, not a guarantee.
     """
     if threaded:
         for candidate in ("forkserver", "spawn"):
@@ -135,8 +135,8 @@ def process_pool(max_workers: int) -> ProcessPoolExecutor:
 
     Every worker is marked with :data:`POOL_WORKER_ENV` before it runs a task, so
     a load that somehow runs inside one does not start a second pool. A host
-    whose worker start is not ``fork`` (Python 3.14, macOS, a threaded process,
-    or an explicit ``spawn``/``forkserver`` context) re-imports the main module
+    whose worker start is not ``fork`` (Python 3.14, a threaded process, or an
+    explicit ``spawn``/``forkserver`` context) re-imports the main module
     in each worker, so a script using more than one worker must guard its entry
     point with ``if __name__ == "__main__":``. The unsafe fork workaround is
     never used when another thread exists.

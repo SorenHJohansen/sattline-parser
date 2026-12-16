@@ -177,8 +177,8 @@ instead of a picture the subprocess cannot hand back.
 
 `fuzzing/parser_fuzzer.py` and `fuzzing/decode_fuzzer.py` are the Atheris entry points used by
 ClusterFuzzLite. The `fuzz` extra installs Atheris, and `dev` never pulls it.
-The published Atheris wheels target Linux x86_64 only, so the extra cannot be
-installed from PyPI on Windows, macOS, FreeBSD, or other architectures:
+The published Atheris wheels target Linux x86_64 only, so the extra is
+supported only on that platform:
 
 ```bash
 pip install -e ".[dev,fuzz]"   # Linux x86_64 only

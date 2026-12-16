@@ -409,9 +409,7 @@ read-only `parser-reviewer` subagent. `AGENTS.md` is the control plane, and
 `docs/development.md` describes the workflow.
 
 `dev` never pulls the `fuzz` extra, because the Atheris wheels published for
-this project target Linux x86_64 only. The `fuzz` extra cannot be installed from
-PyPI on Windows, macOS, FreeBSD, or other architectures. Add it explicitly only
-where it is supported:
+this project target Linux x86_64 only. Add it explicitly only on that platform:
 
 ```bash
 pip install -e ".[dev,fuzz]"                # Linux x86_64 only

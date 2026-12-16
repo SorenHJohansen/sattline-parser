@@ -1602,8 +1602,8 @@ on the worker count: discovery fixes the plan order before any parse runs.
 - A single-threaded caller on Linux before Python 3.14 uses `fork`, which needs
   no `__main__` guard. A caller with other threads gets `forkserver`, because
   forking a threaded process is deprecated in CPython and can inherit a lock
-  another thread held at fork time. macOS and Python 3.14 and later keep the
-  platform default, which no longer prefers `fork`. Discovery parses nothing,
+  another thread held at fork time. Python 3.14 and later keep the platform
+  default, which no longer prefers `fork`. Discovery parses nothing,
   so the parser is not built before the pool starts: every worker builds it
   from the on-disk Lark cache, about 50 ms and 50 MB each.
 - A daemonic process may not start children, a process that is itself a pool
