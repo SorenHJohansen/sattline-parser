@@ -38,7 +38,7 @@ def test_graphics_binding_is_on_the_project_surface() -> None:
     assert ProjectGraphicsBinding is GraphicsBinding
 
 
-def test_resolve_graphics_companion_path_pairs_ignoring_case(tmp_path: Path) -> None:
+def test_resolve_graphics_companion_path_pairs_ignoring_case(tmp_path: Path, case_sensitive_fs: None) -> None:
     (tmp_path / "PUMP.S").write_text("", encoding="utf-8")
     lower = tmp_path / "pump.g"
     lower.write_text("", encoding="utf-8")

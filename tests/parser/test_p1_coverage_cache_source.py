@@ -226,6 +226,7 @@ def test_private_cache_dir_refuses_a_path_that_cannot_resolve(
     assert source_io.private_cache_dir(tmp_path / "missing-cache") is None
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX owner check")
 def test_private_cache_dir_refuses_without_a_platform_owner_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -238,6 +239,7 @@ def test_private_cache_dir_refuses_without_a_platform_owner_check(
     assert source_io.private_cache_dir(tmp_path / "cache") is None
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX owner check")
 def test_private_cache_dir_refuses_a_leaf_owned_by_another_user(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

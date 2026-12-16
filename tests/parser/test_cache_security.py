@@ -276,9 +276,25 @@ def test_windows_ancestor_checks_the_dacl_without_requiring_this_owner(
 
     assert _cache_security.windows_ancestor_is_private(tmp_path) is True
 
-    widened = (_OTHER_USER, _USER, (_ace(_EVERYONE, _WRITE_DATA),))
+    widened = (_OTHER_USER, _USER, (_ace(_EVERYONE, _DELETE),))
     state = widened
     assert _cache_security.windows_ancestor_is_private(tmp_path) is False
+
+    create_only = (_OTHER_USER, _USER, (_ace(_EVERYONE, _WRITE_DATA),))
+    state = create_only
+    assert _cache_security.windows_ancestor_is_private(tmp_path) is True
+
+    denied = (_OTHER_USER, _USER, (_ace(_EVERYONE, _FULL_CONTROL, ace_type=_DENIED),))
+    state = denied
+    assert _cache_security.windows_ancestor_is_private(tmp_path) is True
+
+    unmodelled = (_OTHER_USER, _USER, (_ace("", _FULL_CONTROL, ace_type=_OBJECT_ALLOWED),))
+    state = unmodelled
+    assert _cache_security.windows_ancestor_is_private(tmp_path) is False
+
+    inherit_only = (_OTHER_USER, _USER, (_ace(_EVERYONE, _FULL_CONTROL, flags=_INHERIT_ONLY),))
+    state = inherit_only
+    assert _cache_security.windows_ancestor_is_private(tmp_path) is True
 
 
 def test_windows_ancestor_rejects_a_reparse_point(tmp_path: Path) -> None:

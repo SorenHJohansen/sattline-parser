@@ -1145,7 +1145,7 @@ def test_cycles_report_no_cycle_for_a_dag() -> None:
     assert project.cycles() == ()
 
 
-def test_a_cycle_keeps_fold_pair_units_distinct(tmp_path: Path) -> None:
+def test_a_cycle_keeps_fold_pair_units_distinct(tmp_path: Path, case_sensitive_fs: None) -> None:
     """``Straße`` and ``STRASSE`` are different units, even though casefold agrees."""
     root = tmp_path / "libs"
     root.mkdir()

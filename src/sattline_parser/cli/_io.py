@@ -125,6 +125,11 @@ def display_path(name: str, *, absolute: bool, stdin: bool = False) -> str:
     if not absolute or stdin or name.startswith("<"):
         return name
     try:
-        return str(Path(name).resolve())
+        return str(Path(name).resolve(strict=True))
+    except FileNotFoundError:
+        try:
+            return str(Path(name).resolve())
+        except (OSError, RuntimeError):
+            return name
     except (OSError, RuntimeError):
         return name

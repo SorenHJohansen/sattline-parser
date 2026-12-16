@@ -106,7 +106,7 @@ def test_a_missing_parent_refuses_the_chain(tmp_path: Path) -> None:
     assert not _ancestor_chain_is_private(tmp_path / "missing" / "cache")
 
 
-def test_windows_walks_the_parent_chain_through_the_descriptor(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_windows_walks_the_parent_chain_through_the_descriptor(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Windows checks every ancestor's DACL instead of trusting the chain."""
     monkeypatch.setattr(source_io, "_IS_WINDOWS", True)
     seen: list[Path] = []
@@ -116,9 +116,10 @@ def test_windows_walks_the_parent_chain_through_the_descriptor(monkeypatch: pyte
         return True
 
     monkeypatch.setattr(source_io, "windows_ancestor_is_private", _private)
+    missing = Path(tmp_path.anchor) / "does" / "not" / "exist"
 
-    assert _ancestor_chain_is_private(Path("/does/not/exist"))
-    assert seen[0] == Path("/does/not")
+    assert _ancestor_chain_is_private(missing)
+    assert seen[0] == missing.parent
 
 
 def test_windows_refuses_a_loose_parent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -368,6 +369,7 @@ def test_private_cache_dir_refuses_an_unproven_parent_before_creating_the_leaf(t
         os.chmod(shared, 0o700)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
 def test_private_cache_dir_refuses_a_loose_leaf_without_changing_its_mode(tmp_path: Path) -> None:
     directory = tmp_path / "cache"
     directory.mkdir()

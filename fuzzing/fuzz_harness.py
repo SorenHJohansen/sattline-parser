@@ -111,7 +111,7 @@ def _repo_root_from(anchor: pathlib.Path) -> pathlib.Path:
     if current.is_file():
         current = current.parent
     while True:
-        if (current / "pyproject.toml").is_file() and (current / "AGENTS.md").is_file():
+        if (current / "pyproject.toml").is_file() and (current / "tests").is_dir():
             return current
         if current.parent == current:
             raise RuntimeError(f"Could not locate repository root from {anchor}")

@@ -172,7 +172,7 @@ def test_find_companion_beside_ignores_a_folded_directory(tmp_path: Path) -> Non
     assert find_companion_beside(body, (".p",)) is None
 
 
-def test_find_companion_beside_pairs_a_regular_file_with_a_folded_name(tmp_path: Path) -> None:
+def test_find_companion_beside_pairs_a_regular_file_with_a_folded_name(tmp_path: Path, case_sensitive_fs: None) -> None:
     body = tmp_path / "MAIN.s"
     body.write_text("", encoding="utf-8")
     companion = tmp_path / "main.p"
@@ -181,7 +181,9 @@ def test_find_companion_beside_pairs_a_regular_file_with_a_folded_name(tmp_path:
     assert find_companion_beside(body, (".p",)) == companion
 
 
-def test_find_companion_beside_does_not_pair_across_language_identities(tmp_path: Path) -> None:
+def test_find_companion_beside_does_not_pair_across_language_identities(
+    tmp_path: Path, case_sensitive_fs: None
+) -> None:
     """``Straße`` and ``STRASSE`` are different units, however ``casefold`` reads."""
     body = tmp_path / "Straße.s"
     body.write_text("", encoding="utf-8")
@@ -201,7 +203,7 @@ def test_find_companion_beside_prefers_the_exact_stem_before_a_case_variant(tmp_
 
 
 def test_find_companion_beside_chooses_a_case_variant_by_sorted_name(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case_sensitive_fs: None
 ) -> None:
     """The winner is the alphabetically first file, not the first listed."""
     body = tmp_path / "main.s"
@@ -251,7 +253,7 @@ def test_a_companion_collision_is_reported_once_with_the_winner(tmp_path: Path, 
     assert path == winner
 
 
-def test_a_companion_collision_is_silent_without_a_reporting_callback(tmp_path: Path) -> None:
+def test_a_companion_collision_is_silent_without_a_reporting_callback(tmp_path: Path, case_sensitive_fs: None) -> None:
     body = tmp_path / "main.s"
     body.write_text("", encoding="utf-8")
     (tmp_path / "MAIN.P").write_text("", encoding="utf-8")

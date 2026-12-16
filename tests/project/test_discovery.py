@@ -807,7 +807,7 @@ def test_lookup_restats_an_index_hit_for_a_sidecar(tmp_path: Path) -> None:
     assert lookup.find_deps_beside(body, "Main") is None
 
 
-def test_source_index_resolves_each_language_identity(tmp_path: Path) -> None:
+def test_source_index_resolves_each_language_identity(tmp_path: Path, case_sensitive_fs: None) -> None:
     """``Straße`` and ``STRASSE`` are two units, whatever ``str.casefold`` says."""
     root = tmp_path / "p"
     sharp = write_file(root, "Straße.s")
@@ -823,7 +823,7 @@ def test_source_index_resolves_each_language_identity(tmp_path: Path) -> None:
     assert index.collisions == ()
 
 
-def test_a_casefold_only_name_does_not_resolve(tmp_path: Path) -> None:
+def test_a_casefold_only_name_does_not_resolve(tmp_path: Path, case_sensitive_fs: None) -> None:
     """A ``str.casefold`` match the language rejects is a miss, never a body."""
     root = tmp_path / "p"
     write_file(root, "Straße.s")

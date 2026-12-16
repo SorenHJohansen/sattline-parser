@@ -128,9 +128,19 @@ def _artifact_uri(file: str) -> str:
     ``../`` reference the service cannot map.
     """
     try:
-        path = Path(file).resolve()
+        path = Path(file).resolve(strict=True)
         cwd = Path.cwd().resolve()
+    except FileNotFoundError:
+        try:
+            path = Path(file).resolve()
+            cwd = Path.cwd().resolve()
+        except (OSError, RuntimeError):
+            path = None
+            cwd = None
     except (OSError, RuntimeError):
+        path = None
+        cwd = None
+    if path is None or cwd is None:
         # A symlink loop or an unreadable ancestor cannot be resolved. Keep
         # the written path as a lexical absolute path instead of failing.
         lexical = Path(file)
