@@ -326,10 +326,34 @@ def private_cache_dir(path: Path, *, create: bool = True) -> Path | None:
     except (OSError, RuntimeError):
         return None
     if create:
-        try:
-            canonical.parent.mkdir(parents=True, exist_ok=True)
-        except OSError:
+        missing: list[Path] = []
+        ancestor = canonical.parent
+        while True:
+            try:
+                info = ancestor.lstat()
+            except FileNotFoundError:
+                missing.append(ancestor)
+                parent = ancestor.parent
+                if parent == ancestor:
+                    return None
+                ancestor = parent
+                continue
+            except OSError:
+                return None
+            if not stat.S_ISDIR(info.st_mode):
+                return None
+            break
+        if not _ancestor_chain_is_private(ancestor / canonical.name):
             return None
+        for directory in reversed(missing):
+            try:
+                directory.mkdir(mode=_CACHE_DIR_MODE)
+            except FileExistsError:
+                pass
+            except OSError:
+                return None
+            if _private_directory(directory, create=False) is None:
+                return None
     if not _ancestor_chain_is_private(canonical):
         return None
     validated = _private_directory(canonical, create=create)

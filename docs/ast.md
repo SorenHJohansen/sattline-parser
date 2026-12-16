@@ -416,16 +416,19 @@ for consumers that already hold a binding. See [graphics.md](graphics.md).
 
 `InteractProperties.body` is `list[InteractBodyEntry] | None`, in source order.
 `InteractBodyEntry` is the closed union of what a body line can produce:
-`int` for `Layer_`, `Tail` for a literal or a bound/computed tail, `Alignment`
-for `LeftAligned`/`CenterAligned`/`RightAligned`, and the typed clauses (`EnableClause`,
-`AssignClause`, `FlagClause`, `TailedClause`, `ColourSpec`, `PickButton`,
-`ScaleSelector`). Preserved comments are `CodeComment` values. No Lark tree
-reaches a caller, so a consumer reads body entries directly instead of
-unwrapping a grammar node.
+`int` or `LayerInfo` for `Layer_`, `Tail` for a literal or a bound/computed
+tail, `Alignment` for `LeftAligned`/`CenterAligned`/`RightAligned`, and the
+typed clauses (`EnableClause`, `AssignClause`, `FlagClause`, `TailedClause`,
+`ColourSpec`, `PickButton`, `ScaleSelector`). Preserved comments are
+`CodeComment` values. No Lark tree reaches a caller, so a consumer reads body
+entries directly instead of unwrapping a grammar node.
 
-The `Layer_` entry is a plain `int`, while a literal body value keeps the
-span-carrying `IntLiteral` the token coerces to. The two are different
-constructs, and `type(entry) is int` is how a reader tells them apart.
+A `Layer_` entry is a plain `int` when its value was not clamped, and a
+`LayerInfo` when the source literal was clamped; `LayerInfo` is an `IntLiteral`
+subclass that keeps the span, `clamped` flag, and written text. An ordinary
+literal body value keeps the span-carrying `IntLiteral` the token coerces to
+and is not a `LayerInfo`, so `isinstance(entry, LayerInfo)` or `type(entry) is
+int` identifies a layer entry and distinguishes it from a literal body value.
 
 `InteractObject.type` is the interactor keyword exactly as written: the grammar
 accepts the fixed spellings `ComBut_`, `OptBut_`, `CheckBox_`, `TextBox_`,

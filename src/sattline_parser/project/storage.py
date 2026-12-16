@@ -386,7 +386,7 @@ class _InventoryBuilder:
         self._code_blocks: list[ExpandedCodeBlock] = []
         self._walked_code: dict[int, tuple[FuncCall | Assignment, ...]] = {}
         self._tasks: list[_ModuleTask] = []
-        self._limit_unresolved: set[str] = set()
+        self._limit_unresolved: set[tuple[str, str]] = set()
 
     def build(self) -> StorageExpansion:
         for unit in self._units:
@@ -540,9 +540,10 @@ class _InventoryBuilder:
         kind: str,
         detail: str,
     ) -> None:
-        if kind in self._limit_unresolved:
+        limit_key = (runtime.runtime_unit.unit_key, kind)
+        if limit_key in self._limit_unresolved:
             return
-        self._limit_unresolved.add(kind)
+        self._limit_unresolved.add(limit_key)
         self._add_unresolved(
             runtime,
             path=path,

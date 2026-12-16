@@ -74,9 +74,10 @@ _COLLECTION_ROLES: Final[frozenset[str]] = frozenset(
     {"none", "collection", "element", "index", "count", "key", "result"}
 )
 
-#: Every datatype a signature may name: a scalar, a declared builtin record, or
-#: the explicit ``AnyType`` wildcard. A name outside this set is a typo or an
-#: unmodelled type, and the validator could never satisfy it.
+#: Every datatype a signature may name: a declared builtin scalar, record, or
+#: system datatype, or the explicit ``AnyType`` wildcard. A name outside this
+#: set is a typo or an unmodelled type, and the validator could never satisfy
+#: it.
 _KNOWN_DATATYPES: Final[frozenset[str]] = frozenset(
     name.casefold() for name in (*BUILTIN_DECLARED_DATATYPE_NAMES, "AnyType")
 )
@@ -191,11 +192,11 @@ def _validate_additional_sources(value: JsonValue | None) -> list[JsonObject]:
 
 
 def _validate_datatype(owner: str, value: JsonValue | None, where: str) -> str:
-    """Reject a datatype name no scalar, declared record, or ``AnyType`` covers."""
+    """Reject a datatype name not in the declared builtin set or ``AnyType``."""
     text = _require_non_empty_string(value, f"{owner}: {where} is missing")
     _require(
         text.casefold() in _KNOWN_DATATYPES,
-        f"{owner}: {where} {text!r} is not a scalar, a declared builtin record, or AnyType",
+        f"{owner}: {where} {text!r} is not a declared builtin datatype or AnyType",
     )
     return text
 

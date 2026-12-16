@@ -248,7 +248,7 @@ jobs:
       - name: Audit pinned build backend requirements
         shell: bash
         run: |
-          printf 'setuptools==82.0.1\nwheel==0.48.0\n' > build-requirements.txt
+          printf 'setuptools==84.1.0\nwheel==0.48.0\n' > build-requirements.txt
           uv run --no-sync pip-audit -r build-requirements.txt
 
   build-package:
@@ -309,7 +309,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.12.16", "3.14.11"]
+        python-version: ["3.12.10", "3.14.11"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -464,7 +464,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12.16", "3.14.11"]
+        python-version: ["3.12.10", "3.14.11"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

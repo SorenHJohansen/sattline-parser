@@ -80,6 +80,7 @@ __all__ = [
     "IfStmt",
     "IntLiteral",
     "InteractObject",
+    "LayerInfo",
     "MappingSource",
     "ModuleCode",
     "ModuleDef",
