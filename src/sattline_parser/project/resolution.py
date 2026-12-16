@@ -9,10 +9,10 @@ definition through a transitive dependency.
 One selector serves module types, records, reachability, cycle analysis, and
 validation. A selected result carries the definition, its owning unit key, the
 supplying dependency entry when an external dependency supplied it, and an
-explicit status: ``FOUND``, ``MISSING``, or ``PRIVATE``. Privacy filters a
-direct reference from another unit, but a public wrapper can still invoke and
-export its own private child because the wrapper's reference is resolved in its
-defining unit.
+explicit status: ``FOUND``, ``MISSING``, or ``PRIVATE`` when a caller supplies
+a privacy predicate. The built-in module-type resolver does not filter the
+``PRIVATE_`` declaration marker: it records the marker as metadata, while a
+reference resolves through ordered direct visibility.
 """
 
 from __future__ import annotations
@@ -255,13 +255,12 @@ def moduletype_resolver(
     dependency_entries: DependencyEntryInput | None = None,
     root_definitions: Sequence[ModuleTypeDef] = (),
 ) -> DefinitionResolver[ModuleTypeDef]:
-    """A resolver over module-type definitions with direct privacy."""
+    """A resolver over module-type definitions in ordered direct visibility."""
     return DefinitionResolver(
         programs=programs,
         lookup_dependencies=lookup_dependencies,
         definitions_of=lambda program: unit_declarations(program.code)[1],
         name_of=lambda definition: definition.name,
-        is_private=lambda definition: definition.is_private,
         namespace=DefinitionNamespace.MODULETYPE,
         dependency_entries=dependency_entries,
         root_definitions=root_definitions,

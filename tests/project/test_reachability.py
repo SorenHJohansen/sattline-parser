@@ -193,7 +193,7 @@ def test_invoked_moduletypes_resolves_only_direct_dependencies() -> None:
     assert invoked_moduletypes(direct, ["main"]) == {"base": {fold_identifier("BaseType")}}
 
 
-def test_invoked_moduletypes_refuses_a_private_type_from_another_unit() -> None:
+def test_invoked_moduletypes_reaches_a_private_marked_type_from_another_unit() -> None:
     secret = ModuleTypeDef(name="SecretType", is_private=True)
     programs = {
         "main": _program(
@@ -204,7 +204,7 @@ def test_invoked_moduletypes_refuses_a_private_type_from_another_unit() -> None:
         "Lib": _program("Lib", moduletypes=(secret,)),
     }
 
-    assert invoked_moduletypes(programs, ["main"]) == {}
+    assert invoked_moduletypes(programs, ["main"]) == {"Lib": {fold_identifier("SecretType")}}
 
 
 def test_invoked_moduletypes_allows_a_unit_its_own_private_type() -> None:

@@ -25,15 +25,19 @@ from sattline_parser.models.ast_model import SourceSpan
 from .resolution import DefinitionNamespace
 
 __all__ = [
+    "AccessMode",
+    "AccessRole",
     "ArgumentKind",
     "CallArgumentFact",
     "CallKind",
+    "IndexFamily",
     "ModuleNode",
     "ModuleNodeKind",
     "ModuleTree",
     "OrderedMergeEntry",
     "OrderedMergeView",
     "ReferenceOrigin",
+    "ResolvedAccess",
     "ResolvedCall",
     "ResolvedDefinition",
     "ResolvedReference",
@@ -68,6 +72,7 @@ class UnresolvedReason(StrEnum):
     UNKNOWN_FIELD = "unknown-field"
     UNKNOWN_DATATYPE = "unknown-datatype"
     UNKNOWN_RULE = "unknown-rule"
+    MODULE_TYPE_CYCLE = "module-type-cycle"
 
 
 class ReferenceOrigin(StrEnum):
@@ -75,6 +80,41 @@ class ReferenceOrigin(StrEnum):
 
     SOURCE = "source"
     GRAPHICS = "graphics"
+
+
+class IndexFamily(StrEnum):
+    """One lazily built family of resolved project index facts."""
+
+    DEFINITIONS = "definitions"
+    REFERENCES = "references"
+    CALLS = "calls"
+    MODULE_TREES = "module-trees"
+    ACCESSES = "accesses"
+    STORAGE = "storage"
+    SEMANTIC_FACTS = "semantic-facts"
+    INSTANTIATION = "instantiation"
+    PARAMETER_BINDINGS = "parameter-bindings"
+
+
+class AccessRole(StrEnum):
+    """The resolved read or write role of one reference occurrence."""
+
+    READ = "read"
+    WRITE = "write"
+    READ_WRITE = "read-write"
+    OUTPUT_ARGUMENT = "output-argument"
+    MAPPING_TARGET = "mapping-target"
+    MAPPING_SOURCE = "mapping-source"
+    STATE_READ = "state-read"
+    GRAPHICS_REFERENCE = "graphics-reference"
+
+
+class AccessMode(StrEnum):
+    """The data direction of one resolved access."""
+
+    READ = "read"
+    WRITE = "write"
+    READ_WRITE = "read-write"
 
 
 class CallKind(StrEnum):
@@ -168,6 +208,26 @@ class ResolvedReference:
     target_key: str | None
     unresolved_reason: UnresolvedReason | None
     origin: ReferenceOrigin = ReferenceOrigin.SOURCE
+    access_role: AccessRole = AccessRole.READ
+    access_mode: AccessMode | None = None
+
+    @property
+    def role(self) -> AccessRole:
+        """The resolved access role, defaulting to a plain read."""
+        return self.access_role
+
+    @property
+    def mode(self) -> AccessMode:
+        """The access direction implied by the role and explicit mode."""
+        if self.access_mode is not None:
+            return self.access_mode
+        if self.access_role in {AccessRole.WRITE, AccessRole.MAPPING_TARGET}:
+            return AccessMode.WRITE
+        if self.access_role is AccessRole.READ_WRITE:
+            return AccessMode.READ_WRITE
+        if self.access_role is AccessRole.OUTPUT_ARGUMENT:
+            return AccessMode.WRITE
+        return AccessMode.READ
 
     @property
     def name(self) -> str:
@@ -188,6 +248,55 @@ class ResolvedReference:
     def resolved(self) -> bool:
         """Whether a declaration key was selected."""
         return self.target_key is not None
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedAccess:
+    """One resolved reference with its read, write, or mapping role."""
+
+    owner: str
+    program: str
+    source: str
+    file: str | None
+    library: str | None
+    module_path: tuple[str, ...]
+    kind: SymbolKind
+    text: str
+    state: str | None
+    role: AccessRole
+    mode: AccessMode
+    line: int
+    column: int
+    length: int
+    span: SourceSpan | None
+    target_key: str | None
+    unresolved_reason: UnresolvedReason | None
+    origin: ReferenceOrigin = ReferenceOrigin.SOURCE
+
+    @property
+    def name(self) -> str:
+        """The written reference text, matching the reference query field."""
+        return self.text
+
+    @property
+    def module_context(self) -> str:
+        """The access's module path joined for display."""
+        return ".".join(self.module_path)
+
+    @property
+    def offset(self) -> int:
+        """The source offset of the access span, or ``-1`` when absent."""
+        return -1 if self.span is None else self.span.start
+
+    @property
+    def resolved(self) -> bool:
+        """Whether a declaration key was selected."""
+        return self.target_key is not None
+
+    @property
+    def access_role(self) -> AccessRole:
+        """Alias for :attr:`role`."""
+        return self.role
 
 
 @dataclass(frozen=True, slots=True)

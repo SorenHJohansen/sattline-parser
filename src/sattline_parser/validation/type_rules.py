@@ -186,7 +186,11 @@ def mapped_variable_outcome(
     formal: ScalarDatatype | str | None,
     actual: ScalarDatatype | str | None,
 ) -> TypeOutcome:
-    """Typed variable mapping table: equal resolved types in both directions."""
+    """Typed variable mapping table.
+
+    Equal resolved types accept in both directions, and the native string
+    families are value-compatible with one another.
+    """
     if formal is None or actual is None:
         return TypeOutcome.UNPROVEN
     if _is_anytype(formal) or _is_anytype(actual):
@@ -196,6 +200,8 @@ def mapped_variable_outcome(
     if normalized_formal is None or normalized_actual is None:
         return TypeOutcome.UNPROVEN
     if _same_type(normalized_formal, normalized_actual):
+        return TypeOutcome.ACCEPT
+    if _is_string(normalized_formal) and _is_string(normalized_actual):
         return TypeOutcome.ACCEPT
     return TypeOutcome.REJECT
 

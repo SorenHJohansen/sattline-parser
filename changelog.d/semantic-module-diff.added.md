@@ -1,0 +1,1 @@
+- **Semantic module diff.** The parser-core `sattline_parser.diff` module snapshots module paths with semantic fingerprints and reports added, removed, changed, and unchanged modules. `sattline diff --semantic` exposes this comparison in text and JSON, with repeatable `--module` path filters and a `null` semantic result when a side does not parse.

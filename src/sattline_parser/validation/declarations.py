@@ -424,7 +424,6 @@ def check_type_references(
     *,
     external_datatypes: Sequence[DataType] = (),
     external_moduletype_defs: Sequence[ModuleTypeDef] = (),
-    private_moduletypes: Sequence[str] = (),
 ) -> None:
     """Check only declaration type bindings owned by this picture."""
     local_datatypes, local_moduletypes = unit_declarations(bp)
@@ -438,7 +437,6 @@ def check_type_references(
             records[key] = record
         local_record_keys.add(key)
     moduletypes = {fold_identifier(item.name) for item in (*external_moduletype_defs, *local_moduletypes)}
-    private_names = {fold_identifier(name) for name in private_moduletypes}
 
     def variables(items: list[Variable]) -> None:
         for variable in items:
@@ -458,28 +456,16 @@ def check_type_references(
         if isinstance(child, ModuleTypeInstance):
             folded_name = fold_identifier(child.moduletype_name)
             if folded_name not in moduletypes:
-                if folded_name in private_names:
-                    errors.append(
-                        Diagnostic(
-                            code=DiagnosticCode.PRIVATE_MODULETYPE_INVOCATION,
-                            message=(
-                                f"Module type {child.moduletype_name!r} is private to its defining unit "
-                                "and cannot be invoked directly from another unit"
-                            ),
-                            span=child.header.declaration_span,
-                        )
+                errors.append(
+                    Diagnostic(
+                        code=DiagnosticCode.UNKNOWN_MODULETYPE_NAME,
+                        message=(
+                            f"Module type {child.moduletype_name!r} is neither declared in this file "
+                            "nor visible from a loaded dependency"
+                        ),
+                        span=child.header.declaration_span,
                     )
-                else:
-                    errors.append(
-                        Diagnostic(
-                            code=DiagnosticCode.UNKNOWN_MODULETYPE_NAME,
-                            message=(
-                                f"Module type {child.moduletype_name!r} is neither declared in this file "
-                                "nor visible from a loaded dependency"
-                            ),
-                            span=child.header.declaration_span,
-                        )
-                    )
+                )
         else:
             pending.extend(reversed(child.submodules))
 

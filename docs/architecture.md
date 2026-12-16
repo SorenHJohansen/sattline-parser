@@ -35,6 +35,7 @@ flowchart TB
         SOURCE_IO["source_io.py"]
         TRANSFORMER["transformer/"]
         MODELS["models/"]
+        DIFF["diff.py"]
         ERRORS["errors.py"]
     end
 
@@ -68,12 +69,14 @@ flowchart TB
     INIT --> GRAMMAR
     INIT -.->|lazy first access| PROJECT
     API --> SOURCE_IO
+    API --> DIFF
     API --> ERRORS
     API --> PREPROCESS
     API --> VALIDATION
     API --> MODELS
     API --> TRANSFORMER
     API --> SOURCE_DOC
+    DIFF --> MODELS
     ASTSURF --> MODELS
     TYPEFACTS --> MODELS
     TYPEFACTS --> VALIDATION
@@ -132,18 +135,20 @@ The important import-direction rules:
   `unit_names.py` holds the shared bare unit-name rule, and `resolution.py`
   provides the ordered definition selector used by `scope.py`, `reachability.py`,
   `index.py`, and the project view. `index.py` builds the resolved project index
-  once from the immutable snapshot using that shared resolver and the
-  `ScopeBuilder`; `introspection.py` holds the resolved fact and module-tree
-  value types, `storage.py` expands concrete module instances and recursive
-  storage, and `instance_semantics.py` specializes module-type call facts. The
-  package imports parser-core modules such as `source_io.parse_source_bytes`
-  and `validation.validate_basepicture`. It never imports `api`.
-- `api.py` re-exports `source_io`, `errors`, `preprocessing`, and `validation`,
-  and owns `parse_and_validate`, the one entry point that composes parsing with
-  the validator. `source_io` therefore stays parse-only and never imports the
-  validation layer. The top-level package resolves the graphics entry points
-  from the project layer lazily, so importing `sattline_parser.api` does not
-  load `project/`.
+  lazily by family from the immutable snapshot using that shared resolver and
+  the `ScopeBuilder`; `introspection.py` holds the resolved fact, access-role,
+  and module-tree value types, `storage.py` expands concrete module instances
+  and recursive storage under target scopes and budgets, `instantiation.py`
+  builds static and concrete instantiation graphs, and `instance_semantics.py`
+  specializes module-type call facts. The package imports parser-core modules
+  such as `source_io.parse_source_bytes` and
+  `validation.validate_basepicture`. It never imports `api`.
+- `api.py` re-exports `source_io`, `diff`, `errors`, `preprocessing`, and
+  `validation`, and owns `parse_and_validate`, the one entry point that composes
+  parsing with the validator. `source_io` therefore stays parse-only and never
+  imports the validation layer. The top-level package resolves the graphics
+  entry points from the project layer lazily, so importing
+  `sattline_parser.api` does not load `project/`.
 - `ast.py` is a façade over `models/`: every node, clause, tail, and walker
   name crosses one import door, and it depends on nothing above `models/`.
 - `types.py` is a façade over the pure type facts in `validation/typing.py`.
@@ -172,7 +177,8 @@ The important import-direction rules:
 | `src/sattline_parser/__version__.py` | Calendar package version | You cut a release |
 | `src/sattline_parser/__main__.py` | `python -m sattline_parser` entry point | You change module invocation |
 | `src/sattline_parser/_cache_security.py` | Private cache directory checks and platform-specific cache security | You change cache privacy or Windows ACL handling |
-| `src/sattline_parser/api.py` | Public façade over `source_io`, `errors`, `models`, `transformer`, and `validation`; owns `parse_and_validate` | You add a public parse or validation entry point |
+| `src/sattline_parser/api.py` | Public façade over `source_io`, `diff`, `errors`, `models`, `transformer`, and `validation`; owns `parse_and_validate` | You add a public parse, diff, or validation entry point |
+| `src/sattline_parser/diff.py` | Semantic module-path snapshots and diff over `semantic_fingerprint` | You change module-path semantic comparison |
 | `src/sattline_parser/ast.py` | Supported AST surface: every node, clause, tail, and the walker | You import or document the model |
 | `src/sattline_parser/types.py` | Public scalar type facts and literal inference | You import a type fact in a consumer |
 | `src/sattline_parser/serialization.py` | JSON-friendly data for the model | You export AST data |
@@ -216,6 +222,7 @@ The important import-direction rules:
 | `src/sattline_parser/project/graphics_bindings.py` | Binding scanner, typed literal parsing, expression keyword tokenising, payload position maps | You change binding payloads or expression parsing |
 | `src/sattline_parser/project/graphics_paths.py` | Graphical module navigation grammar, resolver, candidates, and dependency facts | You change module path navigation |
 | `src/sattline_parser/project/graphics_parsing.py` | Sequential graphics companion records and picture targets | You change record parsing |
+| `src/sattline_parser/project/instantiation.py` | Static module-type and concrete expanded instantiation graph value types and builders | You change instantiation graph semantics |
 | `src/sattline_parser/project/dependencies.py` | Raw dependency entries, effective lookup order, positions, duplicate and normalization facts | You change dependency declaration semantics |
 | `src/sattline_parser/project/unit_names.py` | Shared bare unit-name validation without filesystem checks | You change what a unit name may contain |
 | `src/sattline_parser/project/resolution.py` | Ordered definition selection, privacy status, and direct-visibility lookup maps | You change definition ownership or lookup order |
@@ -224,7 +231,7 @@ The important import-direction rules:
 | `src/sattline_parser/project/assembler.py` | Registry entries, origins, companions | You change what a loaded unit carries |
 | `src/sattline_parser/project/scope.py` | Validation scope, datecode conflicts, module-type recursion | You change a project-level rule |
 | `src/sattline_parser/project/identity.py` | Language and filesystem identity types | You compare a name or a path |
-| `src/sattline_parser/project/index.py` | Resolved project index, definitions, references, calls, target views, ordered merge view, module trees | You answer a project introspection query |
+| `src/sattline_parser/project/index.py` | Lazy resolved project index families, definitions, references, calls, access roles, target views, ordered merge view, module trees, instantiation graphs, parameter bindings | You answer a project introspection query |
 | `src/sattline_parser/project/introspection.py` | Resolved index fact and module-tree value types | You consume resolved definitions, references, calls, or module nodes |
 | `src/sattline_parser/project/semantic_facts.py` | Journal and event semantic call relationships over resolved records, offsets, aliases, and journal identities | You change journal or event facts |
 | `src/sattline_parser/project/storage.py` | Expanded module instances, recursive record storage, effective storage identities and modifiers, aliases, and unresolved coverage | You change storage expansion or OpSave inventory facts |

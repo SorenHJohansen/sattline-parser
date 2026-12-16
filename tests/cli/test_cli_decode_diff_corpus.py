@@ -367,3 +367,127 @@ def test_corpus_stays_in_process_in_a_daemonic_parent(
     assert main(["corpus", str(tmp_path), "--jobs", "2", "--json"]) == ExitCode.OK
     payload = json.loads(capsys.readouterr().out)
     assert payload["files"] == 2
+
+
+_CHILD_SEQUENCE = (
+    "   ModuleCode\n"
+    "      SEQUENCE Inner COORD 0.0, 0.0 OBJSIZE 1.0, 1.0\n"
+    "         SEQINITSTEP Init\n"
+    "         SEQTRANSITION Tr WAIT_FOR {condition}\n"
+    "      ENDSEQUENCE\n"
+)
+
+
+def _source_with_child(condition: str) -> str:
+    root = "ModuleDef\nClippingBounds"
+    return VALID_SOURCE.replace(
+        root, _NESTED_CHILD.format(code_block=_CHILD_SEQUENCE.format(condition=condition)) + root
+    )
+
+
+def test_diff_semantic_reports_body_change_and_ignores_comments(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = write_source(tmp_path, "Old.s", VALID_SOURCE)
+    new = write_source(tmp_path, "New.s", VALID_SOURCE.replace("Flag: boolean := False;", "Flag: boolean := True;"))
+
+    assert main(["diff", str(old), str(new)]) == ExitCode.OK
+    assert capsys.readouterr().out.strip() == "no differences"
+
+    assert main(["diff", str(old), str(new), "--semantic", "--json"]) == ExitCode.FINDINGS
+    payload = json.loads(capsys.readouterr().out)
+    semantic = payload["semantic"]
+    assert semantic["changed"] is True
+    assert semantic["added"] == []
+    assert semantic["removed"] == []
+    [entry] = semantic["changed_entries"]
+    assert entry["path"] == ["Sample"]
+    assert entry["display_path"] == "Sample"
+    assert entry["kind"] == "root"
+    assert entry["change"] == "changed"
+    assert isinstance(entry["old_fingerprint"], str)
+    assert isinstance(entry["new_fingerprint"], str)
+    assert len(entry["old_fingerprint"]) == 64
+    assert entry["old_fingerprint"] != entry["new_fingerprint"]
+
+    assert main(["diff", str(old), str(new), "--by-module"]) == ExitCode.FINDINGS
+    assert "~ Sample [root]" in capsys.readouterr().out
+
+    commented = write_source(tmp_path, "Commented.s", VALID_SOURCE.replace("(*BasePicture*)", "(*Changed comment*)"))
+    assert main(["diff", str(old), str(commented), "--semantic", "--json"]) == ExitCode.OK
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["semantic"]["changed"] is False
+    assert len(payload["semantic"]["unchanged"]) == 1
+
+
+def test_diff_semantic_text_reports_added_removed_and_skips_unchanged(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plain = write_source(tmp_path, "Plain.s", VALID_SOURCE)
+    with_child = write_source(tmp_path, "Child.s", _source_with_child("True"))
+
+    assert main(["diff", str(plain), str(with_child), "--semantic"]) == ExitCode.FINDINGS
+    out = capsys.readouterr().out
+    assert "~ Sample [root]" in out
+    assert "+ Sample.Child [module]" in out
+
+    assert main(["diff", str(with_child), str(plain), "--semantic"]) == ExitCode.FINDINGS
+    assert "- Sample.Child [module]" in capsys.readouterr().out
+
+    changed_root = write_source(
+        tmp_path, "Changed.s", _source_with_child("True").replace("Flag: boolean := False;", "Flag: boolean := True;")
+    )
+    assert main(["diff", str(with_child), str(changed_root), "--semantic"]) == ExitCode.FINDINGS
+    out = capsys.readouterr().out
+    assert "~ Sample [root]" in out
+    assert "Sample.Child" not in out
+
+
+def test_diff_semantic_module_filter_and_usage(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    old = write_source(tmp_path, "Old.s", _source_with_child("True"))
+    new = write_source(tmp_path, "New.s", _source_with_child("False"))
+
+    assert main(["diff", str(old), str(new)]) == ExitCode.OK
+    assert capsys.readouterr().out.strip() == "no differences"
+
+    assert main(["diff", str(old), str(new), "--semantic", "--module", "Child", "--json"]) == ExitCode.FINDINGS
+    payload = json.loads(capsys.readouterr().out)
+    semantic = payload["semantic"]
+    assert semantic["changed"] is True
+    assert [entry["path"] for entry in semantic["changed_entries"]] == [["Sample", "Child"]]
+
+    assert main(["diff", str(old), str(new), "--semantic", "--module", "Sample//Child"]) == ExitCode.FINDINGS
+    assert "~ Sample.Child [module]" in capsys.readouterr().out
+
+    assert main(["diff", str(old), str(new), "--semantic", "--module", "Missing", "--json"]) == ExitCode.OK
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["semantic"]["changed"] is False
+    assert payload["semantic"]["entries"] == []
+
+    assert main(["diff", str(old), str(new), "--module", "Child"]) == ExitCode.USAGE
+    assert "--module can only be used with --semantic" in capsys.readouterr().err
+
+    assert main(["diff", str(old), str(new), "--semantic", "--module", " . "]) == ExitCode.USAGE
+    assert "non-empty module path" in capsys.readouterr().err
+
+
+def test_diff_semantic_is_null_when_a_side_does_not_parse(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    old = write_source(tmp_path, "Old.s", VALID_SOURCE)
+    broken = write_source(tmp_path, "Broken.s", '"only one header"\n')
+
+    assert main(["diff", str(old), str(broken), "--semantic", "--json"]) == ExitCode.FINDINGS
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["semantic"] is None
+    assert payload["new"]["parsed"] is False
+
+    assert main(["diff", str(old), str(broken), "--semantic"]) == ExitCode.FINDINGS
+    out = capsys.readouterr().out
+    assert "does not parse" in out
+    assert "[root]" not in out
+
+    bad_bytes = tmp_path / "BadBytes.s"
+    bad_bytes.write_bytes(b"\x81")
+    assert main(["diff", str(bad_bytes), str(old), "--semantic", "--json"]) == ExitCode.FINDINGS
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["semantic"] is None
+    assert payload["old"]["parsed"] is False

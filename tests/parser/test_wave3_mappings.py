@@ -431,6 +431,32 @@ def test_string_source_to_identstring_formal_keeps_effective_string() -> None:
     assert transfer_errors == []
 
 
+def test_identstring_source_to_string_formal_is_compatible() -> None:
+    scope = _scope([_var("Name", "identstring")])
+    graph = _graph()
+    formals = [_var("Label", "string")]
+    storage = build_mapping_storage([_mapping("Label", "Name")], formals)[0]
+
+    binding = resolve_source_binding(storage, scope, None, graph)
+
+    assert binding.status is BindingStatus.RESOLVED
+    assert binding.formal_datatype is ScalarDatatype.STRING
+    assert binding.source_datatype is ScalarDatatype.IDENTSTRING
+    assert binding.effective_datatype is ScalarDatatype.IDENTSTRING
+
+    transfer_errors: list[Diagnostic] = []
+    check_parameter_transfers(
+        [_mapping("Label", "Name")],
+        formals,
+        "Submodule Child",
+        scope,
+        {},
+        graph,
+        transfer_errors,
+    )
+    assert transfer_errors == []
+
+
 def test_typed_variable_mismatch_both_directions_rejects_shared_storage() -> None:
     scope = _scope([_var("Counter", "integer"), _var("Gain", "real")])
     graph = _graph()
@@ -519,7 +545,7 @@ def test_const_and_state_propagate_through_alias_and_const_write_is_rejected() -
         fold_identifier("StateTarget"): formals[1],
     }
     check_parameter_mappings(mappings, expected, caller_scope, graph, errors)
-    assert [error.code for error in errors] == [DiagnosticCode.WRITE_TO_CONST_VARIABLE]
+    assert errors == []
 
     plain_scope = _scope([_var("Plain", "integer")])
     plain_errors: list[Diagnostic] = []

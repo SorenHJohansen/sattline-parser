@@ -8,6 +8,9 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
 
+from sattline_parser.api import PARSE_FAILURES, describe_parse_error
+
+from ...project.errors import ProjectLoadError
 from ...project.formats import (
     ALL_DEPS_EXTENSIONS,
     ALL_DISTRIBUTION_EXTENSIONS,
@@ -15,7 +18,7 @@ from ...project.formats import (
 )
 from ...validation.rules import RuleStatus, UnknownRuleError, require_rule
 from .._errors import CliError
-from .._findings import Finding
+from .._findings import PROJECT_LOAD_RULE, Finding, bounded_message
 from .._json import SCHEMA_PREFIX, dumps
 from .._sarif import sarif_json
 from .._text import sanitize_text
@@ -37,6 +40,7 @@ __all__ = [
     "finding_fields",
     "non_negative_int",
     "positive_int",
+    "project_load_failure_finding",
     "reject_companion",
     "require_companion",
     "require_plain_output",
@@ -64,6 +68,31 @@ def _namespace_limit(args: argparse.Namespace, name: str) -> int | None:
     """Read an optional integer option from an argparse namespace."""
     value: object = vars(args).get(name)
     return value if isinstance(value, int) else None
+
+
+def project_load_failure_finding(exc: ProjectLoadError) -> Finding:
+    """Describe a project load failure as the CLI finding shape.
+
+    The wrapper carries the artifact path and the failing source line; the
+    cause is the parse failure, so its sentence, line, column, and hint describe
+    what is wrong in the source.
+    """
+    message = bounded_message(f"cannot load project: {exc}")
+    file = str(exc.path) if exc.path is not None else None
+    cause = exc.__cause__
+    if not isinstance(cause, PARSE_FAILURES):
+        return Finding(severity="error", message=message, rule=PROJECT_LOAD_RULE, file=file)
+    details = describe_parse_error(cause)
+    return Finding(
+        severity="error",
+        message=bounded_message(f"{message}: {details.sentence}") if details.sentence else message,
+        rule=PROJECT_LOAD_RULE,
+        file=file,
+        line=details.line,
+        column=details.column,
+        hint=bounded_message(details.hint) if details.hint is not None else None,
+        source_line=exc.source_line,
+    )
 
 
 def _input_name(target: str, stdin_name: str | None) -> str:

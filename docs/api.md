@@ -44,7 +44,7 @@ JSON-friendly data.
 | `parse_source_text` | both | `(src, *, parser=None, transformer=None, debug=None, source_path=None, log_failures=True)` | `BasePicture` |
 | `parse_source_file` | both | `(code_path, *, parser=None, transformer=None, debug=None, log_failures=True)` | `BasePicture` |
 | `parse_source_bytes` | both | `(raw_bytes, *, parser=None, transformer=None, debug=None, source_path=None, log_failures=True)` | `BasePicture` |
-| `parse_and_validate` | both | same options as `parse_source_text`, plus `external_datatypes=()`, `external_moduletype_defs=()`, `allow_unresolved_external_datatypes=False` | `(BasePicture, tuple[Diagnostic, ...])` |
+| `parse_and_validate` | both | same options as `parse_source_text`, plus `external_datatypes=()`, `external_moduletype_defs=()`, `allow_unresolved_external_datatypes=False`, `rules=None` | `(BasePicture, tuple[Diagnostic, ...])` |
 | `create_parser` | both | `()` | `Lark` |
 | `build_lark_parser` | `api` | `(*, start="start", propagate_positions=True)` | `Lark` |
 | `describe_parse_error` | both | `(exc, source_text=None, *, source_document=None)` | `ParseErrorDetails`; with `source_text=None` the position is kept and no excerpt is produced |
@@ -114,7 +114,9 @@ splitter. A trailing terminator produces a final empty line.
 
 | Name | Signature summary | Returns |
 | --- | --- | --- |
-| `validate_basepicture` | `(bp, *, external_datatypes=(), external_moduletype_defs=(), allow_unresolved_external_datatypes=False, private_moduletypes=(), check_depth=True)` | `tuple[Diagnostic, ...]` |
+| `validate_basepicture` | `(bp, *, external_datatypes=(), external_moduletype_defs=(), allow_unresolved_external_datatypes=False, check_depth=True, rules=None, owner_of=None, record_resolver=None)` | `tuple[Diagnostic, ...]`; `rules` filters active rule ids or enum names and `None` keeps every rule; `owner_of` and `record_resolver` keep nested record field types owner-aware |
+| `filter_diagnostics` | `(diagnostics, rules)` | `tuple[Diagnostic, ...]` from `sattline_parser.validation.rules`; `None` returns all diagnostics unchanged |
+| `semantic_diff`, `module_snapshots`, `module_fingerprints` | see [ast.md](ast.md#semantic-fingerprint-and-node-kinds) | parser-core semantic module diff API, also exported from `sattline_parser.diff` and the top-level package |
 | `Diagnostic` | dataclass `(code, message, span=None)` | value |
 | `DiagnosticCode` | `StrEnum` of stable `SL-V###` ids | value |
 
@@ -366,8 +368,9 @@ wheel, and the top-level package does not re-export them. Import
 | Dependencies | `DependencyDeclarations`, `DependencyEntry`, `DependencyNameProblem`, `MAX_DEPENDENCY_NAME_BYTES`, `parse_dependency_text`, `read_dependency_declarations` |
 | Resolution | `DefinitionNamespace`, `DefinitionResolver`, `DefinitionSelection`, `SelectionStatus`, `moduletype_resolver`, `datatype_resolver`, `resolve_program_key`, `lookup_dependencies_from_programs`, `dependency_entries_from_programs`, `dependency_entries_from_pairs` |
 | Identity | `UnitIdentity`, `ArtifactIdentity` |
-| Index | `ProjectIndex`, `TargetView`, `ResolvedDefinition`, `ResolvedReference`, `ResolvedCall`, `CallArgumentFact`, `CallKind`, `ArgumentKind`, `UnresolvedReason`, `ReferenceOrigin`, `OrderedMergeEntry`, `OrderedMergeView`, `ModuleTree`, `ModuleNode`, `ModuleNodeKind`, `SymbolKind`, `invoked_moduletypes` |
-| Storage expansion | `ExpandedModuleInstance`, `ResolvedParameterBinding`, `StorageInstanceKind`, `StorageInstanceStatus`, `StorageInventory`, `StorageLocation`, `StorageUnresolvedFact`, `StorageUnresolvedReason` |
+| Index | `ProjectIndex`, `IndexFamily`, `TargetView`, `ResolvedDefinition`, `ResolvedReference`, `ResolvedCall`, `ResolvedAccess`, `AccessRole`, `AccessMode`, `CallArgumentFact`, `CallKind`, `ArgumentKind`, `UnresolvedReason`, `ReferenceOrigin`, `OrderedMergeEntry`, `OrderedMergeView`, `ModuleTree`, `ModuleNode`, `ModuleNodeKind`, `SymbolKind`, `invoked_moduletypes` |
+| Instantiation | `ModuleInstantiationGraph`, `ModuleInstantiationNode`, `ModuleInstantiationEdge`, `ModuleInstantiationUnresolved`, `InstantiationNodeKind`, `InstantiationStatus` |
+| Storage expansion | `DEFAULT_STORAGE_BUDGET`, `StorageBudget`, `StorageExpansion`, `ExpandedModuleInstance`, `ResolvedParameterBinding`, `StorageInstanceKind`, `StorageInstanceStatus`, `StorageInventory`, `StorageLocation`, `StorageUnresolvedFact`, `StorageUnresolvedReason` |
 | Diagnostics | `LoadDiagnostic`, `LoadDiagnosticKind` |
 | Errors | `ProjectLoadError`, `StructuralProjectError`, `DependencyCycleError`, `ModuleTypeCycleError`, `ArtifactLoadError`, `DependencyNotFoundError`, `DependencyParseError` |
 | Discovery | `ProjectLookup`, `SourceIndex`, `ordered_lookup_bases`, `parse_search_path`, `read_dependency_names` |
@@ -404,14 +407,15 @@ reads the list in reverse. `parse_dependency_text` builds this model from
 sidecar text. `DefinitionResolver` selects definitions from a requester unit,
 name, namespace, and effective list. It checks an optional system root, the
 requester's own declaration, then ordered external units, returning a
-`DefinitionSelection` with `SelectionStatus` `FOUND`, `MISSING`, or `PRIVATE`,
-the definition, the owning unit key, and the supplying dependency entry. A
-first private match returns a private result without retrying later
-definitions, and multiple dependencies never raise an ambiguity error.
-`moduletype_resolver` and `datatype_resolver` build the shared resolvers;
-`lookup_dependencies_from_programs` derives effective direct dependency keys in
-lookup order; `resolve_program_key` resolves a spelling to the caller's key
-space. See [project.md](project.md#dependencies-and-direct-visibility).
+`DefinitionSelection` with `SelectionStatus` `FOUND`, `MISSING`, or `PRIVATE`
+when a caller supplies a privacy predicate, the definition, the owning unit key,
+and the supplying dependency entry. Multiple dependencies never raise an
+ambiguity error. `moduletype_resolver` and `datatype_resolver` build the shared
+resolvers; the module-type resolver records the `PRIVATE_` marker as metadata
+without filtering selection; `lookup_dependencies_from_programs` derives
+effective direct dependency keys in lookup order; `resolve_program_key`
+resolves a spelling to the caller's key space. See
+[project.md](project.md#dependencies-and-direct-visibility).
 
 `ProjectLoadError` and its subclasses expose `program`, `dependency`, `path`,
 and `source_line`. `path` is the artifact the failure is about, and
@@ -446,8 +450,7 @@ keys in lookup order; when omitted, the default derives them from each
 program's dependency declarations. `resolver` lets the loader share the
 `DefinitionResolver` it uses for validation and cycle analysis. Every reference
 is selected through the ordered direct resolver: optional system root,
-referencing unit, then its effective direct dependency list in lookup order, and
-a private definition is not invoked from another unit.
+referencing unit, then its effective direct dependency list in lookup order.
 `SattLineProject.invoked_moduletypes(targets=None)` runs the same walk over the
 project's own view keys, so a consumer does not have to rebuild that key space.
 It follows resolved dependency edges, including an alias spelling, through the
@@ -468,8 +471,8 @@ instances, full paths, kinds, origins, and synthetic `TypeDef:<name>` segments.
 `ProjectIndex.definitions_of`, `usages_of`, and `defined_names` accept an
 optional `kind=SymbolKind` filter. Builtin record fields reached from a
 reference resolve to stable builtin-field `ResolvedDefinition` values.
-Foreign private module types are excluded from visible and merged definition
-views with the same rules as the ordered resolver. See
+The `PRIVATE_` declaration marker is preserved as metadata and does not exclude
+a definition from visible or merged views. See
 [project.md](project.md#target-view-and-ordered-merge) and
 [project.md](project.md#module-tree).
 

@@ -159,16 +159,20 @@ def _aggregate_sections(sections: list[ModuleSection]) -> _SectionFields:
     if len(modulecode_sections) == 1 and modulecode_sections[0] is not None:
         modulecode = modulecode_sections[0]
     elif modulecode_sections:
+        items: list[Sequence | Equation] = []
         sequences: list[Sequence] = []
         equations: list[Equation] = []
         for code in modulecode_sections:
             if code is None:
                 continue
+            if code.items:
+                items.extend(code.items)
             if code.sequences:
                 sequences.extend(code.sequences)
             if code.equationblocks:
                 equations.extend(code.equationblocks)
         modulecode = ModuleCode(
+            items=items if items else None,
             sequences=sequences if sequences else None,
             equationblocks=equations if equations else None,
         )

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from sattline_parser.api import parse_source_text
+from sattline_parser.models.ast_model import DataType
 from sattline_parser.project import (
     DependencyCycleError,
     DependencyNotFoundError,
@@ -24,6 +25,7 @@ from sattline_parser.project import scope as scope_module
 from sattline_parser.project._cycles import cycle_key, dependency_cycles, first_cycle
 from sattline_parser.project.loader import ProjectLoader
 from sattline_parser.project.models import SattLineProgram
+from sattline_parser.project.resolution import dependency_entries_from_programs
 from sattline_parser.project.scope import ProjectValidator
 
 from ._support import write_file
@@ -68,6 +70,41 @@ def _load(
         targets=(target,),
         validate=validate,
     )
+
+
+def test_project_validator_validation_owner_hooks_cover_fallback_paths(tmp_path: Path) -> None:
+    source = _source(
+        "Main",
+        typedefs=("TYPEDEFINITIONS\n   Rec = RECORD DateCode_ 1\n      Value: integer;\n   ENDDEF (*Rec*);\n"),
+    )
+    program = SattLineProgram(
+        name="Main",
+        code=parse_source_text(source, log_failures=False),
+        source_path=tmp_path / "Main.s",
+    )
+    ghost = SattLineProgram(name="Ghost", code=parse_source_text(_source("Ghost"), log_failures=False))
+    registry = {"main": program, "ghost": ghost}
+
+    validator = ProjectValidator(
+        validate=LoadValidation.FULL,
+        registry=registry,
+        resolved_dependencies={"main": (), "ghost": ()},
+        target_plan_keys={"main"},
+        lookup_dependencies={"main": (), "ghost": ()},
+        dependency_entries=dependency_entries_from_programs(registry),
+    )
+    owner_of, record_resolver = validator._validation_owner_hooks("main")
+    local = program.code.datatype_defs[0]
+    assert owner_of(local, True) == ("unit", "main", None)
+    mapped = DataType(name="Mapped", description=None, datecode=None, origin_file="Main.s")
+    assert owner_of(mapped, False) == ("unit", "main", None)
+    external = DataType(name="External", description=None, datecode=None, origin_file="Other.s")
+    assert owner_of(external, False) == ("external", "Other.s", None)
+    assert record_resolver("Rec", ("external", "Other.s", None)) is None
+    assert record_resolver("Missing", ("unit", "main", None)) is None
+    record = record_resolver("Rec", ("unit", "main", None))
+    assert record is not None
+    assert record_resolver("Rec", ("unit", "main", None)) is record
 
 
 def test_load_populates_library_resolved_base_and_origin(tmp_path: Path) -> None:
@@ -219,6 +256,52 @@ def test_external_record_fields_belong_to_the_defining_program(tmp_path: Path) -
         diagnostics = project.get("Dep").diagnostics
         assert len(diagnostics) == 1
         assert "MissingFieldType" in diagnostics[0].message
+
+
+def test_external_record_field_type_resolves_in_defining_unit_visibility(tmp_path: Path) -> None:
+    root = tmp_path / "libs"
+    root.mkdir()
+    write_file(
+        root,
+        "Core.s",
+        _source(
+            "Core",
+            typedefs=(
+                "TYPEDEFINITIONS\n"
+                "   ColoursType = RECORD DateCode_ 1\n"
+                "      CustomColour: integer := 0;\n"
+                "   ENDDEF (*ColoursType*);\n"
+            ),
+        ),
+    )
+    write_file(
+        root,
+        "Mid.s",
+        _source(
+            "Mid",
+            typedefs=(
+                "TYPEDEFINITIONS\n"
+                "   OuterType = RECORD DateCode_ 1\n"
+                "      Palette: ColoursType;\n"
+                "   ENDDEF (*OuterType*);\n"
+            ),
+        ),
+    )
+    write_file(root, "Mid.l", "Core\n")
+    write_file(
+        root,
+        "App.s",
+        _source(
+            "App",
+            locals_block="LOCALVARIABLES\n   Item: OuterType;\n   Sink: integer := 0;\n",
+            module_code=("ModuleCode\n   EQUATIONBLOCK Main :\n      Sink = Item.Palette.CustomColour;\n"),
+        ),
+    )
+    write_file(root, "App.l", "Mid\n")
+
+    project = _load(root, "App")
+
+    assert project.get("App").diagnostics == ()
 
 
 def test_visible_definitions_come_from_direct_dependencies(tmp_path: Path) -> None:
@@ -1246,7 +1329,7 @@ def test_transitive_dependency_is_loaded_but_not_directly_visible(tmp_path: Path
     assert "BaseRecord" in diagnostics[0].message
 
 
-def test_private_direct_invocation_is_refused_while_wrapper_child_is_reached(tmp_path: Path) -> None:
+def test_private_marked_direct_invocation_and_wrapper_child_are_reached(tmp_path: Path) -> None:
     root = tmp_path / "libs"
     root.mkdir()
     typedefs = _typedefinitions(
@@ -1272,7 +1355,10 @@ def test_private_direct_invocation_is_refused_while_wrapper_child_is_reached(tmp
         "main": frozenset(),
         "lib": frozenset({"WRAPPERTYPE", "SECRETTYPE"}),
     }
-    assert project.invoked_moduletypes(("Direct",)) == {"direct": frozenset()}
+    assert project.invoked_moduletypes(("Direct",)) == {
+        "direct": frozenset(),
+        "lib": frozenset({"SECRETTYPE"}),
+    }
 
 
 def test_cycle_edges_use_the_selected_owner_and_direct_visibility() -> None:

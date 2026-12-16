@@ -38,6 +38,7 @@ from sattline_parser.models.ast_model import (
     Variable,
 )
 from sattline_parser.models.expressions import (
+    Assignment,
     BinOp,
     BoolOp,
     Compare,
@@ -59,16 +60,25 @@ from sattline_parser.validation.typing import format_datatype, infer_expression_
 
 from .identity import UnitIdentity
 from .instance_semantics import build_instance_call_sites
+from .instantiation import (
+    ModuleInstantiationGraph,
+    build_instantiation_graph,
+    build_moduletype_instantiation_graph,
+)
 from .introspection import (
+    AccessMode,
+    AccessRole,
     ArgumentKind,
     CallArgumentFact,
     CallKind,
+    IndexFamily,
     ModuleNode,
     ModuleNodeKind,
     ModuleTree,
     OrderedMergeEntry,
     OrderedMergeView,
     ReferenceOrigin,
+    ResolvedAccess,
     ResolvedCall,
     ResolvedDefinition,
     ResolvedReference,
@@ -94,6 +104,9 @@ from .semantic_facts import (
 )
 from .storage import (
     ExpandedModuleInstance,
+    ResolvedParameterBinding,
+    StorageBudget,
+    StorageExpansion,
     StorageInventory,
     StorageLocation,
     StorageUnitInput,
@@ -102,6 +115,7 @@ from .storage import (
 )
 
 __all__ = [
+    "IndexFamily",
     "ProjectIndex",
     "TargetView",
 ]
@@ -233,6 +247,32 @@ def _variable_segments(name: str, segments: Sequence[IdentifierSegment]) -> tupl
     return tuple(segment for segment in parse_identifier_segments(name) if segment.spelling)
 
 
+def _parse_index_family(value: IndexFamily | str) -> IndexFamily:
+    if isinstance(value, IndexFamily):
+        return value
+    try:
+        return IndexFamily(value)
+    except ValueError:
+        folded = value.casefold()
+        for member in IndexFamily:
+            if member.name.casefold() == folded or member.value.casefold() == folded:
+                return member
+        raise ValueError(f"unknown index family {value!r}") from None
+
+
+def _parse_access_role(value: AccessRole | str) -> AccessRole:
+    if isinstance(value, AccessRole):
+        return value
+    try:
+        return AccessRole(value)
+    except ValueError:
+        folded = value.casefold()
+        for member in AccessRole:
+            if member.name.casefold() == folded:
+                return member
+        raise ValueError(f"unknown access role {value!r}") from None
+
+
 def _span_contains(span: SourceSpan | None, line: int, column: int | None) -> bool:
     if span is None or line != span.line:
         return False
@@ -277,6 +317,8 @@ class _RawReference:
     namespace: DefinitionNamespace | None = None
     tree_record: _TreeRecord | None = None
     mapping_target: bool = False
+    access_role: AccessRole = AccessRole.READ
+    access_mode: AccessMode | None = None
 
 
 @dataclass(slots=True)
@@ -419,6 +461,11 @@ class ProjectIndex:
             self._programs.items(),
             key=lambda item: (UnitIdentity.of(item[1].name).key, item[0], item[1].name),
         )
+        self._initialize_unit_maps(ordered)
+        self._initialize_resolvers(resolve_spelling)
+        self._initialize_lazy_state(ordered)
+
+    def _initialize_unit_maps(self, ordered: Sequence[tuple[str, SattLineProgram]]) -> None:
         self._unit_by_mapping: dict[str, str] = {}
         self._mapping_by_unit: dict[str, str] = {}
         self._program_by_unit: dict[str, SattLineProgram] = {}
@@ -432,6 +479,8 @@ class ProjectIndex:
             self._program_by_unit[unit_key] = program
             self._unit_by_folded.setdefault(fold_identifier(unit_key), unit_key)
             self._unit_by_folded.setdefault(fold_identifier(program.name), unit_key)
+
+    def _initialize_resolvers(self, resolve_spelling: Callable[[str], str | None] | None) -> None:
         self._merge_view_cache: dict[str, OrderedMergeView] = {}
         self._loading_closure_cache: dict[str, frozenset[str]] = {}
         self._definition_suffix_cache: dict[tuple[str, SymbolKind | None], tuple[ResolvedDefinition, ...]] = {}
@@ -450,42 +499,387 @@ class ProjectIndex:
             self._lookup_dependencies,
             dependency_entries=self._dependency_entries,
         )
+
+    def _initialize_lazy_state(self, ordered: Sequence[tuple[str, SattLineProgram]]) -> None:
         self._target_views: dict[str, TargetView] = {}
+        for mapping_key, program in ordered:
+            unit_key = self._unit_by_mapping[mapping_key]
+            self._target_views[unit_key] = TargetView(
+                unit_key=unit_key,
+                unit_name=program.name,
+                mapping_key=mapping_key,
+                datatype_resolver=self._datatype_resolver,
+                moduletype_resolver=self._moduletype_resolver,
+                merge_view=self.ordered_merge_view,
+            )
         self._contexts: dict[str, _UnitContext] = {}
         self._init_type_graph_caches()
         self._definitions_by_key: dict[str, ResolvedDefinition] = {}
         self._definitions_by_node_id: dict[int, str] = {}
         self._definitions_by_location: dict[tuple[str, tuple[str, ...], str], str] = {}
         self._definitions_list: list[ResolvedDefinition] = []
+        self._definitions: tuple[ResolvedDefinition, ...] = ()
+        self._definitions_by_name: dict[str, tuple[ResolvedDefinition, ...]] = {}
+        self._definitions_by_owner: dict[str, tuple[ResolvedDefinition, ...]] = {}
+        self._definitions_by_source: dict[str, tuple[ResolvedDefinition, ...]] = {}
+        self._folded_definitions: tuple[tuple[ResolvedDefinition, str, str], ...] = ()
         self._reference_map: dict[str, tuple[ResolvedReference, ...]] = {}
+        self._references: tuple[ResolvedReference, ...] = ()
+        self._references_by_source: dict[str, tuple[ResolvedReference, ...]] = {}
+        self._references_by_text: dict[str, list[ResolvedReference]] = {}
+        self._calls: tuple[ResolvedCall, ...] = ()
+        self._calls_by_source: dict[str, tuple[ResolvedCall, ...]] = {}
+        self._calls_by_folded_name: dict[str, tuple[ResolvedCall, ...]] = {}
+        self._accesses: tuple[ResolvedAccess, ...] = ()
+        self._accesses_by_target: dict[str, tuple[ResolvedAccess, ...]] = {}
+        self._accesses_by_source: dict[str, tuple[ResolvedAccess, ...]] = {}
+        self._accesses_by_role: dict[AccessRole, tuple[ResolvedAccess, ...]] = {}
         self._source_aliases: dict[str, str] = {}
+        self._canonical_sources: dict[str, str] = {}
         self._module_trees: dict[str, ModuleTree] = {}
         self._references_list: list[ResolvedReference] = []
         self._calls_list: list[ResolvedCall] = []
         self._semantic_sites: list[SemanticCallSite] = []
         self._semantic_units: dict[str, SemanticUnitContext] = {}
         self._semantic_facts = SemanticFacts()
-        self._build()
-        self._contexts.clear()
-        self._definitions_by_node_id.clear()
-        self._definitions_by_location.clear()
-        self._finalize_index()
+        self._semantic_facts_by_unit: dict[str, SemanticFacts] = {}
+        self._storage_expansion_cache: dict[str, StorageExpansion] = {}
+        self._full_storage_expansion: StorageExpansion | None = None
+        self._definitions_built = False
+        self._definitions_finalized = False
+        self._references_built = False
+        self._calls_built = False
+        self._module_trees_built = False
+        self._accesses_built = False
+        self._semantic_facts_built = False
+        for mapping_key, program in ordered:
+            self._register_program_aliases(mapping_key, program)
+        for source in self._source_aliases.values():
+            self._canonical_sources.setdefault(_normalize_file_key(source), source)
 
-    def _finalize_index(self) -> None:
+    def _register_program_aliases(self, mapping_key: str, program: SattLineProgram) -> None:
+        unit_key = self._unit_by_mapping[mapping_key]
+        file = _file_name(program)
+        library = _library_name(program)
+        source = _source_key(file, library)
+        stem = Path(file).stem
+        for alias in (source, file, stem, program.name, unit_key, mapping_key):
+            self._register_alias(alias, source)
+        if library:
+            for alias in (f"{library}/{file}", f"{library}/{stem}", f"{library}/{program.name}"):
+                self._register_alias(alias, source)
+        self._register_alias(file, source)
+        if program.graphics is None:
+            return
+        origin = self._graphics_origin(program)
+        if origin is None:
+            return
+        graphics_source, graphics_file, graphics_library = origin
+        for alias in (graphics_source, graphics_file, Path(graphics_file).stem):
+            self._register_alias(alias, graphics_source)
+        if graphics_library:
+            self._register_alias(f"{graphics_library}/{graphics_file}", graphics_source)
+
+    def ensure_family(self, family: IndexFamily | str, *, unit: str | None = None) -> None:
+        """Build one lazy fact family, optionally scoped to one loaded unit."""
+        resolved_family = _parse_index_family(family)
+        unit_key = self._optional_unit_key(unit)
+        if resolved_family is IndexFamily.DEFINITIONS:
+            self._ensure_definitions()
+            self._ensure_references()
+        elif resolved_family is IndexFamily.REFERENCES:
+            self._ensure_references()
+        elif resolved_family is IndexFamily.CALLS:
+            self._ensure_calls()
+        elif resolved_family is IndexFamily.MODULE_TREES:
+            self._ensure_module_trees()
+        elif resolved_family is IndexFamily.ACCESSES:
+            self._ensure_accesses()
+        elif resolved_family is IndexFamily.STORAGE:
+            if unit_key is None:
+                self._ensure_storage()
+            else:
+                self._ensure_scoped_storage(unit_key)
+        elif resolved_family is IndexFamily.SEMANTIC_FACTS:
+            if unit_key is None:
+                self._ensure_semantic_facts()
+            else:
+                self._semantic_facts_scoped(unit_key, budget=None)
+        else:
+            if unit_key is None:
+                self._ensure_storage()
+            else:
+                self._ensure_scoped_storage(unit_key)
+
+    def _ensure_definitions(self) -> None:
+        if self._definitions_built:
+            return
+        self._definitions_built = True
+        for mapping_key, program in sorted(
+            self._programs.items(),
+            key=lambda item: (UnitIdentity.of(item[1].name).key, item[0], item[1].name),
+        ):
+            unit_key = self._unit_by_mapping[mapping_key]
+            file = _file_name(program)
+            library = _library_name(program)
+            source = _source_key(file, library)
+            view = self._target_views[unit_key]
+            builder = ScopeBuilder(program.code, target_view=view, owner=unit_key)
+            root_scope = builder.build()
+            selected_datatypes = tuple(
+                (owner, definition)
+                for owner, definition in self._datatype_resolver.selected_definitions(mapping_key)
+                if owner is not None and owner != mapping_key
+            )
+            local_datatypes, _local_moduletypes = unit_declarations(program.code)
+            owner_by_id: dict[int, OwnerKey] = {
+                id(datatype): _project_owner_key(mapping_key) for datatype in local_datatypes
+            }
+            fallback_datatypes: list[DataType] = []
+            for selected_owner, definition in selected_datatypes:
+                owner_by_id[id(definition)] = _project_owner_key(selected_owner)
+                fallback_datatypes.append(definition)
+
+            type_graph = TypeGraph.from_datatypes(
+                local_datatypes,
+                fallback=fallback_datatypes,
+                owner_of=_datatype_owner_lookup(owner_by_id),
+                record_resolver=self._project_record_resolver,
+            )
+            self._type_graphs[unit_key] = type_graph
+            root = _TreeRecord(
+                kind=ModuleNodeKind.ROOT,
+                name=program.name,
+                path=(program.name,),
+                owner=unit_key,
+                origin=source,
+                node_id=id(program.code),
+                parent=None,
+            )
+            ctx = _UnitContext(
+                unit_key=unit_key,
+                mapping_key=mapping_key,
+                program=program,
+                file=file,
+                library=library,
+                source=source,
+                builder=builder,
+                type_graph=type_graph,
+                root=root,
+            )
+            self._semantic_units[unit_key] = SemanticUnitContext(
+                owner=unit_key,
+                program=program.name,
+                file=file,
+                library=library,
+                source=source,
+                type_graph=type_graph,
+                program_code=program.code,
+            )
+            ctx.records_by_id[id(program.code)] = root
+            ctx.tree_records.append(root)
+            ctx.scope_paths[id(root_scope)] = root.path
+            self._contexts[unit_key] = ctx
+            program_definition = self._define(
+                ctx,
+                namespace=DefinitionNamespace.PROGRAM,
+                kind=SymbolKind.PROGRAM,
+                name=program.name,
+                module_path=root.path,
+                field_path=(),
+                display_path=program.name,
+                span=program.code.header.declaration_span,
+                datatype=None,
+                initializer=None,
+                modifiers=(),
+                node_id=id(program.code),
+            )
+            root.definition_key = program_definition.key
+            self._walk_program(ctx)
+            self._collect_graphics(ctx)
+        self._finalize_definitions()
+
+    def _finalize_definitions(self) -> None:
         self._definitions = self._sorted_definitions()
         defs_by_name: dict[str, list[ResolvedDefinition]] = {}
         for definition in self._definitions:
             defs_by_name.setdefault(fold_identifier(definition.name), []).append(definition)
-        self._definitions_by_name: dict[str, tuple[ResolvedDefinition, ...]] = {
-            key: tuple(value) for key, value in defs_by_name.items()
-        }
+        self._definitions_by_name = {key: tuple(value) for key, value in defs_by_name.items()}
         self._finalize_definition_indexes()
+        self._definitions_finalized = True
+        self._definition_suffix_cache.clear()
+
+    def _refresh_definitions_if_finalized(self) -> None:
+        if self._definitions_finalized:
+            self._finalize_definitions()
+
+    def _ensure_references(self) -> None:
+        if self._references_built:
+            return
+        self._ensure_definitions()
+        self._references_built = True
+        for ctx in self._contexts.values():
+            for raw in ctx.raw_references:
+                self._resolve_reference(ctx, raw)
         self._finalize_references()
+
+    def _ensure_calls(self) -> None:
+        if self._calls_built:
+            return
+        self._ensure_definitions()
+        self._calls_built = True
+        for ctx in self._contexts.values():
+            for raw_call in ctx.raw_calls:
+                self._resolve_call(ctx, raw_call)
         self._finalize_calls()
-        self._canonical_sources: dict[str, str] = {}
-        for source in self._source_aliases.values():
-            self._canonical_sources.setdefault(_normalize_file_key(source), source)
-        self._index_storage_views()
+
+    def _ensure_module_trees(self) -> None:
+        if self._module_trees_built:
+            return
+        self._ensure_definitions()
+        self._ensure_references()
+        self._module_trees_built = True
+        for ctx in self._contexts.values():
+            self._module_trees[ctx.unit_key] = self._finalize_tree(ctx)
+
+    def _ensure_accesses(self) -> None:
+        if self._accesses_built:
+            return
+        self._ensure_references()
+        self._accesses_built = True
+        unique_accesses: dict[tuple[object, ...], ResolvedAccess] = {}
+        for ref in self._references:
+            key: tuple[object, ...] = (
+                ref.owner,
+                ref.source,
+                ref.kind,
+                ref.text,
+                ref.span.start if ref.span is not None else -1,
+                ref.span.end if ref.span is not None else -1,
+                ref.state,
+                ref.module_path,
+                ref.target_key,
+                ref.unresolved_reason,
+                ref.access_role,
+                ref.mode,
+            )
+            unique_accesses[key] = ResolvedAccess(
+                owner=ref.owner,
+                program=ref.program,
+                source=ref.source,
+                file=ref.file,
+                library=ref.library,
+                module_path=ref.module_path,
+                kind=ref.kind,
+                text=ref.text,
+                state=ref.state,
+                role=ref.access_role,
+                mode=ref.mode,
+                line=ref.line,
+                column=ref.column,
+                length=ref.length,
+                span=ref.span,
+                target_key=ref.target_key,
+                unresolved_reason=ref.unresolved_reason,
+                origin=ref.origin,
+            )
+        self._accesses = tuple(
+            sorted(
+                unique_accesses.values(),
+                key=lambda access: (
+                    access.owner,
+                    access.offset,
+                    access.target_key or "",
+                    access.text,
+                    access.source,
+                    access.role.value,
+                    access.mode.value,
+                ),
+            )
+        )
+        by_target: dict[str, list[ResolvedAccess]] = {}
+        by_source: dict[str, list[ResolvedAccess]] = {}
+        by_role: dict[AccessRole, list[ResolvedAccess]] = {}
+        for access in self._accesses:
+            if access.target_key is not None:
+                by_target.setdefault(access.target_key, []).append(access)
+            by_source.setdefault(access.source, []).append(access)
+            by_role.setdefault(access.role, []).append(access)
+        self._accesses_by_target = {key: tuple(value) for key, value in by_target.items()}
+        self._accesses_by_source = {key: tuple(value) for key, value in by_source.items()}
+        self._accesses_by_role = {key: tuple(value) for key, value in by_role.items()}
+
+    def _ensure_storage(self) -> StorageExpansion:
+        if self._full_storage_expansion is None:
+            self._ensure_definitions()
+            expansion = self._build_storage_expansion(targets=None, budget=None)
+            self._full_storage_expansion = expansion
+            self._storage_inventory = expansion.inventory
+        return self._full_storage_expansion
+
+    def _ensure_scoped_storage(self, unit_key: str) -> StorageExpansion:
+        cached = self._storage_expansion_cache.get(unit_key)
+        if cached is not None:
+            return cached
+        self._ensure_definitions()
+        expansion = self._build_storage_expansion(targets=(unit_key,), budget=None)
+        self._storage_expansion_cache[unit_key] = expansion
+        return expansion
+
+    def _ensure_semantic_facts(self) -> None:
+        if self._semantic_facts_built:
+            return
+        self._ensure_references()
+        self._ensure_calls()
+        expansion = self._ensure_storage()
+        self._semantic_facts_built = True
+        self._semantic_facts = self._compose_semantic_facts(expansion, scope_units=None)
+
+    def _compose_semantic_facts(
+        self,
+        expansion: StorageExpansion,
+        *,
+        scope_units: frozenset[str] | None,
+    ) -> SemanticFacts:
+        self._ensure_definitions()
+        instance_sites = build_instance_call_sites(
+            expansion,
+            definition_key_for_location=self._storage_definition_key,
+            definition_key_for_node=self._definitions_by_node_id,
+            definition_lookup=lambda key: self._definitions_by_key.get(key),
+        )
+        generic_sites = tuple(
+            site
+            for site in self._semantic_sites
+            if not _inside_moduletype_call(site.call) and (scope_units is None or site.call.owner in scope_units)
+        )
+        units = tuple(
+            context
+            for unit_key, context in sorted(self._semantic_units.items())
+            if scope_units is None or unit_key in scope_units
+        )
+        return build_semantic_facts(
+            units=units,
+            call_sites=(*generic_sites, *instance_sites),
+            definitions=tuple(self._definitions_list),
+            instance_calls=tuple(site.call for site in instance_sites),
+            expanded_code_blocks=tuple(
+                (block.owner, block.module_path, block.modulecode) for block in expansion.code_blocks
+            ),
+        )
+
+    def _semantic_facts_scoped(self, unit_key: str, *, budget: StorageBudget | None) -> SemanticFacts:
+        if budget is None:
+            cached = self._semantic_facts_by_unit.get(unit_key)
+            if cached is not None:
+                return cached
+        self._ensure_references()
+        self._ensure_calls()
+        expansion = self.storage_expansion(unit_key, budget=budget)
+        facts = self._compose_semantic_facts(expansion, scope_units=self.loading_closure(unit_key))
+        if budget is None:
+            self._semantic_facts_by_unit[unit_key] = facts
+        return facts
 
     def _finalize_references(self) -> None:
         unique_references = {
@@ -500,6 +894,8 @@ class ProjectIndex:
                 ref.module_path,
                 ref.target_key,
                 ref.unresolved_reason,
+                ref.access_role,
+                ref.access_mode,
             ): ref
             for ref in self._references_list
         }
@@ -580,20 +976,6 @@ class ProjectIndex:
         }
         self._folded_definitions = tuple(folded_definitions)
 
-    def _index_storage_views(self) -> None:
-        instances_by_unit: dict[str, list[ExpandedModuleInstance]] = {}
-        locations_by_unit: dict[str, list[StorageLocation]] = {}
-        unresolved_by_unit: dict[str, list[StorageUnresolvedFact]] = {}
-        for item in self._storage_inventory.instances:
-            instances_by_unit.setdefault(item.unit, []).append(item)
-        for location in self._storage_inventory.locations:
-            locations_by_unit.setdefault(location.unit, []).append(location)
-        for fact in self._storage_inventory.unresolved:
-            unresolved_by_unit.setdefault(fact.unit, []).append(fact)
-        self._storage_instances_by_unit = {key: tuple(value) for key, value in instances_by_unit.items()}
-        self._storage_locations_by_unit = {key: tuple(value) for key, value in locations_by_unit.items()}
-        self._storage_unresolved_by_unit = {key: tuple(value) for key, value in unresolved_by_unit.items()}
-
     def _init_type_graph_caches(self) -> None:
         self._type_graphs: dict[str, TypeGraph] = {}
         self._record_defs_cache: dict[tuple[OwnerKey, str], RecordDef] = {}
@@ -612,117 +994,33 @@ class ProjectIndex:
     def _register_alias(self, alias: str, canonical: str) -> None:
         self._source_aliases.setdefault(_normalize_file_key(alias), canonical)
 
-    def _register_code_source(self, ctx: _UnitContext) -> None:
-        source = ctx.source
-        file = ctx.file
-        library = ctx.library
-        stem = Path(file).stem
-        for alias in (source, file, stem, ctx.program.name, ctx.unit_key, ctx.mapping_key):
-            self._register_alias(alias, source)
-        if library:
-            for alias in (f"{library}/{file}", f"{library}/{stem}", f"{library}/{ctx.program.name}"):
-                self._register_alias(alias, source)
-        self._register_alias(file, source)
-
-    def _build(self) -> None:
-        for mapping_key, program in sorted(
-            self._programs.items(),
-            key=lambda item: (UnitIdentity.of(item[1].name).key, item[0], item[1].name),
-        ):
-            unit_key = self._unit_by_mapping[mapping_key]
-            file = _file_name(program)
-            library = _library_name(program)
-            source = _source_key(file, library)
-            view = TargetView(
-                unit_key=unit_key,
-                unit_name=program.name,
+    def _storage_unit_inputs(self) -> tuple[StorageUnitInput, ...]:
+        self._ensure_definitions()
+        return tuple(
+            StorageUnitInput(
                 mapping_key=mapping_key,
-                datatype_resolver=self._datatype_resolver,
-                moduletype_resolver=self._moduletype_resolver,
-                merge_view=self.ordered_merge_view,
-            )
-            self._target_views[unit_key] = view
-            builder = ScopeBuilder(program.code, target_view=view, owner=unit_key)
-            root_scope = builder.build()
-            selected_datatypes = tuple(
-                (owner, definition)
-                for owner, definition in self._datatype_resolver.selected_definitions(mapping_key)
-                if owner is not None and owner != mapping_key
-            )
-            local_datatypes, _local_moduletypes = unit_declarations(program.code)
-            owner_by_id: dict[int, OwnerKey] = {
-                id(datatype): _project_owner_key(mapping_key) for datatype in local_datatypes
-            }
-            fallback_datatypes: list[DataType] = []
-            for selected_owner, definition in selected_datatypes:
-                owner_by_id[id(definition)] = _project_owner_key(selected_owner)
-                fallback_datatypes.append(definition)
-
-            type_graph = TypeGraph.from_datatypes(
-                local_datatypes,
-                fallback=fallback_datatypes,
-                owner_of=_datatype_owner_lookup(owner_by_id),
-                record_resolver=self._project_record_resolver,
-            )
-            self._type_graphs[unit_key] = type_graph
-            root = _TreeRecord(
-                kind=ModuleNodeKind.ROOT,
-                name=program.name,
-                path=(program.name,),
-                owner=unit_key,
-                origin=source,
-                node_id=id(program.code),
-                parent=None,
-            )
-            ctx = _UnitContext(
                 unit_key=unit_key,
-                mapping_key=mapping_key,
-                program=program,
-                file=file,
-                library=library,
-                source=source,
-                builder=builder,
-                type_graph=type_graph,
-                root=root,
+                program=self._program_by_unit[unit_key],
+                type_graph=self._type_graphs[unit_key],
             )
-            self._semantic_units[unit_key] = SemanticUnitContext(
-                owner=unit_key,
-                program=program.name,
-                file=file,
-                library=library,
-                source=source,
-                type_graph=type_graph,
-                program_code=program.code,
-            )
-            ctx.records_by_id[id(program.code)] = root
-            ctx.tree_records.append(root)
-            ctx.scope_paths[id(root_scope)] = root.path
-            self._contexts[unit_key] = ctx
-            self._register_code_source(ctx)
-            program_definition = self._define(
-                ctx,
-                namespace=DefinitionNamespace.PROGRAM,
-                kind=SymbolKind.PROGRAM,
-                name=program.name,
-                module_path=root.path,
-                field_path=(),
-                display_path=program.name,
-                span=program.code.header.declaration_span,
-                datatype=None,
-                initializer=None,
-                modifiers=(),
-                node_id=id(program.code),
-            )
-            root.definition_key = program_definition.key
-            self._walk_program(ctx)
-            self._collect_graphics(ctx)
-        for ctx in self._contexts.values():
-            self._resolve_raw_facts(ctx)
-        self._build_storage_expansion()
-        self._semantic_sites.clear()
-        self._semantic_units.clear()
-        for ctx in self._contexts.values():
-            self._module_trees[ctx.unit_key] = self._finalize_tree(ctx)
+            for unit_key, mapping_key in sorted(self._mapping_by_unit.items(), key=lambda item: (item[0], item[1]))
+        )
+
+    def _build_storage_expansion(
+        self,
+        *,
+        targets: Sequence[str] | None,
+        budget: StorageBudget | None,
+    ) -> StorageExpansion:
+        self._ensure_definitions()
+        return build_storage_expansion(
+            self._storage_unit_inputs(),
+            moduletype_resolver=self._moduletype_resolver,
+            definition_key_for_location=self._storage_definition_key,
+            definition_key_for_node=self._definitions_by_node_id,
+            targets=targets,
+            budget=budget,
+        )
 
     def _storage_definition_key(
         self,
@@ -731,40 +1029,6 @@ class ProjectIndex:
         name: str,
     ) -> str | None:
         return self._definitions_by_location.get((owner, module_path, fold_identifier(name)))
-
-    def _build_storage_expansion(self) -> None:
-        units = tuple(
-            StorageUnitInput(
-                mapping_key=ctx.mapping_key,
-                unit_key=ctx.unit_key,
-                program=ctx.program,
-                type_graph=ctx.type_graph,
-            )
-            for ctx in self._contexts.values()
-        )
-        expansion = build_storage_expansion(
-            units,
-            moduletype_resolver=self._moduletype_resolver,
-            definition_key_for_location=self._storage_definition_key,
-            definition_key_for_node=self._definitions_by_node_id,
-        )
-        self._storage_inventory = expansion.inventory
-        instance_sites = build_instance_call_sites(
-            expansion,
-            definition_key_for_location=self._storage_definition_key,
-            definition_key_for_node=self._definitions_by_node_id,
-            definition_lookup=lambda key: self._definitions_by_key.get(key),
-        )
-        generic_sites = tuple(site for site in self._semantic_sites if not _inside_moduletype_call(site.call))
-        self._semantic_facts = build_semantic_facts(
-            units=tuple(self._semantic_units.values()),
-            call_sites=(*generic_sites, *instance_sites),
-            definitions=tuple(self._definitions_list),
-            instance_calls=tuple(site.call for site in instance_sites),
-            expanded_code_blocks=tuple(
-                (block.owner, block.module_path, block.modulecode) for block in expansion.code_blocks
-            ),
-        )
 
     def _project_record_resolver(self, type_name: str, owner: OwnerKey) -> RecordDef | None:
         """Resolve a record name in the defining unit's project visibility."""
@@ -831,6 +1095,7 @@ class ProjectIndex:
         self._definitions_list.append(definition)
         self._definitions_by_key[key] = definition
         self._builtin_field_definitions[cache_key] = definition
+        self._refresh_definitions_if_finalized()
         return definition
 
     def _define(
@@ -893,6 +1158,7 @@ class ProjectIndex:
                 (ctx.unit_key, module_path, fold_identifier(location_name)),
                 key,
             )
+        self._refresh_definitions_if_finalized()
         return definition
 
     def _add_tree_record(
@@ -1203,6 +1469,47 @@ class ProjectIndex:
             scope = ctx.builder.build()
         return scope, path, None
 
+    @staticmethod
+    def _direct_call_argument(
+        node: VarRef,
+        parents: Sequence[object],
+    ) -> tuple[FuncCall | None, int]:
+        for parent in reversed(parents):
+            if isinstance(parent, FuncCall):
+                for position, argument in enumerate(parent.args, start=1):
+                    if argument is node:
+                        return parent, position
+                return None, 0
+        return None, 0
+
+    def _reference_access_role(
+        self,
+        node: VarRef,
+        parents: Sequence[object],
+    ) -> tuple[AccessRole, AccessMode]:
+        mapping = next((item for item in reversed(parents) if isinstance(item, ParameterMapping)), None)
+        if mapping is not None:
+            if mapping.target is node:
+                return AccessRole.MAPPING_TARGET, AccessMode.WRITE
+            if mapping.source is node:
+                return AccessRole.MAPPING_SOURCE, AccessMode.READ
+        call, position = self._direct_call_argument(node, parents)
+        if call is not None:
+            signature = get_function_signature(call.name)
+            if signature is not None and 1 <= position <= len(signature.parameters):
+                direction = signature.parameters[position - 1].direction
+                if direction == "out":
+                    return AccessRole.OUTPUT_ARGUMENT, AccessMode.WRITE
+                if direction == "inout":
+                    return AccessRole.OUTPUT_ARGUMENT, AccessMode.READ_WRITE
+        assignment = next((item for item in reversed(parents) if isinstance(item, Assignment)), None)
+        write_target = assignment is not None and assignment.target is node
+        if node.state is not None and not write_target:
+            return AccessRole.STATE_READ, AccessMode.READ
+        if write_target:
+            return AccessRole.WRITE, AccessMode.WRITE
+        return AccessRole.READ, AccessMode.READ
+
     def _handle_varref(self, ctx: _UnitContext, node: VarRef, parents: Sequence[object]) -> None:
         scope, module_path, global_scope = self._context_for_reference(ctx, node, parents)
         segments = _variable_segments(node.name, node.segments)
@@ -1218,6 +1525,7 @@ class ProjectIndex:
                     column=mapping.span.column,
                 )
         mapping = next((item for item in reversed(parents) if isinstance(item, ParameterMapping)), None)
+        access_role, access_mode = self._reference_access_role(node, parents)
         ctx.raw_references.append(
             _RawReference(
                 unit_key=ctx.unit_key,
@@ -1232,6 +1540,8 @@ class ProjectIndex:
                 scope=scope,
                 global_start_scope=global_scope,
                 mapping_target=mapping is not None and mapping.target is node,
+                access_role=access_role,
+                access_mode=access_mode,
             )
         )
 
@@ -1262,10 +1572,6 @@ class ProjectIndex:
         ctx.graphics_source = source
         ctx.graphics_file = file
         ctx.graphics_library = library
-        for alias in (source, file, Path(file).stem):
-            self._register_alias(alias, source)
-        if library:
-            self._register_alias(f"{library}/{file}", source)
         root_scope = ctx.builder.build()
         root_path = ctx.root.path
         for binding in graphics.bindings:
@@ -1306,6 +1612,8 @@ class ProjectIndex:
                 origin=ReferenceOrigin.GRAPHICS,
                 ref=ref,
                 scope=scope,
+                access_role=AccessRole.GRAPHICS_REFERENCE,
+                access_mode=AccessMode.READ,
             )
         )
 
@@ -1321,6 +1629,7 @@ class ProjectIndex:
             if isinstance(node, VarRef) and node.span is not None:
                 segments = _variable_segments(node.name, node.segments)
                 kind = SymbolKind.FIELD if len(segments) > 1 else SymbolKind.VARIABLE
+                access_role, access_mode = AccessRole.GRAPHICS_REFERENCE, AccessMode.READ
                 ctx.raw_references.append(
                     _RawReference(
                         unit_key=ctx.unit_key,
@@ -1333,6 +1642,8 @@ class ProjectIndex:
                         origin=ReferenceOrigin.GRAPHICS,
                         ref=node,
                         scope=scope,
+                        access_role=access_role,
+                        access_mode=access_mode,
                     )
                 )
             elif isinstance(node, FuncCall) and node.span is not None:
@@ -1365,12 +1676,6 @@ class ProjectIndex:
         file = graphics_path.name
         library = program.library if program.library is not None else program.code.origin_lib
         return _source_key(file, library), file, library
-
-    def _resolve_raw_facts(self, ctx: _UnitContext) -> None:
-        for raw in ctx.raw_references:
-            self._resolve_reference(ctx, raw)
-        for raw_call in ctx.raw_calls:
-            self._resolve_call(ctx, raw_call)
 
     def _resolve_reference(self, ctx: _UnitContext, raw: _RawReference) -> None:
         if raw.kind is SymbolKind.MODULETYPE:
@@ -1425,6 +1730,8 @@ class ProjectIndex:
             target_key=target_key,
             unresolved_reason=reason,
             origin=raw.origin,
+            access_role=raw.access_role,
+            access_mode=raw.access_mode,
         )
 
     def _resolve_moduletype_reference(self, ctx: _UnitContext, name: str) -> tuple[str | None, UnresolvedReason | None]:
@@ -1437,8 +1744,6 @@ class ProjectIndex:
             key = self._definitions_by_node_id.get(id(selection.definition))
             if key is not None:
                 return key, None
-        if selection.is_private:
-            return None, UnresolvedReason.PRIVATE_DEFINITION
         return None, UnresolvedReason.NO_SELECTED_OWNER
 
     def _resolve_datatype_reference(self, ctx: _UnitContext, name: str) -> tuple[str | None, UnresolvedReason | None]:
@@ -1736,40 +2041,152 @@ class ProjectIndex:
     @property
     def definitions(self) -> tuple[ResolvedDefinition, ...]:
         """Every resolved definition, in project order."""
+        self._ensure_definitions()
+        self._ensure_references()
         return self._definitions
+
+    def definitions_for(self, unit: str | None = None) -> tuple[ResolvedDefinition, ...]:
+        """Definitions restricted to one loaded unit, or all when *unit* is ``None``."""
+        self._ensure_definitions()
+        self._ensure_references()
+        unit_key = self._optional_unit_key(unit)
+        if unit_key is None:
+            return self._definitions
+        return self._definitions_by_owner.get(unit_key, ())
 
     @property
     def references(self) -> tuple[ResolvedReference, ...]:
         """Every resolved reference, in project order."""
+        self._ensure_references()
         return self._references
+
+    def references_for(self, unit: str | None = None) -> tuple[ResolvedReference, ...]:
+        """References restricted to one loaded unit, or all when *unit* is ``None``."""
+        self._ensure_references()
+        unit_key = self._optional_unit_key(unit)
+        if unit_key is None:
+            return self._references
+        return tuple(reference for reference in self._references if reference.owner == unit_key)
 
     @property
     def calls(self) -> tuple[ResolvedCall, ...]:
         """Every resolved call, in project order."""
+        self._ensure_calls()
         return self._calls
+
+    def calls_for(self, unit: str | None = None) -> tuple[ResolvedCall, ...]:
+        """Calls restricted to one loaded unit, or all when *unit* is ``None``."""
+        self._ensure_calls()
+        unit_key = self._optional_unit_key(unit)
+        if unit_key is None:
+            return self._calls
+        return tuple(call for call in self._calls if call.owner == unit_key)
+
+    @property
+    def accesses(self) -> tuple[ResolvedAccess, ...]:
+        """Every resolved reference with its read, write, or mapping role."""
+        self._ensure_accesses()
+        return self._accesses
+
+    def accesses_for(self, unit: str | None = None) -> tuple[ResolvedAccess, ...]:
+        """Accesses restricted to one loaded unit, or all when *unit* is ``None``."""
+        self._ensure_accesses()
+        unit_key = self._optional_unit_key(unit)
+        if unit_key is None:
+            return self._accesses
+        return tuple(access for access in self._accesses if access.owner == unit_key)
+
+    def accesses_to(self, key: str) -> tuple[ResolvedAccess, ...]:
+        """Every access whose selected target is declaration *key*."""
+        self._ensure_accesses()
+        return self._accesses_by_target.get(key, ())
+
+    def accesses_by_role(self, role: AccessRole | str) -> tuple[ResolvedAccess, ...]:
+        """Every access with the given role, by value or enum name."""
+        self._ensure_accesses()
+        resolved_role = _parse_access_role(role)
+        return self._accesses_by_role.get(resolved_role, ())
+
+    def accesses_by_file(self, file_key: str) -> tuple[ResolvedAccess, ...]:
+        """Accesses whose source file matches *file_key*."""
+        self._ensure_accesses()
+        source = self._resolve_file_key(file_key)
+        if source is None:
+            return ()
+        return self._accesses_by_source.get(source, ())
+
+    def accesses_at(
+        self,
+        file_key: str,
+        line: int,
+        column: int | None = None,
+    ) -> tuple[ResolvedAccess, ...]:
+        """Accesses whose span covers *line* and optional *column* in a file."""
+        self._ensure_accesses()
+        source = self._resolve_file_key(file_key)
+        if source is None:
+            return ()
+        return tuple(
+            access for access in self._accesses_by_source.get(source, ()) if _span_contains(access.span, line, column)
+        )
+
+    def writes_for(self, key: str) -> tuple[ResolvedAccess, ...]:
+        """Accesses to *key* that write or read-modify-write the target."""
+        return tuple(
+            access for access in self.accesses_to(key) if access.mode in {AccessMode.WRITE, AccessMode.READ_WRITE}
+        )
+
+    def reads_for(self, key: str) -> tuple[ResolvedAccess, ...]:
+        """Accesses to *key* that read or read-modify-write the target."""
+        return tuple(
+            access for access in self.accesses_to(key) if access.mode in {AccessMode.READ, AccessMode.READ_WRITE}
+        )
 
     @property
     def semantic_facts(self) -> SemanticFacts:
         """Journal and event facts over the resolved calls and records."""
+        self._ensure_semantic_facts()
         return self._semantic_facts
+
+    def semantic_facts_for(
+        self,
+        unit: str | None = None,
+        *,
+        budget: StorageBudget | None = None,
+    ) -> SemanticFacts:
+        """Semantic facts scoped to *unit* and its loading closure.
+
+        Generic call sites come from the target's loading closure and expanded
+        instance calls come from a target-scoped expansion of its runtime unit.
+        """
+        if unit is None:
+            if budget is None:
+                return self.semantic_facts
+            self._ensure_references()
+            self._ensure_calls()
+            expansion = self.storage_expansion(None, budget=budget)
+            return self._compose_semantic_facts(expansion, scope_units=None)
+        return self._semantic_facts_scoped(self._required_unit_key(unit), budget=budget)
 
     @property
     def journal_facts(self) -> JournalFacts:
         """Journal semantic facts in project order."""
-        return self._semantic_facts.journal
+        return self.semantic_facts.journal
 
     @property
     def event_facts(self) -> EventFacts:
         """Event semantic facts in project order."""
-        return self._semantic_facts.event
+        return self.semantic_facts.event
 
     @property
     def semantic_call_relationships(self) -> tuple[SemanticCallRelationship, ...]:
         """Flattened read, write, registration, containment, resolution, and constraint facts."""
-        return self._semantic_facts.relationships
+        return self.semantic_facts.relationships
 
     def definition(self, key: str) -> ResolvedDefinition | None:
         """The definition with declaration *key*, or ``None``."""
+        self._ensure_definitions()
+        self._ensure_references()
         return self._definitions_by_key.get(key)
 
     def definitions_of(
@@ -1783,6 +2200,8 @@ class ProjectIndex:
         Pass ``kind`` to select one declaration kind, such as only module-type
         definitions. Names compare using the language identifier fold.
         """
+        self._ensure_definitions()
+        self._ensure_references()
         sites = self._definitions_by_name.get(fold_identifier(name), ())
         if kind is None:
             return sites
@@ -1800,6 +2219,8 @@ class ProjectIndex:
         matches declaration names and path segments; a dotted suffix matches the
         end of the display path.
         """
+        self._ensure_definitions()
+        self._ensure_references()
         folded_suffix = fold_identifier(suffix)
         cache_key = (folded_suffix, kind)
         cached = self._definition_suffix_cache.get(cache_key)
@@ -1825,6 +2246,8 @@ class ProjectIndex:
         ``file_key`` accepts the library-qualified file key, a bare file name,
         a stem, or the loaded unit name.
         """
+        self._ensure_definitions()
+        self._ensure_references()
         source = self._resolve_file_key(file_key)
         if source is None:
             return ()
@@ -1836,6 +2259,7 @@ class ProjectIndex:
 
     def references_to(self, key: str) -> tuple[ResolvedReference, ...]:
         """Every reference whose selected target is declaration *key*."""
+        self._ensure_references()
         return self._reference_map.get(key, ())
 
     def references_at(
@@ -1845,6 +2269,7 @@ class ProjectIndex:
         column: int | None = None,
     ) -> tuple[ResolvedReference, ...]:
         """References whose span covers *line* and optional *column* in a file."""
+        self._ensure_references()
         source = self._resolve_file_key(file_key)
         if source is None:
             return ()
@@ -1865,6 +2290,7 @@ class ProjectIndex:
         This answers by spelling, independent of resolution. Use
         :meth:`references_to` for references selected to one declaration key.
         """
+        self._ensure_references()
         references = self._references_by_text.get(fold_identifier(name), ())
         if kind is None:
             return tuple(references)
@@ -1872,10 +2298,12 @@ class ProjectIndex:
 
     def calls_by_name(self, name: str) -> tuple[ResolvedCall, ...]:
         """Calls whose written name matches *name* under the language fold."""
+        self._ensure_calls()
         return self._calls_by_folded_name.get(fold_identifier(name), ())
 
     def calls_by_file(self, file_key: str) -> tuple[ResolvedCall, ...]:
         """Calls whose source file matches *file_key*."""
+        self._ensure_calls()
         source = self._resolve_file_key(file_key)
         if source is None:
             return ()
@@ -1883,6 +2311,8 @@ class ProjectIndex:
 
     def defined_names(self, *, kind: SymbolKind | None = None) -> tuple[str, ...]:
         """Every defined spelling that has at least one declaration site."""
+        self._ensure_definitions()
+        self._ensure_references()
         spellings: dict[str, str] = {}
         for definition in self._definitions:
             if kind is not None and definition.kind is not kind:
@@ -1908,6 +2338,7 @@ class ProjectIndex:
 
     def type_graph(self, unit: str) -> TypeGraph:
         """The resolved record field graph for *unit*."""
+        self._ensure_definitions()
         unit_key = self._resolve_unit(unit)
         if unit_key is None:
             raise KeyError(f"no loaded program {unit!r} in this project")
@@ -1916,55 +2347,167 @@ class ProjectIndex:
     @property
     def storage_inventory(self) -> StorageInventory:
         """Expanded instances, unique storage locations, and coverage gaps."""
-        return self._storage_inventory
+        return self._ensure_storage().inventory
 
     @property
     def instance_calls(self) -> tuple[ResolvedCall, ...]:
         """Calls specialized once per concrete module-type invocation."""
-        return self._semantic_facts.instance_calls
+        return self.semantic_facts.instance_calls
 
-    def _optional_unit_key(self, unit: str | None) -> str | None:
-        if unit is None:
-            return None
+    def _required_unit_key(self, unit: str) -> str:
         unit_key = self._resolve_unit(unit)
         if unit_key is None:
             raise KeyError(f"no loaded program {unit!r} in this project")
         return unit_key
 
-    def storage_inventory_for(self, unit: str) -> StorageInventory:
-        """The expanded storage inventory restricted to one loaded unit."""
+    def _optional_unit_key(self, unit: str | None) -> str | None:
+        if unit is None:
+            return None
+        return self._required_unit_key(unit)
+
+    def storage_expansion(
+        self,
+        unit: str | None = None,
+        *,
+        budget: StorageBudget | None = None,
+    ) -> StorageExpansion:
+        """Full storage expansion for all units or one target-scoped unit.
+
+        With ``unit=None`` and no explicit budget the project-wide expansion is
+        cached. A unit without an explicit budget uses a cached target-scoped
+        expansion; an explicit budget always builds a fresh scoped expansion.
+        """
         unit_key = self._optional_unit_key(unit)
         if unit_key is None:
-            return self._storage_inventory
-        return StorageInventory(
-            instances=self._storage_instances_by_unit.get(unit_key, ()),
-            locations=self._storage_locations_by_unit.get(unit_key, ()),
-            unresolved=self._storage_unresolved_by_unit.get(unit_key, ()),
-        )
+            if budget is None:
+                return self._ensure_storage()
+            return self._build_storage_expansion(targets=None, budget=budget)
+        if budget is None:
+            return self._ensure_scoped_storage(unit_key)
+        return self._build_storage_expansion(targets=(unit_key,), budget=budget)
+
+    def storage_inventory_for(
+        self,
+        unit: str | None = None,
+        *,
+        budget: StorageBudget | None = None,
+    ) -> StorageInventory:
+        """The expanded storage inventory, scoped to one loaded unit when given."""
+        unit_key = self._optional_unit_key(unit)
+        if unit_key is None and budget is None:
+            return self._ensure_storage().inventory
+        return self.storage_expansion(unit_key, budget=budget).inventory
 
     def expanded_module_instances(
         self,
         unit: str | None = None,
+        *,
+        budget: StorageBudget | None = None,
     ) -> tuple[ExpandedModuleInstance, ...]:
         """Expanded module invocations, optionally for one loaded unit."""
         unit_key = self._optional_unit_key(unit)
-        if unit_key is None:
-            return self._storage_inventory.instances
-        return self._storage_instances_by_unit.get(unit_key, ())
+        if unit_key is None and budget is None:
+            return self._ensure_storage().inventory.instances
+        return self.storage_expansion(unit_key, budget=budget).inventory.instances
 
-    def storage_locations(self, unit: str | None = None) -> tuple[StorageLocation, ...]:
+    def storage_locations(
+        self,
+        unit: str | None = None,
+        *,
+        budget: StorageBudget | None = None,
+    ) -> tuple[StorageLocation, ...]:
         """Unique effective leaf storage locations, optionally for one unit."""
         unit_key = self._optional_unit_key(unit)
-        if unit_key is None:
-            return self._storage_inventory.locations
-        return self._storage_locations_by_unit.get(unit_key, ())
+        if unit_key is None and budget is None:
+            return self._ensure_storage().inventory.locations
+        return self.storage_expansion(unit_key, budget=budget).inventory.locations
 
-    def unresolved_storage(self, unit: str | None = None) -> tuple[StorageUnresolvedFact, ...]:
+    def unresolved_storage(
+        self,
+        unit: str | None = None,
+        *,
+        budget: StorageBudget | None = None,
+    ) -> tuple[StorageUnresolvedFact, ...]:
         """Explicit expanded-storage coverage gaps, optionally for one unit."""
         unit_key = self._optional_unit_key(unit)
-        if unit_key is None:
-            return self._storage_inventory.unresolved
-        return self._storage_unresolved_by_unit.get(unit_key, ())
+        if unit_key is None and budget is None:
+            return self._ensure_storage().inventory.unresolved
+        return self.storage_expansion(unit_key, budget=budget).inventory.unresolved
+
+    def parameter_bindings(
+        self,
+        unit: str | None = None,
+        *,
+        instance_path: tuple[str, ...] | None = None,
+        formal: str | None = None,
+        unresolved_only: bool = False,
+        budget: StorageBudget | None = None,
+    ) -> tuple[ResolvedParameterBinding, ...]:
+        """Formal parameter bindings from expanded module instances.
+
+        Filters by target unit, an instance path prefix, a folded formal name,
+        or unresolved bindings only. The result preserves expansion order.
+        """
+        expansion = self.storage_expansion(unit, budget=budget)
+        folded_formal = None if formal is None else fold_identifier(formal)
+        bindings: list[ResolvedParameterBinding] = []
+        for instance in expansion.inventory.instances:
+            if instance_path is not None and instance.path[: len(instance_path)] != instance_path:
+                continue
+            for binding in instance.parameter_bindings:
+                if folded_formal is not None and fold_identifier(binding.formal_name) != folded_formal:
+                    continue
+                if unresolved_only and binding.resolved:
+                    continue
+                bindings.append(binding)
+        return tuple(bindings)
+
+    def moduletype_instantiation_graph(
+        self,
+        unit: str | None = None,
+    ) -> ModuleInstantiationGraph:
+        """Static module-type instantiation graph over program and module-type nodes.
+
+        With ``unit`` the graph holds that unit's program root and only the
+        module-type definitions reachable from its resolved instances.
+        """
+        self._ensure_definitions()
+        unit_key = self._optional_unit_key(unit)
+        units = tuple(
+            (mapping_key, current_unit, self._program_by_unit[current_unit])
+            for current_unit, mapping_key in sorted(self._mapping_by_unit.items(), key=lambda item: (item[0], item[1]))
+        )
+        return build_moduletype_instantiation_graph(
+            units,
+            resolver=self._moduletype_resolver,
+            definition_key_for_node=self._definitions_by_node_id,
+            definition_lookup=lambda key: self._definitions_by_key.get(key),
+            unit_key=unit_key,
+        )
+
+    def instantiation_graph(
+        self,
+        unit: str | None = None,
+        *,
+        budget: StorageBudget | None = None,
+    ) -> ModuleInstantiationGraph:
+        """Concrete expanded instantiation graph derived from storage expansion."""
+        self._ensure_definitions()
+        expansion = self.storage_expansion(unit, budget=budget)
+        program_keys = {
+            current_unit: self._definitions_by_node_id[id(self._program_by_unit[current_unit].code)]
+            for current_unit in self._mapping_by_unit
+        }
+        return build_instantiation_graph(expansion, program_definition_keys=program_keys)
+
+    def module_instantiation_graph(
+        self,
+        unit: str | None = None,
+        *,
+        budget: StorageBudget | None = None,
+    ) -> ModuleInstantiationGraph:
+        """Alias for :meth:`instantiation_graph`, the concrete expanded graph."""
+        return self.instantiation_graph(unit, budget=budget)
 
     def target_visible_definitions(self, unit: str) -> tuple[ResolvedDefinition, ...]:
         """Winning definitions visible to *unit*, in merge order."""
@@ -1976,11 +2519,10 @@ class ProjectIndex:
         The target unit's own definitions come first, then resolved record and
         module-type definitions from each effective dependency in lookup order.
         Later same-name type declarations remain listed as shadowed entries.
-        A first foreign private module type is not visible and still blocks a
-        later same-name candidate, while the owning unit keeps its own private
-        definitions. Loading closure is separate and available through
+        Loading closure is separate and available through
         :meth:`loading_closure`.
         """
+        self._ensure_definitions()
         unit_key = self._resolve_unit(unit)
         if unit_key is None:
             raise KeyError(f"no loaded program {unit!r} in this project")
@@ -2016,13 +2558,6 @@ class ProjectIndex:
                     if blocker is not None:
                         selected = False
                         shadowed_by = blocker
-                    elif (
-                        owner_mapping != mapping_key
-                        and definition.namespace is DefinitionNamespace.MODULETYPE
-                        and "private" in definition.modifiers
-                    ):
-                        blockers[identity] = definition.key
-                        selected = False
                     else:
                         blockers[identity] = definition.key
                 entries.append(
@@ -2065,10 +2600,16 @@ class ProjectIndex:
 
     def module_tree(self, unit: str) -> ModuleTree:
         """The module tree for *unit*."""
+        self._ensure_module_trees()
         unit_key = self._resolve_unit(unit)
         if unit_key is None:
             raise KeyError(f"no loaded program {unit!r} in this project")
         return self._module_trees[unit_key]
+
+    def module_trees(self) -> dict[str, ModuleTree]:
+        """Every loaded unit's module tree keyed by its unit identity key."""
+        self._ensure_module_trees()
+        return {key: self._module_trees[key] for key in sorted(self._module_trees)}
 
 
 def _inside_moduletype_call(call: ResolvedCall) -> bool:

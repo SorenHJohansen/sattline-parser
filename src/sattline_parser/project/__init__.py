@@ -101,8 +101,18 @@ from .graphics_paths import (
     parse_graphics_module_path,
 )
 from .identity import ArtifactIdentity, UnitIdentity
-from .index import ProjectIndex, TargetView
+from .index import IndexFamily, ProjectIndex, TargetView
+from .instantiation import (
+    InstantiationNodeKind,
+    InstantiationStatus,
+    ModuleInstantiationEdge,
+    ModuleInstantiationGraph,
+    ModuleInstantiationNode,
+    ModuleInstantiationUnresolved,
+)
 from .introspection import (
+    AccessMode,
+    AccessRole,
     ArgumentKind,
     CallArgumentFact,
     CallKind,
@@ -112,6 +122,7 @@ from .introspection import (
     OrderedMergeEntry,
     OrderedMergeView,
     ReferenceOrigin,
+    ResolvedAccess,
     ResolvedCall,
     ResolvedDefinition,
     ResolvedReference,
@@ -260,8 +271,11 @@ from .semantic_facts import (
     journal_tag_identity,
 )
 from .storage import (
+    DEFAULT_STORAGE_BUDGET,
     ExpandedModuleInstance,
     ResolvedParameterBinding,
+    StorageBudget,
+    StorageExpansion,
     StorageInstanceKind,
     StorageInstanceStatus,
     StorageInventory,
@@ -272,6 +286,7 @@ from .storage import (
 
 __all__ = [
     "DEFAULT_LOOKUP_CACHE_FLUSH_INTERVAL",
+    "DEFAULT_STORAGE_BUDGET",
     "EVENT_CONDITION_NAME_LIMIT_BYTES",
     "EVENT_PENDING_TIME_FILTER_STATUS",
     "EVENT_QUEUE_OUTPUT_LAYOUT",
@@ -288,6 +303,8 @@ __all__ = [
     "MAX_GRAPHICS_BINDING_TEXT_BYTES",
     "MAX_GRAPHICS_COMPANION_BYTES",
     "MAX_SYSTEM_NAME_BYTES",
+    "AccessMode",
+    "AccessRole",
     "ArgumentKind",
     "ArtifactIdentity",
     "ArtifactKind",
@@ -392,6 +409,9 @@ __all__ = [
     "GraphicsSelectorDuplicate",
     "GraphicsSelectorEntry",
     "GraphicsStringSelectorRecord",
+    "IndexFamily",
+    "InstantiationNodeKind",
+    "InstantiationStatus",
     "InteractorEventPropertiesFact",
     "InteractorEventPropertyFact",
     "JournalAction",
@@ -424,6 +444,10 @@ __all__ = [
     "LoadMode",
     "LoadValidation",
     "LoadedTarget",
+    "ModuleInstantiationEdge",
+    "ModuleInstantiationGraph",
+    "ModuleInstantiationNode",
+    "ModuleInstantiationUnresolved",
     "ModuleNode",
     "ModuleNodeKind",
     "ModuleTree",
@@ -436,6 +460,7 @@ __all__ = [
     "ProjectLoader",
     "ProjectLookup",
     "ReferenceOrigin",
+    "ResolvedAccess",
     "ResolvedCall",
     "ResolvedDefinition",
     "ResolvedParameterBinding",
@@ -450,6 +475,8 @@ __all__ = [
     "SemanticUnitContext",
     "SidecarState",
     "SourceIndex",
+    "StorageBudget",
+    "StorageExpansion",
     "StorageInstanceKind",
     "StorageInstanceStatus",
     "StorageInventory",

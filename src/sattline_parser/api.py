@@ -14,11 +14,20 @@ so no import cycle exists at any point.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 
 from lark import Lark
 
+from .diff import (
+    DiffChange,
+    ModuleSemanticChange,
+    ModuleSemanticDiff,
+    ModuleSnapshot,
+    module_fingerprints,
+    module_snapshots,
+    semantic_diff,
+)
 from .errors import PARSE_FAILURES, ParseErrorDetails, SourceTooDeepError, describe_parse_error, source_line_at
 from .models.ast_model import BasePicture, DataType, ModuleTypeDef
 from .models.semantics import SEMANTIC_FINGERPRINT_VERSION, semantic_fingerprint
@@ -51,12 +60,14 @@ def parse_and_validate(
     external_datatypes: Sequence[DataType] = (),
     external_moduletype_defs: Sequence[ModuleTypeDef] = (),
     allow_unresolved_external_datatypes: bool = False,
+    rules: Collection[str] | None = None,
 ) -> tuple[BasePicture, tuple[Diagnostic, ...]]:
     """Parse a SattLine source and run strict single-source validation.
 
     This is the façade that composes ``source_io`` with the validator, so
     ``source_io`` stays a parse-only floor and the project layer never imports
-    the public façade back.
+    the public façade back. ``rules`` optionally narrows the returned
+    diagnostics to active rule ids or enum names; ``None`` keeps every rule.
     """
     basepic = parse_source_text(
         src,
@@ -71,6 +82,7 @@ def parse_and_validate(
         external_datatypes=external_datatypes,
         external_moduletype_defs=external_moduletype_defs,
         allow_unresolved_external_datatypes=allow_unresolved_external_datatypes,
+        rules=rules,
     )
 
 
@@ -78,6 +90,10 @@ __all__ = [
     "MAX_SOURCE_DEPTH",
     "PARSE_FAILURES",
     "SEMANTIC_FINGERPRINT_VERSION",
+    "DiffChange",
+    "ModuleSemanticChange",
+    "ModuleSemanticDiff",
+    "ModuleSnapshot",
     "ParseErrorDetails",
     "SourceTooDeepError",
     "build_lark_parser",
@@ -85,12 +101,15 @@ __all__ = [
     "decode_source_bytes",
     "describe_parse_error",
     "load_source_text",
+    "module_fingerprints",
+    "module_snapshots",
     "parse_and_validate",
     "parse_source_bytes",
     "parse_source_file",
     "parse_source_text",
     "read_text_cp1252",
     "render_ide_text",
+    "semantic_diff",
     "semantic_fingerprint",
     "source_line_at",
     "source_text_for_parse",

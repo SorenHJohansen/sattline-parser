@@ -11,7 +11,7 @@ point in :mod:`sattline_parser.api`.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import TypeGuard
@@ -56,10 +56,11 @@ from sattline_parser.validation.declarations import (
 from sattline_parser.validation.diagnostics import Diagnostic, DiagnosticCode
 from sattline_parser.validation.mapping_storage import MappingStorage, resolve_mapping_bindings
 from sattline_parser.validation.parameter_mappings import check_resolved_parameter_mappings
+from sattline_parser.validation.rules import filter_diagnostics
 from sattline_parser.validation.scope_builder import ScopeBuilder, VisibleDefinitions
 from sattline_parser.validation.symbols import Scope
 from sattline_parser.validation.transfers import check_resolved_parameter_transfers
-from sattline_parser.validation.type_graph import TypeGraph
+from sattline_parser.validation.type_graph import OwnerKey, RecordResolver, TypeGraph
 
 Submodule = SingleModule | FrameModule | ModuleTypeInstance
 
@@ -107,7 +108,6 @@ class _ValidationContext:
     type_graph: TypeGraph
     allow_unresolved_external_datatypes: bool
     scopes: ScopeBuilder
-    private_moduletypes: frozenset[str]
     ambiguous_local_moduletypes: frozenset[str]
     declared_datatypes: frozenset[str]
 
@@ -257,7 +257,9 @@ def _validation_context(
     external_datatypes: Sequence[DataType],
     external_moduletype_defs: Sequence[ModuleTypeDef],
     allow_unresolved_external_datatypes: bool,
-    private_moduletypes: Collection[str] = (),
+    *,
+    owner_of: Callable[[DataType, bool], OwnerKey] | None = None,
+    record_resolver: RecordResolver | None = None,
 ) -> _ValidationContext:
     # A transcription cannot state a State, Const, or OpSave modifier, so a
     # declared record of the same name replaces it. The local file wins over a
@@ -300,10 +302,14 @@ def _validation_context(
     return _ValidationContext(
         records=records,
         moduletypes=moduletypes,
-        type_graph=TypeGraph.from_datatypes(local_datatypes, fallback=external_datatypes),
+        type_graph=TypeGraph.from_datatypes(
+            local_datatypes,
+            fallback=external_datatypes,
+            owner_of=owner_of,
+            record_resolver=record_resolver,
+        ),
         allow_unresolved_external_datatypes=allow_unresolved_external_datatypes,
         scopes=scopes,
-        private_moduletypes=frozenset(fold_identifier(name) for name in private_moduletypes),
         ambiguous_local_moduletypes=frozenset(duplicate_moduletype_keys),
         declared_datatypes=frozenset(local_record_keys),
     )
@@ -315,8 +321,10 @@ def validate_basepicture(
     external_datatypes: Sequence[DataType] = (),
     external_moduletype_defs: Sequence[ModuleTypeDef] = (),
     allow_unresolved_external_datatypes: bool = False,
-    private_moduletypes: Collection[str] = (),
     check_depth: bool = True,
+    rules: Collection[str] | None = None,
+    owner_of: Callable[[DataType, bool], OwnerKey] | None = None,
+    record_resolver: RecordResolver | None = None,
 ) -> tuple[Diagnostic, ...]:
     """Validate a transformed BasePicture; returns all findings (empty when valid).
 
@@ -336,6 +344,14 @@ def validate_basepicture(
     does, and the recursive expression rules cannot visit it safely. A caller
     that already ran the parser's own depth check, such as the project loader,
     can pass ``check_depth=False`` to skip the second full traversal.
+
+    ``rules`` optionally selects active rules by id or enum name; ``None``
+    keeps every finding. Unknown or inactive names raise
+    :class:`~sattline_parser.validation.rules.UnknownRuleError`.
+
+    ``owner_of`` and ``record_resolver`` let a project caller keep record field
+    datatypes owner-aware: a field's record type resolves in its defining
+    unit's visibility instead of only in the referencing unit's visible table.
     """
     if check_depth:
         _reject_over_deep_tree(bp)
@@ -346,7 +362,8 @@ def validate_basepicture(
         external_datatypes,
         external_moduletype_defs,
         allow_unresolved_external_datatypes,
-        private_moduletypes,
+        owner_of=owner_of,
+        record_resolver=record_resolver,
     )
 
     check_identifiers(bp, errors)
@@ -383,7 +400,7 @@ def validate_basepicture(
     for moduletype in local_moduletypes:
         _walk_moduletype_def(moduletype, context, errors)
 
-    return tuple(errors)
+    return filter_diagnostics(errors, rules)
 
 
 def validate_moduletype_definitions(
@@ -392,8 +409,9 @@ def validate_moduletype_definitions(
     *,
     external_datatypes: Sequence[DataType] = (),
     external_moduletype_defs: Sequence[ModuleTypeDef] = (),
-    private_moduletypes: Collection[str] = (),
     check_depth: bool = True,
+    owner_of: Callable[[DataType, bool], OwnerKey] | None = None,
+    record_resolver: RecordResolver | None = None,
 ) -> tuple[Diagnostic, ...]:
     """Validate selected module types using the containing picture's type shapes."""
     if check_depth:
@@ -403,7 +421,8 @@ def validate_moduletype_definitions(
         external_datatypes,
         external_moduletype_defs,
         False,
-        private_moduletypes,
+        owner_of=owner_of,
+        record_resolver=record_resolver,
     )
     errors: list[Diagnostic] = []
     for moduletype in selected.moduletype_defs:
@@ -430,17 +449,6 @@ def _walk_submodule(
             folded_name = fold_identifier(child.moduletype_name)
             if folded_name in context.ambiguous_local_moduletypes:
                 pass
-            elif folded_name in context.private_moduletypes:
-                errors.append(
-                    Diagnostic(
-                        code=DiagnosticCode.PRIVATE_MODULETYPE_INVOCATION,
-                        message=(
-                            f"Module type {child.moduletype_name!r} is private to its defining unit "
-                            "and cannot be invoked directly from another unit"
-                        ),
-                        span=child.header.declaration_span,
-                    )
-                )
             elif not context.allow_unresolved_external_datatypes:
                 errors.append(
                     Diagnostic(

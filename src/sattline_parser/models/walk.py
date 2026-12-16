@@ -304,7 +304,7 @@ _FIELD_SPECS: _FieldSpecs = {
     },
     m.GraphObject: {"type": "leaf", "properties": "properties", "span": "leaf"},
     m.InteractObject: {"type": "leaf", "properties": "properties", "span": "leaf"},
-    m.ModuleCode: {"sequences": "node", "equationblocks": "node"},
+    m.ModuleCode: {"items": "node", "sequences": "leaf", "equationblocks": "leaf"},
     m.ModuleDef: {
         "clipping": "node",
         "zoom_limits": "leaf",

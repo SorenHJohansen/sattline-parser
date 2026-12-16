@@ -42,8 +42,10 @@ validate_basepicture(
     external_datatypes=(),
     external_moduletype_defs=(),
     allow_unresolved_external_datatypes=False,
-    private_moduletypes=(),
     check_depth=True,
+    rules=None,
+    owner_of=None,
+    record_resolver=None,
 ) -> tuple[Diagnostic, ...]
 ```
 
@@ -246,8 +248,9 @@ typing that needs a validation scope stays in this layer.
   call writes, so the argument is a value written into the addressed object, not
   a caller variable the callee assigns. The exemption is per builtin and per
   parameter, not a blanket `inout` exemption, so every other output argument
-  keeps the rule. A write through an effective parameter-mapping alias to a
-  `Const` storage also rejects.
+  keeps the rule. An actual write in module code or a builtin output argument
+  that reaches a `Const` storage through an effective parameter-mapping alias
+  also rejects; merely reading a `Const` source through a mapping is legal.
 - References to undefined variables are rejected, except generated SFC
   declarations and the `On`/`Off` runtime constants. Named SFC steps, init
   steps, transitions, and sequences are ordinary typed variables in their
@@ -379,7 +382,9 @@ reuse the name of an element inside its own body.
   Integer formal mapped from a Real variable or literal rejects, a Real formal
   with a Real variable accepts, an Integer literal mapped to a Real formal
   accepts with value conversion, and typed variable mappings require equal
-  resolved types. A typed `AnyType` mapping follows its typed path, and an
+  resolved types except that the native string families (`String`,
+  `IdentString`, `TagString`, `MaxString`, and `LineString`) are value-compatible
+  with one another. A typed `AnyType` mapping follows its typed path, and an
   untyped formal uses its separate path.
 - Each mapping occurrence is stored once with its target formal, ordered
   occurrence, source kind, source segments, source literal, declaring module,
@@ -397,25 +402,31 @@ reuse the name of an element inside its own body.
   accumulates field offsets. The effective binding carries the declared formal
   constraint, effective source datatype, source storage, const, state,
   writability, and alias chain. Two formals pointing at one storage expose the
-  same actual identity. A parameter is never const. If the source type is
-  `String` and the formal says `IdentString`, the effective type is `String`.
-  Typed variable binding requires equal resolved types in both directions;
-  literal binding uses literal conversion rules, so an Integer literal may bind
-  a Real formal but a Real literal cannot bind an Integer formal. A write
-  through an effective alias to a Const storage reports the const-write rule.
+  same actual identity. A parameter is never const. A native string source
+  keeps its declared source datatype when it maps to another native string
+  family. Typed variable binding requires equal resolved types in both
+  directions outside that string family; literal binding uses literal
+  conversion rules, so an Integer literal may bind a Real formal but a Real
+  literal cannot bind an Integer formal. A write through an effective alias to
+  a Const storage reports the const-write rule.
 - A repeated target keeps its own `PARAMETER_MAPPING_DUPLICATE_TARGET`
   finding. The first entry for a target is the one the instance uses; later
   entries are inert and never feed binding checks.
 - `GLOBAL` starts at the module containing the parameter and climbs declaration
-  scopes one module level at a time, selecting the first declaration. A found
-  root stops the climb even when its field is unknown. `GLOBAL` does not follow
-  aliases. Unknown module capability, malformed mapping cycles, and reaching the
-  top without a match return explicit unresolved results.
+  scopes one module level at a time, selecting the first declaration. A module
+  type definition keeps the base-picture parent for this climb, while ordinary
+  lookup still stops at the module-type boundary. A found root stops the climb
+  even when its field is unknown. `GLOBAL` does not follow aliases. Unknown
+  module capability, malformed mapping cycles, and reaching the top without a
+  match return explicit unresolved results.
 - Every live mapping is checked for an unknown target, a source that does not
-  resolve, and literal or variable type mismatch. A `GLOBAL` source that does
-  not resolve is reported as an undefined variable, and a resolved `GLOBAL`
-  source takes part in transfer type checking just like a variable source. The
-  checks are the same for a plain submodule as for a module-type instance. A mapping target is one formal
+  resolve, and literal or variable type mismatch. Outside a module-type
+  definition, a `GLOBAL` source that does not resolve is reported as an
+  undefined variable; inside a module-type definition it stays unproven because
+  the runtime caller supplies the enclosing global declarations. A resolved
+  `GLOBAL` source takes part in transfer type checking just like a variable
+  source. The checks are the same for a plain submodule as for a module-type
+  instance. A mapping target is one formal
   identifier; a dotted text such as `Settings.Flag` is not a formal identifier
   and is rejected by grammar. A hand-built model carrying a dotted target still
   resolves through the record fields, and an unresolved field is the
@@ -550,7 +561,7 @@ here. `sattline rules` exposes the same data on the command line.
 | `SL-V060` | `PROCEDURE_IN_VALUE_POSITION` | active | code | A procedure call returns no value and cannot be used where a value is required. |
 | `SL-V061` | `FUNCTION_IN_STATEMENT_POSITION` | active | code | A function call returns a value and cannot form a statement. |
 | `SL-V062` | `CONSTANT_FORMAL_PARAMETER` | active | declarations | A formal module parameter cannot be declared Const. |
-| `SL-V063` | `PRIVATE_MODULETYPE_INVOCATION` | active | mappings | A private module type cannot be invoked directly from another unit. |
+| `SL-V063` | `PRIVATE_MODULETYPE_INVOCATION` | retired | mappings | A private module type cannot be invoked directly from another unit. |
 <!-- RULE-TABLE:END -->
 
 ### Numeric range findings quote the written literal
@@ -615,20 +626,17 @@ never conflict with each other. The written datecode is preserved on the AST,
 and the effective reduced value subtracts 2,000,000,000 once when the written
 value is at or above that threshold; datecode comparison uses the effective
 value. Duplicate record and module-type findings are independent of datecodes.
-A direct foreign private invocation reports `PRIVATE_MODULETYPE_INVOCATION`.
+`PRIVATE_` is recorded as declaration metadata and does not block a direct
+invocation from another unit; `SL-V063` is retired.
 Definition selection takes the requester unit, name, namespace, and effective
 dependency list. It checks the optional system root, the requester's own local
 declaration, then ordered external units; loading still walks the transitive
 closure. A successful selection carries the definition, its owning unit, and
-the dependency entry that supplied it. Missing and private results are typed,
-and a first private match returns the private result without retrying later
-definitions. Multiple dependencies do not raise an ambiguity error because
-order chooses one. A private module type is invokable only from its defining
-unit. A public wrapper can invoke and export a private child, so its expansion
-is not pruned. The effective dependency list keeps the first position of each
-folded name and is searched in reverse, so the last listed unique dependency
-has first choice, and loading walks the effective edges from the end of the
-list.
+the dependency entry that supplied it. Multiple dependencies do not raise an
+ambiguity error because order chooses one. The effective dependency list keeps
+the first position of each folded name and is searched in reverse, so the last
+listed unique dependency has first choice, and loading walks the effective
+edges from the end of the list.
 
 ## What validation deliberately does not do
 
@@ -679,7 +687,7 @@ where the source is merely unproven.
 | --- | --- |
 | `tests/parser/test_validation_rules.py` | Rule behaviour |
 | `tests/parser/test_validation_types.py` | Type rules, duration and time payloads, temporal accessors, and literal inference |
-| `tests/parser/test_wave4_validation.py` | Operation decision tables, duplicate declarations, constant formals, aliases, duration and time ranges, datecode reduction, and private invocation |
+| `tests/parser/test_wave4_validation.py` | Operation decision tables, duplicate declarations, constant formals, aliases, duration and time ranges, datecode reduction, module-type `GLOBAL` mappings, and retired private invocation |
 | `tests/parser/test_validation_expectations.py` | Golden manifest agreement |
 | `tests/parser/test_parser_core_sequence_positions.py` | SFC body shapes |
 | `tests/parser/test_moduletype_declarations.py` | Declarations and transfers |

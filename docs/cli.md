@@ -83,6 +83,15 @@ sattline check - --stdin-name editor-buffer.s
 Reads each source exactly like `parse_source_file` and reports parse-or-decode
 failures and validator diagnostics in one shape.
 
+`--project-root DIR` (alias `--project-dir`, repeatable) validates exactly one
+regular source file through `SattLineProject.load` with the supplied roots in
+lookup order, so the file sees its direct dependencies. The target defaults to
+the input file stem and can be overridden with `--project-target NAME`; `.x`
+uses official mode and other suffixes use draft mode. Stdin, multiple paths,
+directories, and companions are refused as usage errors. Without
+`--project-root`, the command keeps its strict single-file `parse_and_validate`
+default.
+
 `--rule` accepts a rule id (`SL-V016`), enum name
 (`CONSECUTIVE_SEQUENCE_STEPS`), or one of the two synthetic finding ids this
 command emits itself: `PARSE_ERROR` and `DECODE_ERROR`. It is repeatable, so
@@ -185,6 +194,11 @@ sattline project programs/ libs/ --targets MyProgram --json
 sattline project programs/ libs/ --graph
 sattline project programs/ libs/ --of MyProgram --reverse --depth 2
 sattline project programs/ libs/ --validate full --fail-on error
+sattline project programs/ libs/ --inspect definitions --of MyProgram --json
+sattline project programs/ libs/ --inspect module-tree --name Child --json
+sattline project programs/ libs/ --inspect mappings --module Main.Child --json
+sattline project programs/ libs/ --inspect instantiation --json
+sattline project programs/ libs/ --target MyProgram --rule SL-V016 --json
 ```
 
 A root is a library directory: the loader indexes artifacts directly inside it.
@@ -224,9 +238,34 @@ empty list. See [project.md](project.md#distribution-companion).
 | `--validate invoked\|full\|none` | Additional validation scope. Type references in all loaded files are checked even for `none`. Default `invoked`; see [validation scopes](project.md#validation-scopes) |
 | `--fail-on none\|error` | Whether a validation finding fails the run. Default `error` |
 | `--graph` | Print the dependency edges and validation rows instead of the program table |
-| `--of NAME` | Restrict the reported edge tree to the program `NAME` |
+| `--of NAME` | Restrict the reported edge tree, validation rows, and inspection scope to the program `NAME` |
 | `--reverse` | With `--of`, follow dependents instead of dependencies |
 | `--depth N` | With `--of`, limit the graph traversal depth |
+| `--inspect KIND` | Inspect one resolved fact family: `module-tree` (aliases `module-trees`, `tree`), `definitions`, `references`, `instances`, `mappings`, `accesses`, or `instantiation` |
+| `--module-tree`, `--definitions`, `--references`, `--instances`, `--mappings`, `--accesses`, `--instantiation` | Convenience flags selecting the same inspection kinds; choose only one |
+| `--name NAME` | With an inspection kind, keep rows whose name matches under the language fold |
+| `--module PATH` | With an inspection kind, keep rows under this slash or dot separated module path prefix |
+| `--limit N` | With an inspection kind, stop after `N` rows |
+| `--target NAME` | Only validation rows for this program, and inspection only for this unit; repeatable, comma-separated names accepted, raises `PROJECT_QUERY_ERROR` for an unknown name |
+| `--rule RULE` | Only validation rows for this active rule id or enum name; repeatable and validated before loading |
+
+`--inspect` emits one `sattline.v1.project` JSON document with `inspect`, `rows`,
+the matching named key (`module_trees`, `definitions`, `references`, `instances`,
+`mappings`, or `accesses`), and filtered `validation`. The `instantiation` kind
+also carries `nodes`, `edges`, `unresolved`, and a combined `graph` document.
+Rows expose resolved definitions, references with `access_role`, module tree
+nodes, expanded instances and bindings, parameter mapping rows with storage and
+unresolved reasons, access rows with `role` and `mode`, node and edge rows with
+status and unresolved reasons, and instantiation gap rows. Text output prints
+one line per row. `--inspect` cannot be combined with `--graph` or `--sarif`,
+and `--reverse` or `--depth` still require `--graph`.
+
+`--target` and `--rule` filter validation output without weakening the strict
+load or validation scope: validation still runs with the requested
+`--validate` mode and defaults, and the filtered validation rows drive the exit
+code as with `check --rule`. Validation rows are rendered with the target
+program name. An unknown `--rule` or `--target` is a usage or query error rather
+than a silent empty report.
 
 The project caches live under `$XDG_CACHE_HOME/sattline-parser/project` (or
 `~/.cache/sattline-parser/project`) unless `--cache-dir` names another private
@@ -292,6 +331,8 @@ The report carries `file`, `encoding`, `original_length`, and `decoded_length`.
 ```bash
 sattline diff Program.x Program.s
 sattline diff Program.x Program.s --json
+sattline diff Program.x Program.s --semantic
+sattline diff Program.x Program.s --semantic --module Main.Child --json
 ```
 
 A SattLine program or library is one unit made of four files: the code body,
@@ -300,10 +341,41 @@ the dependency sidecar, the graphics companion, and the distribution companion.
 official `.x` code body of a unit with its draft `.s` code body. In a unit the
 two versions are the official `.x` and the draft `.s`, never two `.s` files;
 the command itself accepts any two code sources. It compares findings by
-`(rule, message)` and compares structural counts. It is a regression aid, not a
-semantic diff. Exit `1` when anything changed. When either side does not parse,
-`counts.changed` is empty: there is no comparable summary, and the parse failure
-is already reported as a finding rather than as every count moving from `null`.
+`(rule, message)` and compares structural counts. Exit `1` when anything
+changed. When either side does not parse, `counts.changed` is empty: there is
+no comparable summary, and the parse failure is already reported as a finding
+rather than as every count moving from `null`.
+
+`--semantic` (alias `--by-module`) also parses both sides and compares module
+snapshots by module path using semantic fingerprints. A snapshot covers the
+root picture, module and frame modules, module-type and record definitions
+(`TypeDef:<name>` path segments), and module-type instances. Comments, layout,
+spans, descriptions, and other presentation fields are omitted from the
+fingerprint, so only structural and value changes appear. A parent fingerprint
+includes its children, so a nested change marks both the parent and the nested
+module.
+
+The JSON payload then carries `semantic`, either `null` when either side does
+not parse or a document with these fields:
+
+| Field | Value |
+| --- | --- |
+| `changed` | boolean: true when any module entry is added, removed, or changed |
+| `entries` | every compared path in deterministic path order |
+| `added`, `removed`, `changed_entries`, `unchanged` | entries filtered by their change kind |
+| `path`, `display_path`, `kind`, `change` | identity of one change entry; `kind` is `root`, `module`, `frame`, `moduletype`, `record`, or `instance` |
+| `old_fingerprint`, `new_fingerprint` | SHA-256 hex digest of the snapshot fingerprint bytes, or `null` when the side is absent |
+
+`--module PATH` limits `--semantic` to one module path and is repeatable. Slash
+and dot separators are accepted, and a selector matches an exact path or any
+contiguous path slice, so `Child` and `Sample.Child` both select a nested child
+module and its subtree. `--module` without `--semantic` is a usage error (exit
+`2`). A filtered diff exits `0` when no selected module changed and no finding
+or count changed. Text output prints `+ Path [kind]`, `- Path [kind]`, and
+`~ Path [kind]` lines for semantic module changes after the finding and count
+lines. `--semantic` does not change the finding or count fields. When either
+side does not parse, `semantic` is `null` and the existing finding behavior is
+unchanged.
 
 ### `corpus`
 
@@ -456,10 +528,14 @@ apply to it, and the exit code is the same as for text output.
 | `--debug` | top level | Print loader progress, the parser failure log, and a traceback for internal errors. It comes before the command |
 | `--stdin-name PATH` | source commands | Required when reading `-`, so findings are attributable; a companion suffix here is refused like a companion path |
 | `--paths given\|absolute` | source commands | How to render paths, in findings and in the document-level `file` key. Default `given` |
-| `--rule RULE` | `check` | Filter by rule id or enum name, repeatable; only this command's own synthetic ids (`PARSE_ERROR`, `DECODE_ERROR`) are accepted |
+| `--rule RULE` | `check`, `project` | Filter by rule id or enum name, repeatable; on `check` only this command's own synthetic ids (`PARSE_ERROR`, `DECODE_ERROR`) are accepted, while `project` accepts active registry rules |
+| `--project-root DIR`, `--project-dir DIR` | `check` | Validate exactly one regular source file through project loading with the supplied roots in lookup order; repeatable |
+| `--project-target NAME` | `check --project-root` | Override the project unit name; defaults to the input file stem |
 | `--max-findings N` | `check` | Limit printed findings; `0` prints none, a negative value is a usage error, the exit code still reflects all of them, and the withheld count is noted once on stderr |
 | `--limit N` | `query` | Stop after `N` rows |
 | `--fail-on none\|error` | `check`, `project`, `corpus` | Which findings make the exit code `1` |
+| `--semantic`, `--by-module` | `diff` | Also compare modules by semantic fingerprint |
+| `--module PATH` | `diff --semantic` | Limit the semantic diff to a module path, repeatable; requires `--semantic` |
 | `--compact` | `parse` | Emit JSON on one line |
 | `--sarif` | `check`, `project` | Emit a SARIF 2.1.0 log instead of text or JSON |
 | `--depth N` | `parse --tree`, `project --of` | Bound output or traversal |
