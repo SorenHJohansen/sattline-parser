@@ -1093,7 +1093,7 @@ class ProjectIndex:
                 datatype=declaration.datatype,
                 initializer=None,
                 modifiers=("generated",),
-                node_id=id(declaration.variable),
+                node_id=None,
                 location_name=declaration.name,
             )
             self._add_tree_record(
