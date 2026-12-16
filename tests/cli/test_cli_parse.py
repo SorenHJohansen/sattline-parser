@@ -12,7 +12,7 @@ from sattline_parser.api import parse_source_file
 from sattline_parser.ast import walk
 from sattline_parser.cli import main
 from sattline_parser.cli._exit import ExitCode
-from sattline_parser.models.ast_model import BasePicture, ModuleSection, ModuleTypeDef, Variable
+from sattline_parser.models.ast_model import BasePicture, Equation, ModuleSection, ModuleTypeDef, Sequence, Variable
 
 from ._cli_support import PARSE_ERROR_SOURCE, VALID_SOURCE, FakeStdin, write_source
 
@@ -64,6 +64,10 @@ def _walk_count(picture: BasePicture, field: str) -> int:
             and isinstance(event.parents[-1], ModuleSection)
             and event.parents[-1].kind == "localvariables"
         )
+    if field == "sequences":
+        return sum(1 for event in events if event.field == "items" and isinstance(event.node, Sequence))
+    if field == "equationblocks":
+        return sum(1 for event in events if event.field == "items" and isinstance(event.node, Equation))
     return sum(1 for event in events if event.field == field)
 
 

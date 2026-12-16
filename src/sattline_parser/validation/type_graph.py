@@ -261,15 +261,12 @@ class TypeGraph:
             if resolved is not None:
                 return resolved
             return self._builtin_records().get(key)
-        builtin = self._builtin_records().get(key)
-        if builtin is not None:
-            return builtin
-        if owner[0] == "local":
-            return self._records_by_key.get(key)
         visible = self._records_by_key.get(key)
+        if owner[0] == "local":
+            return visible
         if visible is not None and visible.owner[0] != "local":
             return visible
-        return None
+        return self._builtin_records().get(key)
 
     def resolve_field_path(
         self,

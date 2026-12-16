@@ -419,6 +419,7 @@ def _alias_const_source_name(ref: VarRef, context: ValidationContext) -> str | N
     if not parts:
         return None
     target_key = parts[0].folded
+    source_scope = context.scope.parent if context.scope.parent is not None else context.scope
     for item in context.scope.mappings:
         if not isinstance(item, MappingStorage):
             continue
@@ -426,7 +427,7 @@ def _alias_const_source_name(ref: VarRef, context: ValidationContext) -> str | N
             continue
         if fold_identifier(item.target.name) != target_key:
             continue
-        binding = resolve_source_binding(item, context.scope, context.records, context.type_graph)
+        binding = resolve_source_binding(item, source_scope, context.records, context.type_graph)
         if binding.source_const:
             return binding.source_name or ref.name
     return None

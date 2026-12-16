@@ -179,7 +179,7 @@ class ScopeBuilder:
 
         _records, moduletypes = unit_declarations(picture)
         for moduletype in moduletypes:
-            self._build_moduletype(moduletype, generated)
+            self._build_moduletype(moduletype, generated, root_scope)
         for child in picture.submodules:
             self._build_submodule(child, root_scope, root_path, generated)
 
@@ -211,10 +211,11 @@ class ScopeBuilder:
         self,
         moduletype: ModuleTypeDef,
         generated: Mapping[int, tuple[GeneratedSequenceDeclaration, ...]],
+        parent: Scope,
     ) -> None:
         path = (moduletype.name,) if moduletype.name else ()
         scope = Scope(
-            parent=None,
+            parent=parent,
             owner=self._scope_owner(),
             module_path=path,
             kind=ScopeKind.MODULE_TYPE,

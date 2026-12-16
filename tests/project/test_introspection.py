@@ -922,7 +922,7 @@ def test_private_and_unknown_type_references_and_scalar_field_errors() -> None:
     )
     index = project.index
     assert index.usages_of("MissingType")[0].unresolved_reason is UnresolvedReason.NO_SELECTED_OWNER
-    assert index.usages_of("HiddenType")[0].unresolved_reason is UnresolvedReason.PRIVATE_DEFINITION
+    assert index.usages_of("HiddenType")[0].unresolved_reason is None
     assert index.usages_of("MissingRec")[0].unresolved_reason is UnresolvedReason.NO_SELECTED_OWNER
     assert index.usages_of("SpeedRef.Nope")[0].unresolved_reason is UnresolvedReason.UNKNOWN_FIELD
     assert index.usages_of("Bad.Field")[0].unresolved_reason is UnresolvedReason.UNKNOWN_DATATYPE

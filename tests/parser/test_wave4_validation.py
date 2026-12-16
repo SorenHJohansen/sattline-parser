@@ -17,6 +17,7 @@ from sattline_parser.models.ast_model import (
     ModuleHeader,
     ModuleSection,
     ModuleTypeDef,
+    ModuleTypeInstance,
     ParameterMapping,
     ScalarDatatype,
     SingleModule,
@@ -106,10 +107,61 @@ def test_conditional_decision_table() -> None:
     assert conditional_outcome(("boolean", "integer"))[0] is TypeOutcome.REJECT
 
 
+def test_moduletype_global_mapping_climbs_to_defining_unit_base_and_stays_silent_when_unresolved() -> None:
+    leaf = ModuleTypeDef(name="Leaf", moduleparameters=[_var("Value", "real")])
+    resolved_outer = ModuleTypeDef(
+        name="Outer",
+        submodules=[
+            ModuleTypeInstance(
+                header=_header("Child"),
+                moduletype_name="Leaf",
+                parametermappings=[
+                    ParameterMapping(
+                        target=VarRef("Value"),
+                        source_type=MappingSource.VARIABLE,
+                        is_duration=False,
+                        is_source_global=True,
+                        source=VarRef("GlobalValue"),
+                    )
+                ],
+            )
+        ],
+    )
+    bp = BasePicture(
+        header=_header(),
+        localvariables=[_var("GlobalValue", "real")],
+        moduletype_defs=[leaf, resolved_outer],
+    )
+    assert validate_basepicture(bp) == ()
+
+    unresolved_outer = ModuleTypeDef(
+        name="Outer",
+        submodules=[
+            ModuleTypeInstance(
+                header=_header("Child"),
+                moduletype_name="Leaf",
+                parametermappings=[
+                    ParameterMapping(
+                        target=VarRef("Value"),
+                        source_type=MappingSource.VARIABLE,
+                        is_duration=False,
+                        is_source_global=True,
+                        source=VarRef("CallerGlobal"),
+                    )
+                ],
+            )
+        ],
+    )
+    unresolved_bp = BasePicture(header=_header(), moduletype_defs=[leaf, unresolved_outer])
+    assert validate_basepicture(unresolved_bp) == ()
+
+
 def test_mapping_decision_tables_are_separate() -> None:
     assert mapped_variable_outcome("real", "integer") is TypeOutcome.REJECT
     assert mapped_variable_outcome("integer", "real") is TypeOutcome.REJECT
     assert mapped_variable_outcome("real", "real") is TypeOutcome.ACCEPT
+    assert mapped_variable_outcome("string", "identstring") is TypeOutcome.ACCEPT
+    assert mapped_variable_outcome("identstring", "string") is TypeOutcome.ACCEPT
     assert mapped_literal_outcome("real", "integer") is TypeOutcome.CONVERT
     assert mapped_literal_outcome("integer", "real") is TypeOutcome.REJECT
 
@@ -267,7 +319,7 @@ def test_assignment_operation_rejects_real_into_integer() -> None:
     assert _codes_for(source) == ["SL-V029"]
 
 
-def test_private_foreign_moduletype_invocation_is_reported(tmp_path: Path) -> None:
+def test_private_foreign_moduletype_invocation_is_not_diagnosed(tmp_path: Path) -> None:
     root = tmp_path / "libs"
     root.mkdir()
     lib_source = (
@@ -284,8 +336,7 @@ def test_private_foreign_moduletype_invocation_is_reported(tmp_path: Path) -> No
     (root / "Main.s").write_text(main_source, encoding="utf-8")
     (root / "Main.l").write_text("Lib\n", encoding="utf-8")
     project = SattLineProject.load([root], mode=LoadMode.DRAFT, targets=("Main",), cache_dir=None)
-    codes = [diagnostic.code.value for diagnostic in project.get("Main").diagnostics]
-    assert codes.count("SL-V063") == 1
+    assert project.get("Main").diagnostics == ()
 
 
 def test_effective_datecode_properties_on_every_container() -> None:

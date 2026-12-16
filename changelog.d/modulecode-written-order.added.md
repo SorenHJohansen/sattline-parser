@@ -1,0 +1,1 @@
+- **ModuleCode written order.** `ModuleCode` now keeps sequences and equation blocks interleaved in a new `items` field while retaining `sequences` and `equationblocks` as per-kind aggregates; the transformer, repeated-section merge, formatter, walker, and query traversal preserve the written order, and the file AST cache version is 16.

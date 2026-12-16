@@ -197,8 +197,8 @@ class SFCMixin:
         )
 
     def modulecode(self, items: list[TransformerItem]) -> ModuleCode:
-        """Grammar modulecode -> ModuleCode with sequences and equation blocks."""
-        module_code = ModuleCode()
+        """Grammar modulecode -> ModuleCode with written sequences and equations in order."""
+        ordered: list[Sequence | Equation] = []
         sequences: list[Sequence] = []
         equation_blocks: list[Equation] = []
 
@@ -206,18 +206,19 @@ class SFCMixin:
             if isinstance(item, Token):
                 continue
             if isinstance(item, Sequence):
+                ordered.append(item)
                 sequences.append(item)
             elif isinstance(item, Equation):
+                ordered.append(item)
                 equation_blocks.append(item)
             else:
                 raise ValueError(f"modulecode expected Sequence/Equation; got: {type(item).__name__}: {item!r}")
 
-        if sequences:
-            module_code.sequences = sequences
-        if equation_blocks:
-            module_code.equationblocks = equation_blocks
-
-        return module_code
+        return ModuleCode(
+            items=ordered or None,
+            sequences=sequences or None,
+            equationblocks=equation_blocks or None,
+        )
 
     def seqinitstep(self, items: list[TransformerItem]) -> SFCStep:
         """Grammar seqinitstep -> SEQINITSTEP NAME? code_blocks seqfork?."""

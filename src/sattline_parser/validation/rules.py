@@ -14,10 +14,11 @@ the registry so stored diagnostics and code references remain valid.
 from __future__ import annotations
 
 import difflib
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
-from sattline_parser.validation.diagnostics import DiagnosticCode
+from sattline_parser.validation.diagnostics import Diagnostic, DiagnosticCode
 
 __all__ = [
     "RETIRED_CODES",
@@ -29,6 +30,7 @@ __all__ = [
     "RuleScope",
     "RuleStatus",
     "UnknownRuleError",
+    "filter_diagnostics",
     "find_rule",
     "render_markdown_table",
     "require_rule",
@@ -538,9 +540,11 @@ RULES: tuple[Rule, ...] = (
         DiagnosticCode.PRIVATE_MODULETYPE_INVOCATION,
         "A private module type cannot be invoked directly from another unit.",
         scope=RuleScope.MAPPINGS,
+        status=RuleStatus.RETIRED,
         details=(
-            "A private module type is invokable only from its defining unit. A public wrapper in "
-            "that unit can invoke and export the private child."
+            "The PRIVATE_ marker is presentation metadata: references resolve through ordered "
+            "direct visibility from another unit as well, so cross-unit invocations are not "
+            "diagnosed."
         ),
     ),
 )
@@ -586,6 +590,31 @@ def require_rule(value: str) -> Rule:
     if rule is None:
         raise UnknownRuleError(value)
     return rule
+
+
+def filter_diagnostics(
+    diagnostics: Sequence[Diagnostic],
+    rules: Collection[str] | None,
+) -> tuple[Diagnostic, ...]:
+    """Filter diagnostics to the requested active rules.
+
+    ``rules`` matches a rule id such as ``SL-V019`` or an enum name such as
+    ``UNDEFINED_VARIABLE`` under the existing case-insensitive lookup. ``None``
+    means no filter and returns every diagnostic unchanged. An unknown or
+    inactive rule raises :class:`UnknownRuleError` even when no diagnostic was
+    produced.
+    """
+    if rules is None:
+        return tuple(diagnostics)
+    selected: set[DiagnosticCode] = set()
+    for value in rules:
+        rule = require_rule(value)
+        if not rule.enabled:
+            raise UnknownRuleError(value)
+        selected.add(rule.code)
+    if not selected:
+        return ()
+    return tuple(diagnostic for diagnostic in diagnostics if diagnostic.code in selected)
 
 
 def render_markdown_table(*, include_retired: bool = True) -> str:

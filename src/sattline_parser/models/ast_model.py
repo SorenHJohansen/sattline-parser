@@ -631,8 +631,41 @@ class Equation(FrozenNode):
 
 @dataclass
 class ModuleCode(FrozenNode):
+    """A ``ModuleCode`` section, in written order.
+
+    ``items`` holds every written ``Sequence`` and ``Equation`` in source
+    order. ``sequences`` and ``equationblocks`` are the per-kind aggregate
+    views. An empty code section leaves all three fields ``None``.
+    Construction fills the missing side when only ``items`` or only the
+    aggregate fields are supplied, so hand-built models stay in sync.
+    """
+
+    items: list[Sequence | Equation] | None = None
     sequences: list[Sequence] | None = None
     equationblocks: list[Equation] | None = None
+
+    def __post_init__(self) -> None:
+        if self.items is None:
+            if self.sequences is not None or self.equationblocks is not None:
+                combined: list[Sequence | Equation] = [
+                    *(self.sequences or ()),
+                    *(self.equationblocks or ()),
+                ]
+                if combined:
+                    object.__setattr__(self, "items", combined)
+            return
+        if self.sequences is None and self.equationblocks is None:
+            sequences = [item for item in self.items if isinstance(item, Sequence)]
+            equations = [item for item in self.items if isinstance(item, Equation)]
+            if sequences:
+                object.__setattr__(self, "sequences", sequences)
+            if equations:
+                object.__setattr__(self, "equationblocks", equations)
+
+    @property
+    def body(self) -> list[Sequence | Equation] | None:
+        """Read-only alias for :attr:`items`."""
+        return self.items
 
     def __str__(self) -> str:
         return render_module_code(self)

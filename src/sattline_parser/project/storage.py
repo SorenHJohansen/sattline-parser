@@ -63,11 +63,13 @@ from .models import SattLineProgram
 from .resolution import DefinitionNamespace, DefinitionResolver
 
 __all__ = [
+    "DEFAULT_STORAGE_BUDGET",
     "ExpandedAssignmentOccurrence",
     "ExpandedCallOccurrence",
     "ExpandedCodeBlock",
     "ExpandedModuleInstance",
     "ResolvedParameterBinding",
+    "StorageBudget",
     "StorageExpansion",
     "StorageInstanceKind",
     "StorageInstanceStatus",
@@ -87,6 +89,62 @@ _MAX_STORAGE_LOCATIONS = 50_000
 _MAX_STORAGE_CALLS = 20_000
 _MAX_STORAGE_ASSIGNMENTS = 20_000
 _MAX_STORAGE_CODE_BLOCKS = 20_000
+
+
+@dataclass(frozen=True, slots=True)
+class StorageBudget:
+    """Per-expansion limits for recursive storage and module expansion.
+
+    Every limit must be positive. Exceeding any limit records one
+    ``EXPANSION_LIMIT`` unresolved fact per unit and kind instead of expanding
+    further.
+    """
+
+    max_depth: int = _MAX_STORAGE_DEPTH
+    max_instances: int = _MAX_STORAGE_INSTANCES
+    max_locations: int = _MAX_STORAGE_LOCATIONS
+    max_calls: int = _MAX_STORAGE_CALLS
+    max_assignments: int = _MAX_STORAGE_ASSIGNMENTS
+    max_code_blocks: int = _MAX_STORAGE_CODE_BLOCKS
+
+    def __post_init__(self) -> None:
+        checks = (
+            ("max_depth", self.max_depth),
+            ("max_instances", self.max_instances),
+            ("max_locations", self.max_locations),
+            ("max_calls", self.max_calls),
+            ("max_assignments", self.max_assignments),
+            ("max_code_blocks", self.max_code_blocks),
+        )
+        for name, value in checks:
+            if value <= 0:
+                raise ValueError(f"{name} must be positive, got {value}")
+
+    @classmethod
+    def default(cls) -> StorageBudget:
+        """Return the default expansion budget."""
+        return cls()
+
+
+#: Default budget shared by callers that do not pass an explicit one.
+DEFAULT_STORAGE_BUDGET = StorageBudget()
+
+
+def _default_budget() -> StorageBudget:
+    """Build the default budget from the current module-level limits.
+
+    Reading the limits at call time keeps the historical test seam that patches
+    the module constants; an explicit :class:`StorageBudget` still validates
+    positivity.
+    """
+    budget = StorageBudget()
+    object.__setattr__(budget, "max_depth", _MAX_STORAGE_DEPTH)
+    object.__setattr__(budget, "max_instances", _MAX_STORAGE_INSTANCES)
+    object.__setattr__(budget, "max_locations", _MAX_STORAGE_LOCATIONS)
+    object.__setattr__(budget, "max_calls", _MAX_STORAGE_CALLS)
+    object.__setattr__(budget, "max_assignments", _MAX_STORAGE_ASSIGNMENTS)
+    object.__setattr__(budget, "max_code_blocks", _MAX_STORAGE_CODE_BLOCKS)
+    return budget
 
 
 class StorageInstanceKind(StrEnum):
@@ -153,6 +211,13 @@ class ResolvedParameterBinding:
     def resolved(self) -> bool:
         """Whether the mapping reached variable storage or a valid literal."""
         return self.status in {BindingStatus.RESOLVED, BindingStatus.LITERAL_CONVERSION}
+
+    @property
+    def unresolved_reason(self) -> BindingReason | None:
+        """The binding reason when unresolved, otherwise ``None``."""
+        if self.resolved:
+            return None
+        return self.reason
 
 
 @dataclass(frozen=True, slots=True)
@@ -308,6 +373,12 @@ class StorageExpansion:
     calls: tuple[ExpandedCallOccurrence, ...]
     assignments: tuple[ExpandedAssignmentOccurrence, ...]
     code_blocks: tuple[ExpandedCodeBlock, ...] = ()
+    budget: StorageBudget = field(default_factory=StorageBudget)
+
+    @property
+    def budget_exhausted(self) -> bool:
+        """Whether expansion recorded any limit fact under its budget."""
+        return any(fact.reason is StorageUnresolvedReason.EXPANSION_LIMIT for fact in self.inventory.unresolved)
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,12 +442,16 @@ class _InventoryBuilder:
         moduletype_resolver: DefinitionResolver[ModuleTypeDef],
         definition_key_for_location: Callable[[str, tuple[str, ...], str], str | None] | None,
         definition_key_for_node: Mapping[int, str] | None,
+        targets: Sequence[str] | None = None,
+        budget: StorageBudget | None = None,
     ) -> None:
         self._units = tuple(sorted(units, key=lambda unit: (unit.unit_key, unit.mapping_key)))
         self._units_by_mapping = {unit.mapping_key: unit for unit in self._units}
         self._moduletype_resolver = moduletype_resolver
         self._definition_key_for_location = definition_key_for_location
         self._definition_key_for_node = definition_key_for_node
+        self._budget = _default_budget() if budget is None else budget
+        self._target_units = self._select_targets(targets)
         self._instances: list[ExpandedModuleInstance] = []
         self._locations: dict[StorageIdentity, _LocationAccumulator] = {}
         self._unresolved: list[StorageUnresolvedFact] = []
@@ -388,8 +463,31 @@ class _InventoryBuilder:
         self._tasks: list[_ModuleTask] = []
         self._limit_unresolved: set[tuple[str, str]] = set()
 
-    def build(self) -> StorageExpansion:
+    def _select_targets(self, targets: Sequence[str] | None) -> tuple[StorageUnitInput, ...]:
+        if targets is None:
+            return self._units
+        by_exact: dict[str, StorageUnitInput] = {}
         for unit in self._units:
+            by_exact[unit.unit_key] = unit
+            by_exact.setdefault(unit.mapping_key, unit)
+        by_folded: dict[str, list[StorageUnitInput]] = {}
+        for unit in self._units:
+            by_folded.setdefault(fold_identifier(unit.unit_key), []).append(unit)
+            by_folded.setdefault(fold_identifier(unit.mapping_key), []).append(unit)
+        selected: set[str] = set()
+        for target in targets:
+            unit = by_exact.get(target)
+            if unit is None:
+                candidates = {item.mapping_key: item for item in by_folded.get(fold_identifier(target), ())}
+                if len(candidates) == 1:
+                    unit = next(iter(candidates.values()))
+            if unit is None:
+                raise ValueError(f"unknown storage expansion target {target!r}")
+            selected.add(unit.mapping_key)
+        return tuple(unit for unit in self._units if unit.mapping_key in selected)
+
+    def build(self) -> StorageExpansion:
+        for unit in self._target_units:
             self._build_unit(unit)
         instances = tuple(self._instances)
         locations = tuple(
@@ -428,6 +526,7 @@ class _InventoryBuilder:
             calls=tuple(self._calls),
             assignments=tuple(self._assignments),
             code_blocks=tuple(self._code_blocks),
+            budget=self._budget,
         )
 
     def _build_unit(self, unit: StorageUnitInput) -> None:
@@ -576,12 +675,12 @@ class _InventoryBuilder:
     def _drain_tasks(self) -> None:
         while self._tasks:
             task = self._tasks.pop()
-            if task.depth > _MAX_STORAGE_DEPTH:
+            if task.depth > self._budget.max_depth:
                 self._add_limit(
                     task.runtime,
                     path=(*task.path_prefix, task.child.header.name),
                     kind="depth",
-                    detail=f"expansion depth exceeds {_MAX_STORAGE_DEPTH}",
+                    detail=f"expansion depth exceeds {self._budget.max_depth}",
                 )
                 continue
             if isinstance(task.child, FrameModule):
@@ -619,9 +718,9 @@ class _InventoryBuilder:
         depth: int,
     ) -> None:
         path = (*path_prefix, child.header.name)
-        if len(self._instances) >= _MAX_STORAGE_INSTANCES:
+        if len(self._instances) >= self._budget.max_instances:
             self._add_limit(
-                runtime, path=path, kind="instances", detail=f"instance count exceeds {_MAX_STORAGE_INSTANCES}"
+                runtime, path=path, kind="instances", detail=f"instance count exceeds {self._budget.max_instances}"
             )
             return
         mappings = _build_mappings(
@@ -684,9 +783,9 @@ class _InventoryBuilder:
         depth: int,
     ) -> None:
         path = (*path_prefix, child.header.name)
-        if len(self._instances) >= _MAX_STORAGE_INSTANCES:
+        if len(self._instances) >= self._budget.max_instances:
             self._add_limit(
-                runtime, path=path, kind="instances", detail=f"instance count exceeds {_MAX_STORAGE_INSTANCES}"
+                runtime, path=path, kind="instances", detail=f"instance count exceeds {self._budget.max_instances}"
             )
             return
         mappings = _build_mappings(
@@ -754,9 +853,9 @@ class _InventoryBuilder:
         depth: int,
     ) -> None:
         path = (*path_prefix, child.header.name)
-        if len(self._instances) >= _MAX_STORAGE_INSTANCES:
+        if len(self._instances) >= self._budget.max_instances:
             self._add_limit(
-                runtime, path=path, kind="instances", detail=f"instance count exceeds {_MAX_STORAGE_INSTANCES}"
+                runtime, path=path, kind="instances", detail=f"instance count exceeds {self._budget.max_instances}"
             )
             return
         selection = self._moduletype_resolver.select(
@@ -891,12 +990,12 @@ class _InventoryBuilder:
     ) -> None:
         if not runtime.inside_moduletype or modulecode is None:
             return
-        if len(self._code_blocks) >= _MAX_STORAGE_CODE_BLOCKS:
+        if len(self._code_blocks) >= self._budget.max_code_blocks:
             self._add_limit(
                 runtime,
                 path=path,
                 kind="code-blocks",
-                detail=f"code block count exceeds {_MAX_STORAGE_CODE_BLOCKS}",
+                detail=f"code block count exceeds {self._budget.max_code_blocks}",
             )
             return
         self._code_blocks.append(
@@ -917,12 +1016,12 @@ class _InventoryBuilder:
             self._walked_code[id(modulecode)] = nodes
         for node in nodes:
             if isinstance(node, FuncCall):
-                if len(self._calls) >= _MAX_STORAGE_CALLS:
+                if len(self._calls) >= self._budget.max_calls:
                     self._add_limit(
                         runtime,
                         path=path,
                         kind="calls",
-                        detail=f"call occurrence count exceeds {_MAX_STORAGE_CALLS}",
+                        detail=f"call occurrence count exceeds {self._budget.max_calls}",
                     )
                     return
                 self._calls.append(
@@ -938,12 +1037,12 @@ class _InventoryBuilder:
                     )
                 )
             else:
-                if len(self._assignments) >= _MAX_STORAGE_ASSIGNMENTS:
+                if len(self._assignments) >= self._budget.max_assignments:
                     self._add_limit(
                         runtime,
                         path=path,
                         kind="assignments",
-                        detail=f"assignment occurrence count exceeds {_MAX_STORAGE_ASSIGNMENTS}",
+                        detail=f"assignment occurrence count exceeds {self._budget.max_assignments}",
                     )
                     return
                 self._assignments.append(
@@ -1111,12 +1210,12 @@ class _InventoryBuilder:
         ]
         while stack:
             work = stack.pop()
-            if work.depth > _MAX_STORAGE_DEPTH:
+            if work.depth > self._budget.max_depth:
                 self._add_limit(
                     runtime,
                     path=work.qualified_path,
                     kind="depth",
-                    detail=f"storage expansion depth exceeds {_MAX_STORAGE_DEPTH}",
+                    detail=f"storage expansion depth exceeds {self._budget.max_depth}",
                 )
                 continue
             scalar = _scalar_type(work.current_type)
@@ -1207,12 +1306,12 @@ class _InventoryBuilder:
     ) -> bool:
         existing = self._locations.get(identity)
         if existing is None:
-            if len(self._locations) >= _MAX_STORAGE_LOCATIONS:
+            if len(self._locations) >= self._budget.max_locations:
                 self._add_limit(
                     runtime,
                     path=qualified_path,
                     kind="locations",
-                    detail=f"storage location count exceeds {_MAX_STORAGE_LOCATIONS}",
+                    detail=f"storage location count exceeds {self._budget.max_locations}",
                 )
                 return False
             self._locations[identity] = _LocationAccumulator(
@@ -1475,13 +1574,22 @@ def build_storage_expansion(
     moduletype_resolver: DefinitionResolver[ModuleTypeDef],
     definition_key_for_location: Callable[[str, tuple[str, ...], str], str | None] | None = None,
     definition_key_for_node: Mapping[int, str] | None = None,
+    targets: Sequence[str] | None = None,
+    budget: StorageBudget | None = None,
 ) -> StorageExpansion:
-    """Build the expanded storage inventory and runtime code occurrences."""
+    """Build the expanded storage inventory and runtime code occurrences.
+
+    ``targets`` restricts root expansion to the named units (by unit key or
+    mapping key) while keeping every supplied unit available for module-type
+    resolution. ``None`` expands every unit. ``budget`` bounds the whole call.
+    """
     builder = _InventoryBuilder(
         units,
         moduletype_resolver=moduletype_resolver,
         definition_key_for_location=definition_key_for_location,
         definition_key_for_node=definition_key_for_node,
+        targets=targets,
+        budget=budget,
     )
     return builder.build()
 
@@ -1492,17 +1600,22 @@ def build_storage_inventory(
     moduletype_resolver: DefinitionResolver[ModuleTypeDef],
     definition_key_for_location: Callable[[str, tuple[str, ...], str], str | None] | None = None,
     definition_key_for_node: Mapping[int, str] | None = None,
+    targets: Sequence[str] | None = None,
+    budget: StorageBudget | None = None,
 ) -> StorageInventory:
     """Build the expanded storage inventory for *units*.
 
     ``mapping_key`` names each unit in the resolvers' key space while
     ``unit_key`` names its project identity. ``definition_key_for_location``
     and ``definition_key_for_node`` optionally connect expanded locations back
-    to resolved declaration keys.
+    to resolved declaration keys. ``targets`` and ``budget`` have the same
+    meaning as in :func:`build_storage_expansion`.
     """
     return build_storage_expansion(
         units,
         moduletype_resolver=moduletype_resolver,
         definition_key_for_location=definition_key_for_location,
         definition_key_for_node=definition_key_for_node,
+        targets=targets,
+        budget=budget,
     ).inventory
