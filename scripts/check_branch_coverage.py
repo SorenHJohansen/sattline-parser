@@ -17,6 +17,26 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import NotRequired, TypedDict
+
+
+class _Totals(TypedDict):
+    num_statements: int
+    covered_lines: int
+    excluded_lines: NotRequired[int]
+    num_branches: int
+    covered_branches: int
+
+
+class _FileCoverage(TypedDict, total=False):
+    missing_lines: list[int]
+    missing_branches: list[list[int]]
+
+
+class _CoverageReport(TypedDict):
+    totals: _Totals
+    files: dict[str, _FileCoverage]
+
 
 LINE_MIN = 100.0
 # Branch coverage is measured as a depth complement to line coverage. The gate
@@ -63,7 +83,8 @@ def main() -> int:
         return result.returncode
 
     with _JSON_REPORT.open(encoding="utf-8") as handle:
-        totals = json.load(handle)["totals"]
+        report: _CoverageReport = json.load(handle)
+    totals = report["totals"]
 
     statements = int(totals["num_statements"])
     covered_lines = int(totals["covered_lines"])
@@ -90,6 +111,15 @@ def main() -> int:
         failures.append(f"branch coverage {branch_pct:.2f}% < {BRANCH_MIN:.2f}%")
     if failures:
         print("coverage gates failed: " + "; ".join(failures), file=sys.stderr)
+        for filename in sorted(report["files"]):
+            info = report["files"][filename]
+            missing_lines = info.get("missing_lines") or []
+            missing_branches = info.get("missing_branches") or []
+            if missing_lines:
+                print(f"  {filename}: uncovered lines {missing_lines}", file=sys.stderr)
+            if missing_branches:
+                arcs = ", ".join(f"{branch[0]}->{branch[1]}" for branch in missing_branches)
+                print(f"  {filename}: uncovered branches {arcs}", file=sys.stderr)
         return 1
     print("coverage gates OK")
     return 0
