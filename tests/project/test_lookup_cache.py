@@ -341,6 +341,7 @@ def test_set_honours_a_zero_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert cache.get("code", "A", "draft") is None
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
 def test_direct_constructor_refuses_a_non_private_directory(tmp_path: Path) -> None:
     shared = tmp_path / "shared"
     shared.mkdir()
@@ -377,6 +378,7 @@ def test_relative_cache_dir_is_normalized_once(tmp_path: Path, monkeypatch: pyte
     assert cache.cache_dir == (tmp_path / "relative-cache").resolve()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
 def test_privacy_is_checked_before_creating_a_leaf_directory(tmp_path: Path) -> None:
     shared = tmp_path / "shared"
     shared.mkdir()
@@ -458,6 +460,7 @@ def test_concurrent_threads_do_not_corrupt_the_snapshot(tmp_path: Path) -> None:
     assert isinstance(payload["entries"], dict)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
 def test_constructor_disables_a_cache_whose_directory_is_unreadable(tmp_path: Path) -> None:
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()

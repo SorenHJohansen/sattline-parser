@@ -70,6 +70,7 @@ def _private_cache_layout(root: Path) -> None:
     os.chmod(child, 0o700)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
 def test_worker_cache_retries_a_disabled_handle_and_does_not_retain_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -173,6 +174,7 @@ def _pool_factory_for(pool: object) -> Callable[[int], ProcessPoolExecutor]:
     return _factory
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
 def test_a_disabled_parent_cache_is_not_passed_to_workers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     code = tmp_path / "Main.s"
     code.write_text(_CODE, encoding="utf-8")

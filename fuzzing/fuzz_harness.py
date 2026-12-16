@@ -264,6 +264,19 @@ class _FuzzWorker:
 
     def _spawn(self, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> None:
         self._reader_done.clear()
+        if sys.platform == "win32":
+            # Windows subprocess creation is not safe from a helper thread while
+            # another thread owns the inherited handle table; spawn synchronously
+            # and enforce the parse deadline on the worker's response instead.
+            self._proc = subprocess.Popen(
+                [sys.executable, "-c", self._worker_source],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            self._reader = threading.Thread(target=self._read_loop, args=(self._proc,), daemon=True)
+            self._reader.start()
+            return
         procs: list[subprocess.Popen[bytes]] = []
         errors: list[BaseException] = []
         cancelled = threading.Event()

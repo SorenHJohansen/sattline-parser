@@ -354,6 +354,7 @@ def test_private_cache_dir_normalizes_a_relative_path_once(tmp_path: Path, monke
     assert resolved == (tmp_path / "relative-cache").resolve()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
 def test_private_cache_dir_refuses_an_unproven_parent_before_creating_the_leaf(tmp_path: Path) -> None:
     shared = tmp_path / "shared"
     shared.mkdir()

@@ -136,6 +136,9 @@ ALLOWLIST: dict[str, dict[str, int]] = {
         "cast": 2,  # private pool worker process map and protocol adapters
         "getattr": 1,  # optional ProcessPoolExecutor worker map probe
     },
+    "src/sattline_parser/project/discovery.py": {
+        "getattr": 1,  # optional Win32 error number probe on stat failures
+    },
     "src/sattline_parser/project/formats.py": {
         "getattr": 2,  # optional os open flags on the companion descriptor boundary
     },

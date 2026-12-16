@@ -434,6 +434,7 @@ def test_private_cache_dir_creates_a_private_directory(tmp_path: Path) -> None:
         assert directory.stat().st_mode & 0o777 == 0o700
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
 def test_private_cache_dir_rejects_existing_loose_permissions_without_changing_them(tmp_path: Path) -> None:
     directory = tmp_path / "lark-cache"
     directory.mkdir()
