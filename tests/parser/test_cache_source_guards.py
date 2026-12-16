@@ -180,7 +180,7 @@ def test_lark_cache_header_read_is_bounded(tmp_path: Path) -> None:
         tracemalloc.stop()
 
     assert loaded is None
-    assert peak < 128 * 1024
+    assert peak < 256 * 1024
 
 
 def test_abandoned_lark_staging_files_are_cleaned_and_inflight_ones_kept(

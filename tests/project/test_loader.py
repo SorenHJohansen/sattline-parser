@@ -2191,7 +2191,7 @@ def test_a_folded_name_collision_is_reported_and_one_unit_wins(tmp_path: Path, c
     assert project.get("Util").source_path == tmp_path / "UTIL.s"
 
 
-def test_two_units_that_casefold_together_both_stay_in_the_view(tmp_path: Path) -> None:
+def test_two_units_that_casefold_together_both_stay_in_the_view(tmp_path: Path, case_sensitive_fs: None) -> None:
     """A shared casefold key names no unit; both use their language identity."""
     write_file(tmp_path, "Straße.s", _source("Sharp"))
     write_file(tmp_path, "STRASSE.s", _source("Upper"))
@@ -2210,7 +2210,9 @@ def test_two_units_that_casefold_together_both_stay_in_the_view(tmp_path: Path) 
     assert project.get("STRASSE").source_path == tmp_path / "STRASSE.s"
 
 
-def test_a_folded_name_collision_round_trips_and_never_retargets_an_edge(tmp_path: Path) -> None:
+def test_a_folded_name_collision_round_trips_and_never_retargets_an_edge(
+    tmp_path: Path, case_sensitive_fs: None
+) -> None:
     """A dependency on either unit of a shared casefold key names that unit."""
     write_file(tmp_path, "Straße.s", _source("Sharp"))
     write_file(tmp_path, "STRASSE.s", _source("Upper"))
@@ -2235,7 +2237,7 @@ def test_a_folded_name_collision_round_trips_and_never_retargets_an_edge(tmp_pat
     assert graph.dependents_of("Straße") == ()
 
 
-def test_a_lowercase_spelling_of_the_shared_key_round_trips(tmp_path: Path) -> None:
+def test_a_lowercase_spelling_of_the_shared_key_round_trips(tmp_path: Path, case_sensitive_fs: None) -> None:
     """``strasse`` is the language name of ``strasse.s``, not a view-key alias."""
     write_file(tmp_path, "Straße.s", _source("Sharp"))
     write_file(tmp_path, "strasse.s", _source("Lower"))
@@ -2505,7 +2507,9 @@ def test_a_companion_name_collision_is_reported_with_its_winner(
     assert loser.name in collisions[0].detail
 
 
-def test_a_sidecar_that_matches_only_under_casefold_is_not_a_family_mismatch(tmp_path: Path) -> None:
+def test_a_sidecar_that_matches_only_under_casefold_is_not_a_family_mismatch(
+    tmp_path: Path, case_sensitive_fs: None
+) -> None:
     """The other-family probe uses language identity, not ``str.casefold``."""
     write_file(tmp_path, "Straße.s", _source("Sharp"))
     write_file(tmp_path, "STRASSE.z", "")

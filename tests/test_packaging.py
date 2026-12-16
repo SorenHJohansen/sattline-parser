@@ -21,7 +21,6 @@ from pathlib import Path
 
 import lark
 import pytest
-import regex
 from lark.exceptions import UnexpectedInput
 
 import sattline_parser
@@ -171,8 +170,8 @@ def test_installed_regex_version_satisfies_declared_floor() -> None:
     match = re.search(r">=(?P<lower>[\d.]+)", requirement)
     assert match is not None, requirement
     lower = _version_tuple(match["lower"])
-    version = _version_tuple(regex.__version__)
-    assert version >= lower, f"regex {regex.__version__} is below the declared {requirement}"
+    version = _version_tuple(importlib.metadata.version("regex"))
+    assert version >= lower, f"regex {importlib.metadata.version('regex')} is below the declared {requirement}"
 
 
 def test_build_requirements_are_exactly_pinned() -> None:

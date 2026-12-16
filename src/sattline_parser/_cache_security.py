@@ -71,6 +71,16 @@ _WRITE_MASK = (
     | 0x10000000  # GENERIC_ALL
 )
 
+#: Ancestor DACL rights that can replace or re-permission a child tree.
+#: Creating a new sibling entry is not enough to replace an existing child.
+_ANCESTOR_WRITE_MASK = (
+    0x00000040  # FILE_DELETE_CHILD
+    | 0x00010000  # DELETE
+    | 0x00040000  # WRITE_DAC
+    | 0x00080000  # WRITE_OWNER
+    | 0x10000000  # GENERIC_ALL
+)
+
 #: Trustees that may hold a write ACE on a directory this user owns.
 #:
 #: ``S-1-5-18`` is LOCAL SYSTEM, ``S-1-5-32-544`` is BUILTIN\\Administrators,
@@ -157,6 +167,37 @@ def acl_blocks_foreign_write(
     return True
 
 
+def _acl_blocks_foreign_right(
+    entries: Sequence[AccessControlEntry] | None,
+    user_sid: str | None,
+    mask: int,
+) -> bool:
+    """Whether *entries* grant no *mask* right to a foreign trustee."""
+    if entries is None or user_sid is None:
+        return False
+    for entry in entries:
+        if entry.ace_type == _ACCESS_DENIED_ACE_TYPE:
+            continue
+        if entry.ace_type != _ACCESS_ALLOWED_ACE_TYPE:
+            return False
+        if entry.flags & _INHERIT_ONLY_ACE:
+            continue
+        if not entry.mask & mask:
+            continue
+        if entry.sid == user_sid or entry.sid in _ALLOWED_WRITE_SIDS:
+            continue
+        return False
+    return True
+
+
+def _acl_blocks_foreign_replace(
+    entries: Sequence[AccessControlEntry] | None,
+    user_sid: str | None,
+) -> bool:
+    """Whether *entries* block foreign replacement of a child directory."""
+    return _acl_blocks_foreign_right(entries, user_sid, _ANCESTOR_WRITE_MASK)
+
+
 def acl_is_private(
     owner_sid: str | None,
     entries: Sequence[AccessControlEntry] | None,
@@ -224,7 +265,7 @@ def _windows_security_descriptor_is_private(
     owner_sid, user_sid, entries = _windows_privacy_state(path)
     if require_owner:
         return acl_is_private(owner_sid, entries, user_sid)
-    return acl_blocks_foreign_write(entries, user_sid)
+    return _acl_blocks_foreign_replace(entries, user_sid)
 
 
 def _windows_privacy_report(
@@ -310,7 +351,7 @@ def windows_handle_is_private(handle: int, *, require_owner: bool = True) -> boo
         return False
     if require_owner:
         return acl_is_private(owner_sid, entries, user_sid)
-    return acl_blocks_foreign_write(entries, user_sid)
+    return _acl_blocks_foreign_replace(entries, user_sid)
 
 
 def _windows_privacy_state(  # pragma: no cover - needs Windows

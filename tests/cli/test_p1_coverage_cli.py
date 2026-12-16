@@ -19,6 +19,7 @@ from sattline_parser.cli._findings import (
     finding_from_diagnostic,
     finding_from_parse_error,
 )
+from sattline_parser.cli._io import display_path
 from sattline_parser.cli._sarif import _artifact_uri
 from sattline_parser.cli._text import sanitize_text
 from sattline_parser.cli.cmds.graphics import _findings as graphics_findings
@@ -94,7 +95,8 @@ def test_failure_rule_classifies_unexpected_input_as_a_parse_error() -> None:
 def test_sarif_uri_keeps_an_absolute_path_when_resolution_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def fail_resolve(_self: Path) -> Path:
+    def fail_resolve(_self: Path, *, strict: bool = False) -> Path:
+        del strict
         raise OSError("cannot resolve")
 
     monkeypatch.setattr(Path, "resolve", fail_resolve)
@@ -102,6 +104,38 @@ def test_sarif_uri_keeps_an_absolute_path_when_resolution_fails(
     uri = _artifact_uri(str(tmp_path / "Unit.s"))
 
     assert uri.endswith("Unit.s")
+
+
+def test_sarif_uri_falls_back_when_non_strict_resolution_also_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_strict_then_oserror(self: Path, *, strict: bool = False) -> Path:
+        if strict:
+            raise FileNotFoundError(self)
+        raise OSError("cannot resolve")
+
+    monkeypatch.setattr(Path, "resolve", fail_strict_then_oserror)
+
+    uri = _artifact_uri(str(tmp_path / "Unit.s"))
+
+    assert uri.endswith("Unit.s")
+
+
+def test_display_path_falls_back_for_missing_then_unresolvable_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    assert display_path("missing.s", absolute=True) == str(tmp_path / "missing.s")
+
+    def fail_strict_then_oserror(self: Path, *, strict: bool = False) -> Path:
+        if strict:
+            raise FileNotFoundError(self)
+        raise OSError("cannot resolve")
+
+    monkeypatch.setattr(Path, "resolve", fail_strict_then_oserror)
+
+    assert display_path("missing.s", absolute=True) == "missing.s"
 
 
 def test_graphics_line_starts_handles_crlf_lf_and_lone_cr() -> None:

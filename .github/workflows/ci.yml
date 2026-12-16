@@ -309,7 +309,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.12.10", "3.14.11"]
+        python-version: ["3.14.11"]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.12.16"
+          - os: windows-latest
+            python-version: "3.12.10"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -490,4 +495,4 @@ jobs:
       # Elevated Windows tokens may default new objects to Administrators as
       # owner. Use the current user as owner without weakening the cache policy.
       - name: Run full pytest suite
-        run: uv run --no-sync python scripts/windows_pytest.py
+        run: uv run --no-sync python scripts/windows_pytest.py -n 0
