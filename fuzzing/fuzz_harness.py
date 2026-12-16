@@ -18,6 +18,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import json
+import os
 import pathlib
 import queue
 import random
@@ -273,6 +274,7 @@ class _FuzzWorker:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
+                env=dict(os.environ),
             )
             self._reader = threading.Thread(target=self._read_loop, args=(self._proc,), daemon=True)
             self._reader.start()
@@ -288,6 +290,7 @@ class _FuzzWorker:
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
+                    env=dict(os.environ),
                 )
             except (OSError, ValueError) as exc:  # reported to the caller thread
                 errors.append(exc)

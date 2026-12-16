@@ -189,6 +189,7 @@ def test_windows_pytest_uses_a_private_default_owner() -> None:
         text=True,
         check=False,
         timeout=60,
+        env=dict(os.environ),
     )
     assert result.returncode == 0, result.stdout + result.stderr
 
