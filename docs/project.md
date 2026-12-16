@@ -708,6 +708,13 @@ classDiagram
         ordered_merge_view(unit)
         module_tree(unit)
         loading_closure(unit)
+        type_graph(unit)
+        storage_inventory
+        storage_inventory_for(unit)
+        expanded_module_instances(unit)
+        storage_locations(unit)
+        unresolved_storage(unit)
+        instance_calls
     }
     class ResolvedDefinition {
         key
@@ -756,6 +763,7 @@ classDiagram
         argument_facts
         unresolved_reason
         origin
+        instance_path
     }
     class OrderedMergeView {
         target
@@ -766,6 +774,40 @@ classDiagram
     class ModuleTree {
         root
         nodes
+    }
+    class StorageInventory {
+        instances
+        locations
+        unresolved
+        opsave_locations
+    }
+    class ExpandedModuleInstance {
+        unit
+        path
+        kind
+        moduletype_name
+        status
+        parameter_bindings
+    }
+    class StorageLocation {
+        unit
+        storage
+        qualified_path
+        module_path
+        variable_path
+        field_path
+        datatype
+        modifiers
+        opsave
+        definition_key
+        alias_paths
+    }
+    class StorageUnresolvedFact {
+        unit
+        path
+        kind
+        reason
+        detail
     }
     class TargetView {
         lookup_datatype(name)
@@ -791,6 +833,10 @@ classDiagram
     ProjectIndex --> TargetView
     ProjectIndex --> OrderedMergeView
     ProjectIndex --> ModuleTree
+    ProjectIndex --> StorageInventory
+    StorageInventory --> ExpandedModuleInstance
+    StorageInventory --> StorageLocation
+    StorageInventory --> StorageUnresolvedFact
     TargetLoadResult --> SattLineProject
     SattLineProgram --> ProgramFormat
     SattLineProgram --> DependencyDeclarations
@@ -876,7 +922,13 @@ and declaration ordinal. It also carries `name`, `kind`, the effective
 | `MODULETYPE` | a module-type declaration |
 | `PARAMETER` | a module parameter |
 | `VARIABLE` | a local variable or generated sequence variable |
-| `FIELD` | a record field |
+| `FIELD` | a record field, including a lazily registered builtin record field |
+
+Builtin record fields are resolved through the same declaration model when a
+reference reaches one, such as a generated SFC sequence field. A builtin field
+definition has the stable `<builtin>` owner, its record name and `TypeDef:`
+module path, and the field's datatype, so the reference has a real
+`target_key` instead of resolving only through datatype inference.
 
 A `ResolvedReference` carries the source identity (`source`, plus `file` and
 `library`), original-source `line`, `column`, and `length`, written `text`, the
@@ -935,7 +987,17 @@ target, and `ProjectIndex.ordered_merge_view(unit)` returns an `OrderedMergeView
 over the target's own definitions followed by record and module-type definitions
 from each direct dependency in lookup order. A later declaration with the same
 namespace and folded name stays in the view as a shadowed entry carrying the
-winning key in `shadowed_by`. `OrderedMergeView.selected` returns winners only.
+winning key in `shadowed_by`. A foreign private module type is never selected
+and still blocks later same-name candidates from other units; the owning unit
+keeps its own private definitions. `OrderedMergeView.selected` returns winners
+only, matching `DefinitionResolver` privacy rules.
+
+Record-field traversal keeps the resolved declaration and its owning unit
+throughout nested records. When a field's datatype names a record, that name is
+resolved in the defining unit's ordered visibility, not by falling back to a
+same-named record visible at the referencing program. The same graph therefore
+answers reference resolution, expression datatype inference, and journal layout
+construction with one owner-aware record.
 
 ### Module tree
 
@@ -988,6 +1050,7 @@ The journal facts are:
 | `JournalFilteredReadFact` | Key containment in destination record storage using resolved offsets and alias identity, destination key reads before replacement, and status write on failure. `JournalEffectFact` records the ordered effects |
 | `JournalChannelEffectFact` | Separate channel-status and explicit-status effects for open, write, read, and close, including channel status updates through input-declared arguments |
 | `JournalActionFact` | Distinct dictionary-tag actions: a dictionary read through a string destination is supported, a dictionary write is rejected, and other reads and writes stay ordinary actions |
+| `JournalIdentity`, `JournalAssociation` | Journal calls are associated by resolved journal node and journal name, else by channel storage identity, together with the tag identity. Different journals with the same tag are not compared, the same journal is compared across owning units, and an uncertain association stays explicitly `UNRESOLVED` |
 
 The event facts are:
 
@@ -996,13 +1059,82 @@ The event facts are:
 | `EventConditionNameFact` | Definition-name character rules (`_`, letters, digits, `$` allowed after the first character), 30-byte limit, and case-sensitive registration comparison. Duplicate registered names fail separately in `EventRegistrationFact` and `EventFacts.duplicate_failures` |
 | `EventValueConstraintFact` | Class clamps below 1 to 1, severity clamps to `0..127`, time filter accepts `0..3600` seconds and converts to milliseconds, type accepts `1..6`, and an invalid initial state becomes 2. Invalid inputs carry `EventFailureFact` outcomes |
 | `EventTriggerFact` | Trigger actions 1 activate/create, 2 deactivate, and 3 acknowledge; other values are invalid. Dynamic creation accepts only event types 1, 3, and 5. Missing events may be deactivated or acknowledged without error |
-| `EventDefinitionFact`, `EventObjectCallFact` | A definition registers monitored, old-monitored, state, transition-time, text, and object variables with their resolved storage. Later event-object calls link back to the definition and expose hidden reads and updates |
+| `EventDefinitionFact`, `EventObjectCallFact` | A definition registers monitored, old-monitored, state, transition-time, text, and object variables with their resolved storage. Later event-object calls link back to the definition and expose hidden reads and updates. Resolved storage identity matches first; declaration identity is only an unambiguous fallback when storage identity is unavailable |
 | `EventPendingTimeFilterStatusFact` | Status code `700` as the named meaning `pending-time-filter`, not a policy verdict |
 | `InteractorEventPropertiesFact` | Typed text, tag, severity, and class values in native order, with `COMPLETE`, `PARTIAL`, and `NONE` group presence |
 | `EventQueueOutputLayoutFact` | The positional `EventQueueItem` output layout, expanding `Time` into two integer components (`Date` and `Time`) and keeping the separate `OverFlow` boolean output |
 
 The public fact types and helpers are exported from `sattline_parser.project`.
 
+
+### Instance-aware semantic facts and expanded storage
+
+A module-type definition is a template, not one executed call site. The index
+builds an instance-aware semantic view by walking each concrete module-type
+invocation and specializing the calls written in its body. Parameter mappings
+are followed through caller aliases, so argument datatypes, literal values,
+storage identities, and reference targets are concrete for each invocation.
+`ResolvedCall.instance_path` names the invocation path of a specialized call;
+`ProjectIndex.instance_calls` and `SemanticFacts.instance_calls` expose those
+concrete calls. Journal and event facts run over the specialized calls instead
+of treating an unbound module-type formal as a call argument, so two
+invocations of the same generic journal module can report different record
+layouts, tags, and destination datatypes. The ordinary `ProjectIndex.calls`
+keeps the declaration-site call once for source introspection.
+
+`ProjectIndex.storage_inventory` exposes expanded storage facts over the same
+snapshot:
+
+| Type or query | Meaning |
+| --- | --- |
+| `ExpandedModuleInstance` | One concrete program, single-module, frame, or module-type invocation, with its fully qualified `path`, `kind`, resolved `moduletype_name`, target status, parameter bindings, and source span |
+| `ResolvedParameterBinding` | One selected mapping formal resolved through caller aliases, with formal datatype, source kind and text, final source storage, effective datatype, literal value, status, reason, and alias depth |
+| `StorageLocation` | One unique effective leaf storage location, keyed by its `StorageIdentity`, with fully qualified path, root variable path, field path, datatype, effective modifiers, effective `opsave`, declaration key, and every qualified alias path |
+| `StorageUnresolvedFact` | One explicit coverage gap: an unknown or private module type, module-type or record cycle, unresolved parameter or source, unknown datatype or field, or an unmodeled record shape |
+| `StorageInventory` | The ordered `instances`, `locations`, and `unresolved` tuples plus `opsave_locations` |
+| `storage_inventory_for(unit)`, `expanded_module_instances(unit)`, `storage_locations(unit)`, `unresolved_storage(unit)` | The same facts restricted to one loaded unit, raising `KeyError` for an unknown unit |
+
+Record fields expand recursively down to scalar leaves. A root variable and its
+fields keep the resolved declaration key while each leaf gets a distinct
+effective identity, such as separate product paths under one campaign record
+that reference the same field declaration. Effective modifiers combine the
+root declaration, alias formals, and fields along the path, so a leaf is
+marked `OpSave` when any declaration in that storage path persists it. Two
+formals that alias one actual storage resolve to the same `StorageIdentity` and
+merge into one location with both qualified paths in `alias_paths`; the
+inventory never counts the same storage twice because of an alias. A frame
+keeps its invocation fact while remaining transparent for nested module paths,
+matching scope lookup rules. A module-type expansion that cannot resolve a
+definition or would recurse reports an unresolved fact instead of inventing
+storage.
+
+`ProjectIndex.type_graph(unit)` exposes the owner-aware record graph used for a
+unit. The same resolved declaration and owning unit answer ordinary references,
+expression datatype inference, and journal layouts.
+
+### Journal identity, event storage, and assignment control flow
+
+Journal layout comparisons keep calls associated with a resolved journal
+identity. The journal node and journal name arguments win when both sides have
+them; an open channel's journal node and name are carried to calls that use the
+same channel storage, and otherwise equal channel storage identities associate
+two calls. Comparisons also require matching tag identities. Two different
+journals with the same tag are therefore not compared, the same journal reached
+from different units is compared, and an association that cannot be decided
+stays explicitly `JournalAssociationStatus.UNRESOLVED` with an unresolved
+compatibility instead of being guessed.
+
+Event condition changes match a definition by resolved storage identity first.
+When storage identity is unavailable, declaration identity is a fallback only
+when it selects exactly one definition.
+
+Assignment facts track control-flow state per module container. A non-literal
+assignment records an explicit unknown value so it invalidates an earlier
+literal; a later call cannot fall back to a stale literal or initializer.
+Conditional `IF` branches start from the same incoming state, branch-local
+assignments expire at the branch boundary, and a merged value stays known only
+when every reachable path agrees on the same literal. Slot and containment
+facts still read the same selected storage aliases and offsets.
 
 ## Caches
 
@@ -1229,6 +1361,13 @@ beside a `.s` body, is never paired and is reported as
 `COMPANION_FAMILY_MISMATCH`, so a missing graphics model is explained instead of
 silently absent. The report is produced only when no same-family companion
 exists, matching the sidecar rule.
+
+The sequential cursor reader produces the authoritative
+`GraphicsModel.bindings` and record fields; the independent regex scanner keeps
+only `GraphicsModel.inspection_bindings` as uncertain inspection candidates.
+Project index graphics references come only from authoritative bindings and
+successfully parsed record path rows, never from display text or a line after
+positioning was lost.
 
 The loader parses the companion into `program.graphics`. Structural problems
 become `GraphicsMessage` values, never exceptions. A companion larger than
@@ -1486,3 +1625,7 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | `tests/project/test_distribution.py` | Distribution companion parsing and pairing |
 | `tests/project/test_graphics_records.py` | Composite and picture display records |
 | `tests/project/test_companion_fixtures.py` | Committed `.l`/`.z`/`.g`/`.y`/`.p`/`.q` fixtures written from synthetic examples, and CP1252 sidecars |
+| `tests/project/test_release_audit_index.py` | Owner-aware nested records, privacy-aware visible definitions, and builtin sequence field resolution |
+| `tests/project/test_release_audit_semantics.py` | Journal and event identities, conditional assignment invalidation, and cross-unit journal comparison |
+| `tests/project/test_release_audit_storage.py` | Expanded module instances, recursive OpSave storage, effective identities and aliases, unresolved coverage, and instance-specialized calls |
+| `tests/project/test_release_audit_graphics.py` | Authoritative cursor bindings, uncertain inspection candidates, and no graphics reference from display text or lost positioning |

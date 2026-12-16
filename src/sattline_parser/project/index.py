@@ -16,9 +16,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 
 from sattline_parser.builtins.functions import BuiltinFunction, get_function_signature
+from sattline_parser.builtins.records import BUILTIN_RECORD_SPECS
 from sattline_parser.models._ast_model_support import InitValue
 from sattline_parser.models.ast_model import (
     BasePicture,
@@ -52,10 +54,11 @@ from sattline_parser.names import fold_identifier
 from sattline_parser.validation.scope_builder import ScopeBuilder
 from sattline_parser.validation.sequence_declarations import collect_sequence_declarations
 from sattline_parser.validation.symbols import Scope, ScopeKind
-from sattline_parser.validation.type_graph import TypeGraph
+from sattline_parser.validation.type_graph import OwnerKey, RecordDef, TypeGraph, make_record_def
 from sattline_parser.validation.typing import format_datatype, infer_expression_datatype
 
 from .identity import UnitIdentity
+from .instance_semantics import build_instance_call_sites
 from .introspection import (
     ArgumentKind,
     CallArgumentFact,
@@ -89,6 +92,14 @@ from .semantic_facts import (
     SemanticUnitContext,
     build_semantic_facts,
 )
+from .storage import (
+    ExpandedModuleInstance,
+    StorageInventory,
+    StorageLocation,
+    StorageUnitInput,
+    StorageUnresolvedFact,
+    build_storage_expansion,
+)
 
 __all__ = [
     "ProjectIndex",
@@ -107,6 +118,54 @@ _EXPRESSION_WITH_SPAN = (
 )
 _MODULE_CONTAINERS = (BasePicture, SingleModule, FrameModule, ModuleTypeDef)
 _STRUCTURAL_CONTAINERS = (BasePicture, SingleModule, FrameModule, ModuleTypeDef, DataType, ModuleTypeInstance)
+_BUILTIN_DEFINITION_OWNER = "<builtin>"
+
+type _BuiltinRecordFields = tuple[str, dict[str, tuple[str, ScalarDatatype | str]]]
+
+
+def _project_owner_key(mapping_key: str) -> OwnerKey:
+    """Type-graph owner key carrying the project mapping key of a definition."""
+    return ("unit", mapping_key, None)
+
+
+@cache
+def _builtin_record_fields(record_type: str) -> _BuiltinRecordFields | None:
+    """A builtin record's canonical spelling and folded field table."""
+    folded = fold_identifier(record_type)
+    for canonical, specs in BUILTIN_RECORD_SPECS.items():
+        if fold_identifier(canonical) != folded:
+            continue
+        fields: dict[str, tuple[str, ScalarDatatype | str]] = {}
+        for field_name, datatype in specs:
+            fields.setdefault(fold_identifier(field_name), (field_name, datatype))
+        return canonical, fields
+    return None
+
+
+def _builtin_field_spec(
+    record: _BuiltinRecordFields,
+    segment: IdentifierSegment,
+) -> tuple[str, str, ScalarDatatype | str] | None:
+    """The canonical record, field spelling, and datatype for one segment."""
+    canonical, fields = record
+    for key in (segment.folded, fold_identifier(segment.content)):
+        found = fields.get(key)
+        if found is not None:
+            return canonical, found[0], found[1]
+    return None
+
+
+def _datatype_owner_lookup(owner_by_id: Mapping[int, OwnerKey]) -> Callable[[DataType, bool], OwnerKey]:
+    """A TypeGraph owner callback for one unit's local and fallback datatypes."""
+
+    def owner_of(datatype: DataType, local: bool) -> OwnerKey:
+        owner_key = owner_by_id.get(id(datatype))
+        if owner_key is not None:
+            return owner_key
+        kind = "local" if local else "external"
+        return (kind, datatype.origin_file, datatype.origin_lib)
+
+    return owner_of
 
 
 def _file_name(program: SattLineProgram) -> str:
@@ -386,6 +445,7 @@ class ProjectIndex:
         )
         self._target_views: dict[str, TargetView] = {}
         self._contexts: dict[str, _UnitContext] = {}
+        self._init_type_graph_caches()
         self._definitions_by_key: dict[str, ResolvedDefinition] = {}
         self._definitions_by_node_id: dict[int, str] = {}
         self._definitions_by_location: dict[tuple[str, tuple[str, ...], str], str] = {}
@@ -465,6 +525,12 @@ class ProjectIndex:
         for reference in self._references:
             self._references_by_text.setdefault(fold_identifier(reference.text), []).append(reference)
 
+    def _init_type_graph_caches(self) -> None:
+        self._type_graphs: dict[str, TypeGraph] = {}
+        self._record_defs_cache: dict[tuple[OwnerKey, str], RecordDef] = {}
+        self._builtin_field_definitions: dict[tuple[str, str], ResolvedDefinition] = {}
+        self._storage_inventory = StorageInventory(instances=(), locations=(), unresolved=())
+
     def _resolve_unit(self, unit: str) -> str | None:
         if unit in self._program_by_unit:
             return unit
@@ -514,12 +580,26 @@ class ProjectIndex:
             builder = ScopeBuilder(program.code, target_view=view, owner=unit_key)
             root_scope = builder.build()
             selected_datatypes = tuple(
-                definition
+                (owner, definition)
                 for owner, definition in self._datatype_resolver.selected_definitions(mapping_key)
                 if owner is not None and owner != mapping_key
             )
             local_datatypes, _local_moduletypes = unit_declarations(program.code)
-            type_graph = TypeGraph.from_datatypes(local_datatypes, fallback=selected_datatypes)
+            owner_by_id: dict[int, OwnerKey] = {
+                id(datatype): _project_owner_key(mapping_key) for datatype in local_datatypes
+            }
+            fallback_datatypes: list[DataType] = []
+            for selected_owner, definition in selected_datatypes:
+                owner_by_id[id(definition)] = _project_owner_key(selected_owner)
+                fallback_datatypes.append(definition)
+
+            type_graph = TypeGraph.from_datatypes(
+                local_datatypes,
+                fallback=fallback_datatypes,
+                owner_of=_datatype_owner_lookup(owner_by_id),
+                record_resolver=self._project_record_resolver,
+            )
+            self._type_graphs[unit_key] = type_graph
             root = _TreeRecord(
                 kind=ModuleNodeKind.ROOT,
                 name=program.name,
@@ -573,15 +653,117 @@ class ProjectIndex:
             self._collect_graphics(ctx)
         for ctx in self._contexts.values():
             self._resolve_raw_facts(ctx)
-        self._semantic_facts = build_semantic_facts(
-            units=tuple(self._semantic_units.values()),
-            call_sites=tuple(self._semantic_sites),
-            definitions=tuple(self._definitions_list),
-        )
+        self._build_storage_expansion()
         self._semantic_sites.clear()
         self._semantic_units.clear()
         for ctx in self._contexts.values():
             self._module_trees[ctx.unit_key] = self._finalize_tree(ctx)
+
+    def _storage_definition_key(
+        self,
+        owner: str,
+        module_path: tuple[str, ...],
+        name: str,
+    ) -> str | None:
+        return self._definitions_by_location.get((owner, module_path, fold_identifier(name)))
+
+    def _build_storage_expansion(self) -> None:
+        units = tuple(
+            StorageUnitInput(
+                mapping_key=ctx.mapping_key,
+                unit_key=ctx.unit_key,
+                program=ctx.program,
+                type_graph=ctx.type_graph,
+            )
+            for ctx in self._contexts.values()
+        )
+        expansion = build_storage_expansion(
+            units,
+            moduletype_resolver=self._moduletype_resolver,
+            definition_key_for_location=self._storage_definition_key,
+            definition_key_for_node=self._definitions_by_node_id,
+        )
+        self._storage_inventory = expansion.inventory
+        instance_sites = build_instance_call_sites(
+            expansion,
+            definition_key_for_location=self._storage_definition_key,
+            definition_key_for_node=self._definitions_by_node_id,
+            definition_lookup=lambda key: self._definitions_by_key.get(key),
+        )
+        generic_sites = tuple(site for site in self._semantic_sites if not _inside_moduletype_call(site.call))
+        self._semantic_facts = build_semantic_facts(
+            units=tuple(self._semantic_units.values()),
+            call_sites=(*generic_sites, *instance_sites),
+            definitions=tuple(self._definitions_list),
+            instance_calls=tuple(site.call for site in instance_sites),
+        )
+
+    def _project_record_resolver(self, type_name: str, owner: OwnerKey) -> RecordDef | None:
+        """Resolve a record name in the defining unit's project visibility."""
+        if owner[0] != "unit" or owner[1] is None:
+            return None
+        requester = owner[1]
+        selection = self._datatype_resolver.select(
+            requester,
+            type_name,
+            namespace=DefinitionNamespace.DATATYPE,
+        )
+        if not selection.found or selection.definition is None:
+            return None
+        selected_owner = selection.owner if selection.owner is not None else requester
+        owner_key = _project_owner_key(selected_owner)
+        cache_key = (owner_key, fold_identifier(type_name))
+        cached = self._record_defs_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        record = make_record_def(selection.definition, owner_key)
+        self._record_defs_cache[cache_key] = record
+        return record
+
+    def _builtin_field_definition(
+        self,
+        record_name: str,
+        field_name: str,
+        datatype: ScalarDatatype | str,
+    ) -> ResolvedDefinition:
+        """The lazily registered builtin record-field definition for one field."""
+        cache_key = (fold_identifier(record_name), fold_identifier(field_name))
+        cached = self._builtin_field_definitions.get(cache_key)
+        if cached is not None:
+            return cached
+        module_path = (record_name, f"TypeDef:{record_name}")
+        field_path = (field_name,)
+        key = _definition_key(
+            owner=_BUILTIN_DEFINITION_OWNER,
+            namespace=DefinitionNamespace.FIELD,
+            kind=SymbolKind.FIELD,
+            name=field_name,
+            module_path=module_path,
+            field_path=field_path,
+            ordinal=0,
+        )
+        definition = ResolvedDefinition(
+            key=key,
+            owner=_BUILTIN_DEFINITION_OWNER,
+            program=_BUILTIN_DEFINITION_OWNER,
+            namespace=DefinitionNamespace.FIELD,
+            name=field_name,
+            kind=SymbolKind.FIELD,
+            datatype=format_datatype(datatype),
+            module_path=module_path,
+            display_path=".".join((*module_path, field_name)),
+            field_path=field_path,
+            file=None,
+            library=None,
+            source=_BUILTIN_DEFINITION_OWNER,
+            span=None,
+            initializer=None,
+            modifiers=(),
+        )
+        self._definitions_list.append(definition)
+        self._definitions_by_key[key] = definition
+        self._builtin_field_definitions[cache_key] = definition
+        return definition
 
     def _define(
         self,
@@ -1261,32 +1443,58 @@ class ProjectIndex:
         root_definition = self._definitions_by_key.get(root_key)
         owner_unit = root_definition.owner if root_definition is not None else ctx.unit_key
         requester_mapping = self._mapping_by_unit.get(owner_unit, ctx.mapping_key)
-        current = root_variable
+        current_type: ScalarDatatype | str = root_variable.datatype
         current_key = root_key
+        builtin_context = False
         for segment in segments:
-            if isinstance(current.datatype, ScalarDatatype):
+            if isinstance(current_type, ScalarDatatype):
                 return None, UnresolvedReason.UNKNOWN_FIELD
+            if builtin_context:
+                builtin_record = _builtin_record_fields(current_type)
+                if builtin_record is None:
+                    return None, UnresolvedReason.UNKNOWN_DATATYPE
+                builtin_field = _builtin_field_spec(builtin_record, segment)
+                if builtin_field is None:
+                    return None, UnresolvedReason.UNKNOWN_FIELD
+                canonical_record, field_name, field_datatype = builtin_field
+                field_definition = self._builtin_field_definition(canonical_record, field_name, field_datatype)
+                current_key = field_definition.key
+                current_type = field_datatype
+                continue
             selection = self._datatype_resolver.select(
                 requester_mapping,
-                current.datatype_text,
+                current_type,
                 namespace=DefinitionNamespace.DATATYPE,
             )
-            if not selection.found or selection.definition is None:
-                if selection.is_private:
-                    return None, UnresolvedReason.PRIVATE_DEFINITION
+            if selection.found:
+                record = selection.definition
+                if record is None:
+                    return None, UnresolvedReason.UNKNOWN_DATATYPE
+                field = self._find_field(record, segment)
+                if field is None:
+                    return None, UnresolvedReason.UNKNOWN_FIELD
+                field_key = self._definitions_by_node_id.get(id(field))
+                if field_key is None:
+                    return None, UnresolvedReason.UNKNOWN_FIELD
+                current_type = field.datatype
+                current_key = field_key
+                field_definition = self._definitions_by_key.get(field_key)
+                if field_definition is not None:
+                    requester_mapping = self._mapping_by_unit.get(field_definition.owner, requester_mapping)
+                continue
+            if selection.is_private:
+                return None, UnresolvedReason.PRIVATE_DEFINITION
+            builtin_record = _builtin_record_fields(current_type)
+            if builtin_record is None:
                 return None, UnresolvedReason.UNKNOWN_DATATYPE
-            record = selection.definition
-            field = self._find_field(record, segment)
-            if field is None:
+            builtin_field = _builtin_field_spec(builtin_record, segment)
+            if builtin_field is None:
                 return None, UnresolvedReason.UNKNOWN_FIELD
-            field_key = self._definitions_by_node_id.get(id(field))
-            if field_key is None:
-                return None, UnresolvedReason.UNKNOWN_FIELD
-            current = field
-            current_key = field_key
-            field_definition = self._definitions_by_key.get(field_key)
-            if field_definition is not None:
-                requester_mapping = self._mapping_by_unit.get(field_definition.owner, requester_mapping)
+            canonical_record, field_name, field_datatype = builtin_field
+            field_definition = self._builtin_field_definition(canonical_record, field_name, field_datatype)
+            current_key = field_definition.key
+            current_type = field_datatype
+            builtin_context = True
         return current_key, None
 
     @staticmethod
@@ -1623,6 +1831,64 @@ class ProjectIndex:
             raise KeyError(f"no loaded program {unit!r} in this project")
         return self._target_views[unit_key]
 
+    def type_graph(self, unit: str) -> TypeGraph:
+        """The resolved record field graph for *unit*."""
+        unit_key = self._resolve_unit(unit)
+        if unit_key is None:
+            raise KeyError(f"no loaded program {unit!r} in this project")
+        return self._type_graphs[unit_key]
+
+    @property
+    def storage_inventory(self) -> StorageInventory:
+        """Expanded instances, unique storage locations, and coverage gaps."""
+        return self._storage_inventory
+
+    @property
+    def instance_calls(self) -> tuple[ResolvedCall, ...]:
+        """Calls specialized once per concrete module-type invocation."""
+        return self._semantic_facts.instance_calls
+
+    def _optional_unit_key(self, unit: str | None) -> str | None:
+        if unit is None:
+            return None
+        unit_key = self._resolve_unit(unit)
+        if unit_key is None:
+            raise KeyError(f"no loaded program {unit!r} in this project")
+        return unit_key
+
+    def storage_inventory_for(self, unit: str) -> StorageInventory:
+        """The expanded storage inventory restricted to one loaded unit."""
+        unit_key = self._optional_unit_key(unit)
+        return StorageInventory(
+            instances=tuple(item for item in self._storage_inventory.instances if item.unit == unit_key),
+            locations=tuple(item for item in self._storage_inventory.locations if item.unit == unit_key),
+            unresolved=tuple(item for item in self._storage_inventory.unresolved if item.unit == unit_key),
+        )
+
+    def expanded_module_instances(
+        self,
+        unit: str | None = None,
+    ) -> tuple[ExpandedModuleInstance, ...]:
+        """Expanded module invocations, optionally for one loaded unit."""
+        unit_key = self._optional_unit_key(unit)
+        if unit_key is None:
+            return self._storage_inventory.instances
+        return tuple(item for item in self._storage_inventory.instances if item.unit == unit_key)
+
+    def storage_locations(self, unit: str | None = None) -> tuple[StorageLocation, ...]:
+        """Unique effective leaf storage locations, optionally for one unit."""
+        unit_key = self._optional_unit_key(unit)
+        if unit_key is None:
+            return self._storage_inventory.locations
+        return tuple(item for item in self._storage_inventory.locations if item.unit == unit_key)
+
+    def unresolved_storage(self, unit: str | None = None) -> tuple[StorageUnresolvedFact, ...]:
+        """Explicit expanded-storage coverage gaps, optionally for one unit."""
+        unit_key = self._optional_unit_key(unit)
+        if unit_key is None:
+            return self._storage_inventory.unresolved
+        return tuple(item for item in self._storage_inventory.unresolved if item.unit == unit_key)
+
     def target_visible_definitions(self, unit: str) -> tuple[ResolvedDefinition, ...]:
         """Winning definitions visible to *unit*, in merge order."""
         return self.target_view(unit).visible_definitions
@@ -1633,7 +1899,10 @@ class ProjectIndex:
         The target unit's own definitions come first, then resolved record and
         module-type definitions from each effective dependency in lookup order.
         Later same-name type declarations remain listed as shadowed entries.
-        Loading closure is separate and available through :meth:`loading_closure`.
+        A first foreign private module type is not visible and still blocks a
+        later same-name candidate, while the owning unit keeps its own private
+        definitions. Loading closure is separate and available through
+        :meth:`loading_closure`.
         """
         unit_key = self._resolve_unit(unit)
         if unit_key is None:
@@ -1643,7 +1912,7 @@ class ProjectIndex:
         seen_owners: set[str] = set()
         owners: list[str] = []
         entries: list[OrderedMergeEntry] = []
-        winners: dict[tuple[DefinitionNamespace, str], str] = {}
+        blockers: dict[tuple[DefinitionNamespace, str], str] = {}
         for owner_mapping in owner_mapping_keys:
             if owner_mapping in seen_owners:
                 continue
@@ -1669,12 +1938,19 @@ class ProjectIndex:
                 shadowed_by: str | None = None
                 if definition.namespace in {DefinitionNamespace.DATATYPE, DefinitionNamespace.MODULETYPE}:
                     identity = (definition.namespace, fold_identifier(definition.name))
-                    winner = winners.get(identity)
-                    if winner is None:
-                        winners[identity] = definition.key
-                    else:
+                    blocker = blockers.get(identity)
+                    if blocker is not None:
                         selected = False
-                        shadowed_by = winner
+                        shadowed_by = blocker
+                    elif (
+                        owner_mapping != mapping_key
+                        and definition.namespace is DefinitionNamespace.MODULETYPE
+                        and "private" in definition.modifiers
+                    ):
+                        blockers[identity] = definition.key
+                        selected = False
+                    else:
+                        blockers[identity] = definition.key
                 entries.append(
                     OrderedMergeEntry(
                         definition=definition,
@@ -1712,6 +1988,10 @@ class ProjectIndex:
         if unit_key is None:
             raise KeyError(f"no loaded program {unit!r} in this project")
         return self._module_trees[unit_key]
+
+
+def _inside_moduletype_call(call: ResolvedCall) -> bool:
+    return not call.instance_path and any(segment.startswith("TypeDef:") for segment in call.module_path)
 
 
 def _literal_span(value: object) -> SourceSpan | None:

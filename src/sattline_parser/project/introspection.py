@@ -231,6 +231,9 @@ class ResolvedCall:
     argument_facts: tuple[CallArgumentFact, ...]
     unresolved_reason: UnresolvedReason | None
     origin: ReferenceOrigin = ReferenceOrigin.SOURCE
+    #: Concrete module invocation path when this call came from an expanded
+    #: module-type instance; empty for an ordinary source call site.
+    instance_path: tuple[str, ...] = ()
 
     @property
     def selected_target(self) -> str | None:
@@ -246,6 +249,11 @@ class ResolvedCall:
     def offset(self) -> int:
         """The source offset of the call span, or ``-1`` when absent."""
         return -1 if self.span is None else self.span.start
+
+    @property
+    def instance_display_path(self) -> str:
+        """The concrete invocation path joined for display, or ``""``."""
+        return ".".join(self.instance_path)
 
 
 @dataclass(frozen=True, slots=True)

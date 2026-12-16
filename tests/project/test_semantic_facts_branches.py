@@ -57,6 +57,8 @@ from sattline_parser.project import (
     journal_tag_identity,
 )
 from sattline_parser.project.semantic_facts import (
+    JournalAssociationStatus,
+    JournalIdentity,
     _AssignmentLiteral,
     _classify_trigger_action,
     _collect_assignments,
@@ -467,7 +469,7 @@ def test_fact_builder_journal_edge_branches() -> None:
     assert _FactBuilder._record_field_position("JChannelType", "NoSuchField") is None
 
 
-def test_fact_builder_layout_comparison_owner_mismatch() -> None:
+def test_fact_builder_layout_comparison_matches_same_journal_across_owners() -> None:
     builder = _builder()
     write_call = _call(
         name="WriteJournalEntry",
@@ -480,6 +482,7 @@ def test_fact_builder_layout_comparison_owner_mismatch() -> None:
         definition_key=None,
         components=(JournalLayoutComponent(1, "A", "integer"),),
     )
+    shared_journal = JournalIdentity(channel_storage=_identity(segments=("JOURNAL",)))
     builder.journal_layouts.append(
         JournalCallLayoutFact(
             call=write_call,
@@ -487,6 +490,7 @@ def test_fact_builder_layout_comparison_owner_mismatch() -> None:
             parameter="Variable",
             role=JournalLayoutRole.WRITE_ENTRY,
             layout=layout,
+            journal=shared_journal,
         )
     )
     builder.journal_layouts.append(
@@ -496,16 +500,21 @@ def test_fact_builder_layout_comparison_owner_mismatch() -> None:
             parameter="Variable",
             role=JournalLayoutRole.READ_DESTINATION,
             layout=layout,
+            journal=shared_journal,
         )
     )
-    builder.tag_by_call[(write_call.owner, write_call.source, write_call.offset, write_call.name)] = (
-        journal_tag_identity("Tag")
-    )
-    builder.tag_by_call[(read_call.owner, read_call.source, read_call.offset, read_call.name)] = journal_tag_identity(
-        "Tag"
-    )
+    builder.tag_by_call[
+        (write_call.owner, write_call.source, write_call.offset, write_call.name, write_call.instance_path)
+    ] = journal_tag_identity("Tag")
+    builder.tag_by_call[
+        (read_call.owner, read_call.source, read_call.offset, read_call.name, read_call.instance_path)
+    ] = journal_tag_identity("Tag")
     builder.build_layout_comparisons()
-    assert builder.journal_layout_comparisons == []
+    assert len(builder.journal_layout_comparisons) == 1
+    comparison = builder.journal_layout_comparisons[0]
+    assert comparison.association.status is JournalAssociationStatus.SAME
+    assert comparison.association.same_journal is True
+    assert comparison.compatibility.compatible is True
 
 
 def test_fact_builder_event_name_and_definition_edges() -> None:
@@ -623,7 +632,7 @@ def test_fact_builder_interactor_flag_and_expression_values() -> None:
     assert fact.missing_roles == (EventPropertyRole.TAG,)
 
 
-def test_collect_assignments_skips_non_literal_values() -> None:
+def test_collect_assignments_records_known_and_unknown_values() -> None:
     picture = BasePicture(
         header=ModuleHeader(name="Probe"),
         modulecode=ModuleCode(
@@ -646,9 +655,11 @@ def test_collect_assignments_skips_non_literal_values() -> None:
         ),
     )
     assignments = _collect_assignments(picture, "Probe")
-    assert len(assignments) == 1
+    assert len(assignments) == 2
     assert assignments[0].name_key == fold_identifier("Index")
     assert assignments[0].value == 5
+    assert assignments[1].name_key == fold_identifier("Other")
+    assert assignments[1].value is None
 
 
 def test_fact_builder_journal_unresolved_and_non_channel_targets() -> None:

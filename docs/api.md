@@ -310,6 +310,12 @@ supported surface and their names may change with the model. Import through
 These live in `sattline_parser.project` and are re-exported by
 `sattline_parser`, not by `sattline_parser.api`.
 
+`GraphicsModel.bindings` holds authoritative bindings read by the sequential
+cursor reader; `GraphicsModel.inspection_bindings` holds independently scanned
+candidates for inspection only. Display text and content after lost positioning
+never become authoritative bindings, and project graphics references read only
+authoritative bindings and parsed path rows.
+
 ## Distribution
 
 | Name | Signature summary | Returns |
@@ -342,12 +348,13 @@ wheel, and the top-level package does not re-export them. Import
 | Resolution | `DefinitionNamespace`, `DefinitionResolver`, `DefinitionSelection`, `SelectionStatus`, `moduletype_resolver`, `datatype_resolver`, `resolve_program_key`, `lookup_dependencies_from_programs`, `dependency_entries_from_programs`, `dependency_entries_from_pairs` |
 | Identity | `UnitIdentity`, `ArtifactIdentity` |
 | Index | `ProjectIndex`, `TargetView`, `ResolvedDefinition`, `ResolvedReference`, `ResolvedCall`, `CallArgumentFact`, `CallKind`, `ArgumentKind`, `UnresolvedReason`, `ReferenceOrigin`, `OrderedMergeEntry`, `OrderedMergeView`, `ModuleTree`, `ModuleNode`, `ModuleNodeKind`, `SymbolKind`, `invoked_moduletypes` |
+| Storage expansion | `ExpandedModuleInstance`, `ResolvedParameterBinding`, `StorageInstanceKind`, `StorageInstanceStatus`, `StorageInventory`, `StorageLocation`, `StorageUnresolvedFact`, `StorageUnresolvedReason` |
 | Diagnostics | `LoadDiagnostic`, `LoadDiagnosticKind` |
 | Errors | `ProjectLoadError`, `StructuralProjectError`, `DependencyCycleError`, `ModuleTypeCycleError`, `ArtifactLoadError`, `DependencyNotFoundError`, `DependencyParseError` |
 | Discovery | `ProjectLookup`, `SourceIndex`, `ordered_lookup_bases`, `parse_search_path`, `read_dependency_names` |
 | Formats | `ArtifactKind`, `body_mode`, `candidate_extensions`, `code_ext`, `code_ext_candidates`, `deps_ext`, `deps_ext_candidates`, `deps_extensions_for_code`, `distribution_ext`, `distribution_ext_candidates`, `distribution_extensions_for_code`, `find_companion_beside`, `graphics_ext`, `graphics_ext_candidates`, `preferred_extension` |
 | Graphics | `GraphicsModel`, `GraphicsBinding`, `GraphicsFieldBinding`, `GraphicsPayloadPosition`, `GraphicsPayloadPositionMap`, `GraphicsMessage`, `GraphicsHeader`, `GraphicsHeaderConsistency`, `GraphicsCompositeRecord`, `GraphicsHistoryGraphRecord`, `GraphicsHistoryCurve`, `GraphicsBarGraphRecord`, `GraphicsBarSubrecord`, `GraphicsBar`, `GraphicsAlarmListRecord`, `GraphicsStringSelectorRecord`, `GraphicsSelectorEntry`, `GraphicsSelectorDuplicate`, `GraphicsPictureDisplayRecord`, `GraphicsPictureEntry`, `GraphicsPictureTable`, `GraphicsPictureTarget`, `GraphicsPathRow`, `GraphicsRawLine`, `GraphicsRawRecord`, `GraphicsModulePath`, `GraphicsModulePathStep`, `GraphicsModulePathStepKind`, `GraphicsModuleEnvironment`, `GraphicsModuleNode`, `GraphicsModuleDependency`, `GraphicsModuleDependencyKind`, `GraphicsModulePathResolution`, `GraphicsModulePathStatus`, `GraphicsPathCandidate`, `GraphicsPathStepResult`, `GraphicsModulePathError`, `GraphicsCursor`, `CursorMark`, `GraphicsCursorError`, `GraphicsParseMode`, `GraphicsParseError`, `GRAPHICS_SELECTOR_EDITOR_LIMIT`, `MAX_GRAPHICS_COMPANION_BYTES`, `MAX_GRAPHICS_BINDING_TEXT_BYTES`, `parse_graphics_file`, `parse_graphics_text`, `parse_graphics_bindings_text`, `parse_graphics_literal_payload`, `parse_graphics_module_path`, `resolve_graphics_companion_path` |
-| Semantic facts | `SemanticFacts`, `build_semantic_facts`, `SemanticCallRelationship`, `SemanticCallSite`, `SemanticRelationshipKind`, `SemanticUnitContext`, `InteractorEventPropertiesFact`, `InteractorEventPropertyFact`, `JournalFacts`, `JournalAction`, `JournalActionFact`, `JournalCallLayoutFact`, `JournalChannelEffectFact`, `JournalChannelOperation`, `JournalDictionaryTagReason`, `JournalEffectFact`, `JournalEffectKind`, `JournalFilteredReadFact`, `JournalLayoutComparisonFact`, `JournalLayoutCompatibility`, `JournalLayoutComponent`, `JournalLayoutMismatch`, `JournalLayoutRole`, `JournalLayoutStatus`, `JournalRecordLayout`, `JournalTag`, `JournalTagFact`, `JournalTagIndexClassification`, `JournalTagIndexFact`, `JournalTagIndexState`, `EventFacts`, `EventConditionNameFact`, `EventConstraintKind`, `EventConstraintOutcome`, `EventDefinitionFact`, `EventFailureFact`, `EventFailureKind`, `EventGroupPresence`, `EventHiddenVariableAccess`, `EventMissingBehavior`, `EventNameIssue`, `EventObjectCallFact`, `EventObjectOperation`, `EventPendingTimeFilterMeaning`, `EventPendingTimeFilterStatusFact`, `EventPropertyRole`, `EventQueueLayoutComponent`, `EventQueueOutputLayoutFact`, `EventRegistrationFact`, `EventTimeFilterStatusEffectFact`, `EventTriggerAction`, `EventTriggerFact`, `EventValueConstraintFact`, `EventVariableAccessKind`, `EventVariableRegistration`, `EventVariableRole`, `EVENT_CONDITION_NAME_LIMIT_BYTES`, `EVENT_PENDING_TIME_FILTER_STATUS`, `EVENT_PENDING_TIME_FILTER_STATUS_MEANING`, `EVENT_QUEUE_OUTPUT_LAYOUT`, `EVENT_TIME_FILTER_LIMIT_SECONDS`, `JOURNAL_DICTIONARY_TAG`, `JOURNAL_TAG_KEY_BYTES`, `classify_event_condition_name`, `classify_journal_tag_index`, `compare_journal_layouts`, `event_condition_name_fact`, `journal_tag_identity` |
+| Semantic facts | `SemanticFacts`, `build_semantic_facts`, `SemanticCallRelationship`, `SemanticCallSite`, `SemanticRelationshipKind`, `SemanticUnitContext`, `InteractorEventPropertiesFact`, `InteractorEventPropertyFact`, `JournalFacts`, `JournalAction`, `JournalActionFact`, `JournalAssociation`, `JournalAssociationStatus`, `JournalCallLayoutFact`, `JournalChannelEffectFact`, `JournalChannelOperation`, `JournalDictionaryTagReason`, `JournalEffectFact`, `JournalEffectKind`, `JournalFilteredReadFact`, `JournalIdentity`, `JournalLayoutComparisonFact`, `JournalLayoutCompatibility`, `JournalLayoutComponent`, `JournalLayoutMismatch`, `JournalLayoutRole`, `JournalLayoutStatus`, `JournalRecordLayout`, `JournalTag`, `JournalTagFact`, `JournalTagIndexClassification`, `JournalTagIndexFact`, `JournalTagIndexState`, `EventFacts`, `EventConditionNameFact`, `EventConstraintKind`, `EventConstraintOutcome`, `EventDefinitionFact`, `EventFailureFact`, `EventFailureKind`, `EventGroupPresence`, `EventHiddenVariableAccess`, `EventMissingBehavior`, `EventNameIssue`, `EventObjectCallFact`, `EventObjectOperation`, `EventPendingTimeFilterMeaning`, `EventPendingTimeFilterStatusFact`, `EventPropertyRole`, `EventQueueLayoutComponent`, `EventQueueOutputLayoutFact`, `EventRegistrationFact`, `EventTimeFilterStatusEffectFact`, `EventTriggerAction`, `EventTriggerFact`, `EventValueConstraintFact`, `EventVariableAccessKind`, `EventVariableRegistration`, `EventVariableRole`, `EVENT_CONDITION_NAME_LIMIT_BYTES`, `EVENT_PENDING_TIME_FILTER_STATUS`, `EVENT_PENDING_TIME_FILTER_STATUS_MEANING`, `EVENT_QUEUE_OUTPUT_LAYOUT`, `EVENT_TIME_FILTER_LIMIT_SECONDS`, `JOURNAL_DICTIONARY_TAG`, `JOURNAL_TAG_KEY_BYTES`, `classify_event_condition_name`, `classify_journal_tag_index`, `compare_journal_layouts`, `event_condition_name_fact`, `journal_tag_identity` |
 | Distribution | `DistributionData`, `DistributionTarget`, `DistributionTargetRole`, `DistributionVersionFamily`, `DistributionDownloadSetting`, `DistributionSystemKind`, `DistributionSection`, `DistributionSectionKind`, `DistributionGroup`, `DistributionScalar`, `DistributionFact`, `DistributionFactKind`, `DistributionMessage`, `DistributionParseError`, `MAX_SYSTEM_NAME_BYTES`, `parse_distribution_file`, `parse_distribution_syntax`, `parse_distribution_text`, `resolve_distribution_companion_path` |
 | Caches | `FileLookupCache`, `FileASTCache`, `CacheInfo`, `CacheDisabledReason`, `LOOKUP_CACHE_VERSION`, `FILE_AST_CACHE_VERSION`, `DEFAULT_LOOKUP_CACHE_FLUSH_INTERVAL` |
 
@@ -432,16 +439,34 @@ with an empty set when it reaches no module types.
 references by target key or position, and calls by name or file. Position
 queries accept a library-qualified file key and return original-source spans.
 Results sort by unit key and source offset, then the stable declaration key.
-`target_view(unit)` returns a `TargetView` implementing the Wave 3
-target-view protocol and exposing `visible_definitions`; `ordered_merge_view(unit)`
-returns an `OrderedMergeView` over the target and its effective direct
-dependencies while `loading_closure(unit)` keeps the transitive loading closure
-separate. `module_tree(unit)` returns a `ModuleTree` of root, nested modules,
-definitions, instances, full paths, kinds, origins, and synthetic
-`TypeDef:<name>` segments. `ProjectIndex.definitions_of`, `usages_of`, and
-`defined_names` accept an optional `kind=SymbolKind` filter. See
+`type_graph(unit)` exposes the owner-aware record graph. `target_view(unit)`
+returns a `TargetView` implementing the Wave 3 target-view protocol and
+exposing `visible_definitions`; `ordered_merge_view(unit)` returns an
+`OrderedMergeView` over the target and its effective direct dependencies while
+`loading_closure(unit)` keeps the transitive loading closure separate.
+`module_tree(unit)` returns a `ModuleTree` of root, nested modules, definitions,
+instances, full paths, kinds, origins, and synthetic `TypeDef:<name>` segments.
+`ProjectIndex.definitions_of`, `usages_of`, and `defined_names` accept an
+optional `kind=SymbolKind` filter. Builtin record fields reached from a
+reference resolve to stable builtin-field `ResolvedDefinition` values.
+Foreign private module types are excluded from visible and merged definition
+views with the same rules as the ordered resolver. See
 [project.md](project.md#target-view-and-ordered-merge) and
 [project.md](project.md#module-tree).
+
+`ResolvedCall.instance_path` names the concrete module invocation path for a
+call specialized through a module-type mapping. `ProjectIndex.instance_calls`
+and `SemanticFacts.instance_calls` expose the instance-aware semantic view;
+journal and event facts use the specialized calls instead of unbound module-type
+formals. `ProjectIndex.storage_inventory` returns `StorageInventory` with
+`ExpandedModuleInstance`, unique `StorageLocation` leaves, and
+`StorageUnresolvedFact` gaps; `storage_inventory_for(unit)`,
+`expanded_module_instances(unit)`, `storage_locations(unit)`, and
+`unresolved_storage(unit)` filter or enumerate those facts.
+`JournalIdentity` and `JournalAssociation` expose how journal calls associate
+by journal node and name, channel storage, and tag. See
+[project.md](project.md#instance-aware-semantic-facts-and-expanded-storage) and
+[project.md](project.md#journal-identity-event-storage-and-assignment-control-flow).
 
 `SattLineProgram.identity` is the unit's `UnitIdentity` and
 `SattLineProgram.artifact_identity` is the `ArtifactIdentity` of its resolved

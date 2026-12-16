@@ -84,7 +84,7 @@
 | Rule code | A stable `SL-V###` identifier. |
 | Severity | A CLI finding field: `error` for validation and parse findings, `warning` for graphics scan messages. |
 | Scope | A chain of variable declarations: module parameters and locals, then enclosing modules. |
-| Type graph | A case-insensitive map from record datatype to its fields. |
+| Type graph | An owner-aware, case-insensitive map from record datatype to its fields. |
 | Builtin record | A record datatype whose fields come from `builtins/records.py`. |
 | Retired code | A diagnostic id no longer emitted because the rule was disproved. The id stays reserved so it cannot be reused. |
 | `INVOKED` | Type bindings in every loaded file, plus full checks for targets and transitively invoked dependency module types. |
@@ -103,6 +103,11 @@
 | Post-order | Dependencies are registered before their consumers. |
 | Visible definition | A datatype or module type a unit can resolve through ordered selection: the optional system root, its own declarations, then its effective direct dependency list in lookup order. Loading closure is separate and does not by itself make a transitive definition visible. |
 | Reachability | The walk from a target's module tree into the module types it invokes. |
+| Expanded module instance | One concrete program, module, frame, or module-type invocation with a fully qualified runtime path and resolved parameter bindings. |
+| Effective storage identity | The final owning unit, module path, root and field path, and field offset after parameter aliases resolve; aliases to one actual storage share it. |
+| Storage inventory | The expanded module instances, unique leaf storage locations, effective modifiers, and explicit unresolved coverage gaps for a project. |
+| Authoritative graphics binding | A binding read by the sequential cursor reader from a valid top-level line or record field before positioning is lost. |
+| Inspection binding | A regex-scanner candidate that is never authoritative and never resolves a code variable. |
 | Lookup cache | A JSON cache of `(kind, name, mode) -> (base, extension)` resolutions. |
 | AST cache | An HMAC-signed pickle cache of parsed `BasePicture` values. |
 | Hermetic load | A load with `cache_dir=None`: the project caches neither read nor write; the separate Lark grammar cache may still be written. |

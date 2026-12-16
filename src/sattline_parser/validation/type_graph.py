@@ -7,7 +7,7 @@ path?" without deciding whether an access is legal; callers apply the rules.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from functools import cache
 
@@ -79,6 +79,14 @@ class RecordDef:
     owner: OwnerKey = _LOCAL_OWNER
 
 
+type RecordResolver = Callable[[str, OwnerKey], RecordDef | None]
+
+
+def make_record_def(datatype: DataType, owner: OwnerKey) -> RecordDef:
+    """Build a :class:`RecordDef` for *datatype* owned by *owner*."""
+    return _record_def(datatype, owner)
+
+
 class TypeGraph:
     """Case-insensitive graph of record datatypes.
 
@@ -91,6 +99,10 @@ class TypeGraph:
         records_by_key: dict[str, RecordDef],
         duplicated_names: frozenset[str] = frozenset(),
         owner_records: dict[tuple[OwnerKey, str], RecordDef] | None = None,
+        *,
+        record_resolver: RecordResolver | None = None,
+        local_owners: frozenset[OwnerKey] = frozenset(),
+        context_owners: tuple[OwnerKey, ...] = (),
     ) -> None:
         self._records_by_key = records_by_key
         #: Names declared more than once in the same file. Two shapes are two
@@ -98,6 +110,9 @@ class TypeGraph:
         #: unproven rather than whichever definition happened to be read last.
         self._duplicated_names = duplicated_names
         self._owner_records = owner_records or {}
+        self._record_resolver = record_resolver
+        self._local_owners = local_owners
+        self._context_owners = context_owners
 
     @staticmethod
     @cache
@@ -124,6 +139,8 @@ class TypeGraph:
         datatypes: Iterable[DataType],
         *,
         fallback: Iterable[DataType] = (),
+        owner_of: Callable[[DataType, bool], OwnerKey] | None = None,
+        record_resolver: RecordResolver | None = None,
     ) -> TypeGraph:
         """Build a graph with declared records above the builtin transcriptions.
 
@@ -138,32 +155,65 @@ class TypeGraph:
         a ``State``, ``Const``, or ``OpSave`` modifier, so it is not evidence
         against the declaration. The builtin shape is the fallback for a name no
         loaded file declares.
+
+        ``owner_of`` assigns each datatype its defining-owner key, and
+        ``record_resolver`` resolves a record name in a defining owner's context
+        instead of falling back to a same-named record in the root visible table.
         """
         records: dict[str, RecordDef] = dict(cls._builtin_records())
         owner_records: dict[tuple[OwnerKey, str], RecordDef] = {}
+
+        def resolve_owner(datatype: DataType, local: bool) -> OwnerKey:
+            if owner_of is not None:
+                return owner_of(datatype, local)
+            return _datatype_owner(datatype, local=local)
+
         for datatype in fallback:
-            owner = _datatype_owner(datatype, local=False)
+            owner = resolve_owner(datatype, False)
             record = _record_def(datatype, owner)
             key = fold_identifier(datatype.name)
             records[key] = record
             owner_records[(owner, key)] = record
         seen: set[str] = set()
         duplicated: set[str] = set()
+        local_owners: set[OwnerKey] = set()
         for datatype in datatypes:
             key = fold_identifier(datatype.name)
             if key in seen:
                 duplicated.add(key)
             seen.add(key)
-            owner = _datatype_owner(datatype, local=True)
+            owner = resolve_owner(datatype, True)
+            local_owners.add(owner)
             record = _record_def(datatype, owner)
             records[key] = record
             owner_records[(owner, key)] = record
-        return cls(records, frozenset(duplicated), owner_records)
+        return cls(
+            records,
+            frozenset(duplicated),
+            owner_records,
+            record_resolver=record_resolver,
+            local_owners=frozenset(local_owners),
+        )
+
+    def with_context_owners(self, owners: Iterable[OwnerKey]) -> TypeGraph:
+        """Return a graph that also resolves records in the given contexts.
+
+        Used by an expanded module-type instance whose defining unit supplies
+        local record shapes while mapped actuals come from the invoking unit.
+        """
+        return TypeGraph(
+            self._records_by_key,
+            self._duplicated_names,
+            self._owner_records,
+            record_resolver=self._record_resolver,
+            local_owners=self._local_owners,
+            context_owners=tuple(owners),
+        )
 
     def _duplicated_for(self, owner: OwnerKey | None, key: str) -> bool:
         if key not in self._duplicated_names:
             return False
-        return owner is None or owner[0] == "local"
+        return owner is None or owner[0] == "local" or owner in self._local_owners
 
     def record_in_context(self, type_name: str, owner: OwnerKey | None = None) -> RecordDef | None:
         """Resolve a record in its owner unit, or in the visible table at root."""
@@ -171,11 +221,24 @@ class TypeGraph:
         if self._duplicated_for(owner, key):
             return None
         if owner is None:
-            return self._records_by_key.get(key)
+            visible = self._records_by_key.get(key)
+            if visible is not None:
+                return visible
+            if self._record_resolver is not None:
+                for context_owner in self._context_owners:
+                    resolved = self._record_resolver(type_name, context_owner)
+                    if resolved is not None:
+                        return resolved
+            return None
         record = self._owner_records.get((owner, key))
         if record is not None:
             return record
         if owner[0] == "builtin":
+            return self._builtin_records().get(key)
+        if self._record_resolver is not None:
+            resolved = self._record_resolver(type_name, owner)
+            if resolved is not None:
+                return resolved
             return self._builtin_records().get(key)
         builtin = self._builtin_records().get(key)
         if builtin is not None:
@@ -288,4 +351,4 @@ class TypeGraph:
         yield from self.iter_leaf_field_paths(root_var.datatype)
 
 
-__all__ = ["FieldDef", "RecordDef", "TypeGraph"]
+__all__ = ["FieldDef", "OwnerKey", "RecordDef", "RecordResolver", "TypeGraph", "make_record_def"]

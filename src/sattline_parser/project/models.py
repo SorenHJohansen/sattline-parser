@@ -540,6 +540,10 @@ class GraphicsModel:
     """
 
     bindings: tuple[GraphicsBinding, ...] = ()
+    #: Regex-scanner candidates that were discovered independently of the
+    #: sequential cursor. They are inspection-only: a false match in display
+    #: text or a binding after ``position_lost`` never becomes authoritative.
+    inspection_bindings: tuple[GraphicsBinding, ...] = ()
     messages: tuple[GraphicsMessage, ...] = ()
     module_dependencies: tuple[GraphicsModuleDependency, ...] = ()
     composite_records: tuple[GraphicsCompositeRecord, ...] = ()

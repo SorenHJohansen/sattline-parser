@@ -104,7 +104,9 @@ The important import-direction rules:
   `index.py`, and the project view. `index.py` builds the resolved project index
   once from the immutable snapshot using that shared resolver and the Wave 3
   `ScopeBuilder`; `introspection.py` holds the resolved fact and module-tree
-  value types. The package imports `source_io.parse_source_bytes` and
+  value types, `storage.py` expands concrete module instances and recursive
+  storage, and `instance_semantics.py` specializes module-type call facts. The
+  package imports `source_io.parse_source_bytes` and
   `validation.validate_basepicture`. It never imports `api`.
 - `api.py` re-exports `source_io`, `errors`, `preprocessing`, and `validation`,
   and owns `parse_and_validate`, the one entry point that composes parsing with
@@ -179,7 +181,9 @@ The important import-direction rules:
 | `src/sattline_parser/project/identity.py` | Language and filesystem identity types | You compare a name or a path |
 | `src/sattline_parser/project/index.py` | Resolved project index, definitions, references, calls, target views, ordered merge view, module trees | You answer a project introspection query |
 | `src/sattline_parser/project/introspection.py` | Resolved index fact and module-tree value types | You consume resolved definitions, references, calls, or module nodes |
-| `src/sattline_parser/project/semantic_facts.py` | Journal and event semantic call relationships over resolved records, offsets, and aliases | You change journal or event facts |
+| `src/sattline_parser/project/semantic_facts.py` | Journal and event semantic call relationships over resolved records, offsets, aliases, and journal identities | You change journal or event facts |
+| `src/sattline_parser/project/storage.py` | Expanded module instances, recursive record storage, effective storage identities and modifiers, aliases, and unresolved coverage | You change storage expansion or OpSave inventory facts |
+| `src/sattline_parser/project/instance_semantics.py` | Instance-aware specialization of calls through module-type parameter mappings | You change instance call facts or module-type specialization |
 | `src/sattline_parser/cli/` | The `sattline` command | You change the interface |
 | `fuzzing/fuzz_harness.py` | Hard-timeout fuzzing and corpus regression | You change fuzzing |
 | `tests/` | Parser, project, CLI, builtins, packaging suites | You verify a change |
