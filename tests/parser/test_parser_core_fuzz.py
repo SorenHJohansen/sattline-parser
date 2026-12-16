@@ -1,6 +1,7 @@
 import queue
 import struct
 import subprocess
+import sys
 import time
 from io import BytesIO
 from pathlib import Path
@@ -63,6 +64,7 @@ def test_fuzz_harness_bounds_worker_write_timeout(monkeypatch: pytest.MonkeyPatc
     assert 200.0 <= result.duration_ms < 5000.0
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows spawns the worker synchronously")
 def test_fuzz_harness_bounds_worker_startup_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     original_popen = invalid_value(parser_fuzz_harness.subprocess.Popen)
 

@@ -89,6 +89,14 @@ def _names_configured_root(path_key: str, root: Path) -> bool:
 #: failure (permission denied, I/O error) is an input problem and must surface
 #: instead of silently becoming a missing artifact.
 _ABSENT_STAT_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG, errno.ELOOP})
+#: Win32 ``ERROR_FILE_NOT_FOUND``, ``ERROR_PATH_NOT_FOUND``,
+#: ``ERROR_INVALID_NAME``, and ``ERROR_FILENAME_EXCED_RANGE``.
+_ABSENT_WINERRORS = frozenset({2, 3, 123, 206})
+
+
+def _stat_is_absent(exc: OSError) -> bool:
+    """Whether *exc* means the candidate path is absent rather than unreadable."""
+    return exc.errno in _ABSENT_STAT_ERRNOS or getattr(exc, "winerror", None) in _ABSENT_WINERRORS
 
 
 def _is_regular_file(path: Path, *, base: Path | None = None) -> bool:
@@ -101,7 +109,7 @@ def _is_regular_file(path: Path, *, base: Path | None = None) -> bool:
     try:
         status = path.stat()
     except OSError as exc:
-        if exc.errno in _ABSENT_STAT_ERRNOS:
+        if _stat_is_absent(exc):
             return False
         raise
     if not stat.S_ISREG(status.st_mode):
@@ -229,7 +237,7 @@ class SourceIndex:
             # Sorted so the collision winner does not depend on directory order.
             entries = sorted(base.iterdir(), key=lambda entry: entry.name) if present else []
         except OSError as exc:
-            if exc.errno in _ABSENT_STAT_ERRNOS:
+            if _stat_is_absent(exc):
                 entries = []
             else:
                 # A configured root that cannot be read is an input problem,

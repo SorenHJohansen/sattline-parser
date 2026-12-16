@@ -207,6 +207,7 @@ def test_path_mode_revalidate_follows_the_path_policy(path_mode: None, tmp_path:
         assert not handle.revalidate()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Windows locks a directory while a handle is open")
 def test_path_mode_revalidate_refuses_a_replaced_parent(path_mode: None, tmp_path: Path) -> None:
     root = tmp_path / "root"
     root.mkdir(mode=0o700)
