@@ -82,10 +82,12 @@ This package owns the Lark grammar, the strict single-file syntax behavior, the 
   annotations
 - Standalone fuzz harness with hard subprocess timeouts and corpus regression
 - Two declared runtime dependencies, `lark[interegular]>=1.3.1,<1.4` and
-  `regex>=2023.12.25`, which install three distributions: `lark`, `interegular`,
+  `regex>=2025.9.18`, which install three distributions: `lark`, `interegular`,
   and `regex`
 
 ## Install
+
+Supported platforms are Linux and Windows with Python 3.12 or newer.
 
 ```bash
 pip install sattline-parser
@@ -442,14 +444,14 @@ exceptions are defects and are treated as crashes. See
 ## Dependencies
 
 The declared runtime dependencies are `lark[interegular]>=1.3.1,<1.4` and
-`regex>=2023.12.25`. The `interegular` extra pulls in `interegular` itself, so
+`regex>=2025.9.18`. The `interegular` extra pulls in `interegular` itself, so
 an install has three runtime distributions: `lark`, `interegular`, and `regex`.
 The parser imports and calls `regex` directly in preprocessing and in the AST
 cache key; `interegular` is used only by Lark's grammar checks. The development
 and CI environments install from `uv.lock` with `uv sync --frozen --all-extras`
 for a reproducible set of versions; `pip install sattline-parser` resolves the
-declared ranges from the package metadata. CI tests the locked versions plus
-the latest `lark` below 1.4 that the declared range allows.
+declared ranges from the package metadata. CI also tests the minimum and
+latest supported versions of `lark` and `regex`.
 
 ## Project layout
 

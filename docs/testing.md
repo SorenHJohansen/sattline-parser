@@ -195,7 +195,7 @@ flowchart LR
     PR --> S["security matrix"]
     PR --> D["docs"]
     PR --> P["build-package"]
-    PR --> LC["lark-compat"]
+    PR --> LC["dependency-compat"]
     PR --> W["windows"]
     L --> L1["ruff check"]
     L --> L2["ruff format --check"]
@@ -218,8 +218,9 @@ flowchart LR
     D --> D3["mermaid SVG artifact"]
     P --> P1["build wheel and sdist"]
     P --> P2["twine check"]
-    P --> P3["install each artifact and run smoke_installed.py"]
-    LC --> LC1["latest lark below 1.4"]
+    P --> P3["artifact-smoke: install each artifact and run smoke_installed.py"]
+    P --> P4["sdist-test: run tests from the extracted source archive"]
+    LC --> LC1["minimum and latest supported lark and regex"]
     W --> W1["full suite on Windows"]
 ```
 
@@ -227,7 +228,7 @@ flowchart LR
 tags, manual dispatch, and as a reusable workflow. `.github/workflows/publish.yml`
 handles release publication and calls that workflow as one job, so a tag cannot
 reach PyPI unless every CI job passed for the same commit, the Windows job and
-the Lark compatibility job included. The release job then re-checks the tag
+the dependency compatibility jobs included. The release job then re-checks the tag
 version and the built metadata before the upload step. `.github/workflows/docs.yml`
 runs when documentation changes and checks relative links, anchors, prose
 punctuation, and every Mermaid block.

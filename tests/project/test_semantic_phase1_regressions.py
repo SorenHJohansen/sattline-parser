@@ -74,6 +74,25 @@ def _project(programs: dict[str, tuple[str, tuple[str, ...]]]) -> SattLineProjec
     )
 
 
+def test_storage_distinguishes_same_named_records_in_different_units() -> None:
+    project = _project(
+        {
+            "Main": (
+                "TYPEDEFINITIONS\n R = RECORD DateCode_ 1 Wrap: Wrapper; ENDDEF (*R*);\nLOCALVARIABLES\n Root: R;\n",
+                ("Lib",),
+            ),
+            "Lib": (
+                "TYPEDEFINITIONS\n Wrapper = RECORD DateCode_ 2 Inner: R; ENDDEF (*Wrapper*);\n"
+                " R = RECORD DateCode_ 3 Leaf: integer; ENDDEF (*R*);\n",
+                (),
+            ),
+        }
+    )
+    inventory = project.index.storage_inventory
+    assert not inventory.unresolved
+    assert [item.display_path for item in inventory.locations] == ["Main.Root.Wrap.Inner.Leaf"]
+
+
 def test_x1_caller_record_shape_wins_for_mapped_actual_field_access() -> None:
     project = _project(
         {

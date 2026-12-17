@@ -241,6 +241,11 @@ becomes a placeholder such as `"<ModuleDef>"` or `"<12 items>"` instead of
 disappearing. `None`, the default, means no limit. A `WalkEvent` serialises with
 its `parents` expanded, so serialise `event.node` when only the node matters.
 
+Read nested modules from `submodules` as before. Within the same module's
+ordered `sections`, each submodule entry is a zero-based index into that
+list. This prevents nested bodies from doubling at each level. A standalone
+section has no parent list and expands its children directly.
+
 A literal is emitted as its plain number, because `IntLiteral` and `FloatLiteral`
 are `int` and `float` subclasses. `span`, `clamped`, and `written` are model
 attributes for source text and provenance and are deliberately absent from the

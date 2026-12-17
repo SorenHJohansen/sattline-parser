@@ -1,1 +1,0 @@
-- **Project load performance.** Depth checks and freezing now traverse a module body once instead of walking both the ordered sections and flattened fields, validation skips the redundant parser depth check and empty mapping work, and repeated definition lookups are cached. Loading the library corpus is faster on both cold and warm caches.

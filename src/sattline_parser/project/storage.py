@@ -385,7 +385,7 @@ class StorageExpansion:
 class _ModuleTask:
     runtime: _RuntimeScope
     child: SingleModule | FrameModule | ModuleTypeInstance
-    path_prefix: tuple[str, ...]
+    path: tuple[str, ...]
     active_moduletypes: frozenset[int]
     depth: int
 
@@ -402,7 +402,7 @@ class _StorageWork:
     const: bool
     state: bool | None
     definition_key: str | None
-    ancestors: frozenset[str]
+    ancestors: frozenset[tuple[OwnerKey, str]]
     owner: OwnerKey | None
     depth: int
 
@@ -661,16 +661,29 @@ class _InventoryBuilder:
         active_moduletypes: frozenset[int],
         depth: int,
     ) -> None:
-        for child in reversed(submodules):
-            self._tasks.append(
+        # Different declaration scopes can legally share a sibling label.
+        reserved = {fold_identifier(child.header.name) for child in submodules}
+        counts: dict[str, int] = {}
+        tasks: list[_ModuleTask] = []
+        for child in submodules:
+            name = child.header.name
+            key = fold_identifier(name)
+            ordinal = counts.get(key, 0) + 1
+            if ordinal > 1:
+                while fold_identifier(f"{name}#{ordinal}") in reserved:
+                    ordinal += 1
+                name = f"{name}#{ordinal}"
+            counts[key] = ordinal
+            tasks.append(
                 _ModuleTask(
                     runtime=runtime,
                     child=child,
-                    path_prefix=path_prefix,
+                    path=(*path_prefix, name),
                     active_moduletypes=active_moduletypes,
                     depth=depth,
                 )
             )
+        self._tasks.extend(reversed(tasks))
 
     def _drain_tasks(self) -> None:
         while self._tasks:
@@ -678,7 +691,7 @@ class _InventoryBuilder:
             if task.depth > self._budget.max_depth:
                 self._add_limit(
                     task.runtime,
-                    path=(*task.path_prefix, task.child.header.name),
+                    path=task.path,
                     kind="depth",
                     detail=f"expansion depth exceeds {self._budget.max_depth}",
                 )
@@ -687,7 +700,7 @@ class _InventoryBuilder:
                 self._process_frame(
                     task.runtime,
                     task.child,
-                    path_prefix=task.path_prefix,
+                    path=task.path,
                     active_moduletypes=task.active_moduletypes,
                     depth=task.depth,
                 )
@@ -695,7 +708,7 @@ class _InventoryBuilder:
                 self._process_instance(
                     task.runtime,
                     task.child,
-                    path_prefix=task.path_prefix,
+                    path=task.path,
                     active_moduletypes=task.active_moduletypes,
                     depth=task.depth,
                 )
@@ -703,7 +716,7 @@ class _InventoryBuilder:
                 self._process_single_module(
                     task.runtime,
                     task.child,
-                    path_prefix=task.path_prefix,
+                    path=task.path,
                     active_moduletypes=task.active_moduletypes,
                     depth=task.depth,
                 )
@@ -713,11 +726,10 @@ class _InventoryBuilder:
         runtime: _RuntimeScope,
         child: FrameModule,
         *,
-        path_prefix: tuple[str, ...],
+        path: tuple[str, ...],
         active_moduletypes: frozenset[int],
         depth: int,
     ) -> None:
-        path = (*path_prefix, child.header.name)
         if len(self._instances) >= self._budget.max_instances:
             self._add_limit(
                 runtime, path=path, kind="instances", detail=f"instance count exceeds {self._budget.max_instances}"
@@ -740,7 +752,7 @@ class _InventoryBuilder:
         self._add_instance(
             runtime,
             path=path,
-            parent_path=path_prefix,
+            parent_path=path[:-1],
             kind=StorageInstanceKind.FRAME,
             name=child.header.name,
             parameter_bindings=bindings,
@@ -778,11 +790,10 @@ class _InventoryBuilder:
         runtime: _RuntimeScope,
         child: SingleModule,
         *,
-        path_prefix: tuple[str, ...],
+        path: tuple[str, ...],
         active_moduletypes: frozenset[int],
         depth: int,
     ) -> None:
-        path = (*path_prefix, child.header.name)
         if len(self._instances) >= self._budget.max_instances:
             self._add_limit(
                 runtime, path=path, kind="instances", detail=f"instance count exceeds {self._budget.max_instances}"
@@ -827,7 +838,7 @@ class _InventoryBuilder:
         self._add_instance(
             runtime,
             path=path,
-            parent_path=path_prefix,
+            parent_path=path[:-1],
             kind=StorageInstanceKind.MODULE,
             name=child.header.name,
             parameter_bindings=bindings,
@@ -848,11 +859,10 @@ class _InventoryBuilder:
         runtime: _RuntimeScope,
         child: ModuleTypeInstance,
         *,
-        path_prefix: tuple[str, ...],
+        path: tuple[str, ...],
         active_moduletypes: frozenset[int],
         depth: int,
     ) -> None:
-        path = (*path_prefix, child.header.name)
         if len(self._instances) >= self._budget.max_instances:
             self._add_limit(
                 runtime, path=path, kind="instances", detail=f"instance count exceeds {self._budget.max_instances}"
@@ -877,7 +887,7 @@ class _InventoryBuilder:
             self._add_instance(
                 runtime,
                 path=path,
-                parent_path=path_prefix,
+                parent_path=path[:-1],
                 kind=StorageInstanceKind.MODULE_TYPE,
                 name=child.header.name,
                 moduletype_name=child.moduletype_name,
@@ -899,7 +909,7 @@ class _InventoryBuilder:
             self._add_instance(
                 runtime,
                 path=path,
-                parent_path=path_prefix,
+                parent_path=path[:-1],
                 kind=StorageInstanceKind.MODULE_TYPE,
                 name=child.header.name,
                 moduletype_name=moduletype.name,
@@ -953,7 +963,7 @@ class _InventoryBuilder:
         self._add_instance(
             runtime,
             path=path,
-            parent_path=path_prefix,
+            parent_path=path[:-1],
             kind=StorageInstanceKind.MODULE_TYPE,
             name=child.header.name,
             moduletype_name=moduletype.name,
@@ -1188,7 +1198,7 @@ class _InventoryBuilder:
         const: bool,
         state: bool | None,
         definition_key: str | None,
-        ancestors: frozenset[str],
+        ancestors: frozenset[tuple[OwnerKey, str]],
         owner: OwnerKey | None,
     ) -> None:
         stack: list[_StorageWork] = [
@@ -1256,7 +1266,7 @@ class _InventoryBuilder:
                     span=None,
                 )
                 continue
-            record_key = fold_identifier(record.name)
+            record_key = (record.owner, fold_identifier(record.name))
             if record_key in work.ancestors:
                 self._add_unresolved(
                     runtime,

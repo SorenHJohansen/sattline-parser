@@ -3,9 +3,8 @@
 ``to_jsonable`` turns a :class:`~sattline_parser.ast.BasePicture`, a program, a
 diagnostic, or any other model value into plain Python values that
 :func:`json.dumps` accepts. ``to_json`` does the JSON encoding in one step. The
-conversion is deliberately structural: every dataclass field is emitted under
-its own name, so the shape follows the model rather than a hand-written
-projection, and a new field appears without a serializer change.
+conversion is structural. Nested modules expand under ``submodules``. The
+ordered sections refer to those children by index instead of repeating them.
 
 The output is a data view, not a supported file format. Field names follow the
 model and change with it; the documented JSON schemas under ``docs/cli.md`` are
@@ -29,7 +28,15 @@ from pathlib import Path
 from typing import TypeGuard
 
 from .models._reflection import dataclass_field_items, is_dataclass_instance
-from .models.ast_model import FloatLiteral, IntLiteral, SourceSpan
+from .models.ast_model import (
+    BasePicture,
+    FloatLiteral,
+    FrameModule,
+    IntLiteral,
+    ModuleTypeDef,
+    SingleModule,
+    SourceSpan,
+)
 
 __all__ = ["to_json", "to_jsonable"]
 
@@ -73,7 +80,7 @@ def to_json(value: object, *, depth: int | None = None, compact: bool = False) -
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
-def _convert(value: object, *, remaining: int | None) -> object:
+def _convert(value: object, *, remaining: int | None, child_indices: dict[int, int] | None = None) -> object:
     # Leaves are emitted in full even at the depth limit: the limit bounds
     # composites, not scalars. An enum is checked before the scalar shortcut so
     # a ``StrEnum``/``IntEnum`` member is emitted as its plain value rather than
@@ -100,9 +107,19 @@ def _convert(value: object, *, remaining: int | None) -> object:
     if _is_object_set(value):
         return [_convert(item, remaining=next_remaining) for item in sorted(value, key=_sort_key)]
     if _is_object_sequence(value):
-        return [_convert(item, remaining=next_remaining) for item in value]
+        return [_convert(item, remaining=next_remaining, child_indices=child_indices) for item in value]
     if is_dataclass_instance(value):
-        return {name: _convert(item, remaining=next_remaining) for name, item in dataclass_field_items(value)}
+        indices = None
+        if isinstance(value, (BasePicture, FrameModule, SingleModule, ModuleTypeDef)) and value.sections:
+            indices = {id(child): index for index, child in enumerate(value.submodules)}
+        result: dict[str, object] = {}
+        for name, item in dataclass_field_items(value):
+            if name == "submodules" and child_indices and _is_object_sequence(item):
+                item = [child_indices.get(id(child), child) for child in item]
+            result[name] = _convert(
+                item, remaining=next_remaining, child_indices=indices if name == "sections" else None
+            )
+        return result
     return repr(value)[:200]
 
 

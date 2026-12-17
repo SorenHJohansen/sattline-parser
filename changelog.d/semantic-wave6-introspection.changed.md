@@ -1,1 +1,0 @@
-- **Project index fact types.** `ProjectIndex.definitions_of` now returns `ResolvedDefinition` values and `usages_of` returns `ResolvedReference` values. `DefinitionSite` and `UsageSite` are removed rather than kept as compatibility aliases; consumers read the resolved fields and queries directly.

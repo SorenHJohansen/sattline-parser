@@ -13,6 +13,7 @@ from sattline_parser.models.ast_model import (
     BasePicture,
     IntLiteral,
     ModuleHeader,
+    SingleModule,
     SourceSpan,
 )
 from sattline_parser.models.expressions import VarRef
@@ -95,6 +96,25 @@ def _expansion(source: str, name: str = "Main") -> StorageExpansion:
         type_graph=graph,
     )
     return build_storage_expansion([unit], moduletype_resolver=resolver)
+
+
+def test_siblings_with_the_same_label_do_not_alias_independent_locals() -> None:
+    fixture = Path(__file__).parents[1] / "fixtures" / "corpus" / "edge_cases" / "SiblingLabelAcrossKinds.s"
+    source = fixture.read_text(encoding="cp1252").replace(
+        "Value: integer  := 0;", "Value: integer  := 0;\n   LOCALVARIABLES\n      Counter: integer;"
+    )
+    inventory = _expansion(source).inventory
+    assert len({item.path for item in inventory.instances}) == 5
+    assert {item.display_path for item in inventory.locations} == {"Main.Shared.Counter", "Main.Shared#2.Counter"}
+    assert len({item.storage for item in inventory.locations}) == 2
+
+
+def test_numbered_instance_paths_reserve_existing_names_in_constructed_models() -> None:
+    picture = parse_source_text(_source(""))
+    picture.submodules = [SingleModule(header=ModuleHeader(name)) for name in ("A", "A", "A#2")]
+    program = SattLineProgram(name="Main", code=picture)
+    inventory = SattLineProject.from_programs({"main": program}).index.storage_inventory
+    assert {item.path[-1] for item in inventory.instances} == {"Main", "A", "A#2", "A#3"}
 
 
 def test_nested_record_fields_expand_with_distinct_storage_and_effective_opsave() -> None:

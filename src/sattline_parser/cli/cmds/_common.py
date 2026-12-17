@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -46,7 +47,14 @@ __all__ = [
     "require_plain_output",
     "resolve_rule_filters",
     "selected_findings",
+    "split_module_path",
 ]
+
+
+def split_module_path(value: str) -> tuple[str, ...]:
+    """Keep separators in quoted names, including synthetic TypeDef paths."""
+    parts = re.findall(r"\s*((?:TypeDef:)?'[^'\r\n]+'(?:#\d+)?|[^./\\]+)", value, re.IGNORECASE)
+    return tuple(part.strip() for part in parts if part.strip())
 
 
 class SubparserRegistry(Protocol):

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from sattline_parser import parse_source_text, to_json, to_jsonable
+from sattline_parser import parse_source_text, semantic_fingerprint, to_json, to_jsonable
 from sattline_parser.ast import (
     BasePicture,
     FloatLiteral,
@@ -130,6 +130,19 @@ def test_serializer_covers_a_whole_picture() -> None:
     assert isinstance(payload["header_info"], dict)
     # The serializer is a data view, so the payload must survive a JSON round trip.
     assert json.loads(json.dumps(payload)) == payload
+
+
+def test_nested_module_bodies_are_encoded_once_per_level() -> None:
+    child = "SUBMODULES\n Child Invocation : MODULEDEFINITION DateCode_ 1\n"
+    body = child * 8 + "LOCALVARIABLES\n Innermost: integer;\n" + "ENDDEF (*Child*);\n" * 8
+    picture = parse_source_text(_SOURCE.replace("LOCALVARIABLES", body + "LOCALVARIABLES"))
+
+    assert semantic_fingerprint(picture).count(b"Innermost") == 1
+    payload = json.loads(to_json(picture, compact=True))
+    for _ in range(8):
+        assert payload["sections"][0]["submodules"] == [0]
+        [payload] = payload["submodules"]
+    assert payload["localvariables"][0]["name"] == "Innermost"
 
 
 def test_to_json_is_valid_json_text() -> None:

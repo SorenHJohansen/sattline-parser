@@ -443,6 +443,15 @@ def test_diff_semantic_text_reports_added_removed_and_skips_unchanged(
     assert "Sample.Child" not in out
 
 
+def test_semantic_diff_keeps_quoted_module_segments(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    old = write_source(tmp_path, "Old.s", _source_with_child("True").replace("Child", "'A.B'"))
+    new = write_source(tmp_path, "New.s", _source_with_child("False").replace("Child", "'A.B'"))
+
+    assert main(["diff", str(old), str(new), "--semantic", "--module", "Sample/'A.B'", "--json"]) == ExitCode.FINDINGS
+    payload = json.loads(capsys.readouterr().out)
+    assert [entry["path"] for entry in payload["semantic"]["changed_entries"]] == [["Sample", "'A.B'"]]
+
+
 def test_diff_semantic_module_filter_and_usage(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     old = write_source(tmp_path, "Old.s", _source_with_child("True"))
     new = write_source(tmp_path, "New.s", _source_with_child("False"))
