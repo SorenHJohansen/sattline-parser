@@ -226,6 +226,24 @@ jobs:
           printf 'setuptools==84.1.0\nwheel==0.48.0\n' > build-requirements.txt
           uv run --no-sync pip-audit -r build-requirements.txt
 
+  security-gate:
+    # Keep the required check name stable when the audit matrix changes.
+    name: Dependency Security Audit
+    needs: security
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require the full audit matrix to pass
+        env:
+          AUDIT_RESULT: ${{ needs.security.result }}
+        run: |
+          if [ "$AUDIT_RESULT" != success ]; then
+            echo "::error::Dependency audit matrix finished with result: $AUDIT_RESULT"
+            exit 1
+          fi
+
   build-package:
     name: Build & Install Package Artifacts
     runs-on: ubuntu-latest

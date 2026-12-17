@@ -192,7 +192,7 @@ flowchart LR
     PR --> T["tests 3.12, 3.13, and 3.14"]
     PR --> B["benchmarks"]
     PR --> F["fuzz"]
-    PR --> S["security"]
+    PR --> S["security matrix"]
     PR --> D["docs"]
     PR --> P["build-package"]
     PR --> LC["lark-compat"]
@@ -212,6 +212,7 @@ flowchart LR
     F --> F1["corpus regression"]
     F --> F2["seeded random fuzz smoke"]
     S --> S1["pip-audit"]
+    S --> SG["required Dependency Security Audit check"]
     D --> D1["check_docs.py"]
     D --> D2["render every Mermaid block"]
     D --> D3["mermaid SVG artifact"]
@@ -230,6 +231,9 @@ the Lark compatibility job included. The release job then re-checks the tag
 version and the built metadata before the upload step. `.github/workflows/docs.yml`
 runs when documentation changes and checks relative links, anchors, prose
 punctuation, and every Mermaid block.
+
+The required `Dependency Security Audit` check has a stable name and passes
+only after every job in the audit matrix succeeds.
 
 Every action is pinned to a commit SHA with a `# vX.Y.Z` comment, so the pinned
 version is readable and a bump is a reviewable one-line change.
