@@ -9,6 +9,100 @@ policy are documented in the README.
 
 ## [Unreleased]
 
+## [2026.12.0] - 2026-12-17
+
+### Added
+
+- **ModuleCode written order.** `ModuleCode` now keeps sequences and equation blocks interleaved in a new `items` field while retaining `sequences` and `equationblocks` as per-kind aggregates; the transformer, repeated-section merge, formatter, walker, and query traversal preserve the written order, and the file AST cache version is 16.
+
+- **Lazy project index families and scoped storage expansion.** `ProjectIndex` now builds definition, reference, call, module tree, access, storage, semantic fact, and instantiation data on demand, exposes `IndexFamily` with scoped `definitions_for`, `references_for`, `calls_for`, and `module_trees` accessors, and supports target-scoped storage expansion with a validated `StorageBudget`. Module instantiation graphs, parameter binding queries, resolved read/write/access roles, and optional validation rule filtering are available as typed project and validation APIs.
+
+- **Project-aware inspection.** `sattline project --inspect` reports module trees, definitions, references, instances, mappings, accesses, and the module instantiation graph from the loaded project snapshot, with selectors for unit, name, module path, and row limit.
+
+- **Semantic module diff.** The parser-core `sattline_parser.diff` module snapshots module paths with semantic fingerprints and reports added, removed, changed, and unchanged modules. `sattline diff --semantic` exposes this comparison in text and JSON, with repeatable `--module` path filters and a `null` semantic result when a side does not parse.
+
+- **Dependency model and ordered resolver.** Project dependencies retain raw line text, source spans, extracted logical names, decoded effective names, delivered names after the 100-byte native limit, duplicate occurrences, and normalization facts. Path prefixes for `:`, `/`, `\`, and `%LIBS%` are removed before lookup, effective lookup reads the deduplicated list in reverse declaration order, and selection returns the definition, owning unit, and supplying dependency entry with explicit missing and private results.
+
+- **Journal and event semantic facts.** `ProjectIndex.semantic_facts` exposes journal layout compatibility, case-sensitive 32-byte tag identity, tag-index states, filtered-read containment and effect ordering, channel and explicit status effects, dictionary-tag actions, event name and range constraints, trigger actions, hidden event variable relationships, pending time-filter status, typed interactor event properties, and the positional event queue layout over resolved calls, records, offsets, and aliases.
+
+- **Grammar compatibility additions.** Numeric literals accept underscores between digits with written spelling preserved, sequence options accept nonempty comma-separated options in any order with repetitions, sequence and equation layout is optional as a coordinate and size pair with optional quoted descriptions, invocations may omit graphical layout, module bodies preserve ordered and repeated sections including separate homogeneous `TYPEDEFINITIONS` alternatives, omitted `ModuleDef`, and empty `ModuleCode`, and quoted identifiers carry an identifier segment model.
+
+- **Resolved project introspection.** `SattLineProject.index` is a resolved `ProjectIndex` built once from the immutable snapshot. It exposes `ResolvedDefinition`, `ResolvedReference`, and `ResolvedCall` facts with stable declaration keys, resolved target keys or typed unresolved reasons, parsed builtin signatures, and argument facts. Queries cover definitions by name, suffix, or source position, references by target key or position, and calls by name or file, with results sorted by unit key and source offset then declaration key. Position queries accept library-qualified file keys. Graphics references and parsed graphics expression calls join only when spans and origins are known. `TargetView`, `ordered_merge_view`, separate `loading_closure`, and `module_tree` expose target-visible definitions, ordered direct-dependency merging, loading closure, and module traversal with synthetic `TypeDef:<name>` segments. Build-once identity and memory behavior are covered by focused tests and benchmarks.
+
+- **Semantic fingerprint and node kinds.** `semantic_fingerprint` encodes model values into versioned, tagged canonical bytes that omit presentation metadata and preserve boolean, numeric, enum, sequence, set, mapping, and dataclass identity. `field_role` exposes the complete presentation and semantic classification of every model dataclass field, and `ExpressionKind` and `StatementKind` provide closed expression and statement kinds.
+
+- **Graphics binding details.** Bindings keep kind, stored value, declared length, separator, exact payload bytes, effective native text, expected datatype, parsed value, binding target, and a normalised multiline position map. Literals parse from expected property datatype, keywords are tokenised without rewriting quoted identifiers, and a declared payload consumes every byte even when the 100-byte native buffer stores only its prefix.
+- **Graphical module navigation.** Picture display module targets carry parsed navigation steps and a separate module dependency fact with every step and candidate from a resolver that supports root, parent, first child, wrapped siblings, depth-first recursive descendant search, named sibling search, and loaded-unit qualifiers.
+- **Graphics syntax version provenance.** The model exposes the header syntax version and companion header consistency facts. Legacy national character translation and legacy colour conversion remain deferred and unproven, and no universal translation runs on modern companions.
+
+- **Targeted validation filtering.** `sattline project` filters validation rows by target and rule while keeping strict loading and validation defaults, and `sattline check --project-root` validates one file with its project's direct dependency visibility.
+
+### Changed
+
+- **Platform and dependency support.** Linux and Windows are the supported
+  platforms. The minimum `regex` version is now `2025.9.18`. The `fuzz`
+  extra installs its fuzzing engine only on Linux x86_64.
+
+- **Breaking: direct dependency visibility.** References resolve against the
+  system root, current unit, and effective direct dependencies in lookup order.
+  Loading still follows the complete transitive closure. Callers of
+  `invoked_moduletypes` must replace `closure_of` with `lookup_dependencies`
+  and `resolver`.
+
+- **Project companion loading and distribution semantics.** Project loading exposes an explicit `strict` option, keeps strict source selection by default, allows two-way official `.s` fallback when non-strict, reports missing graphics in strict loading, tolerates missing distribution companions, and keeps standalone source parsing independent of companions. Distribution parsing separates preserved syntax from consistency facts: repeated and unknown sections and every owner declaration are kept, multiple owners and unrecognised kinds are reported as facts, system names report the 32-byte limit, and download settings keep written and effective values across version families and target kinds.
+
+- **Grammar rejections and AST fidelity.** A missing final invocation semicolon or record semicolon is now a parse error, repeated unary operators require parentheses around the inner operand, a mapping target is one formal identifier, and `Time_Value` and `Duration_Value` require quoted content. The AST preserves sequence and equation descriptions and layout omission, module section kind, type-definitions alternative and order including repetitions, original numeric spelling, and quoted identifier segments, and the AST cache version is bumped.
+
+- **Immutable typed scopes and generated SFC declarations.** Name identity now carries encoded CP1252 bytes, quoted segments keep periods as content, and the 20-byte capacity includes quote delimiters everywhere. Scope lookup is segment-aware, module boundaries stop inheritance, frames remain transparent, module-type definitions start their own scope, and module-type instances expose formals plus their caller scope. Named SFC elements become ordinary record-typed variables in their owning module using the builtin status tables, with capability-gated fields and no program-wide suffix fallback.
+- **Mapping storage, effective aliases, and `GLOBAL`.** Parameter mappings are stored once with ordered occurrence, source segments, literal, declaring and caller module, field offset, and selected flag. First occurrences are selected, stale targets are inert, and typed variable bindings require equal resolved types while literals use conversion rules. Effective bindings carry formal constraint, source storage, const, state, writability, alias chain, and shared actual identity. `GLOBAL` climbs declaration scopes one module at a time without following aliases and returns explicit unresolved results at the top or on malformed cycles.
+
+- **Operation-specific type rules and structural checks.** Assignments,
+  comparisons, conditionals, mapping sources and function arguments use
+  distinct type checks. Validation also checks duplicate declarations,
+  writes through constant aliases, quoted identifier capacity, duration
+  components, calendar and clock ranges, temporal accessors and reduced datecodes.
+
+- **Builtin and string facts.** Builtin metadata records argument-dependent return rules (`ABS` returns Integer for Integer and Real for Real while rejecting Boolean and record arguments), permitted argument types, structural collection roles, and separate argument effects. The catalogue marks universal incompleteness with 133 configuration-bound registrations kept outside the universal table, records zero-argument privilege registrations, and classifies unknown call names as unresolved unless the active catalogue is complete and configuration adds none. Known function results cannot form statements (`SL-V061`) and procedures cannot supply values (`SL-V060`). Native string value facts carry independent CP1252 byte cursors, lengths, capacities, confirmed status constants, and the confirmed core operation table with separate status and argument effects.
+
+- **Breaking: project index fact types.** `ProjectIndex.definitions_of` now
+  returns `ResolvedDefinition` values and `usages_of` returns
+  `ResolvedReference` values. They replace `DefinitionSite` and `UsageSite`.
+
+- **Sequential graphics reader and named object model.** Graphics companions are read with `GraphicsCursor` and a strict or inspection parse mode instead of fixed line slicing. Named records model `HistoryGraph`, `BarGraph`, `AlarmList`, `StringSelector`, and `PictureDisplay`, with raw records and subrecords for unconfirmed layouts, declared-count boundaries, picture target classification, selector duplicate and editor-limit facts, keep-shape presence, and source/graphics header timestamp consistency. Lost record positioning sets `position_lost` and stops later records from being reported as reliable, while inspection mode preserves the remaining bytes raw.
+
+- **Strict typing ratchet.** The package and test suite are fully annotated under strict Pyright, with bare `type: ignore` comments disabled, Ruff annotation rules enabled, and a per-file allowlist checked in CI for the remaining dynamic boundaries, inline ignores, `noqa` comments, and coverage pragmas. Coverage configuration excludes protocol and overload ellipsis signatures, and the tests share centralized typed helpers.
+
+### Fixed
+
+- **Validation against real library projects.** A `Const` parameter-mapping source is legal while the formal is only read, and actual writes through an alias remain diagnosed; native string families are mutually compatible for typed variable mappings; module-type definitions resolve `GLOBAL` mappings against the defining unit's base declarations and leave caller-supplied globals unproven; owner-aware validation resolves nested record field types in the defining unit's direct visibility instead of letting a builtin transcription shadow a loaded record. The `PRIVATE_` module-type marker is metadata rather than a resolution filter, so `SL-V063` is retired.
+
+- **Parsing, file access and diagnostics.** Companion readers reject nonfinite
+  and out-of-range numbers. Cache and companion access check file identity
+  and permissions. CLI diagnostics sanitize text and distinguish invalid
+  input from internal errors.
+
+- **Nested module expansion.** JSON keeps full children in `submodules`
+  and uses zero-based indexes in ordered sections. Version 2 semantic
+  fingerprints traverse the ordered body only once. Both changes prevent
+  exponential growth on deeply nested modules.
+
+- **Semantic facts and expanded storage.** Mapped actual record shapes now resolve in the caller unit, instance calls infer complex expressions and read body assignments under the concrete instance path, frames expand locals and module code, module-type local constants keep their effective flag, alias merges keep const and state flags consistent, frame mapping targets resolve, and case-variant declarations keep distinct keys. Nested module-type cycles are rejected, unresolved event condition variables stay unknown, `GLOBAL` mappings are source and type checked, expansion is bounded with explicit limit facts, and semantic layout, assignment, definition, and index queries use prebuilt indexes and caches.
+
+- **Project and module identity.** Repeated sibling labels no longer merge
+  unrelated storage. Records with the same name in different units no longer
+  cause false cycles. Semantic diffs and project inspection preserve quoted
+  names containing path separators.
+
+- **Project load performance.** Depth checks and freezing now traverse a module body once instead of walking both the ordered sections and flattened fields, validation skips the redundant parser depth check and empty mapping work, and repeated definition lookups are cached. Loading the library corpus is faster on both cold and warm caches.
+
+- **Resolved record ownership and builtin fields.** Nested external record
+  fields resolve in their defining unit. Builtin fields such as generated
+  sequence fields resolve to stable builtin-field definitions.
+- **Instance-aware semantic facts and storage inventory.** Module-type invocation parameter mappings are followed when specializing journal, event, and call facts, so concrete argument datatypes, tags, channel storage, and record layouts are available per instance. The project index exposes expanded module instances, recursive record field storage, effective storage identities and modifiers, fully qualified paths, parameter bindings, and explicit unresolved storage facts for OpSave and journal inventories.
+- **Journal and event identities.** Event-condition changes match resolved storage identities before falling back to an unambiguous declaration key. Journal layout comparisons associate calls by journal node, journal name, channel storage, and tag identity, allow same-journal comparisons across units, ignore different journals with equal tags, and keep uncertain associations explicitly unresolved. Subsequent dynamic or conditional assignments invalidate obsolete literal values.
+- **Authoritative graphics bindings.** Graphics bindings come from the sequential cursor reader; display text and content after lost positioning are not authoritative variable references, independently scanned bindings stay explicitly uncertain, and a declared payload longer than the available bytes is an error rather than an accepted truncation.
+- **InsertASCII undefined bytes.** The five CP1252-undefined byte values return an explicit unsupported-byte outcome without raising `UnicodeDecodeError`, preserving the string value unchanged.
+
 ## [2026.11.9] - 2026-11-26
 
 ### Added

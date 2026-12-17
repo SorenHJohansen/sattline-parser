@@ -879,6 +879,11 @@ cache format. The encoder walks dataclasses and sequences with an explicit
 stack, so a deeply nested expression within the parser depth limit does not
 grow the Python call stack.
 
+Encoding version 2 uses ordered module `sections` when present, rather than
+also expanding the same body through aggregate fields. The JSON data view
+keeps the aggregate lists and [indexes nested children](api.md#serialization)
+from their sections.
+
 | Value | Encoding rule |
 | --- | --- |
 | `None` | dedicated tag |

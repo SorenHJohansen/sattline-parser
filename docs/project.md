@@ -1169,7 +1169,12 @@ unresolved fact.
 | `StorageInventory` | The ordered `instances`, `locations`, and `unresolved` tuples plus `opsave_locations` |
 | `storage_inventory_for(unit)`, `expanded_module_instances(unit)`, `storage_locations(unit)`, `unresolved_storage(unit)` | The same facts restricted to one loaded unit, raising `KeyError` for an unknown unit |
 
-Record fields expand iteratively down to scalar leaves. A root variable and
+Sibling instances with the same label keep distinct runtime paths. Later
+occurrences use `#2`, `#3`, and so on in declaration order, skipping names
+already in use. The instance name retains its original spelling.
+
+Record fields expand iteratively down to scalar leaves. Cycle detection uses
+both the defining unit and the folded record name. A root variable and
 its fields keep the resolved declaration key while each leaf gets a distinct
 effective identity, such as separate product paths under one campaign record
 that reference the same field declaration. Effective modifiers combine the

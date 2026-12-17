@@ -278,13 +278,13 @@ not move `[Unreleased]` entries by hand.
 Runtime dependencies are only:
 
 - `lark[interegular]>=1.3.1,<1.4`
-- `regex>=2023.12.25`
+- `regex>=2025.9.18`
 
 The parser imports and calls `regex` directly in preprocessing and in the AST
 cache key; `interegular` is used only by Lark's grammar checks. The declared
 ranges in `pyproject.toml` are the supported contract. CI tests the locked
-dependency set from `uv.lock`, plus an extra job against the newest `lark`
-below 1.4 that the declared range allows.
+dependency set from `uv.lock`, plus the minimum and latest supported versions
+of `lark` and `regex`.
 
 Adding a runtime dependency is a design decision, not a convenience. Prefer the
 standard library, then an existing dependency, then a new one.

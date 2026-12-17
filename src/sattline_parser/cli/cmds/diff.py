@@ -20,7 +20,7 @@ from .._io import SourceDecodeError, display_path, read_source
 from .._json import SCHEMA_PREFIX, dumps
 from .._text import sanitize_text
 from .._validate import Analysis, analyse
-from ._common import SubparserRegistry, add_output_flags, add_source_flags, reject_companion
+from ._common import SubparserRegistry, add_output_flags, add_source_flags, reject_companion, split_module_path
 
 __all__ = ["DiffResult", "FindingDelta", "register", "run"]
 
@@ -107,15 +107,10 @@ def register(subparsers: SubparserRegistry) -> None:
 
 
 def _normalise_module_path(value: str) -> tuple[str, ...]:
-    text = value.strip()
-    parts: list[str] = []
-    for chunk in text.replace("/", ".").split("."):
-        segment = chunk.strip()
-        if segment:
-            parts.append(segment)
+    parts = split_module_path(value)
     if not parts:
         raise CliError("--module requires a non-empty module path")
-    return tuple(parts)
+    return parts
 
 
 def _module_selectors(values: Sequence[str] | None) -> tuple[tuple[str, ...], ...] | None:

@@ -102,15 +102,15 @@ jobs:
       # legs still run the complete suite (pyproject testpaths = ["tests"],
       # including tests/test_packaging.py outside tests/parser).
       - name: Run full suite with line + branch coverage gates (Python 3.13)
-        if: startsWith(matrix.python-version, '3.13.')
+        if: matrix.python-version == '3.13'
         run: uv run --no-sync python scripts/check_branch_coverage.py
 
       - name: Run full suite (Python ${{ matrix.python-version }})
-        if: ${{ !startsWith(matrix.python-version, '3.13.') }}
+        if: matrix.python-version != '3.13'
         run: uv run --no-sync python -m pytest
 
       - name: Verify full-suite coverage file was produced
-        if: startsWith(matrix.python-version, '3.13.')
+        if: matrix.python-version == '3.13'
         run: test -s coverage.xml
 
   benchmarks:

@@ -56,6 +56,7 @@ from ._common import (
     project_load_failure_finding,
     require_plain_output,
     resolve_rule_filters,
+    split_module_path,
 )
 
 __all__ = ["INSPECT_CHOICES", "INSPECT_KINDS", "register", "run"]
@@ -796,8 +797,7 @@ def _module_selector(value: str | None) -> tuple[str, ...] | None:
     """Fold a slash or dot separated module path selector into path segments."""
     if value is None:
         return None
-    normalized = value.replace("\\", "/").replace(".", "/")
-    parts = tuple(fold_identifier(part) for part in normalized.split("/") if part)
+    parts = tuple(fold_identifier(part) for part in split_module_path(value))
     if not parts:
         raise CliError("--module requires a module path")
     return parts
@@ -812,7 +812,7 @@ def _module_path_prefix(path: Sequence[str], wanted: Sequence[str]) -> bool:
 
 def _display_path_prefix(display_path: str, wanted: Sequence[str]) -> bool:
     """Whether a dotted display path starts with the folded *wanted* segments."""
-    return _module_path_prefix(tuple(display_path.split(".")), wanted)
+    return _module_path_prefix(split_module_path(display_path), wanted)
 
 
 def _span_location(span: SourceSpan | None) -> tuple[int | None, int | None]:
@@ -1213,7 +1213,7 @@ def _access_rows(
 def _row_module_matches(row: Mapping[str, object], wanted: Sequence[str]) -> bool:
     display = row.get("display_path")
     if isinstance(display, str):
-        return _module_path_prefix(tuple(display.split(".")), wanted)
+        return _display_path_prefix(display, wanted)
     return False
 
 

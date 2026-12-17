@@ -244,7 +244,7 @@ empty list. See [project.md](project.md#distribution-companion).
 | `--inspect KIND` | Inspect one resolved fact family: `module-tree` (aliases `module-trees`, `tree`), `definitions`, `references`, `instances`, `mappings`, `accesses`, or `instantiation` |
 | `--module-tree`, `--definitions`, `--references`, `--instances`, `--mappings`, `--accesses`, `--instantiation` | Convenience flags selecting the same inspection kinds; choose only one |
 | `--name NAME` | With an inspection kind, keep rows whose name matches under the language fold |
-| `--module PATH` | With an inspection kind, keep rows under this slash or dot separated module path prefix |
+| `--module PATH` | With an inspection kind, keep rows under this module path prefix. Slashes and dots inside quoted names are literal. |
 | `--limit N` | With an inspection kind, stop after `N` rows |
 | `--target NAME` | Only validation rows for this program, and inspection only for this unit; repeatable, comma-separated names accepted, raises `PROJECT_QUERY_ERROR` for an unknown name |
 | `--rule RULE` | Only validation rows for this active rule id or enum name; repeatable and validated before loading |
@@ -367,7 +367,8 @@ not parse or a document with these fields:
 | `old_fingerprint`, `new_fingerprint` | SHA-256 hex digest of the snapshot fingerprint bytes, or `null` when the side is absent |
 
 `--module PATH` limits `--semantic` to one module path and is repeatable. Slash
-and dot separators are accepted, and a selector matches an exact path or any
+and dot separators are accepted outside quoted names, so `Main.'A.B'` has two
+segments. A selector matches an exact path or any
 contiguous path slice, so `Child` and `Sample.Child` both select a nested child
 module and its subtree. `--module` without `--semantic` is a usage error (exit
 `2`). A filtered diff exits `0` when no selected module changed and no finding

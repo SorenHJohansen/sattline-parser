@@ -98,6 +98,12 @@ def _first_named(rows: list[JsonObject], name: str) -> JsonObject:
     return next(row for row in rows if row["name"] == name)
 
 
+def test_inspection_preserves_quoted_type_paths(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "Core.s").write_bytes(_CORE_SOURCE.replace("CoreType", "'A.B'").encode("cp1252"))
+    payload = _project_json(tmp_path, "--inspect", "definitions", "--module", "Core.TypeDef:'A.B'", capsys=capsys)
+    assert _first_named(_objects(payload["rows"]), "Running")["module_path"] == ["Core", "TypeDef:'A.B'"]
+
+
 def test_project_inspect_definitions_json_and_selectors(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     root = _module_project(tmp_path)
 

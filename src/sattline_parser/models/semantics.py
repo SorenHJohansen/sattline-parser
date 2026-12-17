@@ -65,7 +65,7 @@ from .header import HeaderInfo
 from .identifiers import IdentifierSegment
 from .interactor_properties import InteractorPropertySpec, TypedInteractorProperty
 from .tails import LitStringTail, VarTail
-from .walk import LiteralLeaf, WalkEvent
+from .walk import MODULE_AGGREGATE_FIELDS, LiteralLeaf, WalkEvent, has_module_sections
 
 __all__ = [
     "SEMANTIC_FINGERPRINT_VERSION",
@@ -80,7 +80,7 @@ __all__ = [
 
 #: Version of the tagged canonical fingerprint encoding. Bump when the byte
 #: format changes; the version is part of every fingerprint header.
-SEMANTIC_FINGERPRINT_VERSION = 1
+SEMANTIC_FINGERPRINT_VERSION = 2
 
 _SEMANTIC = "semantic"
 _PRESENTATION = "presentation"
@@ -620,7 +620,10 @@ def _push_dataclass(value: object, out: bytearray, stack: list[object]) -> None:
     cls = type(value)
     roles = _class_roles(cls)
     included: list[tuple[str, object]] = []
+    use_sections = has_module_sections(value)
     for field_name, field_value in dataclass_field_items(value):
+        if use_sections and field_name in MODULE_AGGREGATE_FIELDS:
+            continue
         if roles[field_name] is FieldRole.SEMANTIC:
             included.append((field_name, field_value))
     class_name = _class_identity(cls)

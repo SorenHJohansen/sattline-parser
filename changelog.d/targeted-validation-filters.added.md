@@ -1,1 +1,0 @@
-- **Targeted validation filtering.** `sattline project` filters validation rows by target and rule while keeping strict loading and validation defaults, and `sattline check --project-root` validates one file with its project's direct dependency visibility.
