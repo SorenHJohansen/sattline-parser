@@ -54,7 +54,7 @@ test = [
 
 dev = [
     "sattline-parser[test]",
-    "ruff==0.17.6",
+    "ruff==0.17.7",
     "pyright>=1.1.380",
     "build>=1.2.2",
     "bandit>=1.8.0",
@@ -106,7 +106,7 @@ fail_under = 100
 [tool.ruff]
 line-length = 120
 target-version = "py312"
-required-version = "0.17.6"
+required-version = "0.17.7"
 # Markdown is documentation. `ruff format` would rewrite fenced examples and
 # collapse the aligned comments the docs use deliberately, so keep it out.
 extend-exclude = ["*.md"]
