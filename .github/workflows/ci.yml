@@ -223,7 +223,14 @@ jobs:
       - name: Audit pinned build backend requirements
         shell: bash
         run: |
-          printf 'setuptools==84.1.0\nwheel==0.48.0\n' > build-requirements.txt
+          uv run --no-sync python - <<'PY'
+          import tomllib
+          from pathlib import Path
+
+          project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+          requirements = project["build-system"]["requires"]
+          Path("build-requirements.txt").write_text("\n".join(requirements) + "\n", encoding="utf-8")
+          PY
           uv run --no-sync pip-audit -r build-requirements.txt
 
   security-gate:

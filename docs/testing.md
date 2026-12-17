@@ -234,6 +234,8 @@ punctuation, and every Mermaid block.
 
 The required `Dependency Security Audit` check has a stable name and passes
 only after every job in the audit matrix succeeds.
+Each matrix job also audits the build backend requirements declared in
+`pyproject.toml`, separately from the locked environment.
 
 Every action is pinned to a commit SHA with a `# vX.Y.Z` comment, so the pinned
 version is readable and a bump is a reviewable one-line change.
