@@ -383,12 +383,15 @@ def test_path_mode_revalidate_refuses_a_handle_that_lost_its_privacy(
 ) -> None:
     info = tmp_path.lstat()
     seen: list[int] = []
+    closed: list[int] = []
 
     def _not_private(handle: int) -> bool:
         seen.append(handle)
         return False
 
     monkeypatch.setattr(_atomic, "windows_handle_is_private", _not_private)
+    # The synthetic handle must never reach the real Win32 CloseHandle.
+    monkeypatch.setattr(_atomic, "close_windows_handle", closed.append)
     handle = PrivateDirectory(
         tmp_path,
         descriptor=None,
@@ -397,5 +400,9 @@ def test_path_mode_revalidate_refuses_a_handle_that_lost_its_privacy(
         win_handle=7,
     )
 
-    assert not handle.revalidate()
+    try:
+        assert not handle.revalidate()
+    finally:
+        handle.close()
     assert seen == [7]
+    assert closed == [7]
