@@ -183,6 +183,8 @@ def test_windows_pytest_uses_a_private_default_owner() -> None:
             sys.executable,
             str(root / "scripts" / "windows_pytest.py"),
             f"{__file__}::test_a_fresh_directory_is_private_on_windows",
+            "-n",
+            "0",
             "-q",
         ],
         capture_output=True,
