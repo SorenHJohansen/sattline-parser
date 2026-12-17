@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools==84.1.0", "wheel==0.48.0"]
+requires = ["setuptools==84.2.1", "wheel==0.48.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -54,7 +54,7 @@ test = [
 
 dev = [
     "sattline-parser[test]",
-    "ruff==0.17.6",
+    "ruff==0.17.7",
     "pyright>=1.1.380",
     "build>=1.2.2",
     "bandit>=1.8.0",
