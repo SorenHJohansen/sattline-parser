@@ -321,9 +321,9 @@ sattline graphics drawing.y
 sattline graphics drawing.y --json
 ```
 
-Refuses a `.s`/`.x` source. Conversely, `check`, `parse`, `query`, `decode`, and
-`diff` refuse a `.g`/`.y` graphics companion and a `.p`/`.q` distribution
-companion, so a companion is never reported as broken source. The refusal uses
+Refuses a `.s`/`.x` source. Conversely, `check`, `parse`, `query`, `review`,
+`decode`, and `diff` refuse a `.g`/`.y` graphics companion and a `.p`/`.q`
+distribution companion, so a companion is never reported as broken source. The refusal uses
 the name that identifies the input: the path itself, or `--stdin-name` when the
 input is `-`, so `sattline check --stdin-name x.g -` is refused exactly like a
 `.g` path, and `sattline graphics --stdin-name x.s -` is refused exactly like a

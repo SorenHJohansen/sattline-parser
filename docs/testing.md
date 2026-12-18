@@ -110,8 +110,10 @@ The comparison reports baseline, current, absolute delta, ratio, budget, and
 status (`ok`, `advisory-warn`, `regressed`, `missing`, `new`, or
 `environment-mismatch`). It exits zero by default even on an advisory warning
 or deterministic regression; `--fail-on-regression` is the explicit local
-opt-in. An environment mismatch is reported and still shows the delta. The
-comparison script can regenerate the baseline with `--write-baseline`.
+opt-in and also treats an environment mismatch as a failure. An environment
+mismatch is reported for both benchmark and metric reports and still shows the
+delta. The comparison script can regenerate the baseline with
+`--write-baseline`.
 `benchmarks/conftest.py` records environment metadata through
 `pytest_benchmark_update_machine_info` and deterministic metrics through the
 `benchmark_metrics` fixture and the `SATT_BENCHMARK_METRICS_JSON` environment

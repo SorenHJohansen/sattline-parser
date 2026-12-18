@@ -179,6 +179,32 @@ def test_compare_marks_environment_mismatch() -> None:
     assert rows["metric.regressed"].status == "environment-mismatch"
 
 
+def test_main_reports_metrics_environment_mismatch_and_strict_failure(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    other = _environment(machine="aarch64", python="3.14.0")
+    baseline = _write_json(tmp_path / "baseline.json", _baseline())
+    benchmark_json = _write_json(tmp_path / "benchmark.json", _benchmark_report())
+    metrics_json = _write_json(tmp_path / "metrics.json", _metrics_report(other))
+    arguments = [
+        "--baseline",
+        str(baseline),
+        "--benchmark-json",
+        str(benchmark_json),
+        "--metrics-json",
+        str(metrics_json),
+    ]
+
+    assert main(arguments) == 0
+    output = capsys.readouterr().out
+    assert "environment: mismatch" in output
+    assert "metrics.platform.machine" in output
+
+    assert main([*arguments, "--fail-on-regression"]) == 1
+    capsys.readouterr()
+
+
 def test_comparison_report_contains_required_columns() -> None:
     rows = compare_documents(_baseline(), _benchmark_report(), _metrics_report())
     report = format_report(rows, environment_note="environment: match")

@@ -35,14 +35,18 @@ from sattline_parser.project.introspection import (
 from sattline_parser.project.resolution import DefinitionSelection, SelectionStatus
 from sattline_parser.project.semantic_facts import (
     EventConstraintOutcome,
+    EventFailureFact,
+    EventFailureKind,
     EventMissingBehavior,
     EventTriggerFact,
     EventValueConstraintFact,
     JournalAssociation,
     JournalAssociationStatus,
+    JournalDictionaryTagReason,
     JournalLayoutCompatibility,
     JournalLayoutMismatch,
     JournalLayoutStatus,
+    JournalTagIndexState,
 )
 from sattline_parser.project.storage import (
     ExpandedModuleInstance,
@@ -58,6 +62,8 @@ from sattline_parser.validation.outcome_adapters import adapt_binding_status, ad
 __all__ = [
     "adapt_definition_selection",
     "adapt_event_constraint_outcome",
+    "adapt_event_failure_fact",
+    "adapt_event_failure_kind",
     "adapt_event_missing_behavior",
     "adapt_event_trigger_fact",
     "adapt_event_value_constraint_fact",
@@ -65,9 +71,11 @@ __all__ = [
     "adapt_instantiation_status",
     "adapt_journal_association",
     "adapt_journal_association_status",
+    "adapt_journal_dictionary_tag_reason",
     "adapt_journal_layout_compatibility",
     "adapt_journal_layout_mismatch",
     "adapt_journal_layout_status",
+    "adapt_journal_tag_index_state",
     "adapt_module_instantiation_edge",
     "adapt_module_instantiation_node",
     "adapt_module_instantiation_unresolved",
@@ -157,6 +165,64 @@ _EVENT_MISSING_BEHAVIORS: dict[EventMissingBehavior, tuple[OutcomeKind, OutcomeR
     EventMissingBehavior.CREATE: (OutcomeKind.RESOLVED, OutcomeReason.EVENT_MISSING_CREATE),
     EventMissingBehavior.NO_ERROR: (OutcomeKind.RESOLVED, OutcomeReason.EVENT_MISSING_NO_ERROR),
     EventMissingBehavior.UNKNOWN: (OutcomeKind.UNPROVEN, OutcomeReason.EVENT_MISSING_UNKNOWN),
+}
+
+_JOURNAL_TAG_INDEX_STATES: dict[JournalTagIndexState, tuple[OutcomeKind, OutcomeReason]] = {
+    JournalTagIndexState.INITIAL_NEGATIVE_ONE: (
+        OutcomeKind.RESOLVED,
+        OutcomeReason.JOURNAL_TAG_INDEX_INITIAL_NEGATIVE_ONE,
+    ),
+    JournalTagIndexState.ZERO: (OutcomeKind.RESOLVED, OutcomeReason.JOURNAL_TAG_INDEX_ZERO),
+    JournalTagIndexState.POSITIVE: (OutcomeKind.RESOLVED, OutcomeReason.JOURNAL_TAG_INDEX_POSITIVE),
+    JournalTagIndexState.BELOW_NEGATIVE_ONE: (
+        OutcomeKind.RESOLVED,
+        OutcomeReason.JOURNAL_TAG_INDEX_BELOW_NEGATIVE_ONE,
+    ),
+    JournalTagIndexState.UNKNOWN: (OutcomeKind.UNPROVEN, OutcomeReason.JOURNAL_TAG_INDEX_UNKNOWN),
+}
+
+_JOURNAL_DICTIONARY_TAG_REASONS: dict[JournalDictionaryTagReason, tuple[OutcomeKind, OutcomeReason]] = {
+    JournalDictionaryTagReason.SUPPORTED_STRING_DESTINATION: (
+        OutcomeKind.RESOLVED,
+        OutcomeReason.JOURNAL_DICTIONARY_TAG_SUPPORTED,
+    ),
+    JournalDictionaryTagReason.NON_STRING_DESTINATION: (
+        OutcomeKind.UNRESOLVED,
+        OutcomeReason.JOURNAL_DICTIONARY_TAG_NON_STRING_DESTINATION,
+    ),
+    JournalDictionaryTagReason.ORDINARY_WRITE_REJECTS_DICTIONARY_TAG: (
+        OutcomeKind.UNRESOLVED,
+        OutcomeReason.JOURNAL_DICTIONARY_TAG_WRITE_REJECTED,
+    ),
+    JournalDictionaryTagReason.UNKNOWN_DESTINATION: (
+        OutcomeKind.UNPROVEN,
+        OutcomeReason.JOURNAL_DICTIONARY_TAG_UNKNOWN_DESTINATION,
+    ),
+}
+
+_EVENT_FAILURE_KINDS: dict[EventFailureKind, tuple[OutcomeKind, OutcomeReason]] = {
+    EventFailureKind.INVALID_CONDITION_NAME: (
+        OutcomeKind.UNRESOLVED,
+        OutcomeReason.EVENT_INVALID_CONDITION_NAME,
+    ),
+    EventFailureKind.CONDITION_NAME_TOO_LONG: (
+        OutcomeKind.UNRESOLVED,
+        OutcomeReason.EVENT_CONDITION_NAME_TOO_LONG,
+    ),
+    EventFailureKind.INVALID_TIME_FILTER: (OutcomeKind.UNRESOLVED, OutcomeReason.EVENT_INVALID_TIME_FILTER),
+    EventFailureKind.INVALID_EVENT_TYPE: (OutcomeKind.UNRESOLVED, OutcomeReason.EVENT_INVALID_EVENT_TYPE),
+    EventFailureKind.INVALID_TRIGGER_ACTION: (
+        OutcomeKind.UNRESOLVED,
+        OutcomeReason.EVENT_INVALID_TRIGGER_ACTION,
+    ),
+    EventFailureKind.DYNAMIC_EVENT_TYPE_NOT_ALLOWED: (
+        OutcomeKind.UNRESOLVED,
+        OutcomeReason.EVENT_DYNAMIC_EVENT_TYPE_NOT_ALLOWED,
+    ),
+    EventFailureKind.DUPLICATE_REGISTERED_NAME: (
+        OutcomeKind.UNRESOLVED,
+        OutcomeReason.EVENT_DUPLICATE_REGISTERED_NAME,
+    ),
 }
 
 
@@ -774,6 +840,22 @@ def adapt_journal_association(
     )
 
 
+def adapt_journal_tag_index_state(state: JournalTagIndexState) -> ResolutionOutcome:
+    """Map one journal tag-index state."""
+    kind, reason = _mapped(_JOURNAL_TAG_INDEX_STATES, state, "JournalTagIndexState")
+    return ResolutionOutcome(kind=kind, reason=reason)
+
+
+def adapt_journal_dictionary_tag_reason(reason: JournalDictionaryTagReason) -> ResolutionOutcome:
+    """Map one dictionary-tag support or rejection reason."""
+    kind, outcome_reason = _mapped(
+        _JOURNAL_DICTIONARY_TAG_REASONS,
+        reason,
+        "JournalDictionaryTagReason",
+    )
+    return ResolutionOutcome(kind=kind, reason=outcome_reason)
+
+
 def adapt_event_constraint_outcome(outcome: EventConstraintOutcome) -> ResolutionOutcome:
     """Map one event constraint outcome."""
     kind, reason = _mapped(_EVENT_CONSTRAINTS, outcome, "EventConstraintOutcome")
@@ -784,6 +866,33 @@ def adapt_event_missing_behavior(behavior: EventMissingBehavior) -> ResolutionOu
     """Map one missing-event trigger behavior."""
     kind, reason = _mapped(_EVENT_MISSING_BEHAVIORS, behavior, "EventMissingBehavior")
     return ResolutionOutcome(kind=kind, reason=reason)
+
+
+def adapt_event_failure_kind(kind: EventFailureKind) -> ResolutionOutcome:
+    """Map one confirmed event failure kind."""
+    outcome_kind, reason = _mapped(_EVENT_FAILURE_KINDS, kind, "EventFailureKind")
+    return ResolutionOutcome(kind=outcome_kind, reason=reason)
+
+
+def adapt_event_failure_fact(
+    fact: EventFailureFact,
+    *,
+    scope: str | None = None,
+) -> ResolutionOutcome:
+    """Map one event failure fact with its call-site payload."""
+    base = adapt_event_failure_kind(fact.kind)
+    return _payload_outcome(
+        base,
+        target=fact.parameter if fact.parameter is not None else fact.call.name,
+        owner=fact.call.owner,
+        unit=fact.call.program,
+        library=fact.call.library,
+        path=fact.call.module_path,
+        field=fact.parameter,
+        span=fact.call.span,
+        scope=scope if scope is not None else fact.call.source,
+        detail=fact.detail,
+    )
 
 
 def adapt_event_value_constraint_fact(
@@ -812,8 +921,18 @@ def adapt_event_trigger_fact(
     *,
     scope: str | None = None,
 ) -> ResolutionOutcome:
-    """Map one event trigger fact with its call-site payload."""
-    base = adapt_event_missing_behavior(fact.missing_event_behavior)
+    """Map one event trigger fact with its call-site payload.
+
+    A confirmed trigger failure wins over the missing-event behavior because it
+    makes the action outcome unresolved regardless of what the missing-event
+    branch would do.
+    """
+    if fact.failure is not None:
+        base = adapt_event_failure_kind(fact.failure)
+        detail = fact.failure.value
+    else:
+        base = adapt_event_missing_behavior(fact.missing_event_behavior)
+        detail = fact.action.value
     return _payload_outcome(
         base,
         target=fact.call.name,
@@ -823,5 +942,5 @@ def adapt_event_trigger_fact(
         path=fact.call.module_path,
         span=fact.call.span,
         scope=scope if scope is not None else fact.call.source,
-        detail=fact.action.value,
+        detail=detail,
     )
