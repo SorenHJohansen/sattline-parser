@@ -1,0 +1,1 @@
+- **Source-preserving review dump.** Add the `sattline_parser.review` library and `sattline review` command for compact structural rows with spans, exact original source slices, and preserved literal spelling.

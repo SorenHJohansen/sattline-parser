@@ -1,0 +1,1 @@
+- **Project validation row ownership.** Project validation JSON rows now carry the owning unit's `file`, `library`, and `source` values using the same conventions as inspection rows.

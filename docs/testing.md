@@ -13,7 +13,7 @@ the focused test passes, then the wider gates pass.
 | `tests/cli/` | Every subcommand, exit codes, JSON output, refusal rules |
 | `tests/builtins/` | Catalogue freshness and signature shape |
 | `tests/test_packaging.py` | Installed-package smoke tests outside the parser tree |
-| `benchmarks/` | pytest-benchmark parse, validation, traversal, and project-load timings, outside the coverage suite |
+| `benchmarks/` | Deterministic synthetic benchmarks, fresh-process probes, AST and cache size metrics, baseline comparison, outside the coverage suite |
 | `tests/fixtures/corpus/` | Every fixture is a `.s` source, grouped by expected behaviour |
 | `tests/fixtures/validation/expectations.json` | Golden expectations for validation findings |
 | `tests/fixtures/project/companions/` | One committed companion file per artifact kind, written from a synthetic example, plus a CP1252 sidecar |
@@ -82,12 +82,44 @@ pytest-cov combines the worker reports before both coverage gates run.
 `benchmarks/test_bench_project.py` covers generated deep, wide, diamond, and
 module-type dependency graphs, and compares uncached, cold-cache, and warm-cache
 loads. `benchmarks/test_bench_introspection.py` measures resolved-index build
-and query paths. They measure behaviour, not a pass/fail budget.
+and query paths. `benchmarks/test_bench_synthetic.py`,
+`test_bench_fresh_process.py`, and `test_bench_workflow.py` add deterministic
+parse, parse-and-validate, walk, isolated validation, large JSON memory, AST
+object and byte metrics, cache payload and encode/decode metrics, fresh-process
+parser cache and scanner probes, CLI startup and import counts, repeated
+instances, alias chains, serial and worker all-hit and mixed loads, and large
+graphics and distribution companion cases.
+
+The benchmark suite commits `benchmarks/baseline.json` with machine, Python,
+parser, Lark, regex, and plugin metadata plus per-entry budgets. Timing budgets
+are advisory and generous, with a ratio and absolute floor. Deterministic size,
+object, payload-byte, scanner, and import-count budgets are tighter. Capture the
+current benchmark JSON and deterministic metrics, then compare:
+
+```bash
+SATT_BENCHMARK_METRICS_JSON=bench_metrics.json \
+  pytest benchmarks --no-cov -q -n 0 --benchmark-json=benchmark.json
+python benchmarks/compare_baseline.py \
+  --benchmark-json benchmark.json --metrics-json bench_metrics.json
+python benchmarks/compare_baseline.py \
+  --benchmark-json benchmark.json --metrics-json bench_metrics.json \
+  --fail-on-regression
+```
+
+The comparison reports baseline, current, absolute delta, ratio, budget, and
+status (`ok`, `advisory-warn`, `regressed`, `missing`, `new`, or
+`environment-mismatch`). It exits zero by default even on an advisory warning
+or deterministic regression; `--fail-on-regression` is the explicit local
+opt-in. An environment mismatch is reported and still shows the delta. The
+comparison script can regenerate the baseline with `--write-baseline`.
+`benchmarks/conftest.py` records environment metadata through
+`pytest_benchmark_update_machine_info` and deterministic metrics through the
+`benchmark_metrics` fixture and the `SATT_BENCHMARK_METRICS_JSON` environment
+variable.
 
 `benchmarks/` is outside `testpaths`, so the coverage gate never depends on it.
 The benchmark job uploads `benchmark.json` as a CI artifact. It is observational
-and does not fail on a regression because the repository has no committed
-baseline.
+and does not gate pull requests on timing budgets.
 
 `pyproject.toml` configures:
 
