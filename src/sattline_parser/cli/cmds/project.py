@@ -35,6 +35,7 @@ from sattline_parser.project import (
     parse_search_path,
 )
 from sattline_parser.project.discovery import is_unit_name
+from sattline_parser.project.validation_rows import validation_rows as project_validation_rows
 from sattline_parser.validation.mapping_storage import StorageIdentity
 from sattline_parser.validation.rules import RULES
 
@@ -377,20 +378,7 @@ def _sarif_findings(
 
 
 def _validation_rows(programs: Mapping[str, SattLineProgram]) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    for program in programs.values():
-        for diagnostic in program.diagnostics:
-            span = diagnostic.span
-            rows.append(
-                {
-                    "program": program.name,
-                    "code": diagnostic.code.value,
-                    "message": diagnostic.message,
-                    "line": None if span is None else span.line,
-                    "column": None if span is None else span.column,
-                }
-            )
-    return rows
+    return project_validation_rows(programs)
 
 
 def _validation_fails(rows: Sequence[Mapping[str, object]], fail_on: str) -> bool:

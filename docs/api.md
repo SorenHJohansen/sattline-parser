@@ -2,7 +2,8 @@
 
 The supported public surface is the names listed in
 `sattline_parser.__all__`, `sattline_parser.api.__all__`,
-`sattline_parser.ast.__all__`, `sattline_parser.types.__all__`,
+`sattline_parser.ast.__all__`, `sattline_parser.outcomes.__all__`,
+`sattline_parser.review.__all__`, `sattline_parser.types.__all__`,
 `sattline_parser.formatting.__all__`, `sattline_parser.serialization.__all__`,
 `sattline_parser.preprocessing.__all__`, `sattline_parser.validation.__all__`,
 `sattline_parser.project.__all__`, and `sattline_parser.builtins.__all__`, plus
@@ -33,7 +34,9 @@ you want the parser pipeline in one import; the graphics and distribution entry
 points on the top-level package are lazy, so this import does not load
 `sattline_parser.project`. Use `sattline_parser.ast` when you
 need the model itself. Use `sattline_parser.types` for scalar type facts and
-literal inference, `sattline_parser.formatting` to render expressions, statements,
+literal inference, `sattline_parser.review` for the compact source-preserving
+review rows, `sattline_parser.outcomes` for shared policy-free resolution
+outcomes, `sattline_parser.formatting` to render expressions, statements,
 and whole files, and `sattline_parser.serialization` to turn the model into
 JSON-friendly data.
 
@@ -148,6 +151,32 @@ runs the full strict pass; `sattline rules` and the documentation table read the
 registry, and `render_markdown_table` produces the table in
 [validation.md](validation.md). `RETIRED_CODES` is derived from it.
 
+## Shared resolution outcomes
+
+`sattline_parser.outcomes` is the public, policy-free result model shared by
+validation and project resolution. It imports neither validation nor project.
+Validation and project facts adapt their internal status families through
+exhaustive adapters, so consumers do not interpret raw status enums.
+
+| Name | Meaning |
+| --- | --- |
+| `ResolutionOutcome` | Immutable result carrying kind, closed reason, selected target or owner, explicit candidates, inherited origin, path or field, evidence span or scope, and language payload such as alias chain or source storage |
+| `OutcomeKind` | `RESOLVED`, `UNRESOLVED`, `AMBIGUOUS`, `INHERITED`, or `UNPROVEN` |
+| `OutcomeReason` | Closed vocabulary covering compatibility, selection and ownership, scope and closure, shape and field, cycles and limits, ambiguity, journal layout and association, and event outcomes |
+| `OutcomeOrigin` | Provenance origin for an inherited value or candidate |
+| `OutcomeStorage` | Public snapshot of one storage identity |
+| `OutcomeCandidate` | One explicit candidate in an ambiguous outcome |
+| `OutcomeLink`, `OutcomeSourceKind` | One alias or mapping hop and its source form inside inherited provenance |
+
+Construction validates the kind and payload combination: ambiguous outcomes
+carry at least two explicit candidates, inherited outcomes carry
+`inherited_from`, and unresolved, ambiguous, and unproven outcomes carry a
+non-`NONE` reason. Compatibility outcomes such as literal conversion, type
+mismatch, stale mapping, and budget limits keep their own reason codes. The
+model carries no severity, rule, finding, or policy verdict. New semantic and
+CLI fact surfaces use these outcomes, and the future `sattline_parser.semantics`
+façade re-exports the model.
+
 ## Type facts
 
 `sattline_parser.types` is the public door for the scalar type facts the parser
@@ -220,6 +249,30 @@ where it was written:
 It also refuses a layout that carries only one of `position` and `size`, an
 unmodelled module-section kind, an unknown coordinate shape, and a tail with no
 modelled owner. The output is display text, not a supported interchange format.
+
+## Review
+
+`sattline_parser.review` produces a compact, source-preserving review dump of
+one parsed source unit. It walks the AST in source order and never renders
+source through the formatter.
+
+| Name | Signature summary | Returns |
+| --- | --- | --- |
+| `review_source_text` | `(src, *, name=None, coded=False, module=None, limit=None, log_failures=True)` | `ReviewDocument` |
+| `review_source_file` | `(path, *, module=None, limit=None, log_failures=True)` | `ReviewDocument` |
+| `ReviewDocument` | `encoding`, `program`, `rows`, `name`, `to_json()`, `to_text()` | document value |
+| `ReviewRow` | `kind`, `module_path`, `name`, `line`, `column`, `start`, `end`, `source`, `written`, `clamped`, `comments`, `detail`, `to_json()`, `to_text()` | row value |
+| `ReviewText` | `from_bytes(raw, *, name=None, log_failures=False)` and decoded input fields | decoded input value |
+
+Rows cover modules, module instances, equations, sequences, steps,
+transitions, subsequences and substeps, expressions, numeric literals,
+statements, and comments. Each row carries its module path, span, and exact
+original source slice. For plain and marker-compressed input the slice comes
+from the original compressed text; for a coded stream it comes from the decoded
+text that the parser used. `written` and `clamped` are preserved, and `detail`
+holds structured metadata for the row kind. `comments` is a tuple of comment
+strings. The parser's provenance pipeline supplies the coordinates, so a span
+slice always matches the text the parser saw.
 
 ## Serialization
 

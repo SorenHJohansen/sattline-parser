@@ -64,6 +64,7 @@ failure and exit `120`.
 | `check` | `parse_and_validate` | Does this source decode, parse, and validate? |
 | `parse` | `parse_source_text` | What is the structure of this unit? |
 | `query` | `parse_source_text` + AST walk | One structural question: symbols, references, writers, callers, graph objects, interact objects, sequences |
+| `review` | `sattline_parser.review` | What are the compact structural rows, spans, and exact source slices for this unit? |
 | `rules` | validation rule registry | Which rules exist, what they mean, and whether they are active? |
 | `project` | `SattLineProject.load` | What does this tree contain, and how does it depend? |
 | `graphics` | `parse_graphics_text` | What bindings and scan messages does this companion have? |
@@ -168,6 +169,35 @@ references and `IntObjPickButton` references are ordinary `VarRef` rows, so
 filtering the rows on `VarRef` gives every reference in the unit. These rows are
 AST introspection, not a graphics-companion binding, and the validator does not
 diagnose them. The `GroupConn=` name is not a variable use and is not listed.
+
+### `review`
+
+```bash
+sattline review M.s
+sattline review M.s --module Child --json
+sattline review M.s --jsonl --limit 10
+```
+
+`review` prints a compact source-preserving dump of one unit. Rows cover
+modules, module instances, equations, sequences, steps, transitions,
+subsequences and substeps, expressions, statements, numeric literals, and
+comments in source order. Each row carries its module path, span, and exact
+original source slice. The slice comes from the text whose coordinates the
+parser used: original compressed text for a marker-compressed source, and
+decoded text for a coded stream. `written` and `clamped` literal metadata and
+comment text are preserved, and source is never rendered through the
+formatter.
+
+`--module PATH` keeps rows in that module path or its subtree. `--limit N`
+stops after `N` rows. `--json` emits one document with `file`, `encoding`,
+`program`, `ok`, `counts`, `findings`, and `rows`. Each row has `kind`,
+`module_path`, `name`, `line`, `column`, `start`, `end`, `source`, `written`,
+`clamped`, `comments`, and `detail`. `detail` is a structured object whose keys
+depend on the row kind; `comments` is a list of comment strings. `--jsonl`
+streams one compact row object per line and a schema-tagged summary object.
+A parse or decode failure emits the standard finding and exits `1`. Companion
+inputs are refused like the other source commands, and stdin requires
+`--stdin-name`.
 
 ### `rules`
 
@@ -428,6 +458,7 @@ reports one unit has nothing to stream:
 | `check` | One finding object per line, then a summary object |
 | `rules` | One rule object per line, then a summary object |
 | `query` | One row object per line then a summary object on success; the finding then a summary object on failure |
+| `review` | One compact row object per line then a summary object on success; the finding then a summary object on failure |
 | `parse` | One compact summary document on success; the finding then a summary object on failure |
 | `project` | One compact document |
 | `graphics` | One compact document |
@@ -441,7 +472,7 @@ object per line, then one summary object with `summary: true`.
 
 ## The finding shape
 
-`check`, `parse`, `query`, and `graphics` report a problem as one `Finding`:
+`check`, `parse`, `query`, `review`, and `graphics` report a problem as one `Finding`:
 
 ```json
 {
@@ -470,14 +501,14 @@ object per line, then one summary object with `summary: true`.
 | `source_line` | The original source line at `line`, or `null` |
 
 JSON and SARIF carry the machine rule id. Text output of `check`, `parse`,
-`query`, and `graphics` prints the sentence without a rule id; `sattline rules`
-lists ids and names, and `sattline diff` text prints rule names. Rule ids exist
-for baselines, filters, and diffs.
+`query`, `review`, and `graphics` prints the sentence without a rule id;
+`sattline rules` lists ids and names, and `sattline diff` text prints rule
+names. Rule ids exist for baselines, filters, and diffs.
 
-The document-level `ok` field is present in every `check`, `parse`, and `query`
-JSON document, and is `true` only when the document carries no finding of any
-severity. A `graphics` warning therefore makes `ok` `false` and the exit
-code `1`, exactly like an error.
+The document-level `ok` field is present in every `check`, `parse`, `query`,
+and `review` JSON document, and is `true` only when the document carries no
+finding of any severity. A `graphics` warning therefore makes `ok` `false` and
+the exit code `1`, exactly like an error.
 
 `sattline project --json` does not use `Finding`. Its payload carries:
 
@@ -487,7 +518,7 @@ code `1`, exactly like an error.
 | `programs` | One row per loaded artifact: `name`, `code`, `graphics`, `deps`, `distribution`, `sidecar`, `dependencies`, `source`, `library`, `resolved_base`, `has_executing_system`, `executing_systems` |
 | `edges` | `{"from": dependent, "to": dependency}` over casefolded names |
 | `diagnostics` | One row per non-fatal load condition: `kind` (`sidecar-missing`, `sidecar-elsewhere`, `sidecar-empty`, `sidecar-family-mismatch`, `folded-name-collision`, `alias-declarations-unused`, `skipped-file`, `companion-family-mismatch`, or `graphics-missing`), `program`, `detail`, `path` |
-| `validation` | One row per diagnostic: `program`, `code` (`SL-V###`), `message`, `line`, `column` |
+| `validation` | One row per diagnostic: `program`, `code` (`SL-V###`), `message`, `line`, `column`, `file`, `library`, `source` |
 | `findings` | Present only when the tree could not be loaded at all: one `Finding` with rule `PROJECT_LOAD_ERROR`, or when `--of` names a program outside the graph: one `Finding` with rule `PROJECT_QUERY_ERROR` |
 
 `--graph` emits `edges` and `validation` and prints the validation rows in text
@@ -495,7 +526,10 @@ mode, so a finding still visible in the normal report is never hidden by the
 graph projection.
 
 A validation row has no `severity`, because every row it carries is an error.
-`line` and `column` are `null` when the diagnostic has no span.
+`line` and `column` are `null` when the diagnostic has no span. `file`,
+`library`, and `source` carry the owning unit's source identity using the same
+conventions as inspection rows, and are taken from the loaded unit whose
+diagnostic is reported, never from `--target` or `--of`.
 
 `sattline diff` reports `FindingDelta` rows instead: `rule`, `message`, and
 `count`, split into `findings.added` and `findings.removed`, plus
@@ -533,17 +567,17 @@ apply to it, and the exit code is the same as for text output.
 | `--project-root DIR`, `--project-dir DIR` | `check` | Validate exactly one regular source file through project loading with the supplied roots in lookup order; repeatable |
 | `--project-target NAME` | `check --project-root` | Override the project unit name; defaults to the input file stem |
 | `--max-findings N` | `check` | Limit printed findings; `0` prints none, a negative value is a usage error, the exit code still reflects all of them, and the withheld count is noted once on stderr |
-| `--limit N` | `query` | Stop after `N` rows |
+| `--limit N` | `query`, `review` | Stop after `N` rows |
 | `--fail-on none\|error` | `check`, `project`, `corpus` | Which findings make the exit code `1` |
 | `--semantic`, `--by-module` | `diff` | Also compare modules by semantic fingerprint |
-| `--module PATH` | `diff --semantic` | Limit the semantic diff to a module path, repeatable; requires `--semantic` |
+| `--module PATH` | `diff --semantic`, `review` | On `diff`, limit the semantic diff to a module path, repeatable, requires `--semantic`; on `review`, keep rows in that module path or its subtree |
 | `--compact` | `parse` | Emit JSON on one line |
 | `--sarif` | `check`, `project` | Emit a SARIF 2.1.0 log instead of text or JSON |
 | `--depth N` | `parse --tree`, `project --of` | Bound output or traversal |
 
-"Source commands" means `check`, `parse`, `query`, `graphics`, `decode`, and
-`diff`: the commands that read a source unit or a companion through the same
-input layer.
+"Source commands" means `check`, `parse`, `query`, `review`, `graphics`,
+`decode`, and `diff`: the commands that read a source unit or a companion
+through the same input layer.
 
 ## JSON schemas
 
@@ -551,14 +585,16 @@ Each `--json` document, and each single compact document emitted by a
 single-unit command, carries a top-level `schema` tag of
 `sattline.v1.<command>`. In `--jsonl` streams, the per-line finding, row, and
 rule objects are untagged; summary objects emitted by `check`, `rules`, and
-failure streams carry the schema tag. A successful `query --jsonl` stream emits
-untagged row objects followed by a schema-tagged summary object.
+failure streams carry the schema tag. A successful `query --jsonl` or
+`review --jsonl` stream emits untagged row objects followed by a schema-tagged
+summary object.
 
 | Command | Schema |
 | --- | --- |
 | `check` | `sattline.v1.check` |
 | `parse` | `sattline.v1.parse` |
 | `query` | `sattline.v1.query` |
+| `review` | `sattline.v1.review` |
 | `project` | `sattline.v1.project` |
 | `graphics` | `sattline.v1.graphics` |
 | `decode` | `sattline.v1.decode` |
@@ -591,9 +627,11 @@ public change and must be called out in the changelog.
 | `tests/cli/test_cli_check.py` | Finding shape and filters |
 | `tests/cli/test_cli_parse.py` | Summary and tree output |
 | `tests/cli/test_cli_query.py` | Query kinds and filters |
+| `tests/cli/test_cli_review.py` | Review rows, source slices, JSON framing, and refusals |
 | `tests/cli/test_cli_rules.py` | Rule registry listing and lookup |
 | `tests/cli/test_cli_project.py` | Project output and graph |
 | `tests/cli/test_cli_project_validation.py` | Validation scope output and `--fail-on` |
+| `tests/cli/test_cli_project_validation_ownership.py` | Validation row source ownership across modes and filters |
 | `tests/cli/test_cli_graphics.py` | Companion output and refusal |
 | `tests/cli/test_cli_decode_diff_corpus.py` | Decode, diff, and corpus |
 | `tests/cli/test_cli_coded.py` | Coded input through the CLI |
