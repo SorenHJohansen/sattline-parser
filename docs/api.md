@@ -25,6 +25,9 @@ flowchart LR
     FAÇADE["sattline_parser.api"] --> CORE
     FAÇADE --> VALID["validate_basepicture"]
     FACTS["sattline_parser.types<br/>scalar type facts"] --> VALIDATION["validation type facts"]
+    OUTCOMES["sattline_parser.outcomes<br/>shared resolution outcomes"] --> ASTTYPES
+    REVIEW["sattline_parser.review<br/>source-preserving review rows"] --> CORE
+    REVIEW --> MODELS
     FORMAT["sattline_parser.formatting<br/>AST rendering and source"] --> MODELS
     SERIAL["sattline_parser.serialization<br/>JSON-friendly data"] --> MODELS
 ```
@@ -270,9 +273,10 @@ statements, and comments. Each row carries its module path, span, and exact
 original source slice. For plain and marker-compressed input the slice comes
 from the original compressed text; for a coded stream it comes from the decoded
 text that the parser used. `written` and `clamped` are preserved, and `detail`
-holds structured metadata for the row kind. `comments` is a tuple of comment
-strings. The parser's provenance pipeline supplies the coordinates, so a span
-slice always matches the text the parser saw.
+is a read-only mapping of structured metadata for the row kind; reading a value
+returns a copy. `comments` is a tuple of comment strings. The parser's
+provenance pipeline supplies the coordinates, so a span slice always matches
+the text the parser saw.
 
 ## Serialization
 

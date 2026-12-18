@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -254,7 +255,7 @@ def test_review_rows_carry_exact_source_slices_and_all_fields() -> None:
     assert payload["file"] == "Review.s"
     for row in document.rows:
         assert set(row.to_json()) == _ROW_KEYS
-    assert all(isinstance(row.detail, dict) for row in document.rows)
+    assert all(row.detail is None or isinstance(row.detail, Mapping) for row in document.rows)
 
 
 def test_review_covers_nested_modules_equations_sequences_steps_and_transitions() -> None:
@@ -597,6 +598,38 @@ def test_review_text_output_shows_path_label_span_and_slice() -> None:
         detail=None,
     )
     assert none_row.to_text() == "- expression - [-]"
+
+
+def test_review_row_detail_is_read_only_and_returns_copies() -> None:
+    original_values = [1, 2]
+    detail: dict[str, object] = {"values": original_values, "nested": {"flag": True}}
+    row = ReviewRow(
+        kind="expression",
+        module_path=None,
+        name=None,
+        line=None,
+        column=None,
+        start=None,
+        end=None,
+        source=None,
+        written=None,
+        clamped=None,
+        comments=(),
+        detail=detail,
+    )
+    original_values.append(3)
+    assert row.detail is not None
+    assert len(row.detail) == 2
+    assert repr(row.detail).startswith("FrozenDetail(")
+    values = row.detail["values"]
+    assert isinstance(values, list)
+    assert values == [1, 2]
+    assert values is not row.detail["values"]
+
+    payload_detail = row.to_json()["detail"]
+    assert isinstance(payload_detail, dict)
+    assert payload_detail == {"values": [1, 2], "nested": {"flag": True}}
+    assert payload_detail is not row.detail
 
 
 def test_review_literal_without_a_span_keeps_the_unknown_fields_explicit() -> None:

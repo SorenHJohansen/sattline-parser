@@ -86,6 +86,7 @@ from .introspection import (
     UnresolvedReason,
 )
 from .models import GraphicsModel, SattLineProgram
+from .ownership import program_library_name, program_ownership, program_source_key
 from .resolution import (
     DefinitionNamespace,
     DefinitionResolver,
@@ -180,22 +181,6 @@ def _datatype_owner_lookup(owner_by_id: Mapping[int, OwnerKey]) -> Callable[[Dat
         return (kind, datatype.origin_file, datatype.origin_lib)
 
     return owner_of
-
-
-def _file_name(program: SattLineProgram) -> str:
-    if program.source_path is not None:
-        return program.source_path.name
-    if program.code.origin_file:
-        return program.code.origin_file
-    return program.name
-
-
-def _library_name(program: SattLineProgram) -> str | None:
-    return program.library if program.library is not None else program.code.origin_lib
-
-
-def _source_key(file: str, library: str | None) -> str:
-    return f"{library}/{file}" if library else file
 
 
 def _normalize_file_key(key: str) -> str:
@@ -559,9 +544,7 @@ class ProjectIndex:
 
     def _register_program_aliases(self, mapping_key: str, program: SattLineProgram) -> None:
         unit_key = self._unit_by_mapping[mapping_key]
-        file = _file_name(program)
-        library = _library_name(program)
-        source = _source_key(file, library)
+        file, library, source = program_ownership(program)
         stem = Path(file).stem
         for alias in (source, file, stem, program.name, unit_key, mapping_key):
             self._register_alias(alias, source)
@@ -620,9 +603,7 @@ class ProjectIndex:
             key=lambda item: (UnitIdentity.of(item[1].name).key, item[0], item[1].name),
         ):
             unit_key = self._unit_by_mapping[mapping_key]
-            file = _file_name(program)
-            library = _library_name(program)
-            source = _source_key(file, library)
+            file, library, source = program_ownership(program)
             view = self._target_views[unit_key]
             builder = ScopeBuilder(program.code, target_view=view, owner=unit_key)
             root_scope = builder.build()
@@ -1674,8 +1655,8 @@ class ProjectIndex:
                 return None
         graphics_path = source_path.with_suffix(extension)
         file = graphics_path.name
-        library = program.library if program.library is not None else program.code.origin_lib
-        return _source_key(file, library), file, library
+        library = program_library_name(program)
+        return program_source_key(file, library), file, library
 
     def _resolve_reference(self, ctx: _UnitContext, raw: _RawReference) -> None:
         if raw.kind is SymbolKind.MODULETYPE:

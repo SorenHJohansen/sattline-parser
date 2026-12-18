@@ -44,7 +44,7 @@ from .introspection import (
     ResolvedDefinition,
     UnresolvedReason,
 )
-from .models import SattLineProgram
+from .ownership import program_file_name, program_library_name, program_ownership, program_source_key
 from .semantic_facts import SemanticCallSite
 from .storage import ExpandedCallOccurrence, StorageExpansion
 
@@ -66,20 +66,9 @@ _EXPRESSION_WITH_SPAN = (
 )
 
 
-def _file_name(program: SattLineProgram) -> str:
-    if program.source_path is not None:
-        return program.source_path.name
-    if program.code.origin_file:
-        return program.code.origin_file
-    return program.name
-
-
-def _library_name(program: SattLineProgram) -> str | None:
-    return program.library if program.library is not None else program.code.origin_lib
-
-
-def _source_key(file: str, library: str | None) -> str:
-    return f"{library}/{file}" if library else file
+_file_name = program_file_name
+_library_name = program_library_name
+_source_key = program_source_key
 
 
 def _literal_span(value: object) -> SourceSpan | None:
@@ -130,9 +119,7 @@ class _InstanceCallResolver:
         )
         ast_program = occurrence.ast_unit.program
         runtime_program = occurrence.runtime_unit.program
-        file = _file_name(ast_program)
-        library = _library_name(ast_program)
-        source = _source_key(file, library)
+        file, library, source = program_ownership(ast_program)
         span = call.span
         line = span.line if span is not None else 0
         column = span.column if span is not None else 0

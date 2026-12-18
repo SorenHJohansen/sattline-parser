@@ -11,7 +11,8 @@ It never renders source through the formatter.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import copy
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -92,6 +93,27 @@ class ReviewText:
         )
 
 
+class _FrozenDetail(Mapping[str, object]):
+    """Read-only row detail that returns copies so nested values stay private."""
+
+    __slots__ = ("_data",)
+
+    def __init__(self, data: Mapping[str, object]) -> None:
+        self._data: dict[str, object] = copy.deepcopy(dict(data))
+
+    def __getitem__(self, key: str) -> object:
+        return copy.deepcopy(self._data[key])
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __repr__(self) -> str:
+        return f"FrozenDetail({self._data!r})"
+
+
 @dataclass(frozen=True, slots=True)
 class ReviewRow:
     """One compact review row with its original-source span and exact slice."""
@@ -107,7 +129,11 @@ class ReviewRow:
     written: str | None
     clamped: bool | None
     comments: tuple[str, ...]
-    detail: dict[str, object] | None
+    detail: Mapping[str, object] | None
+
+    def __post_init__(self) -> None:
+        if self.detail is not None:
+            object.__setattr__(self, "detail", _FrozenDetail(self.detail))
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -122,7 +148,7 @@ class ReviewRow:
             "written": self.written,
             "clamped": self.clamped,
             "comments": list(self.comments),
-            "detail": self.detail,
+            "detail": None if self.detail is None else dict(self.detail),
         }
 
     def to_text(self) -> str:

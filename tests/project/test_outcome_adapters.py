@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from sattline_parser.models.ast_model import SourceSpan
@@ -31,6 +33,8 @@ from sattline_parser.project.introspection import (
 from sattline_parser.project.outcome_adapters import (
     adapt_definition_selection,
     adapt_event_constraint_outcome,
+    adapt_event_failure_fact,
+    adapt_event_failure_kind,
     adapt_event_missing_behavior,
     adapt_event_trigger_fact,
     adapt_event_value_constraint_fact,
@@ -38,9 +42,11 @@ from sattline_parser.project.outcome_adapters import (
     adapt_instantiation_status,
     adapt_journal_association,
     adapt_journal_association_status,
+    adapt_journal_dictionary_tag_reason,
     adapt_journal_layout_compatibility,
     adapt_journal_layout_mismatch,
     adapt_journal_layout_status,
+    adapt_journal_tag_index_state,
     adapt_module_instantiation_edge,
     adapt_module_instantiation_node,
     adapt_module_instantiation_unresolved,
@@ -59,12 +65,15 @@ from sattline_parser.project.resolution import DefinitionSelection, SelectionSta
 from sattline_parser.project.semantic_facts import (
     EventConstraintKind,
     EventConstraintOutcome,
+    EventFailureFact,
+    EventFailureKind,
     EventMissingBehavior,
     EventTriggerAction,
     EventTriggerFact,
     EventValueConstraintFact,
     JournalAssociation,
     JournalAssociationStatus,
+    JournalDictionaryTagReason,
     JournalIdentity,
     JournalLayoutCompatibility,
     JournalLayoutComponent,
@@ -72,6 +81,7 @@ from sattline_parser.project.semantic_facts import (
     JournalLayoutStatus,
     JournalRecordLayout,
     JournalTag,
+    JournalTagIndexState,
 )
 from sattline_parser.project.storage import (
     ExpandedModuleInstance,
@@ -229,6 +239,75 @@ _EVENT_MISSING_CASES: tuple[tuple[EventMissingBehavior, OutcomeKind, OutcomeReas
     (EventMissingBehavior.CREATE, OutcomeKind.RESOLVED, OutcomeReason.EVENT_MISSING_CREATE),
     (EventMissingBehavior.NO_ERROR, OutcomeKind.RESOLVED, OutcomeReason.EVENT_MISSING_NO_ERROR),
     (EventMissingBehavior.UNKNOWN, OutcomeKind.UNPROVEN, OutcomeReason.EVENT_MISSING_UNKNOWN),
+)
+
+_JOURNAL_TAG_INDEX_CASES: tuple[tuple[JournalTagIndexState, OutcomeKind, OutcomeReason], ...] = (
+    (
+        JournalTagIndexState.INITIAL_NEGATIVE_ONE,
+        OutcomeKind.RESOLVED,
+        OutcomeReason.JOURNAL_TAG_INDEX_INITIAL_NEGATIVE_ONE,
+    ),
+    (JournalTagIndexState.ZERO, OutcomeKind.RESOLVED, OutcomeReason.JOURNAL_TAG_INDEX_ZERO),
+    (JournalTagIndexState.POSITIVE, OutcomeKind.RESOLVED, OutcomeReason.JOURNAL_TAG_INDEX_POSITIVE),
+    (
+        JournalTagIndexState.BELOW_NEGATIVE_ONE,
+        OutcomeKind.RESOLVED,
+        OutcomeReason.JOURNAL_TAG_INDEX_BELOW_NEGATIVE_ONE,
+    ),
+    (JournalTagIndexState.UNKNOWN, OutcomeKind.UNPROVEN, OutcomeReason.JOURNAL_TAG_INDEX_UNKNOWN),
+)
+
+_JOURNAL_DICTIONARY_TAG_CASES: tuple[tuple[JournalDictionaryTagReason, OutcomeKind, OutcomeReason], ...] = (
+    (
+        JournalDictionaryTagReason.SUPPORTED_STRING_DESTINATION,
+        OutcomeKind.RESOLVED,
+        OutcomeReason.JOURNAL_DICTIONARY_TAG_SUPPORTED,
+    ),
+    (
+        JournalDictionaryTagReason.NON_STRING_DESTINATION,
+        OutcomeKind.UNRESOLVED,
+        OutcomeReason.JOURNAL_DICTIONARY_TAG_NON_STRING_DESTINATION,
+    ),
+    (
+        JournalDictionaryTagReason.ORDINARY_WRITE_REJECTS_DICTIONARY_TAG,
+        OutcomeKind.UNRESOLVED,
+        OutcomeReason.JOURNAL_DICTIONARY_TAG_WRITE_REJECTED,
+    ),
+    (
+        JournalDictionaryTagReason.UNKNOWN_DESTINATION,
+        OutcomeKind.UNPROVEN,
+        OutcomeReason.JOURNAL_DICTIONARY_TAG_UNKNOWN_DESTINATION,
+    ),
+)
+
+_EVENT_FAILURE_CASES: tuple[tuple[EventFailureKind, OutcomeKind, OutcomeReason], ...] = (
+    (
+        EventFailureKind.INVALID_CONDITION_NAME,
+        OutcomeKind.UNRESOLVED,
+        OutcomeReason.EVENT_INVALID_CONDITION_NAME,
+    ),
+    (
+        EventFailureKind.CONDITION_NAME_TOO_LONG,
+        OutcomeKind.UNRESOLVED,
+        OutcomeReason.EVENT_CONDITION_NAME_TOO_LONG,
+    ),
+    (EventFailureKind.INVALID_TIME_FILTER, OutcomeKind.UNRESOLVED, OutcomeReason.EVENT_INVALID_TIME_FILTER),
+    (EventFailureKind.INVALID_EVENT_TYPE, OutcomeKind.UNRESOLVED, OutcomeReason.EVENT_INVALID_EVENT_TYPE),
+    (
+        EventFailureKind.INVALID_TRIGGER_ACTION,
+        OutcomeKind.UNRESOLVED,
+        OutcomeReason.EVENT_INVALID_TRIGGER_ACTION,
+    ),
+    (
+        EventFailureKind.DYNAMIC_EVENT_TYPE_NOT_ALLOWED,
+        OutcomeKind.UNRESOLVED,
+        OutcomeReason.EVENT_DYNAMIC_EVENT_TYPE_NOT_ALLOWED,
+    ),
+    (
+        EventFailureKind.DUPLICATE_REGISTERED_NAME,
+        OutcomeKind.UNRESOLVED,
+        OutcomeReason.EVENT_DUPLICATE_REGISTERED_NAME,
+    ),
 )
 
 
@@ -1077,6 +1156,84 @@ def test_event_missing_behavior_table_covers_every_member() -> None:
     assert {behavior for behavior, _, _ in _EVENT_MISSING_CASES} == set(EventMissingBehavior)
 
 
+@pytest.mark.parametrize(("state", "kind", "reason"), _JOURNAL_TAG_INDEX_CASES)
+def test_every_journal_tag_index_state_maps_to_valid_outcome(
+    state: JournalTagIndexState,
+    kind: OutcomeKind,
+    reason: OutcomeReason,
+) -> None:
+    outcome = adapt_journal_tag_index_state(state)
+    assert outcome.kind is kind
+    assert outcome.reason is reason
+
+
+def test_journal_tag_index_state_table_covers_every_member() -> None:
+    assert {state for state, _, _ in _JOURNAL_TAG_INDEX_CASES} == set(JournalTagIndexState)
+
+
+@pytest.mark.parametrize(("reason", "kind", "outcome_reason"), _JOURNAL_DICTIONARY_TAG_CASES)
+def test_every_journal_dictionary_tag_reason_maps_to_valid_outcome(
+    reason: JournalDictionaryTagReason,
+    kind: OutcomeKind,
+    outcome_reason: OutcomeReason,
+) -> None:
+    outcome = adapt_journal_dictionary_tag_reason(reason)
+    assert outcome.kind is kind
+    assert outcome.reason is outcome_reason
+
+
+def test_journal_dictionary_tag_reason_table_covers_every_member() -> None:
+    assert {reason for reason, _, _ in _JOURNAL_DICTIONARY_TAG_CASES} == set(JournalDictionaryTagReason)
+
+
+@pytest.mark.parametrize(("kind", "outcome_kind", "reason"), _EVENT_FAILURE_CASES)
+def test_every_event_failure_kind_maps_to_valid_outcome(
+    kind: EventFailureKind,
+    outcome_kind: OutcomeKind,
+    reason: OutcomeReason,
+) -> None:
+    outcome = adapt_event_failure_kind(kind)
+    assert outcome.kind is outcome_kind
+    assert outcome.reason is reason
+
+
+def test_event_failure_kind_table_covers_every_member() -> None:
+    assert {kind for kind, _, _ in _EVENT_FAILURE_CASES} == set(EventFailureKind)
+
+
+def test_event_failure_fact_adapter_preserves_payload() -> None:
+    fact = EventFailureFact(
+        call=_call(name="DefineEvent"),
+        kind=EventFailureKind.INVALID_EVENT_TYPE,
+        parameter="EventType",
+        argument_position=2,
+        detail="event type must be 1..6",
+    )
+    outcome = adapt_event_failure_fact(fact, scope="event")
+    assert outcome.kind is OutcomeKind.UNRESOLVED
+    assert outcome.reason is OutcomeReason.EVENT_INVALID_EVENT_TYPE
+    assert outcome.target == "EventType"
+    assert outcome.owner == "LibA.Main"
+    assert outcome.unit == "Main"
+    assert outcome.library == "LibA"
+    assert outcome.path == ("Main",)
+    assert outcome.field == "EventType"
+    assert outcome.scope == "event"
+    assert outcome.detail == "event type must be 1..6"
+    assert outcome.span == _span()
+
+    fallback = adapt_event_failure_fact(
+        EventFailureFact(
+            call=_call(name="DefineEvent"),
+            kind=EventFailureKind.INVALID_CONDITION_NAME,
+            parameter=None,
+            argument_position=None,
+        )
+    )
+    assert fallback.target == "DefineEvent"
+    assert fallback.scope == "Main.s"
+
+
 def test_event_value_constraint_fact_adapter() -> None:
     call = _call(name="DefineEvent")
     fact = EventValueConstraintFact(
@@ -1136,6 +1293,16 @@ def test_event_trigger_fact_adapter() -> None:
     explicit = adapt_event_trigger_fact(fact, scope="explicit")
     assert explicit.scope == "explicit"
 
+    failed_fact = replace(
+        fact,
+        failure=EventFailureKind.INVALID_EVENT_TYPE,
+    )
+    failed = adapt_event_trigger_fact(failed_fact)
+    assert failed.kind is OutcomeKind.UNRESOLVED
+    assert failed.reason is OutcomeReason.EVENT_INVALID_EVENT_TYPE
+    assert failed.detail == "invalid-event-type"
+    assert failed.scope == "Main.s"
+
 
 def test_unmapped_project_member_fails_loudly() -> None:
     with pytest.raises(ValueError, match="unmapped SelectionStatus"):
@@ -1156,8 +1323,14 @@ def test_unmapped_project_member_fails_loudly() -> None:
         adapt_journal_layout_mismatch(invalid_value("bogus"))
     with pytest.raises(ValueError, match="unmapped JournalAssociationStatus"):
         adapt_journal_association_status(invalid_value("bogus"))
+    with pytest.raises(ValueError, match="unmapped JournalTagIndexState"):
+        adapt_journal_tag_index_state(invalid_value("bogus"))
+    with pytest.raises(ValueError, match="unmapped JournalDictionaryTagReason"):
+        adapt_journal_dictionary_tag_reason(invalid_value("bogus"))
     with pytest.raises(ValueError, match="unmapped EventConstraintOutcome"):
         adapt_event_constraint_outcome(invalid_value("bogus"))
+    with pytest.raises(ValueError, match="unmapped EventFailureKind"):
+        adapt_event_failure_kind(invalid_value("bogus"))
     with pytest.raises(ValueError, match="unmapped EventMissingBehavior"):
         adapt_event_missing_behavior(invalid_value("bogus"))
     with pytest.raises(ValueError, match="unmapped UnresolvedReason"):

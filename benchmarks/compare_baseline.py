@@ -3,8 +3,9 @@
 Timing budgets are advisory: a timing entry over budget is reported as
 ``advisory-warn`` and the command exits zero by default. Deterministic metrics
 use tighter budgets and over-budget values are reported as ``regressed``. Pass
-``--fail-on-regression`` to make either status fail a local run. Pull requests
-never make timing a hard gate.
+``--fail-on-regression`` to make either status fail a local run, or to fail
+when the recorded environment does not match the baseline. Pull requests never
+make timing a hard gate.
 """
 
 from __future__ import annotations
@@ -629,7 +630,10 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--fail-on-regression",
         action="store_true",
-        help="exit 1 when any deterministic budget regresses or any timing budget is exceeded",
+        help=(
+            "exit 1 when any deterministic budget regresses, any timing budget is exceeded, "
+            "or the environment does not match"
+        ),
     )
     parser.add_argument(
         "--write-baseline",
@@ -659,7 +663,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     baseline_environment = _baseline_environment(baseline)
     current_environment = environment_from_benchmark_report(benchmark_report)
-    differences = environment_mismatches(baseline_environment, current_environment)
+    differences = [
+        f"benchmark.{difference}" for difference in environment_mismatches(baseline_environment, current_environment)
+    ]
+    if metrics_report is not None:
+        differences.extend(
+            f"metrics.{difference}"
+            for difference in environment_mismatches(
+                baseline_environment,
+                _environment_from_metrics_report(metrics_report),
+            )
+        )
     environment_note = (
         "environment: match" if not differences else "environment: mismatch (" + "; ".join(differences) + ")"
     )
@@ -667,7 +681,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(_validate_json(rows_to_json(rows)), indent=2, sort_keys=True))
     else:
         print(format_report(rows, environment_note=environment_note))
-    if args.fail_on_regression and any(row.status in {"regressed", "advisory-warn"} for row in rows):
+    if args.fail_on_regression and any(
+        row.status in {"regressed", "advisory-warn", "environment-mismatch"} for row in rows
+    ):
         return 1
     return 0
 

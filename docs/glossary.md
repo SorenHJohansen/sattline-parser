@@ -117,7 +117,7 @@
 | Term | Meaning |
 | --- | --- |
 | Finding | The one reportable-problem shape the CLI emits. |
-| Rule | The machine finding identifier carried by JSON and SARIF; text output of `check`, `parse`, `query`, and `graphics` omits it, while `rules` lists ids and names and `diff` text prints names. |
+| Rule | The machine finding identifier carried by JSON and SARIF; text output of `check`, `parse`, `query`, `review`, and `graphics` omits it, while `rules` lists ids and names and `diff` text prints names. |
 | Schema | A versioned JSON document id, `sattline.v1.<command>`. |
 | `--fail-on` | Which findings turn the exit code into `1`: `none` or `error`. |
 | `--jsonl` | A command-specific line stream: finding or row objects per line, with a summary object for finding-reporting commands and a single compact tagged document for single-unit commands. See [cli.md](cli.md#output-modes). |
