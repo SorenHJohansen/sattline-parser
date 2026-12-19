@@ -162,9 +162,10 @@ The important import-direction rules:
 - `api.py` re-exports `source_io`, `diff`, `errors`, `preprocessing`, and
   `validation`, and owns `parse_and_validate`, the one entry point that composes
   parsing with the validator. `source_io` therefore stays parse-only and never
-  imports the validation layer. The top-level package resolves the graphics
-  entry points from the project layer lazily, so importing
-  `sattline_parser.api` does not load `project/`.
+  imports the validation layer. The top-level package resolves every documented
+  export lazily from its defining module, including the graphics and
+  distribution entry points from the project layer, so importing
+  `sattline_parser` or `sattline_parser.api` does not load `project/`.
 - `ast.py` is a façade over `models/`: every node, clause, tail, and walker
   name crosses one import door, and it depends on nothing above `models/`.
 - `types.py` is a façade over the pure type facts in `validation/typing.py`.
@@ -204,7 +205,7 @@ The important import-direction rules:
 
 | Path | Responsibility | Read when |
 | --- | --- | --- |
-| `src/sattline_parser/__init__.py` | Public names and version, with lazy project graphics and distribution exports | You need the stable import surface |
+| `src/sattline_parser/__init__.py` | Public names and version, with all documented names resolved lazily from their defining modules | You need the stable import surface |
 | `src/sattline_parser/__version__.py` | Calendar package version | You cut a release |
 | `src/sattline_parser/__main__.py` | `python -m sattline_parser` entry point | You change module invocation |
 | `src/sattline_parser/_cache_security.py` | Private cache directory checks and platform-specific cache security | You change cache privacy or Windows ACL handling |
@@ -213,7 +214,7 @@ The important import-direction rules:
 | `src/sattline_parser/ast.py` | Supported AST surface: every node, clause, tail, and the walker | You import or document the model |
 | `src/sattline_parser/types.py` | Public scalar type facts and literal inference | You import a type fact in a consumer |
 | `src/sattline_parser/outcomes.py` | Policy-free shared resolution outcomes, origins, candidates, links, and storage snapshots | You consume or adapt resolution results |
-| `src/sattline_parser/_json_data.py` | Lower-layer model-to-JSON conversion core shared by serialization and project projections | You change JSON conversion rules |
+| `src/sattline_parser/_json_data.py` | Lower-layer model-to-JSON conversion core and streaming encoder shared by serialization, CLI, and project projections | You change JSON conversion rules |
 | `src/sattline_parser/semantics.py` | Public façade over shared outcomes, record graph, lexical scopes, and leaf expansion | You import shared semantic APIs |
 | `src/sattline_parser/review.py` | Source-preserving compact review rows and exact source slices | You add review rows or slice source spans |
 | `src/sattline_parser/serialization.py` | JSON-friendly data for the model | You export AST data |
@@ -233,6 +234,7 @@ The important import-direction rules:
 | `src/sattline_parser/models/semantics.py` | Versioned semantic fingerprint, presentation field-role registry, and closed expression and statement kinds | You change semantic comparison, field classification, or node kinds |
 | `src/sattline_parser/transformer/` | `SLTransformer` and responsibility mixins | You change tree construction |
 | `src/sattline_parser/validation/` | Strict single-source rules, immutable scopes, generated SFC declarations, mapping storage and aliases, typing | You add a rule |
+| `src/sattline_parser/validation/context.py` | Per-load owner-aware validation context sharing declarations, record definitions, and unit contexts | You change validation construction reuse or ownership |
 | `src/sattline_parser/validation/scope_builder.py` | Immutable scope construction over a picture and visible definitions or target view | You change scope ownership or module paths |
 | `src/sattline_parser/validation/outcome_adapters.py` | Exhaustive validation-side adapters into shared resolution outcomes | You map a validation status or binding fact |
 | `src/sattline_parser/validation/type_graph.py` | Canonical owner-aware record graph, public `RecordGraph` facade, and shared modifier derivation | You change record, field, shape, or owner semantics |
@@ -251,6 +253,7 @@ The important import-direction rules:
 | `src/sattline_parser/project/formats.py` | Extension tables, mode selection, and companion index | You change artifact format rules |
 | `src/sattline_parser/project/errors.py` | Structured project load errors | You change load failure types |
 | `src/sattline_parser/project/ast_cache.py` | HMAC-signed per-file AST cache | You change AST cache format, keys, or pruning |
+| `src/sattline_parser/project/ast_codec.py` | Compact typed AST cache payload codec with a static class registry and bounded validation | You change AST cache payload encoding or decoding |
 | `src/sattline_parser/project/lookup_cache.py` | JSON lookup cache for ordered artifact resolutions | You change lookup cache behavior |
 | `src/sattline_parser/project/parallel.py` | Worker pool start-method selection and nested-load detection | You change parallel loading |
 | `src/sattline_parser/project/plan.py` | Plan representation shared by planner, executor, and assembler | You change plan data gathered during discovery |
@@ -285,6 +288,7 @@ The important import-direction rules:
 | `src/sattline_parser/project/storage.py` | Expanded module instances, recursive record storage, effective storage identities and modifiers, aliases, and unresolved coverage | You change storage expansion or OpSave inventory facts |
 | `src/sattline_parser/project/instance_semantics.py` | Instance-aware specialization of calls through module-type parameter mappings | You change instance call facts or module-type specialization |
 | `src/sattline_parser/cli/` | The `sattline` command | You change the interface |
+| `src/sattline_parser/cli/_metadata.py` | Static command names, help lines, schema ids, and subparser protocol before command modules load | You change command registration metadata |
 | `src/sattline_parser/cli/_project_load.py` | Shared project roots and project-load flag helper | You change project loading options for commands |
 | `fuzzing/fuzz_harness.py` | Hard-timeout fuzzing and corpus regression | You change fuzzing |
 | `tests/` | Parser, project, CLI, builtins, packaging suites | You verify a change |

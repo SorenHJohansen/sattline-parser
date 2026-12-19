@@ -64,3 +64,12 @@ def test_a_manual_tree_past_the_bound_raises_the_documented_error(depth: int) ->
 
     assert exc_info.value.limit == MAX_VALIDATED_DEPTH
     assert "nested too deeply" in str(exc_info.value)
+
+
+def test_moduletype_definition_validation_rejects_an_over_deep_tree() -> None:
+    picture = _picture_with_expression_depth(300)
+
+    with pytest.raises(SourceTooDeepError) as exc_info:
+        validate_moduletype_definitions(picture, picture)
+
+    assert exc_info.value.limit == MAX_VALIDATED_DEPTH

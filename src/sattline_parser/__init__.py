@@ -2,67 +2,67 @@
 
 from __future__ import annotations
 
+from importlib import import_module
 from typing import TYPE_CHECKING
 
-from sattline_parser.models import NodeVisitor, WalkEvent, iter_child_nodes, walk
-from sattline_parser.models.ast_model import BasePicture, SourceSpan
-from sattline_parser.models.expressions import (
-    Assignment,
-    BinOp,
-    BoolOp,
-    Compare,
-    FuncCall,
-    FuncCallStmt,
-    IfStmt,
-    NotOp,
-    SLExpression,
-    SLStmt,
-    TernaryOp,
-    UnaryOp,
-    VarRef,
-)
-from sattline_parser.models.semantics import (
-    SEMANTIC_FINGERPRINT_VERSION,
-    ExpressionKind,
-    FieldRole,
-    StatementKind,
-    expression_kind,
-    field_role,
-    semantic_fingerprint,
-    statement_kind,
-)
-from sattline_parser.preprocessing import (
-    is_compressed,
-    preprocess_sl_text,
-    preprocess_source,
-    render_ide_text,
-)
-from sattline_parser.transformer.sl_transformer import SLTransformer
-from sattline_parser.validation import Diagnostic, DiagnosticCode, validate_basepicture
-
 from .__version__ import __version__
-from .api import (
-    MAX_SOURCE_DEPTH,
-    DiffChange,
-    ModuleSemanticChange,
-    ModuleSemanticDiff,
-    ModuleSnapshot,
-    SourceTooDeepError,
-    create_parser,
-    describe_parse_error,
-    module_fingerprints,
-    module_snapshots,
-    parse_and_validate,
-    parse_source_bytes,
-    parse_source_file,
-    parse_source_text,
-    semantic_diff,
-    split_source_lines,
-)
-from .grammar import constants
-from .serialization import to_json, to_jsonable
 
 if TYPE_CHECKING:
+    from sattline_parser.models import NodeVisitor, WalkEvent, iter_child_nodes, walk
+    from sattline_parser.models.ast_model import BasePicture, SourceSpan
+    from sattline_parser.models.expressions import (
+        Assignment,
+        BinOp,
+        BoolOp,
+        Compare,
+        FuncCall,
+        FuncCallStmt,
+        IfStmt,
+        NotOp,
+        SLExpression,
+        SLStmt,
+        TernaryOp,
+        UnaryOp,
+        VarRef,
+    )
+    from sattline_parser.models.semantics import (
+        SEMANTIC_FINGERPRINT_VERSION,
+        ExpressionKind,
+        FieldRole,
+        StatementKind,
+        expression_kind,
+        field_role,
+        semantic_fingerprint,
+        statement_kind,
+    )
+    from sattline_parser.preprocessing import (
+        is_compressed,
+        preprocess_sl_text,
+        preprocess_source,
+        render_ide_text,
+    )
+    from sattline_parser.transformer.sl_transformer import SLTransformer
+    from sattline_parser.validation import Diagnostic, DiagnosticCode, validate_basepicture
+
+    from .api import (
+        MAX_SOURCE_DEPTH,
+        DiffChange,
+        ModuleSemanticChange,
+        ModuleSemanticDiff,
+        ModuleSnapshot,
+        SourceTooDeepError,
+        create_parser,
+        describe_parse_error,
+        module_fingerprints,
+        module_snapshots,
+        parse_and_validate,
+        parse_source_bytes,
+        parse_source_file,
+        parse_source_text,
+        semantic_diff,
+        split_source_lines,
+    )
+    from .grammar import constants
     from .project import (
         parse_distribution_file,
         parse_distribution_syntax,
@@ -72,6 +72,65 @@ if TYPE_CHECKING:
         resolve_distribution_companion_path,
         resolve_graphics_companion_path,
     )
+    from .serialization import to_json, to_jsonable
+
+#: Lazy public exports: name -> defining module imported on first attribute access.
+_EXPORT_MODULES: dict[str, str] = {
+    "Assignment": "sattline_parser.models.expressions",
+    "BasePicture": "sattline_parser.models.ast_model",
+    "BinOp": "sattline_parser.models.expressions",
+    "BoolOp": "sattline_parser.models.expressions",
+    "Compare": "sattline_parser.models.expressions",
+    "Diagnostic": "sattline_parser.validation",
+    "DiagnosticCode": "sattline_parser.validation",
+    "DiffChange": "sattline_parser.api",
+    "ExpressionKind": "sattline_parser.models.semantics",
+    "FieldRole": "sattline_parser.models.semantics",
+    "FuncCall": "sattline_parser.models.expressions",
+    "FuncCallStmt": "sattline_parser.models.expressions",
+    "IfStmt": "sattline_parser.models.expressions",
+    "MAX_SOURCE_DEPTH": "sattline_parser.api",
+    "ModuleSemanticChange": "sattline_parser.api",
+    "ModuleSemanticDiff": "sattline_parser.api",
+    "ModuleSnapshot": "sattline_parser.api",
+    "NodeVisitor": "sattline_parser.models",
+    "NotOp": "sattline_parser.models.expressions",
+    "SEMANTIC_FINGERPRINT_VERSION": "sattline_parser.models.semantics",
+    "SLExpression": "sattline_parser.models.expressions",
+    "SLStmt": "sattline_parser.models.expressions",
+    "SLTransformer": "sattline_parser.transformer.sl_transformer",
+    "SourceSpan": "sattline_parser.models.ast_model",
+    "SourceTooDeepError": "sattline_parser.api",
+    "StatementKind": "sattline_parser.models.semantics",
+    "TernaryOp": "sattline_parser.models.expressions",
+    "UnaryOp": "sattline_parser.models.expressions",
+    "VarRef": "sattline_parser.models.expressions",
+    "WalkEvent": "sattline_parser.models",
+    "constants": "sattline_parser.grammar",
+    "create_parser": "sattline_parser.api",
+    "describe_parse_error": "sattline_parser.api",
+    "expression_kind": "sattline_parser.models.semantics",
+    "field_role": "sattline_parser.models.semantics",
+    "is_compressed": "sattline_parser.preprocessing",
+    "iter_child_nodes": "sattline_parser.models",
+    "module_fingerprints": "sattline_parser.api",
+    "module_snapshots": "sattline_parser.api",
+    "parse_and_validate": "sattline_parser.api",
+    "parse_source_bytes": "sattline_parser.api",
+    "parse_source_file": "sattline_parser.api",
+    "parse_source_text": "sattline_parser.api",
+    "preprocess_sl_text": "sattline_parser.preprocessing",
+    "preprocess_source": "sattline_parser.preprocessing",
+    "render_ide_text": "sattline_parser.preprocessing",
+    "semantic_diff": "sattline_parser.api",
+    "semantic_fingerprint": "sattline_parser.models.semantics",
+    "split_source_lines": "sattline_parser.api",
+    "statement_kind": "sattline_parser.models.semantics",
+    "to_json": "sattline_parser.serialization",
+    "to_jsonable": "sattline_parser.serialization",
+    "validate_basepicture": "sattline_parser.validation",
+    "walk": "sattline_parser.models",
+}
 
 #: Project-owned names resolved on first access. Importing this package, or
 #: ``sattline_parser.api``, must not load the project layer.
@@ -89,11 +148,16 @@ _PROJECT_EXPORTS = frozenset(
 
 
 def __getattr__(name: str) -> object:
-    if name not in _PROJECT_EXPORTS:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from . import project  # noqa: PLC0415 - the import is the lazy boundary
+    if name in _PROJECT_EXPORTS:
+        from . import project  # noqa: PLC0415 - the import is the lazy boundary
 
-    value = vars(project)[name]
+        value = vars(project)[name]
+    else:
+        module_name = _EXPORT_MODULES.get(name)
+        if module_name is None:
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        module = import_module(module_name)
+        value = vars(module)[name]
     globals()[name] = value
     return value
 

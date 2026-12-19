@@ -17,7 +17,7 @@ from .._errors import CliError
 from .._exit import ExitCode
 from .._findings import DECODE_RULE, Finding
 from .._io import SourceDecodeError, display_path, read_source
-from .._json import SCHEMA_PREFIX, dumps
+from .._json import SCHEMA_PREFIX, write_document
 from .._text import sanitize_text
 from .._validate import Analysis, analyse
 from ._common import SubparserRegistry, add_output_flags, add_source_flags, reject_companion, split_module_path
@@ -143,7 +143,7 @@ def run(args: argparse.Namespace) -> int:
         semantic_requested=bool(args.semantic),
     )
     if args.json or args.jsonl:
-        print(dumps({"schema": f"{SCHEMA_PREFIX}.diff", **result.to_json()}, compact=bool(args.jsonl)))
+        write_document({"schema": f"{SCHEMA_PREFIX}.diff", **result.to_json()}, compact=bool(args.jsonl))
     else:
         _print_text(result)
     return int(ExitCode.FINDINGS if result.changed else ExitCode.OK)

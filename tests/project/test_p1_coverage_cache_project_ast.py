@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
-import pickle
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -14,12 +13,12 @@ import pytest
 
 from sattline_parser.api import parse_source_file
 from sattline_parser.models.ast_model import BasePicture
-from sattline_parser.project import FileASTCache
+from sattline_parser.project import FILE_AST_CACHE_VERSION, FileASTCache
 from sattline_parser.project import ast_cache as ast_cache_module
 from sattline_parser.project._atomic import PrivateDirectory
 from sattline_parser.project.ast_cache import (
-    _PICKLE_CACHE_MAGIC,
-    _PICKLE_HMAC_KEY_NAME,
+    _CACHE_MAGIC,
+    _HMAC_KEY_NAME,
     _code_fingerprint,
     _decode_entry,
     _read_entry,
@@ -27,6 +26,7 @@ from sattline_parser.project.ast_cache import (
     _write_entry,
     source_snapshot,
 )
+from sattline_parser.project.ast_codec import encode_payload
 
 _AC_PATH = "sattline_parser.project.ast_cache"
 
@@ -85,7 +85,7 @@ def _direct_envelope(
         else hmac.new(key, header + b"\n" + payload, hashlib.sha256).hexdigest().encode("ascii")
     )
     return (
-        _PICKLE_CACHE_MAGIC
+        _CACHE_MAGIC
         + header_sig
         + b"\n"
         + payload_sig
@@ -226,7 +226,7 @@ def test_constructor_disables_the_cache_when_opening_the_child_fails(
 
 def test_directory_key_rejects_a_regular_key_of_the_wrong_size(tmp_path: Path) -> None:
     cache, code_path, _ast = _cache_with_entry(tmp_path)
-    key_path = cache.cache_dir / _PICKLE_HMAC_KEY_NAME
+    key_path = cache.cache_dir / _HMAC_KEY_NAME
     key_path.write_bytes(b"short")
     directory = cache._directory
     assert directory is not None
@@ -290,7 +290,7 @@ def test_load_rejects_an_entry_with_a_malformed_head(tmp_path: Path) -> None:
 
 def test_load_rejects_a_signed_header_that_is_not_valid_json(tmp_path: Path) -> None:
     cache, code_path, _ast = _cache_with_entry(tmp_path)
-    key = (cache.cache_dir / _PICKLE_HMAC_KEY_NAME).read_bytes()
+    key = (cache.cache_dir / _HMAC_KEY_NAME).read_bytes()
     entry_path = cache._path(code_path, "draft")
     entry_path.write_bytes(_direct_envelope(b"{not json", key))
 
@@ -313,19 +313,18 @@ def test_load_rejects_an_entry_whose_body_read_returns_none(tmp_path: Path, monk
 
 def test_load_rejects_payload_metadata_that_does_not_match_the_header(tmp_path: Path) -> None:
     cache, code_path, _ast = _cache_with_entry(tmp_path)
-    key = (cache.cache_dir / _PICKLE_HMAC_KEY_NAME).read_bytes()
+    key = (cache.cache_dir / _HMAC_KEY_NAME).read_bytes()
     entry_path = cache._path(code_path, "draft")
     entry = _decode_entry(entry_path.read_bytes(), key)
     assert entry is not None
-    payload = pickle.loads(entry.payload)
-    assert isinstance(payload, dict)
-    payload["meta"] = None
-    pickled_payload = pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL)
+    # Re-sign the same header with a body encoded for another cache version:
+    # only the signed envelope is trusted, and its payload version decides.
+    body = encode_payload(FILE_AST_CACHE_VERSION + 1, parse_source_file(code_path))
     entry_path.write_bytes(
         _direct_envelope(
             entry.header,
             key,
-            payload=pickled_payload,
+            payload=body,
             header_signature=entry.header_signature,
         )
     )

@@ -10,7 +10,7 @@ from sattline_parser.preprocessing import PreprocessError, preprocess_source
 from .._errors import CliError
 from .._exit import ExitCode
 from .._io import display_path, encoding_name, read_source
-from .._json import SCHEMA_PREFIX, dumps
+from .._json import SCHEMA_PREFIX, write_document
 from ._common import SubparserRegistry, add_source_flags, reject_companion
 
 __all__ = ["register", "run"]
@@ -47,9 +47,9 @@ def run(args: argparse.Namespace) -> int:
         "decoded_length": len(document.normalized_text),
     }
     if args.report:
-        print(dumps(report))
+        write_document(report)
     elif args.json:
-        print(dumps({**report, "decoded": document.normalized_text}))
+        write_document({**report, "decoded": document.normalized_text})
     else:
         sys.stdout.write(document.normalized_text)
     return int(ExitCode.OK)

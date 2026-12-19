@@ -46,10 +46,23 @@ validate_basepicture(
     rules=None,
     owner_of=None,
     record_resolver=None,
+    validation_context=None,
+    unit_key=None,
 ) -> tuple[Diagnostic, ...]
 ```
 
-The validator builds one `_ValidationContext`:
+`validation_context` optionally supplies a per-load `ValidationLoadContext`,
+and `unit_key` names the owning unit for owner-aware lookups. Standalone calls
+leave both as `None` and create a fresh context for the call; the project loader
+shares one context across assembly, every unit, and all `load_many` targets and
+exposes it on `SattLineProject.validation_context`. The context caches builtin
+record definitions, unit declarations, owner-keyed record definitions, unit
+visibility contexts, and origin-to-owner mappings, with no process-global
+mutable cache. Every unit cache key includes the owning unit and the exact
+visible definition ids, so a definition cannot leak between units or libraries.
+Ambiguous same-origin owners resolve to no owner instead of choosing one.
+
+The validator builds one `_ValidationContext` from the shared unit inputs:
 
 - `records`: the builtin record specs, the external definitions, and the
   file's `DATATYPE` definitions, keyed by `fold_identifier`. A declared record
@@ -90,7 +103,9 @@ The guard exists for a hand-built or mutated tree, such as a test fixture that
 builds a deep expression directly: the caller gets the documented nesting error
 instead of a bare `RecursionError` from inside a rule. The project loader passes
 `check_depth=False` because the parser has already enforced the same bound on
-every loaded body; that avoids a second full tree walk per unit.
+every loaded body; that skips the depth walk. Numeric literal range checking
+shares the depth traversal when `check_depth=True`, and otherwise runs the
+numeric-only traversal, so no separate numeric pass follows the main rules.
 
 ## Walk
 

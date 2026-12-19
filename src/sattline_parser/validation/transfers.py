@@ -12,6 +12,8 @@ their final source storage.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from sattline_parser.models.ast_model import (
     DataType,
     ParameterMapping,
@@ -38,7 +40,7 @@ def check_parameter_transfers(
     parameters: list[Variable],
     subject: str,
     scope: Scope,
-    records: dict[str, DataType],
+    records: Mapping[str, DataType],
     type_graph: TypeGraph,
     errors: list[Diagnostic],
 ) -> None:
@@ -66,7 +68,7 @@ def check_resolved_parameter_transfers(
     mappings: list[ParameterMapping],
     parameters: list[Variable],
     subject: str,
-    records: dict[str, DataType],
+    records: Mapping[str, DataType],
     type_graph: TypeGraph,
     errors: list[Diagnostic],
     resolved: tuple[tuple[MappingStorage, EffectiveBinding], ...],

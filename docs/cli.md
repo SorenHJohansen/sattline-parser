@@ -46,7 +46,13 @@ flowchart TB
 | `3` | Internal error (a bug) |
 | `130` | Interrupted (Ctrl-C), following the shell convention of 128 + SIGINT |
 
-Agents branch on exit codes, not on prose. A traceback is printed only under
+Agents branch on exit codes, not on prose. Command modules are imported only
+when that command is selected; top-level help and `version` use static command
+metadata, so short commands and version listing do not import unrelated command
+or project modules. CLI JSON output is streamed directly from model values with
+bounded chunks instead of building a full intermediate `to_jsonable` tree; key
+order, compact and indented forms, escaping, and `allow_nan` behavior match the
+public serializer, whose API is unchanged. A traceback is printed only under
 `--debug`. `--debug` is a top-level flag, so it comes before the command:
 `sattline --debug check program.s`. After the command name it is an unknown
 option and exits `2`.
@@ -368,7 +374,7 @@ cache; every later load of an unchanged tree skips parsing. The directory holds
 parsed ASTs of the loaded sources, so keep it private. On Windows the cache is
 used only when the directory's security descriptor proves that this user owns it
 and that no other trustee can write it; otherwise the caches stay disabled, so a
-shared `--cache-dir` never serves a planted pickle.
+shared `--cache-dir` never serves a forged cache payload.
 
 `--cycles` is gone, and the JSON payload no longer carries a `cycles` key: a
 recursive dependency chain or a self-instantiating module type is a structural
@@ -773,6 +779,8 @@ public change and must be called out in the changelog.
 | --- | --- |
 | `tests/cli/test_cli_core.py` | Dispatch, exit codes, shared flags |
 | `tests/cli/test_cli_check.py` | Finding shape and filters |
+| `tests/cli/test_cli_lazy_startup.py` | Lazy command-module loading, help and schema parity, and import boundaries |
+| `tests/cli/test_cli_json_streaming.py` | Streamed JSON output parity and lower peak allocation for large trees |
 | `tests/cli/test_cli_check_shallow.py` | Shallow project resolution flags, partial output, and unresolved findings |
 | `tests/cli/test_cli_parse.py` | Summary and tree output |
 | `tests/cli/test_cli_query.py` | Query kinds and filters |

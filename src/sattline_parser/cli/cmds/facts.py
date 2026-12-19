@@ -12,7 +12,7 @@ from sattline_parser.project.facts import query_facts
 from .._errors import CliError
 from .._exit import ExitCode
 from .._findings import PROJECT_QUERY_RULE, Finding, bounded_message
-from .._json import SCHEMA_PREFIX, dumps
+from .._json import SCHEMA_PREFIX, write_document
 from .._text import sanitize_text
 from ._common import (
     SubparserRegistry,
@@ -137,7 +137,7 @@ def _emit_result(result: FactQueryResult, *, args: argparse.Namespace) -> None:
             "count": count,
             "budget_exhausted": budget_exhausted,
         }
-        print(dumps(payload, compact=bool(args.jsonl)))
+        write_document(payload, compact=bool(args.jsonl))
         return
     print(f"{sanitize_text(family.value)}: {count}")
     for row in rows:

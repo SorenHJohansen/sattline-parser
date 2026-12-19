@@ -109,7 +109,7 @@
 | Authoritative graphics binding | A binding read by the sequential cursor reader from a valid top-level line or record field before positioning is lost. |
 | Inspection binding | A regex-scanner candidate that is never authoritative and never resolves a code variable. |
 | Lookup cache | A JSON cache of `(kind, name, mode) -> (base, extension)` resolutions. |
-| AST cache | An HMAC-signed pickle cache of parsed `BasePicture` values. |
+| AST cache | An HMAC-signed compact typed-codec cache of parsed `BasePicture` values. |
 | Hermetic load | A load with `cache_dir=None`: the project caches neither read nor write; the separate Lark grammar cache may still be written. |
 
 ## CLI

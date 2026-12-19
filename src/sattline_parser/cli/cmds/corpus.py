@@ -17,7 +17,7 @@ from .._errors import CliError
 from .._exit import ExitCode
 from .._findings import DECODE_RULE, READ_RULE
 from .._io import SourceDecodeError, read_source_path
-from .._json import SCHEMA_PREFIX, dumps
+from .._json import SCHEMA_PREFIX, write_document
 from .._text import sanitize_text
 from .._validate import Analysis, analyse
 from ._common import SubparserRegistry, add_fail_on, add_output_flags, bounded_positive_int, fails_on
@@ -160,7 +160,7 @@ def _emit(rows: Sequence[CorpusRow], *, args: argparse.Namespace) -> None:
             **summary,
             "results": [] if args.summary else [row.to_json() for row in rows],
         }
-        print(dumps(payload, compact=bool(args.jsonl)))
+        write_document(payload, compact=bool(args.jsonl))
         return
     print(f"files: {summary['files']}  clean: {summary['clean']}  failing: {summary['failing']}")
     for rule, count in histogram.most_common():

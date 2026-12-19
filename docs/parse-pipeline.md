@@ -176,7 +176,7 @@ failure with the same sentence and hint shape as any other invalid input.
 
 The limit exists because several consumers still recurse over the parsed
 structure: validation type inference, `format_expr`, dataclass `repr`/`eq`, and
-the pickle-based AST cache. A 256-level cap keeps all of them inside CPython's
+the typed AST cache codec. A 256-level cap keeps all of them inside CPython's
 default recursion limit with margin. The parse tree is separate: the
 non-recursive transformer, the iterative comment flattening, and the iterative
 `remap_tree_to_original` mean a source may be deeply parenthesized or carry

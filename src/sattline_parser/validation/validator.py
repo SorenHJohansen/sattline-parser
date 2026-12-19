@@ -13,12 +13,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import TypeGuard
 
-from sattline_parser.builtins.records import BUILTIN_RECORD_SPECS
 from sattline_parser.errors import SourceTooDeepError
-from sattline_parser.models import walk
 from sattline_parser.models._reflection import dataclass_field_values, is_dataclass_instance, is_immutable_leaf
 from sattline_parser.models.ast_model import (
     BasePicture,
@@ -35,7 +32,7 @@ from sattline_parser.models.ast_model import (
     Variable,
 )
 from sattline_parser.models.expressions import VarRef
-from sattline_parser.models.walk import unit_declarations
+from sattline_parser.models.walk import walk
 from sattline_parser.names import fold_identifier
 from sattline_parser.validation.annotations import check_annotation_tails
 from sattline_parser.validation.code import (
@@ -43,6 +40,7 @@ from sattline_parser.validation.code import (
     check_generated_sequence_field,
     walk_module_code,
 )
+from sattline_parser.validation.context import ValidationLoadContext
 from sattline_parser.validation.declarations import (
     check_duplicate_declarations,
     check_duplicate_moduletypes,
@@ -57,7 +55,7 @@ from sattline_parser.validation.diagnostics import Diagnostic, DiagnosticCode
 from sattline_parser.validation.mapping_storage import MappingStorage, resolve_mapping_bindings
 from sattline_parser.validation.parameter_mappings import check_resolved_parameter_mappings
 from sattline_parser.validation.rules import filter_diagnostics
-from sattline_parser.validation.scope_builder import ScopeBuilder, VisibleDefinitions
+from sattline_parser.validation.scope_builder import ScopeBuilder
 from sattline_parser.validation.symbols import Scope
 from sattline_parser.validation.transfers import check_resolved_parameter_transfers
 from sattline_parser.validation.type_graph import OwnerKey, RecordResolver, TypeGraph
@@ -85,26 +83,10 @@ def _is_list_or_tuple(value: object) -> TypeGuard[list[object] | tuple[object, .
 MAX_VALIDATED_DEPTH = 256
 
 
-@lru_cache(maxsize=1)
-def _builtin_record_datatypes() -> tuple[DataType, ...]:
-    """Builtin records as AST datatypes, so dotted references resolve."""
-    return tuple(
-        DataType(
-            name=name,
-            description=None,
-            datecode=None,
-            var_list=[
-                Variable(name=field_name, datatype=datatype, state=None, const=None) for field_name, datatype in specs
-            ],
-        )
-        for name, specs in BUILTIN_RECORD_SPECS.items()
-    )
-
-
 @dataclass(frozen=True)
 class _ValidationContext:
-    records: dict[str, DataType]
-    moduletypes: dict[str, ModuleTypeDef]
+    records: Mapping[str, DataType]
+    moduletypes: Mapping[str, ModuleTypeDef]
     type_graph: TypeGraph
     allow_unresolved_external_datatypes: bool
     scopes: ScopeBuilder
@@ -198,8 +180,26 @@ def _check_parameter_contract(
 _PLAIN_SCALAR_TYPES: frozenset[type] = frozenset({bool, int, float, str, bytes, type(None)})
 
 
-def _check_numeric_literal_ranges(root: object, errors: list[Diagnostic]) -> None:
-    """Report a literal the transformer had to clamp to the language range."""
+def _numeric_literal_diagnostic(value: IntLiteral | FloatLiteral) -> Diagnostic | None:
+    """The range diagnostic for a clamped literal, or ``None`` when in range."""
+    if not value.clamped:
+        return None
+    # ``value`` holds the clamped number, so the sentence quotes the text the
+    # source wrote instead. A hand-built literal may carry no written text;
+    # then the stored value is the only spelling there is.
+    written = value.written if value.written is not None else str(value)
+    return Diagnostic(
+        code=DiagnosticCode.NUMERIC_LITERAL_OUT_OF_RANGE,
+        message=(
+            f"The numeric literal {written} is outside the supported 32-bit integer or real range and was clamped"
+        ),
+        span=value.span,
+    )
+
+
+def _scan_numeric_literals(root: object) -> list[Diagnostic]:
+    """Report literals the transformer had to clamp to the language range."""
+    diagnostics: list[Diagnostic] = []
     stack: list[object] = [root]
     seen: set[int] = set()
     while stack:
@@ -209,21 +209,9 @@ def _check_numeric_literal_ranges(root: object, errors: list[Diagnostic]) -> Non
             if identity in seen:
                 continue
             seen.add(identity)
-            if value.clamped:
-                # ``value`` holds the clamped number, so the sentence quotes the text
-                # the source wrote instead. A hand-built literal may carry no written
-                # text; then the stored value is the only spelling there is.
-                written = value.written if value.written is not None else str(value)
-                errors.append(
-                    Diagnostic(
-                        code=DiagnosticCode.NUMERIC_LITERAL_OUT_OF_RANGE,
-                        message=(
-                            f"The numeric literal {written} is outside the supported "
-                            "32-bit integer or real range and was clamped"
-                        ),
-                        span=value.span,
-                    )
-                )
+            diagnostic = _numeric_literal_diagnostic(value)
+            if diagnostic is not None:
+                diagnostics.append(diagnostic)
             continue
         if type(value) in _PLAIN_SCALAR_TYPES or is_immutable_leaf(value):
             continue
@@ -239,6 +227,90 @@ def _check_numeric_literal_ranges(root: object, errors: list[Diagnostic]) -> Non
             for child in dataclass_field_values(value):
                 if child is not None and type(child) not in _PLAIN_SCALAR_TYPES and not is_immutable_leaf(child):
                     stack.append(child)
+    return diagnostics
+
+
+def _is_tree_node(value: object, node_types: dict[type, bool]) -> bool:
+    """Whether the public walker treats *value*'s type as an AST node."""
+    value_type = type(value)
+    cached = node_types.get(value_type)
+    if cached is not None:
+        return cached
+    is_node = next(walk(value), None) is not None
+    node_types[value_type] = is_node
+    return is_node
+
+
+def _record_depth(depth_seen: dict[int, int], key: int, depth: int) -> bool:
+    """Record *depth* for *key* and report whether it is deeper than before."""
+    previous = depth_seen.get(key)
+    deeper = previous is None or depth > previous
+    if deeper:
+        depth_seen[key] = depth
+    return deeper
+
+
+def _scan_depth_and_numeric_literals(root: object) -> list[Diagnostic]:
+    """One traversal for both the depth bound and clamped numeric literals.
+
+    Numeric diagnostics are emitted in the same order as the numeric-only scan
+    while node depth is tracked for the walker's node types. A shared node is
+    revisited only to propagate a deeper ancestor path, never to repeat a
+    diagnostic.
+    """
+    diagnostics: list[Diagnostic] = []
+    stack: list[tuple[object, int, bool]] = [(root, 0, True)]
+    numeric_seen: set[int] = set()
+    depth_seen: dict[int, int] = {}
+    node_types: dict[type, bool] = {}
+    max_depth = 0
+    while stack:
+        value, parent_depth, numeric = stack.pop()
+        if isinstance(value, (IntLiteral, FloatLiteral)):
+            if not numeric:
+                continue
+            identity = id(value)
+            if identity in numeric_seen:
+                continue
+            numeric_seen.add(identity)
+            diagnostic = _numeric_literal_diagnostic(value)
+            if diagnostic is not None:
+                diagnostics.append(diagnostic)
+            continue
+        if type(value) in _PLAIN_SCALAR_TYPES or is_immutable_leaf(value):
+            continue
+        if _is_object_mapping(value) or _is_list_or_tuple(value):
+            deeper = _record_depth(depth_seen, id(value), parent_depth)
+            if numeric or deeper:
+                items = value.values() if _is_object_mapping(value) else value
+                for item in items:
+                    stack.append((item, parent_depth, numeric))
+            continue
+        if is_dataclass_instance(value):
+            is_node = _is_tree_node(value, node_types)
+            node_depth = parent_depth + 1 if is_node else parent_depth
+            if is_node and node_depth > max_depth:
+                max_depth = node_depth
+            key = id(value)
+            deeper = _record_depth(depth_seen, key, node_depth)
+            first_numeric = numeric and key not in numeric_seen
+            if first_numeric:
+                numeric_seen.add(key)
+            if not first_numeric and not deeper:
+                continue
+            for child in dataclass_field_values(value):
+                if child is not None and type(child) not in _PLAIN_SCALAR_TYPES and not is_immutable_leaf(child):
+                    stack.append((child, node_depth, first_numeric))
+    if max_depth > MAX_VALIDATED_DEPTH:
+        raise SourceTooDeepError(MAX_VALIDATED_DEPTH)
+    return diagnostics
+
+
+def _scan_validation_tree(root: object, *, check_depth: bool) -> list[Diagnostic]:
+    """Scan numeric literals, combining the depth walk when it is requested."""
+    if check_depth:
+        return _scan_depth_and_numeric_literals(root)
+    return _scan_numeric_literals(root)
 
 
 def _reject_over_deep_tree(bp: BasePicture) -> None:
@@ -260,58 +332,30 @@ def _validation_context(
     *,
     owner_of: Callable[[DataType, bool], OwnerKey] | None = None,
     record_resolver: RecordResolver | None = None,
+    load_context: ValidationLoadContext,
+    unit_key: str | None,
 ) -> _ValidationContext:
     # A transcription cannot state a State, Const, or OpSave modifier, so a
     # declared record of the same name replaces it. The local file wins over a
     # dependency definition, and both win over the builtin fallback. A local
     # duplicate is malformed and removed from binding rather than falling back
     # to a same-named dependency definition.
-    local_datatypes, local_moduletypes = unit_declarations(bp)
-    records = {fold_identifier(datatype.name): datatype for datatype in _builtin_record_datatypes()}
-    for datatype in external_datatypes:
-        records[fold_identifier(datatype.name)] = datatype
-    local_record_keys: set[str] = set()
-    duplicate_record_keys: set[str] = set()
-    for datatype in local_datatypes:
-        key = fold_identifier(datatype.name)
-        if key in local_record_keys:
-            duplicate_record_keys.add(key)
-        local_record_keys.add(key)
-        records[key] = datatype
-    for key in duplicate_record_keys:
-        records.pop(key, None)
-
-    moduletypes: dict[str, ModuleTypeDef] = {}
-    for moduletype in external_moduletype_defs:
-        moduletypes[fold_identifier(moduletype.name)] = moduletype
-    local_moduletype_keys: set[str] = set()
-    duplicate_moduletype_keys: set[str] = set()
-    for moduletype in local_moduletypes:
-        key = fold_identifier(moduletype.name)
-        if key in local_moduletype_keys:
-            duplicate_moduletype_keys.add(key)
-        local_moduletype_keys.add(key)
-        moduletypes[key] = moduletype
-    for key in duplicate_moduletype_keys:
-        moduletypes.pop(key, None)
-
-    scopes = ScopeBuilder(
+    unit_context = load_context.context_for(
         bp,
-        visible_definitions=VisibleDefinitions(datatypes=external_datatypes, moduletypes=external_moduletype_defs),
+        unit_key=unit_key,
+        external_datatypes=external_datatypes,
+        external_moduletype_defs=external_moduletype_defs,
+        owner_of=owner_of,
+        record_resolver=record_resolver,
     )
     return _ValidationContext(
-        records=records,
-        moduletypes=moduletypes,
-        type_graph=TypeGraph.from_datatypes(
-            local_datatypes,
-            fallback=external_datatypes,
-            owner_of=owner_of,
-            record_resolver=record_resolver,
-        ),
+        records=unit_context.records,
+        moduletypes=unit_context.moduletypes,
+        type_graph=unit_context.type_graph,
         allow_unresolved_external_datatypes=allow_unresolved_external_datatypes,
-        scopes=scopes,
-        ambiguous_local_moduletypes=frozenset(duplicate_moduletype_keys),
-        declared_datatypes=frozenset(local_record_keys),
+        scopes=unit_context.scopes,
+        ambiguous_local_moduletypes=unit_context.ambiguous_local_moduletypes,
+        declared_datatypes=unit_context.declared_datatypes,
     )
 
 
@@ -325,6 +369,8 @@ def validate_basepicture(
     rules: Collection[str] | None = None,
     owner_of: Callable[[DataType, bool], OwnerKey] | None = None,
     record_resolver: RecordResolver | None = None,
+    validation_context: ValidationLoadContext | None = None,
+    unit_key: str | None = None,
 ) -> tuple[Diagnostic, ...]:
     """Validate a transformed BasePicture; returns all findings (empty when valid).
 
@@ -343,7 +389,9 @@ def validate_basepicture(
     reaches that bound, because the parser rejects it first; a hand-built tree
     does, and the recursive expression rules cannot visit it safely. A caller
     that already ran the parser's own depth check, such as the project loader,
-    can pass ``check_depth=False`` to skip the second full traversal.
+    can pass ``check_depth=False`` to skip the second full traversal. The depth
+    walk and numeric range scan share one traversal, so no separate numeric pass
+    remains.
 
     ``rules`` optionally selects active rules by id or enum name; ``None``
     keeps every finding. Unknown or inactive names raise
@@ -352,11 +400,14 @@ def validate_basepicture(
     ``owner_of`` and ``record_resolver`` let a project caller keep record field
     datatypes owner-aware: a field's record type resolves in its defining
     unit's visibility instead of only in the referencing unit's visible table.
+    The project loader also passes its per-load ``validation_context`` and
+    ``unit_key`` so validation inputs are shared across units in one load;
+    standalone validation builds a fresh context for this call.
     """
-    if check_depth:
-        _reject_over_deep_tree(bp)
+    load_context = ValidationLoadContext() if validation_context is None else validation_context
+    local_datatypes, local_moduletypes = load_context.declarations_for(bp)
+    numeric_diagnostics = _scan_validation_tree(bp, check_depth=check_depth)
     errors: list[Diagnostic] = []
-    local_datatypes, local_moduletypes = unit_declarations(bp)
     context = _validation_context(
         bp,
         external_datatypes,
@@ -364,12 +415,14 @@ def validate_basepicture(
         allow_unresolved_external_datatypes,
         owner_of=owner_of,
         record_resolver=record_resolver,
+        load_context=load_context,
+        unit_key=unit_key,
     )
 
     check_identifiers(bp, errors)
     check_duplicate_declarations(bp, errors)
     check_formal_parameters(bp.moduleparameters, errors)
-    _check_numeric_literal_ranges(bp, errors)
+    errors.extend(numeric_diagnostics)
     base_scope = context.scopes.build()
     check_variable_declarations(
         [*bp.moduleparameters, *bp.localvariables],
@@ -412,10 +465,14 @@ def validate_moduletype_definitions(
     check_depth: bool = True,
     owner_of: Callable[[DataType, bool], OwnerKey] | None = None,
     record_resolver: RecordResolver | None = None,
+    validation_context: ValidationLoadContext | None = None,
+    unit_key: str | None = None,
 ) -> tuple[Diagnostic, ...]:
     """Validate selected module types using the containing picture's type shapes."""
+    load_context = ValidationLoadContext() if validation_context is None else validation_context
     if check_depth:
         _reject_over_deep_tree(bp)
+    numeric_diagnostics = _scan_validation_tree(selected.moduletype_defs, check_depth=False)
     context = _validation_context(
         bp,
         external_datatypes,
@@ -423,12 +480,14 @@ def validate_moduletype_definitions(
         False,
         owner_of=owner_of,
         record_resolver=record_resolver,
+        load_context=load_context,
+        unit_key=unit_key,
     )
     errors: list[Diagnostic] = []
     for moduletype in selected.moduletype_defs:
         check_moduletype_identifiers(moduletype, errors)
     check_duplicate_moduletypes(selected.moduletype_defs, errors)
-    _check_numeric_literal_ranges(selected.moduletype_defs, errors)
+    errors.extend(numeric_diagnostics)
     for moduletype in selected.moduletype_defs:
         _walk_moduletype_def(moduletype, context, errors)
     return tuple(errors)

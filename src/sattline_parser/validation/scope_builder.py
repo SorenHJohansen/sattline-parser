@@ -198,12 +198,14 @@ class ScopeBuilder:
         target_view: TargetView | None = None,
         owner: str | None = None,
         origin: ScopeOrigin = ScopeOrigin.SOURCE,
+        local_declarations: tuple[Sequence[DataType], Sequence[ModuleTypeDef]] | None = None,
     ) -> None:
         self._picture = picture
         self._visible_definitions = visible_definitions
         self._target_view = target_view
         self._owner = owner
         self._origin = origin
+        self._local_declarations: tuple[Sequence[DataType], Sequence[ModuleTypeDef]] | None = local_declarations
         self._root: Scope | None = None
         self._scopes_by_id: dict[int, Scope] = {}
         self._index: Mapping[tuple[str, ...], Scope] | None = None
@@ -294,7 +296,7 @@ class ScopeBuilder:
         self._root = root_scope
         self._record_scope(picture, root_scope)
 
-        _records, moduletypes = unit_declarations(picture)
+        _records, moduletypes = self._unit_declarations()
         for moduletype in moduletypes:
             self._build_moduletype(moduletype, generated, root_scope)
         for child in picture.submodules:
@@ -322,7 +324,7 @@ class ScopeBuilder:
         picture = self._picture
         add_owner(picture)
         visit_owners(picture.submodules)
-        _records, moduletypes = unit_declarations(picture)
+        _records, moduletypes = self._unit_declarations()
         for moduletype in moduletypes:
             add_owner(moduletype)
             visit_owners(moduletype.submodules)
@@ -466,10 +468,17 @@ class ScopeBuilder:
     def _record_scope(self, node: object, scope: Scope) -> None:
         self._scopes_by_id[id(node)] = scope
 
+    def _unit_declarations(self) -> tuple[Sequence[DataType], Sequence[ModuleTypeDef]]:
+        declarations = self._local_declarations
+        if declarations is None:
+            declarations = unit_declarations(self._picture)
+            self._local_declarations = declarations
+        return declarations
+
     def _local_moduletype_map(self) -> Mapping[str, ModuleTypeDef]:
         table = self._local_moduletypes
         if table is None:
-            _records, moduletypes = unit_declarations(self._picture)
+            _records, moduletypes = self._unit_declarations()
             table = {fold_identifier(definition.name): definition for definition in moduletypes}
             self._local_moduletypes = table
         return table
