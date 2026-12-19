@@ -637,3 +637,9 @@ def test_node_span_and_name_handle_absent_or_non_matching_values() -> None:
     program = project.get("Main")
     instance = next(event.node for event in walk(program.code) if isinstance(event.node, ModuleTypeInstance))
     assert search_module._node_name(dataclasses.replace(instance, moduletype_name=invalid_value(None))) is None
+
+
+def test_deeply_nested_json_payload_is_refused_as_pattern_syntax_error() -> None:
+    nested_json = "[" * 10000 + "0" + "]" * 10000
+    with pytest.raises(PatternSyntaxError, match="nesting is too deep"):
+        parse_structural_pattern(nested_json)

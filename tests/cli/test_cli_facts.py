@@ -17,7 +17,6 @@ from sattline_parser.cli.cmds import facts as facts_cmd
 from sattline_parser.project import FACT_FAMILIES
 
 from ..project.test_facts import _MAIN_SOURCE, _OTHER_SOURCE
-from ..project.test_graphics_connections import GRAPHICS_CONNECTION_SOURCE
 from ._cli_support import PARSE_ERROR_SOURCE, write_source
 
 _FACTS_FILE = Path(facts_cmd.__file__)
@@ -78,9 +77,8 @@ def test_every_family_emits_a_schema_json_document(
     assert payload["findings"] == []
     rows = _payload_rows(payload)
     assert payload["count"] == len(rows)
+    assert rows
     assert payload["budget_exhausted"] is False
-    if family != "graphics-connections":
-        assert rows
     for row in rows:
         assert row["family"] == family
         assert row["owner"] == "MAIN"
@@ -100,13 +98,9 @@ def test_facts_text_output_for_every_family(tmp_path: Path, capsys: pytest.Captu
         assert main([*_base_args(root), "--family", family, "--of", "Main", "--limit", "1"]) == ExitCode.OK
         out = capsys.readouterr().out
         lines = out.splitlines()
-        expected_count = 0 if family == "graphics-connections" else 1
-        assert lines[0] == f"{family}: {expected_count}"
-        if expected_count == 0:
-            assert len(lines) == 1
-        else:
-            assert len(lines) == 2
-            assert "program=Main" in lines[1]
+        assert lines[0] == f"{family}: 1"
+        assert len(lines) == 2
+        assert "program=Main" in lines[1]
     assert main([*_base_args(root), "--family", "storage-inventory", "--name", "Value", "--limit", "1"]) == ExitCode.OK
     out = capsys.readouterr().out
     assert "locations" in out
@@ -564,73 +558,3 @@ def test_version_lists_facts_command_and_schema(capsys: pytest.CaptureFixture[st
     payload = _json_payload(capsys)
     assert "facts" in _list(payload["commands"])
     assert _obj(payload["schemas"])["facts"] == "sattline.v1.facts"
-
-
-def test_graphics_connections_family_json_text_and_selectors(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    root = tmp_path / "graphics_root"
-    root.mkdir()
-    write_source(root, "Main.s", GRAPHICS_CONNECTION_SOURCE)
-    assert main([*_base_args(root), "--family", "graphics-connections", "--json"]) == ExitCode.OK
-    payload = _json_payload(capsys)
-    assert payload["schema"] == "sattline.v1.facts"
-    assert payload["family"] == "graphics-connections"
-    assert payload["ok"] is True
-    assert payload["count"] == 1
-    row = _payload_rows(payload)[0]
-    assert row["kind"] == "connections"
-    assert row["owner"] == "MAIN"
-    assert row["program"] == "Main"
-    assert row["source"] == f"{root.name}/Main.s"
-    assert row["file"] == "Main.s"
-    assert row["wire_kind"] == "connection"
-    assert row["companion_record_shape"] == "unproven"
-    assert row["endpoint_instance_paths"] == [["Main", "First"], ["Main", "Second"]]
-    outcome = _obj(row["outcome"])
-    assert outcome["kind"] == "resolved"
-    assert "severity" not in row and "rule" not in row and "finding" not in row
-
-    assert (
-        main(
-            [
-                *_base_args(root),
-                "--family",
-                "graphics-connections",
-                "--of",
-                "Main",
-                "--module",
-                "Main/TypeDef:Leaf",
-                "--instance",
-                "Main/First",
-                "--name",
-                "InParam",
-                "--json",
-            ]
-        )
-        == ExitCode.OK
-    )
-    payload = _json_payload(capsys)
-    assert payload["count"] == 1
-
-    assert (
-        main([*_base_args(root), "--family", "graphics-connections", "--name", "NoSuchName", "--json"]) == ExitCode.OK
-    )
-    payload = _json_payload(capsys)
-    assert payload["ok"] is True
-    assert payload["rows"] == []
-
-    assert main([*_base_args(root), "--family", "graphics-connections"]) == ExitCode.OK
-    out = capsys.readouterr().out
-    assert out.splitlines()[0] == "graphics-connections: 1"
-    assert "program=Main" in out
-    assert "outcome=resolved/none" in out
-
-    assert (
-        main([*_base_args(root), "--family", "graphics-connections", "--of", "Missing", "--json"]) == ExitCode.FINDINGS
-    )
-    payload = _json_payload(capsys)
-    assert payload["ok"] is False
-    findings = _payload_findings(payload)
-    assert findings

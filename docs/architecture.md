@@ -273,7 +273,6 @@ The important import-direction rules:
 | `src/sattline_parser/project/ownership.py` | Shared program file, library, and source ownership convention for rows and facts | You change how project rows name source ownership |
 | `src/sattline_parser/project/validation_rows.py` | Validation row ownership projection matching inspection row file, library, and source conventions | You change validation row output |
 | `src/sattline_parser/project/facts.py` | Policy-free fact family query projection with shared outcomes and selectors | You add or change a fact query family |
-| `src/sattline_parser/project/graphics_connections.py` | Authoritative parsed source graphical connection wires and endpoint resolution | You change graphical connection facts or shape evidence |
 | `src/sattline_parser/project/contracts.py` | Per-module definition and instance contract summary over resolved project facts | You change contract summary fields or access evidence |
 | `src/sattline_parser/project/search.py` | Conservative structural pattern parser and AST search over loaded projects | You change structural pattern matching or refusals |
 | `src/sattline_parser/project/shallow.py` | Partial single-target project resolution value types and frontier facts | You change shallow result semantics |
