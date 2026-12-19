@@ -386,7 +386,7 @@ sattline facts programs/ libs/ --family parameter-bindings --formal Speed --inst
 `facts` loads the project with the same root and load flags as `project`, then
 projects one policy-free fact family. `--family` is required and accepts
 `storage-inventory`, `semantic-facts`, `journal-facts`, `event-facts`,
-`call-arguments`, and `parameter-bindings`.
+`call-arguments`, `parameter-bindings`, and `graphics-connections`.
 
 `--of NAME` restricts the query to one loaded unit. `--module PATH` filters a
 module path prefix, `--name NAME` matches under the language fold, and
@@ -409,9 +409,16 @@ families include explicit no-location rows such as
 fields. `storage-inventory` includes instances, locations, unresolved facts,
 modifiers, aliases, and `expansion-limit` rows; `parameter-bindings` exposes
 formal-level and unresolved-only binding facts; `call-arguments` includes
-instance-aware call and argument facts. `budget_exhausted` is reported for every
-family whenever a supplied `StorageBudget` truncated the underlying expansion,
-including on failure documents.
+instance-aware call and argument facts. `graphics-connections` emits one row
+per authoritative parsed source graphical wire with `points`, `polygon_type`,
+`shape_status`, `shape_outcome`, companion origin fields, and nested
+`endpoints` carrying endpoint roles, module and instance paths, targets,
+`textual_mapping_present`, `binding_supply`, and shared outcomes. The
+companion wire record shape is reported as `companion_record_shape:
+"unproven"`; `--module`, `--instance`, and `--name` also match endpoint paths
+and names. `budget_exhausted` is reported for every family whenever a supplied
+`StorageBudget` truncated the underlying expansion, including on failure
+documents.
 
 `--json` and `--jsonl` emit one document with `schema`, `mode`, `family`, `ok`,
 `counts`, `findings`, `rows`, `count`, and `budget_exhausted`. `--jsonl` emits

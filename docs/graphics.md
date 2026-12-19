@@ -361,6 +361,37 @@ class GraphicsPathRow:
     span: SourceSpan
 ```
 
+## Graphical connections
+
+Source graphics files can connect two graphics objects with a wire. Public
+format evidence and the source parser establish the authoritative shape: a
+`ConnectionNode` anchor placed on a text object or as a standalone node, and a
+`PolygonObject` whose polygon type includes `Connection`, where the wire
+endpoints lie at the node anchors. The package models each such wire as a
+`GraphicsConnectionFact` with span, points, owning companion fields, module and
+concrete instance paths, shape outcome, and start and end endpoints.
+
+Endpoints resolve through the loaded project's `ModuleTree`,
+`ExpandedModuleInstance` instances, definitions, and parameter bindings, not a
+second scope or environment resolver. Resolved, unresolved, ambiguous, and
+unproven endpoints use the shared `ResolutionOutcome` model. A resolved
+parameter endpoint records whether a textual mapping exists separately from
+whether the wire itself supplies the binding: `binding_supply` is
+`graphical-only` when no textual mapping is present and
+`graphical-and-textual` when both exist. A graphically supplied connection is
+therefore distinct from a missing textual mapping. Variables resolve without a
+parameter binding supply.
+
+A graphics companion (`.g` / `.y`) has no established wire record layout.
+`COMPANION_CONNECTION_RECORD_SHAPE` records that shape as explicitly unproven,
+and companion wire records, inspection-only scanner candidates, display text,
+raw tails, and records after lost positioning never become authoritative
+connection facts. A source `ConnectionNode` whose plain text label is not
+preserved by the parsed graphics model resolves as explicitly unproven rather
+than guessing from display text. Graphical connections are exposed through the
+`graphics-connections` project fact family (`query_graphics_connections` and
+`build_graphics_connections`).
+
 ## Model
 
 ```mermaid
@@ -462,9 +493,11 @@ node, so `sattline_parser.ast.walk` never yields one.
 
 ## What the package does not do
 
-- It does not verify that a binding's variable exists in the code picture.
+- It does not verify that a companion binding's variable exists in the code
+  picture. Only parsed source graphical connection facts resolve endpoints
+  through the loaded project.
 - It does not check that a literal asset path exists on disk.
-- It does not correlate a graphics object with a code module.
+- It does not correlate companion bindings with a code module.
 - It does not validate the UI meaning of an interactor.
 - It does not turn selector duplicates or editor limits into findings.
 - It does not render or export graphics.
@@ -490,5 +523,6 @@ companion, so a companion is never mis-reported as broken source. See
 | `tests/project/test_graphics_parsing.py` | Binding scan, messages, companion resolution |
 | `tests/project/test_graphics_records.py` | Cursor, named records, counts, targets, lost position |
 | `tests/project/test_graphics_details.py` | Binding fields, typed literals, multiline position map, module navigation resolver, module dependency facts, syntax provenance |
+| `tests/project/test_graphics_connections.py` | Authoritative source connection wires, resolved and unproven endpoints, graphical-only supply, and companion shape refusal |
 | `tests/parser/test_parser_core_graphics.py` | AST graph and interactor objects |
 | `tests/cli/test_cli_graphics.py` | CLI output and refusal rules |

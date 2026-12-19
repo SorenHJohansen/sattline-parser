@@ -211,6 +211,7 @@ def test_families_export_and_every_row_has_common_fields() -> None:
         "event-facts",
         "call-arguments",
         "parameter-bindings",
+        "graphics-connections",
     )
     assert {family.value for family in FactFamily} == set(FACT_FAMILIES)
     project = _project()
