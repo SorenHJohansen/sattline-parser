@@ -183,7 +183,12 @@ sequenceDiagram
     Note over L: phase 2: parse every planned body
     L->>X: parse(plans)
     alt workers > 1
-        X->>X: one task per plan, in workers processes
+        X->>X: parent prelookup serves AST cache hits
+        alt all plans hit
+            X->>X: return hits in plan order with no pool
+        else miss plans remain
+            X->>X: one task per miss plan, in workers processes
+        end
     else workers = 1
         X->>X: parse in this process
     end
@@ -202,8 +207,9 @@ sequenceDiagram
 
 Discovery resolves paths and reads sidecars; it never parses a body. That split
 is what makes the parse phase parallel: the whole closure is known before any
-parse starts, so a worker needs nothing but a path, and the assembled registry
-does not depend on which worker finished first.
+parse starts, so the parent can check every plan in the AST cache before a pool
+exists, and the assembled registry does not depend on which worker finished
+first.
 
 A plan is identified by its **resolved artifact identity**
 (`ArtifactIdentity`), which is the resolved code path compared by the platform's
@@ -1412,9 +1418,11 @@ disabled after construction. A project built by `from_programs` reports
 The counters describe this load. A cold load reports AST misses; a warm load of
 an unchanged tree reports AST hits and no misses. They let a consumer report
 real loading performance and verify cache integration without inspecting the
-private cache directory. A parallel load counts a worker's cache read from its
-outcome, so the snapshot covers the whole load rather than only the parent
-process.
+private cache directory. A parallel load performs the AST cache prelookup in the
+parent before any pool starts. Each plan is counted once: parent hits are served
+in order, miss plans go to workers with `lookup_cache=False` so workers skip the
+duplicate lookup, and the snapshot covers the whole load rather than only the
+parent process.
 
 ### Lookup cache
 
@@ -1542,8 +1550,13 @@ real boundary is a directory proven private to this user:
   the validated descriptor. A read with no key is a miss, so a reader never
   creates a key. Entry files and the key are created `0600`.
 
-A read-only worker handle performs the same revalidation but never prunes,
-rewrites the identity marker, touches an entry, or writes one.
+A read-only handle performs the same revalidation but never prunes, rewrites
+the identity marker, touches an entry, or writes one. The parent uses
+`FileASTCache.load_read_only` as its non-touching prelookup before a worker pool
+starts, serving every hit whose envelope, metadata, stat, and source digest
+match exactly; workers on miss tasks skip the lookup and use their read-only
+handle only to decide whether they can snapshot parsed bytes for the parent to
+cache.
 
 #### Pruning and bounds
 
@@ -1557,10 +1570,14 @@ the load path, which is the only place that decodes a payload.
 
 The least recently used entries past `MAX_AST_CACHE_ENTRIES` (1024 by default;
 the library constructor accepts `max_entries=`) are dropped as well. A
-successful load touches the entry, so eviction follows last use rather than the
-time the entry was written. The cap runs at startup and again during a run after
-`max_entries // 8` writes (capped at 64, at least 1), so a single process can
-overshoot the cap by at most that many entries; the next load starts at the cap.
+successful read/write `load` touches the entry, so eviction follows an mtime
+approximation of last use. Non-touching `load_read_only` and parent prelookups
+leave entry mtimes unchanged, so repeated parallel warm loads do not refresh
+that approximation; this deliberate tradeoff keeps parent prelookup read-only
+and avoids mtime writes on every parallel hit. The cap runs at startup and again
+during a run after `max_entries // 8` writes (capped at 64, at least 1), so a
+single process can overshoot the cap by at most that many entries; the next load
+starts at the cap.
 The full identity and vanished-source pass runs when the cache identity changes,
 because the count check only stats files.
 
@@ -1837,21 +1854,25 @@ on the worker count: discovery fixes the plan order before any parse runs.
   load is resolving is nested. Each of those parses in that process instead of
   raising. The fallback logs one warning per load, not one per body, so a run
   that silently lost its parallelism does not look like a clean parallel load.
-- A worker reads the AST cache but never writes it: the parent owns every
-  write, so the per-user key and the entry signatures stay single-process, and
-  the parent stores a worker's body only under the source snapshot the worker
-  read. A cached body still crosses the pipe to the parent, which is why a warm
-  cache and `workers` do not multiply.
+- Before starting a pool, the parent performs a non-touching AST cache prelookup
+  for every plan. An all-hit load serves the ASTs in the parent, starts no pool,
+  and transfers no AST over a pipe. A mixed load sends only the miss plans to
+  workers, and each worker sets `lookup_cache=False` so it skips a duplicate
+  lookup while still computing the source snapshot from the parsed bytes when
+  caching is enabled. The parent owns every write, so the per-user key and entry
+  signatures stay single-process.
 - If a pool cannot be created (a restricted sandbox, a bootstrap failure), the
-  load logs and parses in this process rather than failing.
+  load logs and parses the missed plans in this process, retaining any
+  parent-served hits and counters rather than failing.
 - A worker that dies mid-load, for example under memory pressure, breaks the
-  pool. The load logs that at warning level and reparses the closure in the
-  parent instead of failing, because parsing is the load rather than an
-  optimisation. The warning names the pool failure, so a run that silently lost
-  its parallelism does not look like a clean parallel load.
-- `workers > 1` and a warm cache do not add up: the parent must still receive
-  every AST from a child. Use the cache for repeated loads and `workers` for a
-  cold one.
+  pool. The load logs that at warning level and reparses the missed plans in the
+  parent while retaining parent-served hits, instead of failing, because parsing
+  is the load rather than an optimisation. The warning names the pool failure,
+  so a run that silently lost its parallelism does not look like a clean
+  parallel load.
+- An all-hit warm load with `workers > 1` starts no pool and matches serial
+  order, outcomes, and `CacheInfo`. A mixed load sends only miss plans to the
+  pool; a cold load pays pool startup plus parsing for every plan.
 
 ## Tests that pin the project layer
 
@@ -1862,6 +1883,7 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | `tests/project/test_resolution.py` | Ordered definition selection and direct visibility, including the `PRIVATE_` marker |
 | `tests/project/test_formats.py` | Extension selection and companion pairing |
 | `tests/project/test_loader.py` | Recursive loading and post-order |
+| `tests/project/test_executor_parent_hits.py` | Parent-side parallel AST hits, miss-only worker dispatch, counters, debug replay, and fallbacks |
 | `tests/project/test_load_many.py` | Partial-success multi-target loading and shared closures |
 | `tests/project/test_shallow_load.py` | Shallow single-target resolution, frontier unresolved facts, and partial invariants |
 | `tests/project/test_index.py` | Definitions and usages across a loaded project |

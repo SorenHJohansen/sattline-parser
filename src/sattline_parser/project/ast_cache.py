@@ -751,9 +751,11 @@ class FileASTCache:
         """Drop the least recently used entries past the configured cap.
 
         Only the file names and their mtimes are read, so the cap can run on
-        every startup without decoding the whole cache. A successful load
-        touches the entry, so the mtime approximates last use rather than the
-        time the entry was written.
+        every startup without decoding the whole cache. A successful read/write
+        ``load`` touches the entry, so its mtime approximates last use rather
+        than write time. Read-only ``load_read_only`` and parent prelookups do
+        not touch entries, so repeated parallel warm loads do not refresh the
+        approximation.
         """
         directory = self._directory
         if not self._enabled or self._read_only or directory is None:
@@ -830,6 +832,16 @@ class FileASTCache:
         """The absolute entry path, for a caller that inspects the cache."""
         return self.cache_dir / self._entry_name(code_path, mode)
 
+    def _load_counted(self, code_path: Path, mode: str, *, touch: bool) -> BasePicture | None:
+        if not self._enabled:
+            return None
+        ast = self._load_entry(code_path, mode, touch=touch)
+        if ast is None:
+            self._misses += 1
+        else:
+            self._hits += 1
+        return ast
+
     def load(self, code_path: Path, mode: str) -> BasePicture | None:
         """Return the cached AST for ``code_path``/``mode``, or ``None``.
 
@@ -839,14 +851,17 @@ class FileASTCache:
         disabled cache always returns ``None``. A usable handle counts every
         attempted read as a hit or a miss for :attr:`hits` and :attr:`misses`.
         """
-        if not self._enabled:
-            return None
-        ast = self._load_entry(code_path, mode)
-        if ast is None:
-            self._misses += 1
-        else:
-            self._hits += 1
-        return ast
+        return self._load_counted(code_path, mode, touch=True)
+
+    def load_read_only(self, code_path: Path, mode: str) -> BasePicture | None:
+        """Return the cached AST without touching the entry or writing anything.
+
+        Uses the same signed-envelope, metadata, and source digest validation as
+        :meth:`load`, and counts the attempt the same way, but leaves the entry's
+        mtime untouched. The parent pre-lookup uses it to decide whether a worker
+        pool is needed without changing cache maintenance state.
+        """
+        return self._load_counted(code_path, mode, touch=False)
 
     def _meta_is_current(self, meta: dict[object, object], code_path: Path, mode: str) -> bool:
         if meta.get("path") != _code_path_key(code_path):
@@ -868,7 +883,7 @@ class FileASTCache:
             digest=meta.get("sha256"),
         )
 
-    def _load_entry(self, code_path: Path, mode: str) -> BasePicture | None:
+    def _load_entry(self, code_path: Path, mode: str, *, touch: bool = True) -> BasePicture | None:
         directory = self._ready_directory()
         if directory is None:
             return None
@@ -907,10 +922,10 @@ class FileASTCache:
             return None
         if not isinstance(ast, BasePicture):
             return None
-        if not self._read_only:
+        if touch and not self._read_only:
             # Touch on a hit so the entry cap approximates least-recently-used
             # eviction instead of dropping whichever entry was written first. A
-            # worker leaves the cache untouched, so its mtimes stay the parent's.
+            # worker or read-only pre-lookup leaves the cache untouched.
             directory.touch(name)
         return ast
 

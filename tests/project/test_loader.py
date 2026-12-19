@@ -629,7 +629,7 @@ def test_parse_code_file_reports_an_unreadable_body(tmp_path: Path) -> None:
     code_path = tmp_path / "Main.s"
     code_path.chmod(0)
 
-    outcome = parse_code_file((str(code_path), "draft", None, False, False))
+    outcome = parse_code_file((str(code_path), "draft", None, False, False, True))
 
     assert outcome.ast is None
     assert outcome.failure_record is not None
@@ -1411,7 +1411,7 @@ def test_parse_code_file_reads_but_never_writes_the_ast_cache(tmp_path: Path) ->
     """A worker reads the cache and leaves every write to the parent."""
     code = write_file(tmp_path, "Cached.s", _CODE)
     cache_dir = tmp_path / "cache"
-    task = (str(code), LoadMode.DRAFT.value, str(cache_dir), True, False)
+    task = (str(code), LoadMode.DRAFT.value, str(cache_dir), True, False, True)
 
     first = parse_code_file(task)
     second = parse_code_file(task)
@@ -1451,7 +1451,7 @@ def _ast_cache_snapshot(root: Path) -> dict[str, tuple[bytes | None, int]]:
 
 
 def test_a_warm_parallel_load_leaves_the_ast_cache_untouched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Workers must not prune, rewrite the marker, or move an entry's mtime."""
+    """An all-hit parallel load serves from the parent and starts no workers."""
     write_file(tmp_path, "Lib.s", _CODE)
     write_file(tmp_path, "Main.s", _CODE)
     write_file(tmp_path, "Main.l", "Lib\n")
@@ -1465,15 +1465,16 @@ def test_a_warm_parallel_load_leaves_the_ast_cache_untouched(tmp_path: Path, mon
     project = _load(tmp_path, workers=2, cache_dir=cache_dir)
 
     assert tuple(project.programs()) == ("lib", "main")
-    # The parallel load must really use the pool, so the workers read the cache.
-    assert sorted(Path(path).name for path in dispatched) == ["Lib.s", "Main.s"]
+    # Every plan is served by the parent, so no prompt workers are started and
+    # no entry is touched, pruned, or rewritten.
+    assert dispatched == []
     assert _ast_cache_snapshot(ast_dir) == before
 
 
 def test_parse_code_file_reports_a_parse_failure_as_text(tmp_path: Path) -> None:
     code = write_file(tmp_path, "Broken.s", _BROKEN)
 
-    outcome = parse_code_file((str(code), LoadMode.DRAFT.value, None, True, False))
+    outcome = parse_code_file((str(code), LoadMode.DRAFT.value, None, True, False, True))
 
     assert outcome.ast is None
     assert outcome.failure
@@ -1482,7 +1483,7 @@ def test_parse_code_file_reports_a_parse_failure_as_text(tmp_path: Path) -> None
 def test_a_worker_returns_one_parser_message_per_file_under_debug(tmp_path: Path) -> None:
     code = write_file(tmp_path, "Main.s", _CODE)
 
-    outcome = parse_code_file((str(code), LoadMode.DRAFT.value, None, True, True))
+    outcome = parse_code_file((str(code), LoadMode.DRAFT.value, None, True, True, True))
 
     assert outcome.debug[0] == f"Parsing: {code}"
     assert "Parse OK, transforming with SLTransformer" in outcome.debug
@@ -1504,7 +1505,7 @@ def test_a_decode_failure_record_keeps_a_bounded_buffer(tmp_path: Path) -> None:
     raw = b"a" * (256 * 1024) + b"\x81"
     code.write_bytes(raw)
 
-    outcome = parse_code_file((str(code), LoadMode.DRAFT.value, None, False, False))
+    outcome = parse_code_file((str(code), LoadMode.DRAFT.value, None, False, False, True))
 
     record = outcome.failure_record
     assert record is not None
@@ -1522,7 +1523,7 @@ def test_a_decode_failure_record_keeps_a_bounded_buffer(tmp_path: Path) -> None:
 def test_a_failure_source_line_is_bounded(tmp_path: Path) -> None:
     code = write_file(tmp_path, "Long.s", "x" * (MAX_FAILURE_SOURCE_LINE * 4))
 
-    outcome = parse_code_file((str(code), LoadMode.DRAFT.value, None, False, False))
+    outcome = parse_code_file((str(code), LoadMode.DRAFT.value, None, False, False, True))
 
     assert outcome.failure_record is not None
     assert outcome.failure_record.line == 1
@@ -1545,7 +1546,7 @@ def test_a_worker_cache_hit_reports_its_debug_message(tmp_path: Path) -> None:
         code, LoadMode.DRAFT.value, parse_source_file(code), snapshot=source_snapshot(code)
     )
 
-    outcome = parse_code_file((str(code), LoadMode.DRAFT.value, str(cache_dir), True, True))
+    outcome = parse_code_file((str(code), LoadMode.DRAFT.value, str(cache_dir), True, True, True))
 
     assert outcome.cached
     assert outcome.debug == (f"Using cached AST for: {code}",)
@@ -1562,7 +1563,7 @@ def test_parse_code_file_serves_a_warm_entry_without_reparsing(tmp_path: Path, m
         raise AssertionError("a warm entry must not be reparsed")
 
     monkeypatch.setattr(executor_module, "parse_source_bytes", refuse)
-    outcome = parse_code_file((str(code), LoadMode.DRAFT.value, str(cache_dir), True, False))
+    outcome = parse_code_file((str(code), LoadMode.DRAFT.value, str(cache_dir), True, False, True))
 
     assert outcome.ast is not None
     assert outcome.cached
@@ -1645,7 +1646,7 @@ def test_parse_code_file_returns_a_cached_body_without_parsing(tmp_path: Path, m
         raise AssertionError("a cached body must not be parsed again")
 
     monkeypatch.setattr(executor_module, "parse_source_bytes", no_parse)
-    outcome = parse_code_file((str(code), LoadMode.DRAFT.value, str(cache_dir), True, False))
+    outcome = parse_code_file((str(code), LoadMode.DRAFT.value, str(cache_dir), True, False, True))
 
     assert outcome.ast is not None and outcome.failure is None
 
@@ -1852,7 +1853,7 @@ def test_a_worker_without_a_cache_never_hashes_the_source(tmp_path: Path, monkey
     code = write_file(tmp_path, "Main.s", _CODE)
     monkeypatch.setattr(executor_module, "source_snapshot", _refuse_snapshot)
 
-    outcome = parse_code_file((str(code), LoadMode.DRAFT.value, None, False, False))
+    outcome = parse_code_file((str(code), LoadMode.DRAFT.value, None, False, False, True))
 
     assert outcome.ast is not None
     assert outcome.snapshot is None
@@ -1866,7 +1867,7 @@ def test_a_worker_with_a_disabled_cache_never_hashes_the_source(
     blocker.write_text("not a directory", encoding="utf-8")
     monkeypatch.setattr(executor_module, "source_snapshot", _refuse_snapshot)
 
-    outcome = parse_code_file((str(code), LoadMode.DRAFT.value, str(blocker), False, False))
+    outcome = parse_code_file((str(code), LoadMode.DRAFT.value, str(blocker), False, False, True))
 
     assert outcome.ast is not None
     assert outcome.snapshot is None
@@ -2113,7 +2114,7 @@ def test_a_debug_load_reports_companion_parsing(tmp_path: Path) -> None:
 def test_the_worker_entry_point_defaults_to_the_package_parser(tmp_path: Path) -> None:
     code = write_file(tmp_path, "Main.s", _CODE)
 
-    outcome = executor_module.parse_code_file((str(code), LoadMode.DRAFT.value, None, False, False))
+    outcome = executor_module.parse_code_file((str(code), LoadMode.DRAFT.value, None, False, False, True))
 
     assert outcome.ast is not None
     assert outcome.failure is None

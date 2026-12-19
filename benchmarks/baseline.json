@@ -16,9 +16,9 @@
       "machine": "x86_64",
       "node": "kontorpc",
       "processor": "",
-      "release": "7.3.6-17-omarchy",
+      "release": "7.3.8-4-omarchy",
       "system": "Linux",
-      "version": "#1 SMP PREEMPT_DYNAMIC Wed, 09 Dec 2026 04:34:39 +0000"
+      "version": "#1 SMP PREEMPT_DYNAMIC Fri, 18 Dec 2026 14:59:19 +0000"
     },
     "plugins": {
       "contextual_lexer": "sattline_parser.grammar.sattline_lexer.SattLineLexer",
@@ -82,7 +82,7 @@
         "ratio": 1.15
       },
       "unit": "bytes",
-      "value": 12908
+      "value": 4669
     },
     "ast_cache.payload_bytes": {
       "budget": {
@@ -91,7 +91,7 @@
         "ratio": 1.15
       },
       "unit": "bytes",
-      "value": 12286
+      "value": 4049
     },
     "cli.import.command_module_count": {
       "budget": {
@@ -100,7 +100,7 @@
         "ratio": 1.0
       },
       "unit": "imports",
-      "value": 13
+      "value": 0
     },
     "cli.import.module_count": {
       "budget": {
@@ -109,7 +109,7 @@
         "ratio": 1.0
       },
       "unit": "imports",
-      "value": 130
+      "value": 7
     },
     "cli.import.project_module_count": {
       "budget": {
@@ -118,7 +118,7 @@
         "ratio": 1.0
       },
       "unit": "imports",
-      "value": 35
+      "value": 0
     },
     "cli.version.command_module_count": {
       "budget": {
@@ -127,7 +127,7 @@
         "ratio": 1.0
       },
       "unit": "imports",
-      "value": 13
+      "value": 2
     },
     "cli.version.module_count": {
       "budget": {
@@ -136,7 +136,7 @@
         "ratio": 1.0
       },
       "unit": "imports",
-      "value": 130
+      "value": 9
     },
     "cli.version.project_module_count": {
       "budget": {
@@ -145,7 +145,7 @@
         "ratio": 1.0
       },
       "unit": "imports",
-      "value": 35
+      "value": 0
     },
     "fresh_process.scanner_configurations": {
       "budget": {
@@ -154,7 +154,7 @@
         "ratio": 1.0
       },
       "unit": "scanners",
-      "value": 274
+      "value": 164
     },
     "fresh_process.scanner_state_entries": {
       "budget": {
@@ -172,7 +172,7 @@
         "ratio": 1.0
       },
       "unit": "scanners",
-      "value": 42
+      "value": 39
     },
     "json_output.cli_output_bytes": {
       "budget": {
@@ -190,7 +190,7 @@
         "ratio": 1.15
       },
       "unit": "bytes",
-      "value": 1332599
+      "value": 856407
     },
     "json_output.public_output_bytes": {
       "budget": {
@@ -208,7 +208,7 @@
         "ratio": 1.15
       },
       "unit": "bytes",
-      "value": 895340
+      "value": 895820
     }
   },
   "schema_version": 1,
@@ -220,7 +220,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.28450743700159364
+      "value": 0.035377393000089796
     },
     "benchmarks/test_bench_fresh_process.py::test_bench_fresh_process_first_parse_cold_parser_cache": {
       "budget": {
@@ -229,7 +229,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 1.0544554429980053
+      "value": 0.656467935999899
     },
     "benchmarks/test_bench_fresh_process.py::test_bench_fresh_process_first_parse_warm_parser_cache": {
       "budget": {
@@ -238,7 +238,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.5204277919983724
+      "value": 0.22356198000125005
     },
     "benchmarks/test_bench_introspection.py::test_bench_resolved_index_build": {
       "budget": {
@@ -247,7 +247,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 7.692500003031455e-05
+      "value": 8.246499965025578e-05
     },
     "benchmarks/test_bench_introspection.py::test_bench_resolved_index_build_once_identity": {
       "budget": {
@@ -256,7 +256,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 6.712998583680019e-08
+      "value": 6.801999916206114e-08
     },
     "benchmarks/test_bench_introspection.py::test_bench_resolved_index_queries": {
       "budget": {
@@ -265,7 +265,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 4.042000000481494e-06
+      "value": 4.0229997466667555e-06
     },
     "benchmarks/test_bench_parse.py::test_bench_parse_and_validate": {
       "budget": {
@@ -274,7 +274,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.13008894950144168
+      "value": 0.14341114800117793
     },
     "benchmarks/test_bench_parse.py::test_bench_parse_source_text": {
       "budget": {
@@ -283,7 +283,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.11087812900041172
+      "value": 0.15748304649969214
     },
     "benchmarks/test_bench_parse.py::test_bench_walk": {
       "budget": {
@@ -292,7 +292,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.012692946998868138
+      "value": 0.012622201000340283
     },
     "benchmarks/test_bench_project.py::test_bench_project_load_cold_ast_cache": {
       "budget": {
@@ -301,7 +301,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.007664347000172711
+      "value": 0.007370265000645304
     },
     "benchmarks/test_bench_project.py::test_bench_project_load_deep_chain": {
       "budget": {
@@ -310,7 +310,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.01428605500041158
+      "value": 0.014554919500369579
     },
     "benchmarks/test_bench_project.py::test_bench_project_load_diamond": {
       "budget": {
@@ -319,7 +319,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.005012880499634775
+      "value": 0.005129334000230301
     },
     "benchmarks/test_bench_project.py::test_bench_project_load_moduletype_graph": {
       "budget": {
@@ -328,7 +328,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.04224568999779876
+      "value": 0.046588409999458236
     },
     "benchmarks/test_bench_project.py::test_bench_project_load_uncached": {
       "budget": {
@@ -337,7 +337,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.005071866999060148
+      "value": 0.005169299998669885
     },
     "benchmarks/test_bench_project.py::test_bench_project_load_warm_ast_cache": {
       "budget": {
@@ -346,7 +346,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.0047147730001597665
+      "value": 0.004818221500499931
     },
     "benchmarks/test_bench_project.py::test_bench_project_load_wide_graph": {
       "budget": {
@@ -355,7 +355,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.040039093501036405
+      "value": 0.04135366700029408
     },
     "benchmarks/test_bench_synthetic.py::test_bench_ast_cache_decode": {
       "budget": {
@@ -364,7 +364,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.00048222600162262097
+      "value": 0.0012138509991928004
     },
     "benchmarks/test_bench_synthetic.py::test_bench_ast_cache_encode": {
       "budget": {
@@ -373,7 +373,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.0004031910011690343
+      "value": 0.0009855759990387014
     },
     "benchmarks/test_bench_synthetic.py::test_bench_large_json_encode": {
       "budget": {
@@ -382,7 +382,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.005894099002034636
+      "value": 0.005879511000784987
     },
     "benchmarks/test_bench_synthetic.py::test_bench_synthetic_parse": {
       "budget": {
@@ -391,7 +391,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.0076118730030430015
+      "value": 0.006477013500443718
     },
     "benchmarks/test_bench_synthetic.py::test_bench_synthetic_parse_and_validate": {
       "budget": {
@@ -400,7 +400,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.009637197999836644
+      "value": 0.008137123000778956
     },
     "benchmarks/test_bench_synthetic.py::test_bench_synthetic_walk": {
       "budget": {
@@ -409,7 +409,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.0006105075008235872
+      "value": 0.0006134080012998311
     },
     "benchmarks/test_bench_synthetic.py::test_bench_validate_large_unit": {
       "budget": {
@@ -418,7 +418,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.0019907489986508153
+      "value": 0.0016269969992208644
     },
     "benchmarks/test_bench_workflow.py::test_bench_parse_large_distribution_companion": {
       "budget": {
@@ -427,7 +427,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.00618690749979578
+      "value": 0.005871625000509084
     },
     "benchmarks/test_bench_workflow.py::test_bench_parse_large_graphics_companion": {
       "budget": {
@@ -436,7 +436,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.013000853497942444
+      "value": 0.014442288000282133
     },
     "benchmarks/test_bench_workflow.py::test_bench_project_alias_chain": {
       "budget": {
@@ -445,7 +445,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.005845802999829175
+      "value": 0.006472741000834503
     },
     "benchmarks/test_bench_workflow.py::test_bench_project_full_validation_load": {
       "budget": {
@@ -454,7 +454,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.027971376501227496
+      "value": 0.02836623100029101
     },
     "benchmarks/test_bench_workflow.py::test_bench_project_load_large_companions": {
       "budget": {
@@ -463,7 +463,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.024495433000993216
+      "value": 0.02400843849954981
     },
     "benchmarks/test_bench_workflow.py::test_bench_project_repeated_instances": {
       "budget": {
@@ -472,7 +472,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.003395541996724205
+      "value": 0.003923738000594312
     },
     "benchmarks/test_bench_workflow.py::test_bench_project_serial_all_hit_load": {
       "budget": {
@@ -481,7 +481,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.005957669996860204
+      "value": 0.0067662550009117695
     },
     "benchmarks/test_bench_workflow.py::test_bench_project_serial_mixed_load": {
       "budget": {
@@ -490,7 +490,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 0.011300356996798655
+      "value": 0.012820526000723476
     },
     "benchmarks/test_bench_workflow.py::test_bench_project_worker_all_hit_load": {
       "budget": {
@@ -499,7 +499,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 2.2736995380000735
+      "value": 0.007225311999718542
     },
     "benchmarks/test_bench_workflow.py::test_bench_project_worker_mixed_load": {
       "budget": {
@@ -508,7 +508,7 @@
         "ratio": 3.0
       },
       "unit": "seconds",
-      "value": 2.138646865998453
+      "value": 0.40374133300065296
     }
   }
 }

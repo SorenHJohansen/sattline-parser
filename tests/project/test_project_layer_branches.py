@@ -178,7 +178,7 @@ def test_parse_code_file_uses_an_explicit_parser_and_snapshot(tmp_path: Path) ->
     code_path = _write_code(tmp_path)
 
     outcome = parse_code_file(
-        (str(code_path), LoadMode.DRAFT.value, None, False, False),
+        (str(code_path), LoadMode.DRAFT.value, None, False, False, True),
         parse_bytes=parse_source_bytes,
         snapshot=source_snapshot,
     )
@@ -195,7 +195,7 @@ def test_parse_code_file_misses_an_enabled_worker_cache(tmp_path: Path, monkeypa
     parent = FileASTCache(cache_root)
     assert parent.enabled
 
-    outcome = parse_code_file((str(code_path), LoadMode.DRAFT.value, str(cache_root), False, False))
+    outcome = parse_code_file((str(code_path), LoadMode.DRAFT.value, str(cache_root), False, False, True))
 
     assert outcome.ast is not None
     assert not outcome.cached

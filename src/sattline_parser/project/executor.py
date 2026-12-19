@@ -14,7 +14,7 @@ from __future__ import annotations
 import contextlib
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
@@ -291,8 +291,11 @@ def _worker_cache(cache_text: str) -> FileASTCache:
 
 
 #: One worker task: code path, mode, cache directory (or ``None``), the parser
-#: log choice, and whether the parent wants the worker's debug messages.
-ParseTask = tuple[str, str, str | None, bool, bool]
+#: log choice, whether the parent wants the worker's debug messages, and whether
+#: the worker performs a cache read before parsing. The parent sets the last flag
+#: false for a plan it already missed, because a worker must not duplicate the
+#: lookup while still computing the source snapshot when the cache is enabled.
+ParseTask = tuple[str, str, str | None, bool, bool, bool]
 
 
 def parse_code_file(
@@ -307,8 +310,10 @@ def parse_code_file(
     touch the loader or its registry. It reads the AST cache through a read-only
     handle and never writes it: the parent owns every write, so the per-user
     cache key is created and the entries are signed by a single process, and a
-    worker neither prunes an entry nor moves its mtime. A failure comes back as
-    text, because the error type and wording depend on the dependency edge and
+    worker neither prunes an entry nor moves its mtime. A task whose parent
+    already missed the cache skips its own lookup and still computes the source
+    snapshot from the parsed bytes when caching is enabled. A failure comes back
+    as text, because the error type and wording depend on the dependency edge and
     the parent owns both. ``log_failures`` mirrors the parent's choice: a plain
     load keeps stderr for the structured finding, and ``--debug`` keeps the
     parser traceback. ``collect_debug`` asks for the parser's progress messages,
@@ -319,22 +324,26 @@ def parse_code_file(
         parse_bytes = parse_source_bytes
     if snapshot is None:
         snapshot = source_snapshot
-    code_text, mode, cache_text, log_failures, collect_debug = task
+    code_text, mode, cache_text, log_failures, collect_debug, lookup_cache = task
     code_path = Path(code_text)
     messages: list[str] = []
     cache = _worker_cache(cache_text) if cache_text is not None else None
-    cache_attempted = cache is not None and cache.enabled
-    if cache is not None and cache.enabled:
-        cached = cache.load(code_path, mode)
-        if cached is not None:
-            if collect_debug:
-                _append_bounded_debug(messages, f"Using cached AST for: {code_path}")
-            return ParseOutcome(
-                ast=cached,
-                cached=True,
-                debug=tuple(messages),
-                cache_attempted=True,
-            )
+    cache_enabled = False
+    cache_attempted = False
+    if cache is not None:
+        cache_enabled = cache.enabled
+        if cache_enabled and lookup_cache:
+            cache_attempted = True
+            cached = cache.load(code_path, mode)
+            if cached is not None:
+                if collect_debug:
+                    _append_bounded_debug(messages, f"Using cached AST for: {code_path}")
+                return ParseOutcome(
+                    ast=cached,
+                    cached=True,
+                    debug=tuple(messages),
+                    cache_attempted=True,
+                )
     try:
         raw_bytes = code_path.read_bytes()
     except OSError as exc:
@@ -369,7 +378,7 @@ def parse_code_file(
     # A worker hashes only when its own read-only handle is usable. A body with
     # no snapshot is not stored by the parent, so an unavailable worker cache
     # costs no SHA-256 pass, and a failed parse above never reaches this point.
-    source_revision = snapshot(code_path, raw_bytes) if cache is not None and cache.enabled else None
+    source_revision = snapshot(code_path, raw_bytes) if cache_enabled else None
     return ParseOutcome(
         ast=picture,
         snapshot=source_revision,
@@ -443,11 +452,15 @@ class ParseExecutor:
         self._nested = nested
         #: Plan key -> the parsed body or the failure that stopped it.
         self.outcomes: dict[str, ParseOutcome] = {}
-        #: AST-cache reads this load attempted. In-process reads are counted by
-        #: ``_load_ast``; a worker's own read is counted from its outcome after
-        #: the pool returns, because its counters live in another process.
+        #: AST-cache reads this load attempted. The parent pre-looks every plan
+        #: in parallel loads, and the in-process path counts its own reads;
+        #: workers skip a duplicate lookup and report no attempt for a known miss.
         self.ast_hits = 0
         self.ast_misses = 0
+        #: Plan keys whose AST-cache lookup the parent already missed. A fallback
+        #: parse in this process skips the duplicate lookup and does not count
+        #: the same miss twice.
+        self._parent_missed_keys: set[str] = set()
 
     def _dbg(self, message: str) -> None:
         if self._debug is not None:
@@ -455,6 +468,7 @@ class ParseExecutor:
 
     def parse(self, plans: Sequence[Plan]) -> dict[str, ParseOutcome]:
         """Parse *plans* and return their outcomes, keyed by plan key."""
+        self._parent_missed_keys.clear()
         self._parse_planned(plans)
         return self.outcomes
 
@@ -485,17 +499,42 @@ class ParseExecutor:
                 self.outcomes[plan.key] = self._parse_in_process(plan)
             return
 
-        # Only pass the cache to workers when this parent's handle is enabled.
-        # A disabled parent must not have workers read cache entries the parent
-        # itself refuses, and each worker reports whether it actually attempted
-        # a cache read so the parent's counters stay honest.
+        hits, misses = self._lookup_parent_plans(plans)
+        if not misses:
+            for plan in plans:
+                self._store_outcome(plan, hits[plan.key], save=False)
+            return
+        self._parse_misses_in_pool(plans, misses, hits)
+
+    def _lookup_parent_plans(self, plans: Sequence[Plan]) -> tuple[dict[str, ParseOutcome], list[Plan]]:
+        """Serve parent-side cache hits and collect the plans that missed."""
+        hits: dict[str, ParseOutcome] = {}
+        misses: list[Plan] = []
+        for plan in plans:
+            hit = self._parent_cache_hit(plan)
+            if hit is not None:
+                hits[plan.key] = hit
+            else:
+                misses.append(plan)
+        self._parent_missed_keys.update(plan.key for plan in misses)
+        return hits, misses
+
+    def _parse_misses_in_pool(
+        self, plans: Sequence[Plan], misses: Sequence[Plan], hits: Mapping[str, ParseOutcome]
+    ) -> None:
+        """Parse only parent-missed plans in a worker pool."""
+        # Only pass the cache directory to workers when this parent's handle is
+        # enabled. A disabled parent must not have workers read cache entries the
+        # parent itself refuses. Workers only receive plans the parent missed and
+        # skip their own duplicate lookup; the directory is still passed so they
+        # can compute the source snapshot from the bytes they parsed.
         cache_text = None
         if self._secure_cache_dir is not None and self._ast_cache is not None and self._ast_cache.enabled:
             cache_text = str(self._secure_cache_dir)
         collect_debug = self._debug is not None
         tasks = [
-            (str(plan.artifact.code_path), self._mode.value, cache_text, self._log_failures, collect_debug)
-            for plan in plans
+            (str(plan.artifact.code_path), self._mode.value, cache_text, self._log_failures, collect_debug, False)
+            for plan in misses
         ]
         workers = min(self._workers, len(tasks))
         self._dbg(f"Parsing {len(tasks)} bodies in {workers} processes")
@@ -514,11 +553,10 @@ class ParseExecutor:
             _LOGGER.warning(
                 "worker pool unavailable (%s); parsing %d bodies in this process instead",
                 exc,
-                len(plans),
+                len(misses),
             )
             self._dbg(f"Parallel parsing unavailable ({exc}); parsing in this process")
-            for plan in plans:
-                self.outcomes[plan.key] = self._parse_in_process(plan)
+            self._fallback_with_hits(plans, hits)
             return
         try:
             outcomes = list(pool.map(parse_code_file, tasks, chunksize=1))
@@ -535,11 +573,10 @@ class ParseExecutor:
                 "'if __name__ == \"__main__\"' guard, worker startup re-imports it; "
                 "parsing %d bodies in this process instead",
                 exc,
-                len(plans),
+                len(misses),
             )
             self._dbg(f"Worker pool failed ({exc}); parsing in this process")
-            for plan in plans:
-                self.outcomes[plan.key] = self._parse_in_process(plan)
+            self._fallback_with_hits(plans, hits)
             return
         except BaseException:
             # Interrupt: cancel queued bodies, then terminate workers that are
@@ -550,16 +587,50 @@ class ParseExecutor:
             raise
         else:
             pool.shutdown(wait=True)
-        for plan, outcome in zip(plans, outcomes, strict=True):
-            for message in outcome.debug:
-                self._dbg(message)
-            self.outcomes[plan.key] = outcome
-            if self._ast_cache is not None and self._ast_cache.enabled:
-                if outcome.cached:
-                    self.ast_hits += 1
-                elif outcome.cache_attempted:
-                    self.ast_misses += 1
+        miss_outcomes = {plan.key: outcome for plan, outcome in zip(misses, outcomes, strict=True)}
+        for plan in plans:
+            hit = hits.get(plan.key)
+            if hit is not None:
+                self._store_outcome(plan, hit, save=False)
+            else:
+                self._store_outcome(plan, miss_outcomes[plan.key], save=True)
+
+    def _parent_cache_hit(self, plan: Plan) -> ParseOutcome | None:
+        """Serve one plan from the parent's AST cache, or record a miss.
+
+        The pre-lookup uses the cache's non-touching read: validation is the same
+        signed-envelope and source digest check as a serial hit, counters match
+        serial behavior, and cache maintenance state stays untouched.
+        """
+        cache = self._ast_cache
+        if cache is None or not cache.enabled:
+            return None
+        code_path = plan.artifact.code_path
+        cached = cache.load_read_only(code_path, self._mode.value)
+        if cached is None:
+            self.ast_misses += 1
+            return None
+        self.ast_hits += 1
+        message = f"Using cached AST for: {code_path}"
+        debug = (message,) if self._debug is not None else ()
+        return ParseOutcome(ast=cached, cached=True, debug=debug)
+
+    def _store_outcome(self, plan: Plan, outcome: ParseOutcome, *, save: bool) -> None:
+        """Replay debug messages, record one outcome, and optionally store it."""
+        for message in outcome.debug:
+            self._dbg(message)
+        self.outcomes[plan.key] = outcome
+        if save:
             self._save_cached(plan, outcome)
+
+    def _fallback_with_hits(self, plans: Sequence[Plan], hits: Mapping[str, ParseOutcome]) -> None:
+        """Parse missed plans in this process while keeping served hits in order."""
+        for plan in plans:
+            hit = hits.get(plan.key)
+            if hit is not None:
+                self._store_outcome(plan, hit, save=False)
+            else:
+                self.outcomes[plan.key] = self._parse_in_process(plan)
 
     def _parse_in_process(self, plan: Plan) -> ParseOutcome:
         """Parse one plan through the executor's own cache, parser, and errors."""
@@ -567,7 +638,12 @@ class ParseExecutor:
         program_name = plan.declared_by if plan.declared_by is not None else plan.name
         dependency = None if plan.declared_by is None else plan.name
         try:
-            ast = self._load_ast(artifact.code_path, program_name=program_name, dependency=dependency)
+            ast = self._load_ast(
+                artifact.code_path,
+                program_name=program_name,
+                dependency=dependency,
+                skip_cache_lookup=plan.key in self._parent_missed_keys,
+            )
         except ProjectLoadError as exc:
             # ``_load_ast`` wraps the parser exception in a load error for its
             # other callers. Keep the parser exception itself as the cause, so
@@ -606,9 +682,16 @@ class ParseExecutor:
             # successful parse into a load failure.
             self._dbg(f"Cache write failed for {code_path}: {exc}")
 
-    def _load_ast(self, code_path: Path, *, program_name: str, dependency: str | None) -> BasePicture:
+    def _load_ast(
+        self,
+        code_path: Path,
+        *,
+        program_name: str,
+        dependency: str | None,
+        skip_cache_lookup: bool = False,
+    ) -> BasePicture:
         cache = self._ast_cache
-        if cache is not None and cache.enabled:
+        if cache is not None and cache.enabled and not skip_cache_lookup:
             cached = cache.load(code_path, self._mode.value)
             if cached is not None:
                 self.ast_hits += 1

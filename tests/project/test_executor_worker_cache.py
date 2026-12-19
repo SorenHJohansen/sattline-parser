@@ -128,11 +128,11 @@ def test_worker_outcomes_report_cache_attempts(tmp_path: Path) -> None:
     code.write_text(_CODE, encoding="utf-8")
     cache_root = tmp_path / "cache"
     assert FileASTCache(cache_root).enabled
-    cold = parse_code_file((str(code), LoadMode.DRAFT.value, str(cache_root), False, False))
+    cold = parse_code_file((str(code), LoadMode.DRAFT.value, str(cache_root), False, False, True))
     assert cold.cache_attempted
     assert not cold.cached
 
-    task = (str(code), LoadMode.DRAFT.value, str(cache_root), False, False)
+    task = (str(code), LoadMode.DRAFT.value, str(cache_root), False, False, True)
     parsed = parse_code_file(task)
     assert parsed.ast is not None
     cache = FileASTCache(cache_root)
@@ -232,7 +232,7 @@ def test_failure_records_bound_messages_and_token_values(tmp_path: Path) -> None
         raise ValueError("x" * 200_000)
 
     outcome = parse_code_file(
-        (str(code), LoadMode.DRAFT.value, None, False, False),
+        (str(code), LoadMode.DRAFT.value, None, False, False, True),
         parse_bytes=_boom,
     )
     record = outcome.failure_record
