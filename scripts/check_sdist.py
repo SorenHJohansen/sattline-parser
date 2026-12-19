@@ -26,6 +26,7 @@ REQUIRED_FILES = (
     "scripts/check_sdist.py",
     "tests/test_ci_scripts.py",
     "tests/test_packaging.py",
+    "benchmarks/baseline.json",
     "benchmarks/test_bench_parse.py",
     "fuzzing/fuzz_harness.py",
     "src/sattline_parser/py.typed",

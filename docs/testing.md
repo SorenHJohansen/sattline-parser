@@ -363,9 +363,10 @@ it.
 The wheel ships the package, its grammar and JSON resources, and the `py.typed`
 marker. The sdist is the input downstream packagers use, so `MANIFEST.in` adds
 `CHANGELOG.md`, `SECURITY.md`, `docs/`, `changelog.d/`, `tests/`, and the
-`scripts/`, `benchmarks/`, and `fuzzing/` trees the suite imports. The
-`build-package` job builds both artifacts, runs `twine check`, installs each into
-a clean virtualenv, and runs `scripts/smoke_installed.py` against it.
+`scripts/`, `benchmarks/`, and `fuzzing/` trees the suite imports, including
+`benchmarks/baseline.json`. The `build-package` job builds both artifacts, runs
+`twine check`, installs each into a clean virtualenv, and runs
+`scripts/smoke_installed.py` against it.
 
 ## Adding a test
 
