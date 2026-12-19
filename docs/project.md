@@ -1188,10 +1188,7 @@ snapshot. `StorageBudget` carries validated `max_depth`, `max_instances`,
 with `DEFAULT_STORAGE_BUDGET` as the default. `build_storage_expansion` and
 `build_storage_inventory` accept `targets` (unit keys or mapping keys) so only
 those roots expand, plus a `budget`, and `StorageExpansion.budget_exhausted`
-reports whether any limit fired. `ProjectIndex.programs_by_unit()` returns the loaded programs keyed by unit
-identity key.
-
-`ProjectIndex.storage_expansion(unit=None,
+reports whether any limit fired. `ProjectIndex.storage_expansion(unit=None,
 budget=None)` returns the full expansion, scoped to one unit or all units;
 `storage_inventory_for`, `expanded_module_instances`, `storage_locations`, and
 `unresolved_storage` accept the same optional budget and scope. A target-scoped
@@ -1295,9 +1292,8 @@ facts still read the same selected storage aliases and offsets.
 `query_facts(project, family, *, unit=None, module=None, name=None,
 instance=None, formal=None, unresolved_only=False, limit=None, budget=None)`
 projects one policy-free fact family from a loaded project or `ProjectIndex`.
-`FactFamily` names seven families: `storage-inventory`, `semantic-facts`,
-`journal-facts`, `event-facts`, `call-arguments`, `parameter-bindings`, and
-`graphics-connections`.
+`FactFamily` names six families: `storage-inventory`, `semantic-facts`,
+`journal-facts`, `event-facts`, `call-arguments`, and `parameter-bindings`.
 `FactRow` carries common ownership and source fields (`owner`, `program`,
 `library`, `source`, `file`, `span`, `line`, `column`), a family-specific payload,
 and a shared `ResolutionOutcome` when the fact has a resolution status. The
@@ -1315,15 +1311,8 @@ existing groups; event constraints keep their raw state under
 such as `pending_time_filter_status` and `queue_layout` with null ownership and
 source fields. `call-arguments` includes instance-aware calls and their
 argument facts. `parameter-bindings` supports formal-level and unresolved-only
-queries. `graphics-connections` projects authoritative parsed source graphics
-wires with points, spans, companion origin fields, module and instance paths,
-shape outcome, and start and end endpoints resolved through module instances
-and parameter bindings. Endpoint rows use shared outcomes and separate textual
-mapping presence from graphical-only binding supply. Inspection-only
-candidates, display text, raw tails, and lost-position records never become
-authoritative, and the companion wire record shape stays explicitly unproven.
-Every family propagates `budget_exhausted` when a supplied budget truncated its
-underlying storage expansion.
+queries. Every family propagates `budget_exhausted` when a supplied budget
+truncated its underlying storage expansion.
 
 Unit selection uses the loaded unit key or name and rejects an unknown unit.
 Module and instance selectors parse slash or dot separated paths with quoted
@@ -1465,8 +1454,9 @@ temporary sibling, `fsync`, then `os.replace`.
 
 `FileASTCache` stores each parsed `BasePicture` in an HMAC-signed envelope: a
 small signed JSON metadata header followed by a compact typed AST codec
-payload (magic `SATTLINE-PARSER-AST-V2`, codec version, and
-`FILE_AST_CACHE_VERSION` 18). The key includes:
+payload. The envelope magic is `SATTLINE-PARSER-AST-V2`; the codec payload
+magic is `SATTLINE-AST-CODEC`, followed by the codec version and
+`FILE_AST_CACHE_VERSION` 18. The key includes:
 
 - the code path;
 - the load mode;
@@ -1492,9 +1482,9 @@ static registry of model class tags, exact type tags, field-order encoding
 without repeated field names, a bounded object reference table that preserves
 shared spans, segments, literals, containers, and nodes, and canonical slots for
 model nodes so derived views and private caches are omitted. Decoding validates
-every tag, length, count, enum member, reference index, and canonical shape
-against fixed byte and object bounds, and reconstructs only registered model
-classes. Malformed, truncated, forged, old pickle envelopes, and older payload
+every tag, length, count, enum member, reference index, canonical shape, and
+model field type against fixed byte and object bounds, and reconstructs only
+registered model classes. Malformed, truncated, forged, old pickle envelopes, and older payload
 versions are cache misses, never decoding errors or arbitrary reconstruction.
 The signed JSON header and HMAC layout, private directory trust boundary,
 source digest checks, pruning, parent-only writes, and miss behavior are
@@ -1908,7 +1898,6 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | `tests/project/test_release_audit_semantics.py` | Journal and event identities, conditional assignment invalidation, and cross-unit journal comparison |
 | `tests/project/test_release_audit_storage.py` | Expanded module instances, recursive OpSave storage, effective identities and aliases, unresolved coverage, and instance-specialized calls |
 | `tests/project/test_facts.py` | Policy-free fact query projections, selectors, outcomes, storage limits, and journal and event rows |
-| `tests/project/test_graphics_connections.py` | Authoritative graphical connection wires, endpoint resolution, graphical-only supply, and unproven companion shapes |
 | `tests/project/test_search.py` | Conservative structural pattern matching, evidence, and refusals |
 | `tests/project/test_contracts.py` | Module contract formals, access, mappings, child effects, limits, and errors |
 | `tests/parser/test_public_scopes.py` | Typed public lexical scopes, mapping results, aliases, and `GLOBAL` resolution |

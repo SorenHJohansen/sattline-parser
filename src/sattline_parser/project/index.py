@@ -2640,10 +2640,6 @@ class ProjectIndex:
             raise KeyError(f"no loaded program {unit!r} in this project")
         return self._module_trees[unit_key]
 
-    def programs_by_unit(self) -> dict[str, SattLineProgram]:
-        """Every loaded unit's program keyed by its unit identity key."""
-        return {key: self._program_by_unit[key] for key in sorted(self._program_by_unit)}
-
     def module_trees(self) -> dict[str, ModuleTree]:
         """Every loaded unit's module tree keyed by its unit identity key."""
         self._ensure_module_trees()

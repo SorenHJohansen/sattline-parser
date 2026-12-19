@@ -392,7 +392,7 @@ sattline facts programs/ libs/ --family parameter-bindings --formal Speed --inst
 `facts` loads the project with the same root and load flags as `project`, then
 projects one policy-free fact family. `--family` is required and accepts
 `storage-inventory`, `semantic-facts`, `journal-facts`, `event-facts`,
-`call-arguments`, `parameter-bindings`, and `graphics-connections`.
+`call-arguments`, and `parameter-bindings`.
 
 `--of NAME` restricts the query to one loaded unit. `--module PATH` filters a
 module path prefix, `--name NAME` matches under the language fold, and
@@ -415,16 +415,9 @@ families include explicit no-location rows such as
 fields. `storage-inventory` includes instances, locations, unresolved facts,
 modifiers, aliases, and `expansion-limit` rows; `parameter-bindings` exposes
 formal-level and unresolved-only binding facts; `call-arguments` includes
-instance-aware call and argument facts. `graphics-connections` emits one row
-per authoritative parsed source graphical wire with `points`, `polygon_type`,
-`shape_status`, `shape_outcome`, companion origin fields, and nested
-`endpoints` carrying endpoint roles, module and instance paths, targets,
-`textual_mapping_present`, `binding_supply`, and shared outcomes. The
-companion wire record shape is reported as `companion_record_shape:
-"unproven"`; `--module`, `--instance`, and `--name` also match endpoint paths
-and names. `budget_exhausted` is reported for every family whenever a supplied
-`StorageBudget` truncated the underlying expansion, including on failure
-documents.
+instance-aware call and argument facts. `budget_exhausted` is reported for every
+family whenever a supplied `StorageBudget` truncated the underlying expansion,
+including on failure documents.
 
 `--json` and `--jsonl` emit one document with `schema`, `mode`, `family`, `ok`,
 `counts`, `findings`, `rows`, `count`, and `budget_exhausted`. `--jsonl` emits
@@ -714,14 +707,14 @@ apply to it, and the exit code is the same as for text output.
 | `--stdin-name PATH` | source commands | Required when reading `-`, so findings are attributable; a companion suffix here is refused like a companion path |
 | `--paths given\|absolute` | source commands | How to render paths, in findings and in the document-level `file` key. Default `given` |
 | `--rule RULE` | `check`, `project` | Filter by rule id or enum name, repeatable; on `check` only this command's own synthetic ids (`PARSE_ERROR`, `DECODE_ERROR`) are accepted, while `project` accepts active registry rules |
-| `--project-root DIR`, `--project-dir DIR` | `check` | Validate exactly one regular source file through project loading with the supplied roots in lookup order; repeatable |
-| `--project-target NAME` | `check --project-root` | Override the project unit name; defaults to the input file stem |
+| `--project-root DIR`, `--project-dir DIR` | `check`, `query` | Validate or query exactly one regular source file through project loading with the supplied roots in lookup order; repeatable |
+| `--project-target NAME` | `check --project-root`, `query` | Override or restrict the project unit name |
 | `--project-resolution closure\|shallow` | `check --project-root` | Resolve the full dependency closure (default) or only the target and direct dependencies, reporting deeper dependencies as unresolved |
 | `--max-findings N` | `check` | Limit printed findings; `0` prints none, a negative value is a usage error, the exit code still reflects all of them, and the withheld count is noted once on stderr |
-| `--limit N` | `query`, `review`, `facts` | Stop after `N` rows |
-| `--fail-on none\|error` | `check`, `project`, `facts`, `corpus` | Which findings make the exit code `1`; facts accepts it for project flag parity and does not emit validation rows |
+| `--limit N` | `query`, `search`, `review`, `facts`, `project --inspect` | Stop after `N` rows or matches |
+| `--fail-on none\|error` | `check`, `project`, `facts`, `corpus`, `query`, `search`, `contract` | Which findings make the exit code `1`; facts accepts it for project flag parity and does not emit validation rows |
 | `--semantic`, `--by-module` | `diff` | Also compare modules by semantic fingerprint |
-| `--module PATH` | `diff --semantic`, `review`, `facts` | On `diff`, limit the semantic diff to a module path, repeatable, requires `--semantic`; on `review` and `facts`, filter rows by module path or subtree |
+| `--module PATH` | `diff --semantic`, `review`, `facts`, `project --inspect`, `query`, `search`, `contract` | On `diff`, limit the semantic diff to a module path, repeatable, requires `--semantic`; elsewhere filter or select by module path |
 | `--compact` | `parse` | Emit JSON on one line |
 | `--sarif` | `check`, `project` | Emit a SARIF 2.1.0 log instead of text or JSON |
 | `--depth N` | `parse --tree`, `project --of` | Bound output or traversal |

@@ -26,6 +26,7 @@ from sattline_parser.validation import validate_basepicture
 from sattline_parser.validation import validator as validator_module
 from sattline_parser.validation.context import ValidationLoadContext
 from sattline_parser.validation.scope_builder import ScopeBuilder
+from sattline_parser.validation.type_graph import OwnerKey, RecordDef
 from sattline_parser.validation.validator import validate_moduletype_definitions
 
 _HEADER = """\"Syntax version 2.23"
@@ -426,3 +427,94 @@ def test_builtin_record_catalogue_is_shared_frozen_and_read_only() -> None:
     record = first._builtin_records[fold_identifier("Timer")]
     with pytest.raises(FrozenInstanceError):
         record.name = "Changed"
+
+
+def test_validation_load_context_callbacks_are_part_of_the_cache_key() -> None:
+    picture = _program()
+    context = ValidationLoadContext()
+
+    def owner_a(datatype: DataType, local: bool) -> OwnerKey:
+        del datatype, local
+        return ("unit", "a", None)
+
+    def owner_b(datatype: DataType, local: bool) -> OwnerKey:
+        del datatype, local
+        return ("unit", "b", None)
+
+    def resolver_a(type_name: str, owner: OwnerKey) -> RecordDef | None:
+        del type_name, owner
+        return None
+
+    def resolver_b(type_name: str, owner: OwnerKey) -> RecordDef | None:
+        del type_name, owner
+        return None
+
+    first = context.context_for(
+        picture,
+        unit_key="main",
+        external_datatypes=(),
+        external_moduletype_defs=(),
+        owner_of=owner_a,
+        record_resolver=resolver_a,
+    )
+    same = context.context_for(
+        picture,
+        unit_key="main",
+        external_datatypes=(),
+        external_moduletype_defs=(),
+        owner_of=owner_a,
+        record_resolver=resolver_a,
+    )
+    other_owner = context.context_for(
+        picture,
+        unit_key="main",
+        external_datatypes=(),
+        external_moduletype_defs=(),
+        owner_of=owner_b,
+        record_resolver=resolver_a,
+    )
+    other_resolver = context.context_for(
+        picture,
+        unit_key="main",
+        external_datatypes=(),
+        external_moduletype_defs=(),
+        owner_of=owner_a,
+        record_resolver=resolver_b,
+    )
+    assert same is first
+    assert other_owner is not first
+    assert other_resolver is not first
+    assert len(context._unit_contexts) == 3
+
+
+def test_validation_load_context_unhashable_callbacks_use_identity_key() -> None:
+    picture = _program()
+    context = ValidationLoadContext()
+
+    class _UnhashableOwner:
+        def __eq__(self, other: object) -> bool:
+            return self is other
+
+        def __call__(self, datatype: DataType, local: bool) -> OwnerKey:
+            del datatype, local
+            return ("local", None, None)
+
+    owner = _UnhashableOwner()
+    first = context.context_for(
+        picture,
+        unit_key="main",
+        external_datatypes=(),
+        external_moduletype_defs=(),
+        owner_of=owner,
+        record_resolver=None,
+    )
+    same = context.context_for(
+        picture,
+        unit_key="main",
+        external_datatypes=(),
+        external_moduletype_defs=(),
+        owner_of=owner,
+        record_resolver=None,
+    )
+    assert same is first
+    assert len(context._unit_contexts) == 1

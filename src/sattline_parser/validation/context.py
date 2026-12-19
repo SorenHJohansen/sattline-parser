@@ -16,7 +16,7 @@ a definition from one unit or library cannot leak into another.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -46,7 +46,16 @@ __all__ = [
 
 type UnitDeclarations = tuple[tuple[DataType, ...], tuple[ModuleTypeDef, ...]]
 type VisibilityKey = tuple[tuple[int, ...], tuple[int, ...]]
-type UnitContextKey = tuple[str | None, int, VisibilityKey]
+type CallbackKey = object
+type UnitContextKey = tuple[str | None, int, VisibilityKey, CallbackKey, CallbackKey]
+
+
+def _callback_key(callback: object) -> object:
+    """Use semantic equality for hashable callbacks and identity otherwise."""
+    if isinstance(callback, Hashable):
+        return callback
+    return ("unhashable", id(callback))
+
 
 _MISSING = object()
 
@@ -166,7 +175,13 @@ class ValidationLoadContext:
             tuple(id(datatype) for datatype in external_datatypes),
             tuple(id(moduletype) for moduletype in external_moduletype_defs),
         )
-        cache_key: UnitContextKey = (unit_key, id(picture), visibility_key)
+        cache_key: UnitContextKey = (
+            unit_key,
+            id(picture),
+            visibility_key,
+            _callback_key(owner_of),
+            _callback_key(record_resolver),
+        )
         cached = self._unit_contexts.get(cache_key)
         if cached is not None:
             return cached

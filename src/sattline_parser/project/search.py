@@ -386,6 +386,8 @@ def parse_structural_pattern(text: str) -> StructuralPattern:
         raise
     except json.JSONDecodeError as exc:
         raise PatternSyntaxError(f"invalid pattern JSON: {exc.msg} at line {exc.lineno} column {exc.colno}") from exc
+    except RecursionError:
+        raise PatternSyntaxError("pattern nesting is too deep") from None
     return _compile_pattern(data, depth=0)
 
 

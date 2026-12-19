@@ -13,7 +13,7 @@ The validator never creates or removes entries.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 
 from sattline_parser.models.ast_model import BasePicture, DataType, ModuleTypeDef, SourceSpan
 from sattline_parser.models.datecode import effective_datecode
@@ -41,6 +41,45 @@ from .resolution import (
 )
 
 __all__ = ["ProjectValidator"]
+
+
+@dataclass(frozen=True, slots=True)
+class _UnitOwnerOf:
+    """Owner-aware callback identity shared across equal validator scopes."""
+
+    key: str
+    context: ValidationLoadContext
+
+    def __call__(self, datatype: DataType, local: bool) -> OwnerKey:
+        if local:
+            return ("unit", self.key, None)
+        mapped = self.context.owner_key_for_origin(datatype.origin_file, datatype.origin_lib)
+        if mapped is not None:
+            return mapped
+        return ("external", datatype.origin_file, datatype.origin_lib)
+
+
+@dataclass(frozen=True, slots=True)
+class _ProjectRecordResolver:
+    """Record resolver callback whose equality follows the shared context."""
+
+    context: ValidationLoadContext
+    datatype_resolver: DefinitionResolver[DataType] = field(compare=False, hash=False, repr=False)
+
+    def __call__(self, type_name: str, owner: OwnerKey) -> RecordDef | None:
+        if owner[0] != "unit" or owner[1] is None:
+            return None
+        requester = owner[1]
+        selection = self.datatype_resolver.select(
+            requester,
+            type_name,
+            namespace=DefinitionNamespace.DATATYPE,
+        )
+        if not selection.found or selection.definition is None:
+            return None
+        selected_owner = selection.owner if selection.owner is not None else requester
+        owner_key: OwnerKey = ("unit", selected_owner, None)
+        return self.context.record_def_for(selection.definition, owner_key)
 
 
 def _source_file_name(program: SattLineProgram) -> str:
@@ -124,6 +163,7 @@ class ProjectValidator:
             lookup_dependencies,
             dependency_entries=dependency_entries,
         )
+        self._record_resolver = _ProjectRecordResolver(self._load_context, self._datatype_resolver)
 
     def set_partial_plan_keys(self, keys: Iterable[str]) -> None:
         """Mark plan keys whose dependency closure is only partially loaded."""
@@ -348,32 +388,7 @@ class ProjectValidator:
         key: str,
     ) -> tuple[Callable[[DataType, bool], OwnerKey], RecordResolver]:
         """Owner-aware type-graph inputs for validating one unit."""
-
-        def owner_of(datatype: DataType, local: bool) -> OwnerKey:
-            if local:
-                return ("unit", key, None)
-            mapped = self._load_context.owner_key_for_origin(datatype.origin_file, datatype.origin_lib)
-            if mapped is not None:
-                return mapped
-            return ("external", datatype.origin_file, datatype.origin_lib)
-
-        return owner_of, self._project_record_resolver
-
-    def _project_record_resolver(self, type_name: str, owner: OwnerKey) -> RecordDef | None:
-        """Resolve a record in the defining unit's ordered direct visibility."""
-        if owner[0] != "unit" or owner[1] is None:
-            return None
-        requester = owner[1]
-        selection = self._datatype_resolver.select(
-            requester,
-            type_name,
-            namespace=DefinitionNamespace.DATATYPE,
-        )
-        if not selection.found or selection.definition is None:
-            return None
-        selected_owner = selection.owner if selection.owner is not None else requester
-        owner_key: OwnerKey = ("unit", selected_owner, None)
-        return self._load_context.record_def_for(selection.definition, owner_key)
+        return _UnitOwnerOf(key, self._load_context), self._record_resolver
 
     def _validate_code(self, code: BasePicture, *, key: str) -> tuple[Diagnostic, ...]:
         visible_datatypes, visible_moduletypes = self._visible_definitions(key)

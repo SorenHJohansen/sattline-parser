@@ -9,20 +9,31 @@ identity. Canonical storage slots are encoded instead of the derived public
 views, and private caches are never written.
 
 Payloads are bounded by byte length and object count. Every length, count,
-tag, enum member, reference, and container shape is checked while decoding, so
-a malformed, truncated, or forged payload raises :class:`AstCodecError` instead
-of constructing an arbitrary object or a partial model.
+tag, enum member, reference, container shape, and model field type is checked
+while decoding, so a malformed, truncated, or forged payload raises
+:class:`AstCodecError` instead of constructing an arbitrary object or a partial
+model with a wrong field type.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import struct
-from collections.abc import Mapping
+import types
+import typing
+from collections.abc import Callable, Mapping
 from enum import Enum
 from typing import TypeGuard
 
+from sattline_parser.models import _ast_model_support as _support
 from sattline_parser.models import ast_model as m
+from sattline_parser.models import clauses as _clauses
+from sattline_parser.models import expressions as _expressions
+from sattline_parser.models import freeze as _freeze
+from sattline_parser.models import header as _header
+from sattline_parser.models import identifiers as _identifiers
+from sattline_parser.models import properties as _properties
+from sattline_parser.models import tails as _tails
 from sattline_parser.models._reflection import dataclass_field_names
 from sattline_parser.models.clauses import (
     Alignment,
@@ -254,6 +265,174 @@ _ENUM_MEMBER_INDEX: dict[type[object], dict[object, int]] = {
 _MODULE_CONTAINER_TYPES: frozenset[type[object]] = frozenset(
     {m.BasePicture, m.SingleModule, m.FrameModule, m.ModuleTypeDef}
 )
+
+type _Predicate = Callable[[object], bool]
+
+
+def _is_none(value: object) -> bool:
+    return value is None
+
+
+def _is_always(value: object) -> bool:
+    del value
+    return True
+
+
+def _is_bool(value: object) -> bool:
+    return type(value) is bool
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_float(value: object) -> bool:
+    return isinstance(value, float)
+
+
+def _is_str(value: object) -> bool:
+    return isinstance(value, str)
+
+
+def _is_bytes(value: object) -> bool:
+    return type(value) is bytes
+
+
+def _is_any_sequence(value: object) -> TypeGuard[list[object] | tuple[object, ...]]:
+    return isinstance(value, (list, tuple))
+
+
+def _is_tuple(value: object) -> TypeGuard[tuple[object, ...]]:
+    return type(value) is tuple
+
+
+def _is_class(value: object) -> TypeGuard[type[object]]:
+    return isinstance(value, type)
+
+
+def _is_mapping(value: object) -> TypeGuard[Mapping[object, object]]:
+    return isinstance(value, Mapping)
+
+
+def _sequence_tuple(item: _Predicate) -> _Predicate:
+    def validates(value: object) -> bool:
+        if not _is_tuple(value):
+            return False
+        return all(item(member) for member in value)
+
+    return validates
+
+
+def _sequence_list_or_tuple(item: _Predicate) -> _Predicate:
+    def validates(value: object) -> bool:
+        if not _is_any_sequence(value):
+            return False
+        return all(item(member) for member in value)
+
+    return validates
+
+
+def _compile_predicate(annotation: object, namespace: dict[str, object]) -> _Predicate:
+    """Build a runtime type predicate for one resolved model field annotation."""
+    if annotation is object:
+        return _is_always
+    if annotation is type(None):
+        return _is_none
+    if annotation is bool:
+        return _is_bool
+    if annotation is int:
+        return _is_int
+    if annotation is float:
+        return _is_float
+    if annotation is str:
+        return _is_str
+    if annotation is bytes:
+        return _is_bytes
+    if isinstance(annotation, typing.TypeAliasType):
+        return _compile_predicate(annotation.__value__, namespace)
+    if _is_class(annotation):
+        if issubclass(annotation, Enum):
+            return lambda value: isinstance(value, annotation)
+        if typing.is_typeddict(annotation):
+            raw_hints = typing.get_type_hints(annotation, globalns=namespace, localns=namespace)
+            fields = {name: _compile_predicate(hint, namespace) for name, hint in raw_hints.items()}
+
+            def typed_dict_valid(value: object) -> bool:
+                if not _is_mapping(value):
+                    return False
+                for key, member in value.items():
+                    if not isinstance(key, str):
+                        return False
+                    field_predicate = fields.get(key)
+                    if field_predicate is not None and not field_predicate(member):
+                        return False
+                return True
+
+            return typed_dict_valid
+        return lambda value: isinstance(value, annotation)
+    origin = typing.get_origin(annotation)
+    args = typing.get_args(annotation)
+    if origin is typing.Union or origin is types.UnionType:
+        predicates = tuple(_compile_predicate(arg, namespace) for arg in args)
+        return lambda value: any(predicate(value) for predicate in predicates)
+    if origin is typing.Literal:
+        return lambda value: any(type(value) is type(item) and value == item for item in args)
+    if origin is list:
+        item = _compile_predicate(args[0], namespace)
+        return _sequence_list_or_tuple(item)
+    if origin is tuple:
+        if len(args) == 2 and args[1] is Ellipsis:
+            return _sequence_list_or_tuple(_compile_predicate(args[0], namespace))
+        items = tuple(_compile_predicate(arg, namespace) for arg in args)
+
+        def fixed_tuple_valid(value: object) -> bool:
+            if not _is_any_sequence(value):
+                return False
+            if len(value) != len(items):
+                return False
+            return all(predicate(member) for predicate, member in zip(items, value, strict=True))
+
+        return fixed_tuple_valid
+    if origin is Mapping:
+        key = _compile_predicate(args[0], namespace)
+        member = _compile_predicate(args[1], namespace)
+
+        def mapping_valid(value: object) -> bool:
+            if not _is_mapping(value):
+                return False
+            return all(key(key_item) and member(member_item) for key_item, member_item in value.items())
+
+        return mapping_valid
+    raise TypeError(f"unsupported AST field annotation {annotation!r}")
+
+
+def _build_slot_validators() -> dict[type[object], tuple[tuple[str, _Predicate], ...]]:
+    namespace: dict[str, object] = {}
+    for module in (m, _support, _clauses, _expressions, _freeze, _header, _identifiers, _properties, _tails):
+        namespace.update(vars(module))
+    for info in _CLASS_INFOS:
+        namespace[info.cls.__name__] = info.cls
+    result: dict[type[object], tuple[tuple[str, _Predicate], ...]] = {}
+    for info in _CLASS_INFOS:
+        hints = typing.get_type_hints(info.cls, globalns=namespace, localns=namespace)
+        validators = tuple((slot, _compile_predicate(hints[slot], namespace)) for slot in info.slots if slot in hints)
+        if info.cls is m.ModuleHeader:
+            tail = _compile_predicate(namespace["Tail"], namespace)
+            ungrouped = _sequence_list_or_tuple(tail)
+
+            def optional_ungrouped(value: object, item: _Predicate = ungrouped) -> bool:
+                return value is None or item(value)
+
+            validators = (
+                *validators,
+                ("_coordinate_tails", _sequence_tuple(_sequence_tuple(tail))),
+                ("_ungrouped_tails", optional_ungrouped),
+            )
+        result[info.cls] = validators
+    return result
+
+
+_SLOT_VALIDATORS: dict[type[object], tuple[tuple[str, _Predicate], ...]] = _build_slot_validators()
 
 
 def _is_object_list(value: object) -> TypeGuard[list[object]]:
@@ -800,12 +979,13 @@ def _validate_instance(value: object) -> None:
     cls = type(value)
     if cls is VarRef:
         _validate_varref(value)
-        return
-    if cls in _MODULE_CONTAINER_TYPES:
+    elif cls in _MODULE_CONTAINER_TYPES:
         _validate_module_container(value)
-        return
-    if cls is m.ModuleCode:
+    elif cls is m.ModuleCode:
         _validate_module_code(value)
+    for slot, predicate in _SLOT_VALIDATORS.get(cls, ()):
+        if not predicate(object.__getattribute__(value, slot)):
+            raise _DecodeError(f"{cls.__name__}.{slot} has the wrong type")
 
 
 def _read_enum_header(reader: _Reader) -> Enum:

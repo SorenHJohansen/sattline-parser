@@ -1023,3 +1023,46 @@ def test_header_info_roundtrip() -> None:
     restored = assert_isinstance(_roundtrip(info), HeaderInfo)
     assert restored == info
     assert restored.description is not None
+
+
+def test_decode_rejects_wrong_field_types_in_ordinary_model_slots() -> None:
+    variable = m.Variable(name="A", datatype=m.ScalarDatatype.INTEGER)
+    object.__setattr__(variable, "name", 1)
+    with pytest.raises(AstCodecError, match=r"Variable\.name has the wrong type"):
+        decode_payload(encode_payload(FILE_AST_CACHE_VERSION, variable), expected_version=FILE_AST_CACHE_VERSION)
+
+    record = m.DataType(name="Rec", description=None, datecode=1, var_list=[])
+    object.__setattr__(record, "datecode", True)
+    with pytest.raises(AstCodecError, match=r"DataType\.datecode has the wrong type"):
+        decode_payload(encode_payload(FILE_AST_CACHE_VERSION, record), expected_version=FILE_AST_CACHE_VERSION)
+
+    header = m.ModuleHeader(name="H", invoke_coord=(0.0, 0.0, 0.0, 1.0, 1.0))
+    object.__setattr__(header, "invoke_coord", (1.0, 2.0))
+    with pytest.raises(AstCodecError, match=r"ModuleHeader\.invoke_coord has the wrong type"):
+        decode_payload(encode_payload(FILE_AST_CACHE_VERSION, header), expected_version=FILE_AST_CACHE_VERSION)
+
+    header = m.ModuleHeader(name="H")
+    object.__setattr__(header, "_coordinate_tails", [])
+    with pytest.raises(AstCodecError, match=r"ModuleHeader\._coordinate_tails has the wrong type"):
+        decode_payload(encode_payload(FILE_AST_CACHE_VERSION, header), expected_version=FILE_AST_CACHE_VERSION)
+
+    header = m.ModuleHeader(name="H")
+    object.__setattr__(header, "_ungrouped_tails", [None])
+    with pytest.raises(AstCodecError, match=r"ModuleHeader\._ungrouped_tails has the wrong type"):
+        decode_payload(encode_payload(FILE_AST_CACHE_VERSION, header), expected_version=FILE_AST_CACHE_VERSION)
+
+
+def test_typed_dict_and_annotation_predicate_branches() -> None:
+    validators = dict(codec._SLOT_VALIDATORS[m.GraphObject])
+    properties = validators["properties"]
+    assert properties({"coords": (1.0, 2.0), "unknown": object()}) is True
+    assert properties([]) is False
+    assert properties({1: 1}) is False
+    assert properties({"coords": 1}) is False
+
+    map_validators = dict(codec._SLOT_VALIDATORS[m.Variable])
+    datatype = map_validators["datatype"]
+    assert datatype(1) is False
+
+    with pytest.raises(TypeError, match="unsupported AST field annotation"):
+        codec._compile_predicate(123, {})

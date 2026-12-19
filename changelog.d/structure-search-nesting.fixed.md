@@ -1,0 +1,1 @@
+- **Structural pattern nesting.** Refuse deeply nested structural pattern JSON as a pattern syntax error instead of letting a recursion error escape as an internal CLI failure.
