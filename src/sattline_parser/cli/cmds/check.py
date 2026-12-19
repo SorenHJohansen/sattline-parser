@@ -7,12 +7,19 @@ import sys
 from pathlib import Path
 
 from sattline_parser.__version__ import __version__
-from sattline_parser.project import LoadMode, LoadValidation, ProjectLoadError, SattLineProject
+from sattline_parser.project import (
+    LoadMode,
+    LoadValidation,
+    ProjectLoadError,
+    ProjectUnresolvedFact,
+    SattLineProject,
+)
 
 from .._errors import CliError
 from .._exit import ExitCode
-from .._findings import CHECK_RULE_IDS, DECODE_RULE, Finding, finding_from_diagnostic
+from .._findings import CHECK_RULE_IDS, DECODE_RULE, PROJECT_UNRESOLVED_RULE, Finding, finding_from_diagnostic
 from .._io import Source, SourceDecodeError, display_path, read_source
+from .._json import SCHEMA_PREFIX, write_document
 from .._text import sanitize_text
 from .._validate import analyse
 from ._common import (
@@ -58,6 +65,17 @@ def register(subparsers: SubparserRegistry) -> None:
         metavar="NAME",
         help="project unit name to validate (default: the input file stem)",
     )
+    parser.add_argument(
+        "--project-resolution",
+        dest="project_resolution",
+        choices=("closure", "shallow"),
+        default="closure",
+        help=(
+            "project resolution scope with --project-root: closure loads the full dependency "
+            "closure (default); shallow loads only the target and its direct dependencies and "
+            "reports deeper dependencies as unresolved"
+        ),
+    )
     add_fail_on(parser)
     parser.set_defaults(handler=run)
 
@@ -67,6 +85,8 @@ def run(args: argparse.Namespace) -> int:
     absolute = args.path_style == "absolute"
     # Reject an unknown or inactive --rule before reading any source.
     resolve_rule_filters(args.rule or (), synthetic=CHECK_RULE_IDS)
+    if args.project_resolution == "shallow" and not args.project_roots:
+        raise CliError("--project-resolution shallow requires --project-root")
     if args.project_roots:
         return _run_project(args, absolute=absolute)
     findings: list[Finding] = []
@@ -132,6 +152,15 @@ def _run_project(args: argparse.Namespace, *, absolute: bool) -> int:
         return _emit_project_check([finding], files=[file], args=args)
     target_name = args.project_target if args.project_target is not None else path.stem
     mode = LoadMode.OFFICIAL if path.suffix.lower() == ".x" else LoadMode.DRAFT
+    if args.project_resolution == "shallow":
+        return _run_project_shallow(
+            args,
+            absolute=absolute,
+            roots=roots,
+            target_name=target_name,
+            mode=mode,
+            source=source,
+        )
     try:
         project = SattLineProject.load(
             roots,
@@ -155,6 +184,126 @@ def _run_project(args: argparse.Namespace, *, absolute: bool) -> int:
     ]
     files = [_displayed(source, absolute=absolute)]
     return _emit_project_check(findings, files=files, args=args)
+
+
+def _run_project_shallow(
+    args: argparse.Namespace,
+    *,
+    absolute: bool,
+    roots: list[Path],
+    target_name: str,
+    mode: LoadMode,
+    source: Source,
+) -> int:
+    """Validate one file with only its directly needed project definitions."""
+    files = [_displayed(source, absolute=absolute)]
+    try:
+        result = SattLineProject.load_shallow(
+            roots,
+            mode,
+            target_name,
+            cache_dir=None,
+            validate=LoadValidation.INVOKED,
+        )
+    except ProjectLoadError as exc:
+        finding = project_load_failure_finding(exc)
+        extra: dict[str, object] = {
+            "resolution": "shallow",
+            "partial": True,
+            "unresolved": [],
+        }
+        return _emit_shallow_project_check(
+            [finding],
+            files=files,
+            extra=extra,
+            unresolved_count=0,
+            args=args,
+        )
+    program = result.get(target_name)
+    findings = [
+        finding_from_diagnostic(
+            diagnostic,
+            file=source.name,
+            source_text=source.text,
+            absolute_paths=absolute,
+        )
+        for diagnostic in program.diagnostics
+    ]
+    findings.extend(_unresolved_finding(fact, absolute=absolute) for fact in result.unresolved)
+    extra: dict[str, object] = {
+        "resolution": result.resolution.value,
+        "partial": result.partial,
+        "unresolved": [fact.to_json() for fact in result.unresolved],
+    }
+    return _emit_shallow_project_check(
+        findings,
+        files=files,
+        extra=extra,
+        unresolved_count=len(result.unresolved),
+        args=args,
+    )
+
+
+def _unresolved_finding(fact: ProjectUnresolvedFact, *, absolute: bool) -> Finding:
+    """Map one unresolved dependency fact to the synthetic finding shape."""
+    file = None if fact.path is None else display_path(str(fact.path), absolute=absolute)
+    if file is None and fact.file is not None:
+        file = display_path(fact.file, absolute=absolute)
+    return Finding(
+        severity="error",
+        message=(
+            f"dependency {fact.dependency!r} of {fact.program!r} is unresolved in shallow "
+            f"project resolution ({fact.reason.value})"
+        ),
+        rule=PROJECT_UNRESOLVED_RULE,
+        file=file,
+    )
+
+
+def _emit_shallow_project_check(
+    findings: list[Finding],
+    *,
+    files: list[str],
+    extra: dict[str, object],
+    unresolved_count: int,
+    args: argparse.Namespace,
+) -> int:
+    reported = selected_findings(findings, args, synthetic=CHECK_RULE_IDS)
+    if args.sarif:
+        emit_sarif(reported, version=__version__)
+    elif args.jsonl:
+        _emit_shallow_jsonl(reported, files=files, extra=extra, args=args)
+    else:
+        emit_findings(reported, args=args, schema="check", extra={"files": files, **extra})
+        if not args.json:
+            print(f"project resolution: {extra['resolution']} (partial); unresolved dependencies: {unresolved_count}")
+    errors = sum(1 for finding in reported if finding.is_error)
+    return int(ExitCode.FINDINGS if fails_on(errors, args.fail_on) else ExitCode.OK)
+
+
+def _emit_shallow_jsonl(
+    reported: list[Finding],
+    *,
+    files: list[str],
+    extra: dict[str, object],
+    args: argparse.Namespace,
+) -> None:
+    limited = reported
+    max_findings = args.max_findings
+    if max_findings is not None and max_findings < len(reported):
+        withheld = len(reported) - max_findings
+        print(f"note: {withheld} more finding(s) not shown", file=sys.stderr)
+        limited = reported[:max_findings]
+    for finding in limited:
+        write_document(finding.to_json(), compact=True)
+    summary = {
+        "schema": f"{SCHEMA_PREFIX}.check",
+        "summary": True,
+        "counts": {"error": sum(1 for finding in reported if finding.is_error)},
+        "files": files,
+        **extra,
+    }
+    write_document(summary, compact=True)
 
 
 def _displayed(source: Source, *, absolute: bool) -> str:

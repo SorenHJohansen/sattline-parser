@@ -24,8 +24,8 @@ from sattline_parser.project import FILE_AST_CACHE_VERSION, FileASTCache
 from sattline_parser.project import ast_cache as ast_cache_module
 from sattline_parser.project._atomic import PrivateDirectory, temp_path_for
 from sattline_parser.project.ast_cache import (
-    _PICKLE_CACHE_MAGIC,
-    _PICKLE_HMAC_KEY_NAME,
+    _CACHE_MAGIC,
+    _HMAC_KEY_NAME,
     SourceSnapshot,
     _as_data_dict,
     _code_fingerprint,
@@ -168,7 +168,7 @@ def _picture(code_path: Path) -> BasePicture:
 
 
 def _key_path(cache: FileASTCache) -> Path:
-    return cache.cache_dir / _PICKLE_HMAC_KEY_NAME
+    return cache.cache_dir / _HMAC_KEY_NAME
 
 
 def _envelope(
@@ -179,7 +179,7 @@ def _envelope(
     header: bytes = b"",
     payload: bytes = b"",
 ) -> bytes:
-    return _PICKLE_CACHE_MAGIC + header_signature + b"\n" + payload_signature + b"\n" + length + header + payload
+    return _CACHE_MAGIC + header_signature + b"\n" + payload_signature + b"\n" + length + header + payload
 
 
 def test_envelope_rejects_wrong_magic() -> None:
@@ -187,11 +187,11 @@ def test_envelope_rejects_wrong_magic() -> None:
 
 
 def test_envelope_rejects_a_missing_header_separator() -> None:
-    assert _read_signed_pickle_envelope(_PICKLE_CACHE_MAGIC + b"a" * 64 + b"X") == (None, b"")
+    assert _read_signed_pickle_envelope(_CACHE_MAGIC + b"a" * 64 + b"X") == (None, b"")
 
 
 def test_envelope_rejects_a_missing_payload_signature_separator() -> None:
-    envelope = _PICKLE_CACHE_MAGIC + b"a" * 64 + b"\n" + b"b" * 64 + b"X"
+    envelope = _CACHE_MAGIC + b"a" * 64 + b"\n" + b"b" * 64 + b"X"
     assert _read_signed_pickle_envelope(envelope) == (None, b"")
 
 
@@ -341,12 +341,12 @@ def test_load_or_create_hmac_key_creates_then_reuses(tmp_path: Path) -> None:
 
 
 def _key_stat_mode_is_private(directory: Path) -> bool:
-    key_path = directory / _PICKLE_HMAC_KEY_NAME
+    key_path = directory / _HMAC_KEY_NAME
     return (key_path.stat().st_mode & 0o777) == 0o600
 
 
 def test_load_or_create_hmac_key_leaves_an_invalid_existing_key_alone(tmp_path: Path) -> None:
-    key_path = tmp_path / _PICKLE_HMAC_KEY_NAME
+    key_path = tmp_path / _HMAC_KEY_NAME
     key_path.write_bytes(b"toolong")
     assert _load_or_create_pickle_hmac_key(tmp_path) is None
     assert key_path.read_bytes() == b"toolong"
@@ -362,7 +362,7 @@ def test_load_or_create_hmac_key_race_returns_concurrent_key(tmp_path: Path) -> 
     with patch(f"{_AC_PATH}.os.link", side_effect=_race):
         result = _load_or_create_pickle_hmac_key(tmp_path)
     assert result == b"y" * 32
-    assert (tmp_path / _PICKLE_HMAC_KEY_NAME).read_bytes() == b"y" * 32
+    assert (tmp_path / _HMAC_KEY_NAME).read_bytes() == b"y" * 32
 
 
 def test_load_or_create_hmac_key_publishes_complete_bytes(tmp_path: Path) -> None:
@@ -403,11 +403,11 @@ def test_load_or_create_hmac_key_falls_back_without_hard_links(tmp_path: Path) -
         key = _load_or_create_pickle_hmac_key(tmp_path)
 
     assert key is not None
-    assert _read_pickle_hmac_key(tmp_path / _PICKLE_HMAC_KEY_NAME) == key
+    assert _read_pickle_hmac_key(tmp_path / _HMAC_KEY_NAME) == key
 
 
 def test_the_exclusive_fallback_returns_a_concurrent_key(tmp_path: Path) -> None:
-    key_path = tmp_path / _PICKLE_HMAC_KEY_NAME
+    key_path = tmp_path / _HMAC_KEY_NAME
     key_path.write_bytes(b"z" * 32)
 
     assert _create_pickle_hmac_key_exclusively(key_path, b"k" * 32) == b"z" * 32
@@ -416,11 +416,11 @@ def test_the_exclusive_fallback_returns_a_concurrent_key(tmp_path: Path) -> None
 
 def test_the_exclusive_fallback_gives_up_when_the_open_fails(tmp_path: Path) -> None:
     with patch(f"{_AC_PATH}.os.open", side_effect=OSError("boom")):
-        assert _create_pickle_hmac_key_exclusively(tmp_path / _PICKLE_HMAC_KEY_NAME, b"k" * 32) is None
+        assert _create_pickle_hmac_key_exclusively(tmp_path / _HMAC_KEY_NAME, b"k" * 32) is None
 
 
 def test_the_exclusive_fallback_removes_only_its_own_partial_key(tmp_path: Path) -> None:
-    key_path = tmp_path / _PICKLE_HMAC_KEY_NAME
+    key_path = tmp_path / _HMAC_KEY_NAME
 
     with patch(f"{_AC_PATH}.os.fsync", side_effect=OSError("boom")):
         assert _create_pickle_hmac_key_exclusively(key_path, b"k" * 32) is None
@@ -434,7 +434,7 @@ def test_load_or_create_hmac_key_open_oserror(tmp_path: Path) -> None:
 
 
 def test_load_or_create_hmac_key_write_oserror(tmp_path: Path) -> None:
-    key_path = tmp_path / _PICKLE_HMAC_KEY_NAME
+    key_path = tmp_path / _HMAC_KEY_NAME
     with patch(f"{_AC_PATH}.os.fsync", side_effect=OSError("boom")):
         assert _load_or_create_pickle_hmac_key(tmp_path) is None
     assert not key_path.exists()
@@ -448,7 +448,7 @@ def test_load_pickle_payload_rejects_wrong_signature(tmp_path: Path) -> None:
     key = _load_or_create_pickle_hmac_key(tmp_path)
     assert key is not None
     envelope = bytearray(_encode_entry({"version": 1}, key))
-    envelope[len(_PICKLE_CACHE_MAGIC)] ^= 0x01
+    envelope[len(_CACHE_MAGIC)] ^= 0x01
     target = tmp_path / "e.pickle"
     target.write_bytes(bytes(envelope))
     assert _load_pickle_payload(target) is None
@@ -464,7 +464,7 @@ def test_load_pickle_payload_no_key(tmp_path: Path) -> None:
     with patch(f"{_AC_PATH}.os.open", side_effect=OSError("boom")):
         _load_or_create_pickle_hmac_key(tmp_path)
         target = tmp_path / "e.pickle"
-        target.write_bytes(_PICKLE_CACHE_MAGIC + b"a" * 64 + b"\n" + b"00000002" + b"{}")
+        target.write_bytes(_CACHE_MAGIC + b"a" * 64 + b"\n" + b"00000002" + b"{}")
         assert _load_pickle_payload(target) is None
 
 
@@ -481,26 +481,28 @@ def test_load_pickle_payload_rejects_a_payload_not_covered_by_its_signature(tmp_
     assert _load_pickle_payload(target) is None
 
 
-def test_load_pickle_payload_rejects_an_unpickle_error(tmp_path: Path) -> None:
+def test_load_payload_rejects_a_decoder_error(tmp_path: Path) -> None:
     key = _load_or_create_pickle_hmac_key(tmp_path)
     assert key is not None
     target = tmp_path / "e.pickle"
     target.write_bytes(_encode_entry({"version": 1}, key))
-    with patch(f"{_AC_PATH}.pickle.loads", side_effect=KeyError("boom")):
+    with patch(f"{_AC_PATH}.decode_payload", side_effect=KeyError("boom")):
         assert _load_pickle_payload(target) is None
 
 
-def test_save_pickle_payload_round_trip(tmp_path: Path) -> None:
+def test_save_payload_round_trip(tmp_path: Path) -> None:
     target = tmp_path / "e.pickle"
-    _save_pickle_payload(target, {"version": 1, "value": "ok"})
-    assert _load_pickle_payload(target) == {"version": 1, "value": "ok"}
+    code_path = _write_code(tmp_path)
+    ast = _picture(code_path)
+    _save_pickle_payload(target, {"version": FILE_AST_CACHE_VERSION, "ast": ast})
+    assert _load_pickle_payload(target) == ast
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Windows has no POSIX permission bits")
 def test_save_pickle_payload_creates_a_private_entry_file(tmp_path: Path) -> None:
     target = tmp_path / "e.pickle"
 
-    _save_pickle_payload(target, {"version": 1})
+    _save_pickle_payload(target, {"version": FILE_AST_CACHE_VERSION})
 
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
 
@@ -551,22 +553,22 @@ def test_load_or_create_hmac_key_rejects_a_non_private_directory(tmp_path: Path)
         assert _load_or_create_pickle_hmac_key(tmp_path) is None
 
 
-def test_save_is_a_noop_when_pickling_fails(tmp_path: Path) -> None:
+def test_save_is_a_noop_when_encoding_fails(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
 
-    with patch(f"{_AC_PATH}.pickle.dumps", side_effect=TypeError("boom")):
+    with patch(f"{_AC_PATH}.encode_payload", side_effect=TypeError("boom")):
         cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
 
     assert list(cache.cache_dir.glob("*.pickle")) == []
 
 
-def test_load_returns_none_when_unpickling_raises_an_unexpected_error(tmp_path: Path) -> None:
+def test_load_returns_none_when_decoding_raises_an_unexpected_error(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
     cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
 
-    with patch(f"{_AC_PATH}.pickle.loads", side_effect=KeyError("boom")):
+    with patch(f"{_AC_PATH}.decode_payload", side_effect=KeyError("boom")):
         assert cache.load(code_path, "draft") is None
 
 
@@ -583,9 +585,9 @@ def test_save_pickle_payload_key_failure(tmp_path: Path) -> None:
     try:
         with (
             patch(f"{_AC_PATH}._load_or_create_key", return_value=None),
-            pytest.raises(OSError, match="pickle HMAC key"),
+            pytest.raises(OSError, match="AST cache HMAC key"),
         ):
-            _write_entry(handle, "e.pickle", {"version": 1})
+            _write_entry(handle, "e.pickle", {"version": FILE_AST_CACHE_VERSION})
     finally:
         handle.close()
 
@@ -748,6 +750,33 @@ def test_load_rejects_version_mismatch(tmp_path: Path) -> None:
     assert cache.load(code_path, "draft") is None
 
 
+def test_ast_cache_version_is_18_and_version_17_entries_are_misses(tmp_path: Path) -> None:
+    code_path = _write_code(tmp_path)
+    cache = FileASTCache(tmp_path)
+    stat_result = code_path.stat()
+    _save_pickle_payload(
+        cache._path(code_path, "draft"),
+        {
+            "version": 17,
+            "meta": {
+                "path": str(code_path),
+                "mode": "draft",
+                "parser_version": __version__,
+                "grammar": grammar_fingerprint(),
+                "runtime": _runtime_identity(),
+                "code": cache._fingerprint,
+                "mtime_ns": stat_result.st_mtime_ns,
+                "size": stat_result.st_size,
+                "sha256": hashlib.sha256(code_path.read_bytes()).hexdigest(),
+            },
+            "ast": _picture(code_path),
+        },
+    )
+
+    assert FILE_AST_CACHE_VERSION == 18
+    assert cache.load(code_path, "draft") is None
+
+
 def test_cache_key_includes_package_version_grammar_and_code(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
@@ -845,7 +874,7 @@ def test_load_rejects_meta_and_payload_shape(tmp_path: Path) -> None:
         data.update(override)
         return data
 
-    modes = ("good", "bad-meta", "bad-ast", "bad-path", "bad-mode", "not-mapping", "version")
+    modes = ("good", "bad-meta", "bad-ast", "bad-path", "bad-mode", "version")
     cases = {
         "good": _payload("good"),
         "bad-meta": _payload("bad-meta", meta=42),
@@ -871,14 +900,13 @@ def test_load_rejects_meta_and_payload_shape(tmp_path: Path) -> None:
             },
         ),
     }
-    assert len(modes) == len(cases) + 2
+    assert len(modes) == len(cases) + 1
     for mode, payload in cases.items():
         _save_pickle_payload(cache._path(code_path, mode), payload)
-    _save_pickle_payload(cache._path(code_path, "not-mapping"), ["not", "a", "dict"])
     _save_pickle_payload(cache._path(code_path, "version"), _payload("version", version=99))
 
     assert cache.load(code_path, "good") == ast
-    for mode in ("bad-meta", "bad-ast", "bad-path", "bad-mode", "not-mapping", "version"):
+    for mode in ("bad-meta", "bad-ast", "bad-path", "bad-mode", "version"):
         assert cache.load(code_path, mode) is None
 
 
@@ -893,7 +921,7 @@ def test_load_rejects_stat_change(tmp_path: Path) -> None:
 
 
 def test_a_graph_object_geometry_fixture_round_trips_through_the_cache(tmp_path: Path) -> None:
-    """Every polygon point and text clause survives the signed pickle envelope."""
+    """Every polygon point and text clause survives the signed cache envelope."""
     fixture = Path(__file__).resolve().parents[1] / "fixtures" / "corpus" / "valid" / "GraphObjectGeometry.s"
     cache = FileASTCache(tmp_path / "cache")
     picture = parse_source_file(fixture)
@@ -993,7 +1021,7 @@ def test_load_rejects_tampered_and_garbage_envelope(tmp_path: Path) -> None:
     cache._path(code_path, "draft").write_bytes(tampered)
     assert cache.load(code_path, "draft") is None
 
-    _save_pickle_payload(cache._path(code_path, "official"), "junk")
+    _save_pickle_payload(cache._path(code_path, "official"), {"version": FILE_AST_CACHE_VERSION, "ast": "junk"})
     assert cache.load(code_path, "official") is None
 
 
@@ -1472,7 +1500,7 @@ def test_a_stale_entry_is_rejected_before_unpickling(tmp_path: Path, monkeypatch
     code_path.write_bytes(edited)
     os.utime(code_path, ns=(snapshot.mtime_ns, snapshot.mtime_ns))
 
-    with patch(f"{_AC_PATH}.pickle.loads", side_effect=AssertionError("stale entry must not be unpickled")):
+    with patch(f"{_AC_PATH}.decode_payload", side_effect=AssertionError("stale entry must not be decoded")):
         assert cache.load(code_path, "draft") is None
 
 

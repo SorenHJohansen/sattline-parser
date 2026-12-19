@@ -49,3 +49,27 @@ def test_project_exports_are_lazy() -> None:
 
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.strip() == "False True True"
+
+
+def test_importing_the_package_root_defers_parser_layers() -> None:
+    completed = _run(
+        "import sys, sattline_parser; "
+        "print('sattline_parser.project' in sys.modules, "
+        "'sattline_parser.models' in sys.modules, "
+        "'sattline_parser.validation' in sys.modules, "
+        "'sattline_parser.grammar' in sys.modules, 'lark' in sys.modules)"
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == "False False False False False"
+
+
+def test_top_level_parsing_name_does_not_load_the_project_layer() -> None:
+    completed = _run(
+        "import sys, sattline_parser; "
+        "value = sattline_parser.parse_source_text; "
+        "print('sattline_parser.project' in sys.modules, callable(value))"
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == "False True"

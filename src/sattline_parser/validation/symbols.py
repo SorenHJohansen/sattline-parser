@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from sattline_parser.validation.type_graph import TypeGraph
 
 __all__ = [
+    "DeclarationLookup",
     "Scope",
     "ScopeKind",
     "ScopeOrigin",
@@ -131,22 +132,47 @@ class Scope:
 
     def lookup_declaration(self, segment: IdentifierSegment | str) -> tuple[Scope, Variable] | None:
         """Resolve the root declaration and the scope that declares it."""
+        details = self.lookup_declaration_details(segment)
+        if details.scope is None or details.variable is None:
+            return None
+        return details.scope, details.variable
+
+    def lookup_declaration_details(self, segment: IdentifierSegment | str) -> DeclarationLookup:
+        """Resolve a root declaration and classify blocked or missing names.
+
+        Ordinary lookup skips a frame's own declarations and stops at a module
+        boundary. When a declaration exists beyond that boundary, or only in a
+        skipped frame, the result is blocked instead of absent so public callers
+        can report a visibility failure separately from a missing name.
+        """
         resolved_segment = _first_segment(segment)
         if resolved_segment is None:
-            return None
+            return DeclarationLookup()
         key = resolved_segment.folded
+        hidden_frame: Scope | None = None
         current: Scope | None = self
         while current is not None:
             if current.kind is ScopeKind.FRAME:
+                if current.declarations.get(key) is not None and hidden_frame is None:
+                    hidden_frame = current
                 current = current.parent
                 continue
             found = current.declarations.get(key)
             if found is not None:
-                return current, found
+                return DeclarationLookup(scope=current, variable=found)
             if current.kind in _BOUNDARY_KINDS:
-                return None
+                ancestor = current.parent
+                while ancestor is not None:
+                    if ancestor.declarations.get(key) is not None:
+                        return DeclarationLookup(blocked=True, blocked_scope=ancestor)
+                    ancestor = ancestor.parent
+                if hidden_frame is not None:
+                    return DeclarationLookup(blocked=True, blocked_scope=hidden_frame)
+                return DeclarationLookup()
             current = current.parent
-        return None
+        if hidden_frame is not None:
+            return DeclarationLookup(blocked=True, blocked_scope=hidden_frame)
+        return DeclarationLookup()
 
     def lookup_root(self, segment: IdentifierSegment | str) -> Variable | None:
         """Resolve the root declaration named by one identifier segment."""
@@ -178,6 +204,16 @@ class Scope:
             scopes.append(current)
             current = current.parent
         return tuple(scopes)
+
+
+@dataclass(frozen=True, slots=True)
+class DeclarationLookup:
+    """One root declaration lookup with an explicit blocked classification."""
+
+    scope: Scope | None = None
+    variable: Variable | None = None
+    blocked: bool = False
+    blocked_scope: Scope | None = None
 
 
 def _first_segment(value: IdentifierSegment | str) -> IdentifierSegment | None:

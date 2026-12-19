@@ -5,12 +5,13 @@ Split into responsibility-based mixins for maintainability.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TypeGuard
 
 from lark import Token, Tree
 from lark.visitors import Transformer_NonRecursive
 
-from sattline_parser.models.ast_model import BasePicture, CodeComment
+from sattline_parser.models.ast_model import BasePicture, CodeComment, SourceSpan
 from sattline_parser.models.header import HeaderInfo
 
 from . import _module_shared as _module_shared
@@ -58,11 +59,14 @@ def _header_line_text(tree: TransformerTree) -> str:
     return ""
 
 
-def _header_description(tree: TransformerTree) -> CodeComment | None:
+def _header_description(
+    tree: TransformerTree,
+    span_builder: Callable[[int, int, int, int], SourceSpan] | None = None,
+) -> CodeComment | None:
     """The ``CodeComment`` a ``change_description`` tree carries, when present."""
     for child in tree_children(tree):
         if _is_tree(child) and child.data == "comment":
-            return build_code_comment(child)
+            return build_code_comment(child, span_builder)
     return None
 
 
@@ -98,7 +102,11 @@ class SLTransformer(
 
     def transform(self, tree: Tree[Token]) -> BasePicture:
         """Transform one parse tree into its ``BasePicture`` root."""
-        return super().transform(tree)
+        self._begin_sharing()
+        try:
+            return super().transform(tree)
+        finally:
+            self._end_sharing()
 
     def header_lines(self, items: list[TransformerItem]) -> HeaderInfo:
         """Grammar header_lines -> the three quoted lines and the description."""
@@ -109,7 +117,7 @@ class SLTransformer(
                 continue
             tree = item
             if tree.data == "change_description":
-                description = _header_description(tree)
+                description = _header_description(tree, self._shared_span_values)
             else:
                 lines[str(tree.data)] = _header_line_text(tree)
         return HeaderInfo(

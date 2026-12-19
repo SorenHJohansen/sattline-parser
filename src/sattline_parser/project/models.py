@@ -8,6 +8,7 @@ behavior in :mod:`sattline_parser.project.loader`.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
 from pathlib import Path
@@ -1017,10 +1018,82 @@ class SattLineProgram:
     distribution: DistributionData | None = None
     #: Validation findings for this program, in emission order.
     diagnostics: tuple[Diagnostic, ...] = ()
+    #: Deferred validation diagnostics for one unit. The public ``diagnostics``
+    #: attribute computes and caches them on first access, so a load can defer
+    #: declaration binding until a caller actually reads this unit's findings.
+    _diagnostics_loader: Callable[[], tuple[Diagnostic, ...]] | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
 
     def __post_init__(self) -> None:
         if not self.dependency_declarations.entries and self.dependencies:
             object.__setattr__(self, "dependency_declarations", DependencyDeclarations.from_names(self.dependencies))
+
+    def __getattribute__(self, name: str) -> object:
+        if name == "diagnostics":
+            loader = object.__getattribute__(self, "_diagnostics_loader")
+            if loader is not None:
+                diagnostics = loader()
+                object.__setattr__(self, "diagnostics", diagnostics)
+                object.__setattr__(self, "_diagnostics_loader", None)
+                return diagnostics
+        return object.__getattribute__(self, name)
+
+    def _copy(
+        self,
+        *,
+        code: BasePicture | None = None,
+        diagnostics: tuple[Diagnostic, ...] | None = None,
+        diagnostics_loader: Callable[[], tuple[Diagnostic, ...]] | None = None,
+        keep_loader: bool = False,
+    ) -> SattLineProgram:
+        """Copy this program without forcing deferred diagnostics when kept."""
+        raw_diagnostics = object.__getattribute__(self, "diagnostics")
+        if keep_loader:
+            loader = object.__getattribute__(self, "_diagnostics_loader")
+        elif diagnostics_loader is not None:
+            loader = diagnostics_loader
+        else:
+            loader = None
+        return SattLineProgram(
+            name=object.__getattribute__(self, "name"),
+            code=object.__getattribute__(self, "code") if code is None else code,
+            graphics=object.__getattribute__(self, "graphics"),
+            dependencies=object.__getattribute__(self, "dependencies"),
+            dependency_declarations=object.__getattribute__(self, "dependency_declarations"),
+            format=object.__getattribute__(self, "format"),
+            source_path=object.__getattribute__(self, "source_path"),
+            deps_path=object.__getattribute__(self, "deps_path"),
+            sidecar=object.__getattribute__(self, "sidecar"),
+            library=object.__getattribute__(self, "library"),
+            resolved_base=object.__getattribute__(self, "resolved_base"),
+            distribution_path=object.__getattribute__(self, "distribution_path"),
+            distribution=object.__getattribute__(self, "distribution"),
+            diagnostics=raw_diagnostics if diagnostics is None else diagnostics,
+            _diagnostics_loader=loader,
+        )
+
+    def with_code(self, code: BasePicture) -> SattLineProgram:
+        """Return a copy with *code* replaced, keeping diagnostics deferred."""
+        return self._copy(code=code, keep_loader=True)
+
+    def with_appended_diagnostics(self, extra: Sequence[Diagnostic]) -> SattLineProgram:
+        """Return a copy with *extra* diagnostics appended after this unit's own."""
+        if not extra:
+            return self
+        loader = object.__getattribute__(self, "_diagnostics_loader")
+        appended = tuple(extra)
+        if loader is not None:
+            current = object.__getattribute__(self, "diagnostics")
+
+            def combined() -> tuple[Diagnostic, ...]:
+                return (*loader(), *appended)
+
+            return self._copy(diagnostics=current, diagnostics_loader=combined)
+        current = object.__getattribute__(self, "diagnostics")
+        return self._copy(diagnostics=(*current, *appended), diagnostics_loader=None)
 
     @property
     def has_executing_system(self) -> bool | None:

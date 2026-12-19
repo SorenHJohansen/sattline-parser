@@ -246,14 +246,18 @@ def test_parser_declares_the_three_p0_commands() -> None:
     assert actions
     assert sorted(mapping_keys(actions[0].choices)) == [
         "check",
+        "contract",
         "corpus",
         "decode",
         "diff",
+        "facts",
         "graphics",
         "parse",
         "project",
         "query",
+        "review",
         "rules",
+        "search",
         "version",
     ]
 

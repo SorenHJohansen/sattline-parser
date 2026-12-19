@@ -17,6 +17,7 @@ returns ``None`` for anything it cannot determine, and every caller skips
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from collections.abc import Sequence as AbcSequence
 from datetime import date as _date
 from enum import StrEnum
@@ -597,7 +598,7 @@ def infer_expression_datatype(
 def infer_expr_type(
     expr: SLExpression,
     scope: Scope,
-    records: dict[str, DataType],
+    records: Mapping[str, DataType],
     type_graph: TypeGraph | None = None,
 ) -> str | None:
     """The inferred datatype as a string, or ``None``."""
@@ -609,7 +610,7 @@ def infer_expr_type(
 def operand_types(
     expr: Compare | BinOp,
     scope: Scope,
-    records: dict[str, DataType],
+    records: Mapping[str, DataType],
     type_graph: TypeGraph | None = None,
 ) -> tuple[str | None, str | None]:
     """Static types of a binary operator's two operands."""
@@ -622,7 +623,7 @@ def operand_types(
 def assignment_types(
     assignment: Assignment,
     scope: Scope,
-    records: dict[str, DataType],
+    records: Mapping[str, DataType],
     type_graph: TypeGraph | None = None,
 ) -> tuple[str | None, str | None]:
     """(target type, source type) for an assignment, either side may be ``None``.

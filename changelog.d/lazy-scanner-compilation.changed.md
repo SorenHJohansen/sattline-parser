@@ -1,0 +1,1 @@
+- **Lazy scanner compilation.** Deduplicate contextual lexer configurations by effective terminal set, compile scanners lazily per process, and warm only the parser for workers, reducing first-parse and worker startup cost without changing parse results.

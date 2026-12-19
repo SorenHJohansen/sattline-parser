@@ -1,0 +1,1 @@
+- **Storage scope edge cases.** Treat an empty `StorageExpansionScope()` as the whole target unit, and scope contract definitions nested inside module types through their nearest enclosing module type with relative paths free of synthetic `TypeDef:` segments.

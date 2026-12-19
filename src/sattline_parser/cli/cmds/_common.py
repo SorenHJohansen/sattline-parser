@@ -6,23 +6,22 @@ import argparse
 import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from importlib import import_module
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from sattline_parser.api import PARSE_FAILURES, describe_parse_error
 
-from ...project.errors import ProjectLoadError
-from ...project.formats import (
-    ALL_DEPS_EXTENSIONS,
-    ALL_DISTRIBUTION_EXTENSIONS,
-    ALL_GRAPHICS_EXTENSIONS,
-)
 from ...validation.rules import RuleStatus, UnknownRuleError, require_rule
 from .._errors import CliError
 from .._findings import PROJECT_LOAD_RULE, Finding, bounded_message
-from .._json import SCHEMA_PREFIX, dumps
+from .._json import SCHEMA_PREFIX, write_document
+from .._metadata import SubparserRegistry
 from .._sarif import sarif_json
 from .._text import sanitize_text
+
+if TYPE_CHECKING:
+    from ...project.errors import ProjectLoadError
 
 __all__ = [
     "FAIL_ON_CHOICES",
@@ -55,12 +54,6 @@ def split_module_path(value: str) -> tuple[str, ...]:
     """Keep separators in quoted names, including synthetic TypeDef paths."""
     parts = re.findall(r"\s*((?:TypeDef:)?'[^'\r\n]+'(?:#\d+)?|[^./\\]+)", value, re.IGNORECASE)
     return tuple(part.strip() for part in parts if part.strip())
-
-
-class SubparserRegistry(Protocol):
-    """The slice of argparse's subparser action a command registers against."""
-
-    add_parser: Callable[..., argparse.ArgumentParser]
 
 
 def _namespace_flag(args: argparse.Namespace, name: str) -> bool:
@@ -118,6 +111,22 @@ def _input_name(target: str, stdin_name: str | None) -> str:
 #: mislabels an existing one.
 
 
+@runtime_checkable
+class _ProjectFormats(Protocol):
+    """The format extension tables needed by companion input checks."""
+
+    ALL_DEPS_EXTENSIONS: frozenset[str]
+    ALL_DISTRIBUTION_EXTENSIONS: frozenset[str]
+    ALL_GRAPHICS_EXTENSIONS: frozenset[str]
+
+
+def _project_formats() -> _ProjectFormats:
+    module = import_module("sattline_parser.project.formats")
+    if not isinstance(module, _ProjectFormats):
+        raise RuntimeError("project format tables are unavailable")
+    return module
+
+
 def reject_companion(target: str, *, stdin_name: str | None = None) -> None:
     """Refuse a companion before it is mis-reported as broken source.
 
@@ -129,11 +138,14 @@ def reject_companion(target: str, *, stdin_name: str | None = None) -> None:
     if name == "-":
         return
     suffix = Path(name).suffix.lower()
-    if suffix in ALL_DISTRIBUTION_EXTENSIONS:
+    if suffix in {".s", ".x"}:
+        return
+    formats = _project_formats()
+    if suffix in formats.ALL_DISTRIBUTION_EXTENSIONS:
         raise CliError(f"{name} is a distribution companion ({suffix}); this command reads SattLine source units")
-    if suffix in ALL_GRAPHICS_EXTENSIONS:
+    if suffix in formats.ALL_GRAPHICS_EXTENSIONS:
         raise CliError(f"{name} is a graphics companion ({suffix}); this command reads SattLine source units")
-    if suffix in ALL_DEPS_EXTENSIONS:
+    if suffix in formats.ALL_DEPS_EXTENSIONS:
         raise CliError(f"{name} is a dependency sidecar ({suffix}); this command reads SattLine source units")
 
 
@@ -146,7 +158,7 @@ def require_companion(target: str, *, stdin_name: str | None = None) -> None:
     name = _input_name(target, stdin_name)
     if name == "-":
         return
-    if Path(name).suffix.lower() not in ALL_GRAPHICS_EXTENSIONS:
+    if Path(name).suffix.lower() not in _project_formats().ALL_GRAPHICS_EXTENSIONS:
         raise CliError(f"{name} is not a graphics companion (.g/.y)")
 
 
@@ -340,20 +352,18 @@ def emit_findings(
             **finding_fields(findings, args=args, include_warnings=include_warnings, limited=limited),
         }
         payload.update(extra or {})
-        print(dumps(payload, compact=compact or (bool(args.jsonl) and jsonl_as_document)))
+        write_document(payload, compact=compact or (bool(args.jsonl) and jsonl_as_document))
         return
     if args.jsonl:
         for finding in limited:
-            print(dumps(finding.to_json(), compact=True))
-        print(
-            dumps(
-                {
-                    "schema": f"{SCHEMA_PREFIX}.{schema}",
-                    "summary": True,
-                    "counts": _counts(findings, include_warnings=include_warnings),
-                },
-                compact=True,
-            )
+            write_document(finding.to_json(), compact=True)
+        write_document(
+            {
+                "schema": f"{SCHEMA_PREFIX}.{schema}",
+                "summary": True,
+                "counts": _counts(findings, include_warnings=include_warnings),
+            },
+            compact=True,
         )
         return
     for finding in limited:
@@ -365,7 +375,7 @@ def emit_payload(
 ) -> None:
     """Write a JSON document unless the caller asked for text (handled before this)."""
     document = {"schema": f"{SCHEMA_PREFIX}.{schema}", **payload}
-    print(dumps(document, compact=compact or _namespace_flag(args, "jsonl")))
+    write_document(document, compact=compact or _namespace_flag(args, "jsonl"))
 
 
 def finding_fields(

@@ -2,7 +2,9 @@
 
 The supported public surface is the names listed in
 `sattline_parser.__all__`, `sattline_parser.api.__all__`,
-`sattline_parser.ast.__all__`, `sattline_parser.types.__all__`,
+`sattline_parser.ast.__all__`, `sattline_parser.outcomes.__all__`,
+`sattline_parser.semantics.__all__`, `sattline_parser.review.__all__`,
+`sattline_parser.types.__all__`,
 `sattline_parser.formatting.__all__`, `sattline_parser.serialization.__all__`,
 `sattline_parser.preprocessing.__all__`, `sattline_parser.validation.__all__`,
 `sattline_parser.project.__all__`, and `sattline_parser.builtins.__all__`, plus
@@ -24,17 +26,28 @@ flowchart LR
     FAÇADE["sattline_parser.api"] --> CORE
     FAÇADE --> VALID["validate_basepicture"]
     FACTS["sattline_parser.types<br/>scalar type facts"] --> VALIDATION["validation type facts"]
+    OUTCOMES["sattline_parser.outcomes<br/>shared resolution outcomes"] --> ASTTYPES
+    SEMANTICS["sattline_parser.semantics<br/>outcomes, records, scopes, leaf expansion"] --> OUTCOMES
+    SEMANTICS --> VALIDATION
+    REVIEW["sattline_parser.review<br/>source-preserving review rows"] --> CORE
+    REVIEW --> MODELS
     FORMAT["sattline_parser.formatting<br/>AST rendering and source"] --> MODELS
     SERIAL["sattline_parser.serialization<br/>JSON-friendly data"] --> MODELS
 ```
 
 Use the top-level package for ordinary parsing. Use `sattline_parser.api` when
-you want the parser pipeline in one import; the graphics and distribution entry
-points on the top-level package are lazy, so this import does not load
+you want the parser pipeline in one import; every documented top-level export is
+resolved lazily from its defining module, including the graphics and
+distribution entry points from the project layer, so importing
+`sattline_parser` or `sattline_parser.api` does not load
 `sattline_parser.project`. Use `sattline_parser.ast` when you
 need the model itself. Use `sattline_parser.types` for scalar type facts and
-literal inference, `sattline_parser.formatting` to render expressions, statements,
-and whole files, and `sattline_parser.serialization` to turn the model into
+literal inference, `sattline_parser.semantics` for the shared outcome model,
+owner-aware record graph, lexical scopes, and leaf expansion,
+`sattline_parser.review` for the
+compact source-preserving review rows, `sattline_parser.outcomes` for shared
+policy-free resolution outcomes, `sattline_parser.formatting` to render expressions, statements, and
+whole files, and `sattline_parser.serialization` to turn the model into
 JSON-friendly data.
 
 ## Parse and preprocess
@@ -114,7 +127,8 @@ splitter. A trailing terminator produces a final empty line.
 
 | Name | Signature summary | Returns |
 | --- | --- | --- |
-| `validate_basepicture` | `(bp, *, external_datatypes=(), external_moduletype_defs=(), allow_unresolved_external_datatypes=False, check_depth=True, rules=None, owner_of=None, record_resolver=None)` | `tuple[Diagnostic, ...]`; `rules` filters active rule ids or enum names and `None` keeps every rule; `owner_of` and `record_resolver` keep nested record field types owner-aware |
+| `validate_basepicture` | `(bp, *, external_datatypes=(), external_moduletype_defs=(), allow_unresolved_external_datatypes=False, check_depth=True, rules=None, owner_of=None, record_resolver=None, validation_context=None, unit_key=None)` | `tuple[Diagnostic, ...]`; `rules` filters active rule ids or enum names and `None` keeps every rule; `owner_of` and `record_resolver` keep nested record field types owner-aware; `validation_context` and `unit_key` share per-load construction |
+| `ValidationLoadContext`, `UnitValidationContext` | exported from `sattline_parser.validation` | per-load owner-aware validation construction cache and its immutable per-unit input value |
 | `filter_diagnostics` | `(diagnostics, rules)` | `tuple[Diagnostic, ...]` from `sattline_parser.validation.rules`; `None` returns all diagnostics unchanged |
 | `semantic_diff`, `module_snapshots`, `module_fingerprints` | see [ast.md](ast.md#semantic-fingerprint-and-node-kinds) | parser-core semantic module diff API, also exported from `sattline_parser.diff` and the top-level package |
 | `Diagnostic` | dataclass `(code, message, span=None)` | value |
@@ -122,7 +136,10 @@ splitter. A trailing terminator produces a final empty line.
 
 `validate_basepicture` is re-exported by both `sattline_parser` and
 `sattline_parser.api`. The `Diagnostic` type and codes are re-exported by
-`sattline_parser`.
+`sattline_parser`. Standalone validation creates a fresh
+`ValidationLoadContext`; a project load shares one attached to
+`SattLineProject.validation_context`, and every cache is keyed by unit owner and
+visible definitions so no definition leaks across units or libraries.
 
 ### Rule registry
 
@@ -147,6 +164,100 @@ The registry is metadata, not an execution switch. `validate_basepicture` still
 runs the full strict pass; `sattline rules` and the documentation table read the
 registry, and `render_markdown_table` produces the table in
 [validation.md](validation.md). `RETIRED_CODES` is derived from it.
+
+## Shared resolution outcomes
+
+`sattline_parser.outcomes` is the public, policy-free result model shared by
+validation and project resolution. It imports neither validation nor project.
+Validation and project facts adapt their internal status families through
+exhaustive adapters, so consumers do not interpret raw status enums.
+
+| Name | Meaning |
+| --- | --- |
+| `ResolutionOutcome` | Immutable result carrying kind, closed reason, selected target or owner, explicit candidates, inherited origin, path or field, evidence span or scope, and language payload such as alias chain or source storage |
+| `OutcomeKind` | `RESOLVED`, `UNRESOLVED`, `AMBIGUOUS`, `INHERITED`, or `UNPROVEN` |
+| `OutcomeReason` | Closed vocabulary covering compatibility, selection and ownership, scope and closure, shape and field, cycles and limits, ambiguity, journal layout and association, and event outcomes |
+| `OutcomeOrigin` | Provenance origin for an inherited value or candidate |
+| `OutcomeStorage` | Public snapshot of one storage identity |
+| `OutcomeCandidate` | One explicit candidate in an ambiguous outcome |
+| `OutcomeLink`, `OutcomeSourceKind` | One alias or mapping hop and its source form inside inherited provenance |
+
+Construction validates the kind and payload combination: ambiguous outcomes
+carry at least two explicit candidates, inherited outcomes carry
+`inherited_from`, and unresolved, ambiguous, and unproven outcomes carry a
+non-`NONE` reason. Compatibility outcomes such as literal conversion, type
+mismatch, stale mapping, and budget limits keep their own reason codes. The
+model carries no severity, rule, finding, or policy verdict. New semantic and
+CLI fact surfaces use these outcomes, and `sattline_parser.semantics` re-exports
+the model with the record graph and leaf expansion APIs.
+
+## Shared record graph and leaf expansion
+
+`sattline_parser.semantics` is the public façade over the shared outcome model,
+the owner-aware record graph, lexical scopes, and reusable leaf expansion. It
+imports validation and outcomes, never project. `ProjectIndex.type_graph(unit)`
+returns the public `RecordGraph` for a loaded unit.
+
+| Name | Meaning |
+| --- | --- |
+| `RecordGraph` | Immutable public graph facade over the canonical internal graph; build with `from_datatypes` or `from_basepicture` |
+| `RecordOwner`, `RecordOwnerKind` | Public owner identity and kind (`local`, `dependency`, `unit`, `builtin`) |
+| `RecordShape`, `RecordShapeKind` | Shape facts for `declared`, `builtin`, `fieldless`, `opaque`, and `untranscribed` records |
+| `RecordType`, `RecordField` | Public record type with owner, shape, span, and ordered fields; fields carry datatype, state, const, modifiers, and declaration |
+| `RecordResolution`, `FieldResolution`, `FieldPathResolution` | Results carrying the shared `ResolutionOutcome` plus the resolved record, field, or field sequence |
+| `expand_leaf_paths` | Expands one record type into `LeafPath` values and `LeafExpansionIssue` evidence |
+| `LeafExpansion`, `LeafPath`, `LeafExpansionIssue` | Expanded leaves and structured issue evidence |
+| `LeafOrder`, `LeafIssueKind` | Order (`source` or `legacy`) and closed issue kinds |
+| `variable_modifiers` | Shared modifier derivation used by the graph, index, and storage projections |
+
+`RecordGraph.lookup_record`, `lookup_field`, and `lookup_field_path` accept an
+explicit `RecordOwner`, or `unit` and `library` ownership. Lookup switches owner
+at each nested record. Local declarations win over selected dependencies, which
+win over builtins. Duplicate local records produce an `AMBIGUOUS` outcome with
+explicit candidates. Missing fields on a known shape are unresolved; access on
+an opaque or untranscribed shape is unproven. `RecordShapeKind.FIELDLESS` is
+distinct from `RecordShapeKind.OPAQUE` and `RecordShapeKind.UNTRANSCRIBED`.
+
+`expand_leaf_paths(graph, root_type, *, owner=None, unit=None, library=None,
+field_path=(), max_depth=None, order=LeafOrder.SOURCE, on_issue=None)` reports
+cycles, unknown records, ambiguous records, opaque types, unknown fields, and
+unproven shapes through policy-free `LeafExpansionIssue` values. Issue order is
+deterministic for `LeafOrder.SOURCE` and the historical helper order for
+`LeafOrder.LEGACY`. The callback receives the same issues on every call,
+including cached calls. The structural result and issue tuple are cached per
+graph in a bounded LRU keyed by graph identity, owner, root type, and options;
+there is no process-global mutable cache. The public expansion does not emit a
+terminal record path for a fieldless, opaque, unknown, or cyclic shape; the
+historical legacy helper uses an internal option to emit those terminal paths,
+and `LeafOrder.LEGACY` preserves its leaf order.
+
+## Shared lexical scopes and resolution
+
+`sattline_parser.semantics` also publishes typed read-only lexical scopes,
+mapping binding resolution, parameter aliases, and `GLOBAL` climbing. The public
+surface wraps the canonical `ScopeBuilder` and mapping resolver, and every
+lookup returns a shared `ResolutionOutcome` instead of collapsing missing,
+blocked, inactive, broken, or unproven results into `None`.
+
+| Group | Names |
+| --- | --- |
+| Graphs and scopes | `ScopeGraph`, `LexicalScope`, `ScopeKind`, `ScopeOrigin`, `VisibleDefinitions` |
+| Declarations and mappings | `ScopeDeclaration`, `ScopeMapping`, `MappingSourceKind`, `FieldAvailability`, `SequenceKind`, `GeneratedSequenceDeclaration`, `available_fields` |
+| Results | `ScopeDeclarationResolution`, `ScopeVariableResolution`, `ScopeBindingResolution`, `ScopeGlobalResolution`, `ScopeModuleTypeResolution`, `ScopePathResolution` |
+| Functions | `resolve_name`, `resolve_variable`, `resolve_mapping`, `resolve_global`, `resolve_moduletype` |
+
+`ScopeGraph.from_basepicture(picture, *, record_graph=None,
+visible_definitions=None, owner=None)` exposes the root scope and `scope_at`
+lookup by module path. `LexicalScope` exposes `lookup`, `resolve_variable`,
+`resolve_mapping`, `resolve_global`, and parent, caller, formal, and frame
+relationships. Public scopes preserve declarations, parameters, mappings,
+generated sequence declarations, field-prefix reconstruction through the public
+record graph, transitive alias chains, const/state/writable facts, and explicit
+`GLOBAL` outcomes for top, cycle, capability, missing source, and unknown field.
+`VisibleDefinitions` applies later-entry precedence, matching ordered
+visibility. Project callers reach the same owner-aware scope graph through
+`ProjectIndex.scope_graph(unit)`; `_lookup_global` routes through the shared
+`resolve_global` resolver.
 
 ## Type facts
 
@@ -220,6 +331,37 @@ where it was written:
 It also refuses a layout that carries only one of `position` and `size`, an
 unmodelled module-section kind, an unknown coordinate shape, and a tail with no
 modelled owner. The output is display text, not a supported interchange format.
+
+## Review
+
+`sattline_parser.review` produces a compact, source-preserving review dump of
+one parsed source unit. It walks the AST in source order and never renders
+source through the formatter.
+
+| Name | Signature summary | Returns |
+| --- | --- | --- |
+| `review_source_text` | `(src, *, name=None, coded=False, module=None, kinds=None, start_line=None, end_line=None, outline=False, include_comments=True, include_literals=True, limit=None, log_failures=True)` | `ReviewDocument` |
+| `review_source_file` | `(path, *, module=None, kinds=None, start_line=None, end_line=None, outline=False, include_comments=True, include_literals=True, limit=None, log_failures=True)` | `ReviewDocument` |
+| `ReviewDocument` | `encoding`, `program`, `rows`, `name`, `to_json()`, `to_text()` | document value |
+| `ReviewRow` | `kind`, `module_path`, `name`, `line`, `column`, `start`, `end`, `source`, `written`, `clamped`, `comments`, `detail`, `to_json()`, `to_text()` | row value |
+| `ReviewText` | `from_bytes(raw, *, name=None, log_failures=False)` and decoded input fields | decoded input value |
+
+Rows cover modules, module instances, equations, sequences, steps,
+transitions, subsequences and substeps, expressions, numeric literals,
+statements, and comments, ordered by original source start offset, line, and
+column. Each row carries its module path, span, and exact original source
+slice. For plain and marker-compressed input the slice comes from the original
+compressed text; for a coded stream it comes from the decoded text that the
+parser used. `written` and `clamped` are preserved, and `detail` is a read-only
+mapping of structured metadata for the row kind; reading a value returns a
+copy. `comments` is a tuple of comment strings. The parser's provenance pipeline
+supplies the coordinates, so a span slice always matches the text the parser
+saw. `module` accepts a module path prefix or module-type name and rejects an
+unmatched selector with `ReviewFilterError`; `kinds` accepts singular or plural
+aliases, comma-separated values, or a sequence; `start_line` and `end_line`
+bound the inclusive one-based line range; `outline` keeps structural rows;
+`include_comments` and `include_literals` hide those groups; and `limit` stops
+after that many rows.
 
 ## Serialization
 
@@ -368,14 +510,14 @@ wheel, and the top-level package does not re-export them. Import
 
 | Group | Names |
 | --- | --- |
-| Loading | `SattLineProject` (including `from_programs`, `load`, and `load_many`), `ProjectLoader`, `LoadedTarget`, `LoadMode`, `LoadValidation`, `FallbackPolicy`, `TargetLoadResult` |
+| Loading | `SattLineProject` (including `from_programs`, `load`, `load_many`, and `load_shallow`), `ProjectLoader`, `LoadedTarget`, `LoadedShallowTarget`, `ProjectResolution`, `ProjectUnresolvedFact`, `ShallowLoadResult`, `LoadMode`, `LoadValidation`, `FallbackPolicy`, `TargetLoadResult` |
 | Models | `SattLineProgram`, `DependencyGraph`, `ProgramFormat`, `SidecarState` |
 | Dependencies | `DependencyDeclarations`, `DependencyEntry`, `DependencyNameProblem`, `MAX_DEPENDENCY_NAME_BYTES`, `parse_dependency_text`, `read_dependency_declarations` |
 | Resolution | `DefinitionNamespace`, `DefinitionResolver`, `DefinitionSelection`, `SelectionStatus`, `moduletype_resolver`, `datatype_resolver`, `resolve_program_key`, `lookup_dependencies_from_programs`, `dependency_entries_from_programs`, `dependency_entries_from_pairs` |
 | Identity | `UnitIdentity`, `ArtifactIdentity` |
 | Index | `ProjectIndex`, `IndexFamily`, `TargetView`, `ResolvedDefinition`, `ResolvedReference`, `ResolvedCall`, `ResolvedAccess`, `AccessRole`, `AccessMode`, `CallArgumentFact`, `CallKind`, `ArgumentKind`, `UnresolvedReason`, `ReferenceOrigin`, `OrderedMergeEntry`, `OrderedMergeView`, `ModuleTree`, `ModuleNode`, `ModuleNodeKind`, `SymbolKind`, `invoked_moduletypes` |
 | Instantiation | `ModuleInstantiationGraph`, `ModuleInstantiationNode`, `ModuleInstantiationEdge`, `ModuleInstantiationUnresolved`, `InstantiationNodeKind`, `InstantiationStatus` |
-| Storage expansion | `DEFAULT_STORAGE_BUDGET`, `StorageBudget`, `StorageExpansion`, `ExpandedModuleInstance`, `ResolvedParameterBinding`, `StorageInstanceKind`, `StorageInstanceStatus`, `StorageInventory`, `StorageLocation`, `StorageUnresolvedFact`, `StorageUnresolvedReason` |
+| Storage expansion | `DEFAULT_STORAGE_BUDGET`, `StorageBudget`, `StorageExpansion`, `StorageExpansionScope`, `ExpandedModuleInstance`, `ResolvedParameterBinding`, `StorageInstanceKind`, `StorageInstanceStatus`, `StorageInventory`, `StorageLocation`, `StorageUnresolvedFact`, `StorageUnresolvedReason` |
 | Diagnostics | `LoadDiagnostic`, `LoadDiagnosticKind` |
 | Errors | `ProjectLoadError`, `StructuralProjectError`, `DependencyCycleError`, `ModuleTypeCycleError`, `ArtifactLoadError`, `DependencyNotFoundError`, `DependencyParseError` |
 | Discovery | `ProjectLookup`, `SourceIndex`, `ordered_lookup_bases`, `parse_search_path`, `read_dependency_names` |
@@ -384,6 +526,18 @@ wheel, and the top-level package does not re-export them. Import
 | Semantic facts | `SemanticFacts`, `build_semantic_facts`, `SemanticCallRelationship`, `SemanticCallSite`, `SemanticRelationshipKind`, `SemanticUnitContext`, `InteractorEventPropertiesFact`, `InteractorEventPropertyFact`, `JournalFacts`, `JournalAction`, `JournalActionFact`, `JournalAssociation`, `JournalAssociationStatus`, `JournalCallLayoutFact`, `JournalChannelEffectFact`, `JournalChannelOperation`, `JournalDictionaryTagReason`, `JournalEffectFact`, `JournalEffectKind`, `JournalFilteredReadFact`, `JournalIdentity`, `JournalLayoutComparisonFact`, `JournalLayoutCompatibility`, `JournalLayoutComponent`, `JournalLayoutMismatch`, `JournalLayoutRole`, `JournalLayoutStatus`, `JournalRecordLayout`, `JournalTag`, `JournalTagFact`, `JournalTagIndexClassification`, `JournalTagIndexFact`, `JournalTagIndexState`, `EventFacts`, `EventConditionNameFact`, `EventConstraintKind`, `EventConstraintOutcome`, `EventDefinitionFact`, `EventFailureFact`, `EventFailureKind`, `EventGroupPresence`, `EventHiddenVariableAccess`, `EventMissingBehavior`, `EventNameIssue`, `EventObjectCallFact`, `EventObjectOperation`, `EventPendingTimeFilterMeaning`, `EventPendingTimeFilterStatusFact`, `EventPropertyRole`, `EventQueueLayoutComponent`, `EventQueueOutputLayoutFact`, `EventRegistrationFact`, `EventTimeFilterStatusEffectFact`, `EventTriggerAction`, `EventTriggerFact`, `EventValueConstraintFact`, `EventVariableAccessKind`, `EventVariableRegistration`, `EventVariableRole`, `EVENT_CONDITION_NAME_LIMIT_BYTES`, `EVENT_PENDING_TIME_FILTER_STATUS`, `EVENT_QUEUE_OUTPUT_LAYOUT`, `EVENT_TIME_FILTER_LIMIT_SECONDS`, `EVENT_TIME_FILTER_PENDING_STATUS`, `EVENT_TIME_FILTER_PENDING_STATUS_MEANING`, `JOURNAL_DICTIONARY_TAG`, `JOURNAL_TAG_KEY_BYTES`, `classify_event_condition_name`, `classify_journal_tag_index`, `compare_journal_layouts`, `event_condition_name_fact`, `journal_tag_identity` |
 | Distribution | `DistributionData`, `DistributionTarget`, `DistributionTargetRole`, `DistributionVersionFamily`, `DistributionDownloadSetting`, `DistributionSystemKind`, `DistributionSection`, `DistributionSectionKind`, `DistributionGroup`, `DistributionScalar`, `DistributionFact`, `DistributionFactKind`, `DistributionMessage`, `DistributionParseError`, `MAX_DISTRIBUTION_COMPANION_BYTES`, `MAX_SYSTEM_NAME_BYTES`, `parse_distribution_file`, `parse_distribution_syntax`, `parse_distribution_text`, `resolve_distribution_companion_path` |
 | Caches | `FileLookupCache`, `FileASTCache`, `CacheInfo`, `CacheDisabledReason`, `LOOKUP_CACHE_VERSION`, `FILE_AST_CACHE_VERSION`, `DEFAULT_LOOKUP_CACHE_FLUSH_INTERVAL` |
+| Fact query | `FACT_FAMILIES`, `FactFamily`, `FactRow`, `FactQueryResult`, `FactQueryError`, `query_facts` |
+| Project query | `ProjectQueryRequest`, `ProjectQueryRequestError`, `ProjectQueryError`, `ProjectQueryOutcome`, `ProjectQuerySession`, `parse_query_requests` |
+| Structural search | `StructuralPattern`, `StructuralMatch`, `StructuralSearchResult`, `SequenceLength`, `SequenceItems`, `PatternSyntaxError`, `StructuralSearchError`, `parse_structural_pattern`, `search_structural`, `structural_node_catalog` |
+| Module contract | `DEFAULT_UNRESOLVED_LIMIT`, `ModuleContract`, `ContractFormal`, `ContractVariable`, `ContractMapping`, `ContractChildInstance`, `ContractCall`, `ContractCallArgument`, `ContractBinding`, `ContractUnresolved`, `ContractUnresolvedGroup`, `ContractOutcomeCount`, `ContractSummary`, `ContractDirection`, `ContractAccessStatus`, `ContractQueryError`, `ContractOptionError`, `module_contract` |
+
+`query_facts(project, family, *, unit=None, module=None, name=None, instance=None, formal=None, unresolved_only=False, limit=None, budget=None)` projects one policy-free fact family from a loaded `SattLineProject` or `ProjectIndex`. `FactFamily` names `storage-inventory`, `semantic-facts`, `journal-facts`, `event-facts`, `call-arguments`, and `parameter-bindings`. Each `FactRow` carries common ownership and source fields, family-specific values, and a shared `ResolutionOutcome` when the fact has a resolution status. `FactRow.to_json(fields=...)` projects optional family fields while keeping common identity fields. `FactQueryResult` carries `family`, `rows`, `budget_exhausted`, `limit`, `limit_truncated`, `filter_matched`, `truncated`, `empty_reason`, and `expansion_required`; it exposes `metadata_fields()`, `kind_counts()`, `outcome_counts()`, and `summary()`. `module` accepts a module path prefix or module-type name and matches module paths, instance paths, and enclosing module-type names; unknown families, units, instances, formals, or module selectors raise `FactQueryError`, and an exact known module or module type with no matching family row explains the path shape. Valid no-match filters return an empty `FactQueryResult`. Limits stop row generation early and report `limit_truncated`; the query uses lightweight unit metadata without eagerly building definitions.
+
+`module_contract(project, *, unit, module_path=None, instance_path=None, formal=None, budget=None, unresolved_limit=None, unresolved_all=False, show_unresolved=False, unresolved_group_by="reason", summary=False)` summarizes one module definition or concrete expanded instance. `module_path` accepts a module path prefix or module-type/definition name; `instance_path` accepts a concrete expanded instance path. Storage expansion is scoped to the selected subject: ancestor paths are non-budgeted support context, depth is relative to the subject, and `budget_exhausted` reports subject-only exhaustion. The result contains formals and their access/direction evidence, declared variables, resolved/unresolved/extra mappings, child-instance effects mapped to caller storage, instance-aware calls, explicit unresolved facts, `unresolved_total`, `unresolved_truncated`, `unresolved_summary`, and a `ContractSummary` with outcome counts by kind and reason, unresolved shown and total counts, and budget state. Unresolved detail defaults to `DEFAULT_UNRESOLVED_LIMIT` (10); `summary=True` omits detailed rows unless `show_unresolved=True`, `unresolved_all=True`, or an explicit `unresolved_limit` keeps them. `ContractQueryError` reports an unknown subject; `ContractOptionError` reports invalid selector combinations.
+
+`parse_structural_pattern(text)` parses a conservative JSON structural pattern with only `node` and `fields` keys. Supported field constraints are exact JSON scalars, nested node patterns, `{"length": N}`, and `{"items": [...]}`. Unsupported constructs raise `PatternSyntaxError`; `structural_node_catalog()` returns the supported node kinds and field names. `search_structural(project, pattern, *, unit=None, module=None, name=None, limit=None, resolve=True)` walks loaded ASTs through `walk` and returns `StructuralSearchResult` matches with ownership, source location, path, span, pattern evidence, and shared resolution outcomes where applicable. `module` accepts a module path prefix or module-type name and rejects an unmatched selector; `resolve=False` skips resolution evidence and builds no project index. The resolved project index is built only when a matched pattern kind needs resolution evidence. Search never matches formatted source text.
+
+`ProjectQueryRequest` validates one project query request (`what`, `target`, `module`, `name`, `limit`), and `parse_query_requests(text)` parses newline-delimited JSON request objects. `ProjectQuerySession(project)` holds one loaded project and its single resolved index, exposing `query(request)` returning projected rows, `execute(request)` returning `ProjectQueryOutcome` with either rows or a `ProjectQueryError`, and `execute_many(requests)` for batch execution. Project queries use the shared module path and module-type selector rules, match declared and instance paths where relevant, and reject unknown or unmatched selectors explicitly.
 
 `DistributionData` keeps every section, repeated section, unknown section,
 version declaration, and owner declaration. It exposes `version`, `versions`,
@@ -396,6 +550,13 @@ missing case: `None` when no companion was found. `DistributionParseError` is a
 `ValueError` raised by the parser, not a `ProjectLoadError`; the loader wraps it
 in `ArtifactLoadError` or `DependencyParseError`. See
 [project.md](project.md#distribution-companion).
+
+`SattLineProject.load_shallow(roots, mode, target, ...)` returns a
+`ShallowLoadResult` with `complete=False`, `partial=True`, `resolution=SHALLOW`,
+the resolved subset, and `ProjectUnresolvedFact` rows for dependencies beyond
+the direct frontier. Each unresolved fact carries ownership, span, and a shared
+`ResolutionOutcome` with the `CLOSURE_GAP` reason. Normal `load` and `load_many`
+remain complete/all-or-nothing or per-target formal contracts.
 
 `SattLineProgram.dependency_declarations` is a `DependencyDeclarations` carrying
 every raw sidecar entry and the effective lookup order. Each `DependencyEntry`
@@ -466,7 +627,13 @@ with an empty set when it reaches no module types.
 references by target key or position, and calls by name or file. Position
 queries accept a library-qualified file key and return original-source spans.
 Results sort by unit key and source offset, then the stable declaration key.
-`type_graph(unit)` exposes the owner-aware record graph. `target_view(unit)`
+Unit-scoped accessors and `ensure_family(family, unit=...)` build only the
+contexts needed for the selected unit and its dependency closure instead of
+every loaded unit, and `ProjectIndex.programs_by_unit()` returns a read-only
+lightweight unit catalog without building a definitions or references family.
+`type_graph(unit)` returns the public owner-aware `RecordGraph` described in
+[Shared record graph and leaf expansion](#shared-record-graph-and-leaf-expansion).
+`target_view(unit)`
 returns a `TargetView` implementing the target-view protocol and
 exposing `visible_definitions`; `ordered_merge_view(unit)` returns an
 `OrderedMergeView` over the target and its effective direct dependencies while
@@ -490,6 +657,10 @@ formals. `ProjectIndex.storage_inventory` returns `StorageInventory` with
 `StorageUnresolvedFact` gaps; `storage_inventory_for(unit)`,
 `expanded_module_instances(unit)`, `storage_locations(unit)`, and
 `unresolved_storage(unit)` filter or enumerate those facts.
+`ProjectIndex.storage_expansion(unit=None, budget=None, scope=None)` accepts a
+`StorageExpansionScope` with subject `paths`, or a `moduletype_key` and
+`relative_path` for one module-type definition; support ancestors expand as
+context without spending the subject budget.
 `JournalIdentity` and `JournalAssociation` expose how journal calls associate
 by journal node and name, channel storage, and tag. See
 [project.md](project.md#instance-aware-semantic-facts-and-expanded-storage) and

@@ -109,7 +109,7 @@ def test_nested_external_record_fields_resolve_in_defining_unit() -> None:
     assert abs_call.argument_facts[0].datatype == "real"
     assert abs_call.argument_facts[0].reference_key == core_amount.key
 
-    layout = _FactBuilder.create((), index.definitions).make_layout(index.type_graph("Main"), "Outer", "MAIN")
+    layout = _FactBuilder.create((), index.definitions).make_layout(index._type_graph("Main"), "Outer", "MAIN")
     assert layout is not None
     assert layout.record_name == "Outer"
     assert layout.definition_key == index.definitions_of("Outer")[0].key
@@ -337,6 +337,8 @@ def test_project_record_resolver_rejects_non_unit_or_missing_owner() -> None:
     assert index._project_record_resolver("Rec", ("unit", None, None)) is None
     with pytest.raises(KeyError, match="no loaded program"):
         index.type_graph("Missing")
+    with pytest.raises(KeyError, match="no loaded program"):
+        index._type_graph("Missing")
 
 
 def test_nested_builtin_record_fields_and_unknown_field_reports() -> None:

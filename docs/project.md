@@ -183,7 +183,12 @@ sequenceDiagram
     Note over L: phase 2: parse every planned body
     L->>X: parse(plans)
     alt workers > 1
-        X->>X: one task per plan, in workers processes
+        X->>X: parent prelookup serves AST cache hits
+        alt all plans hit
+            X->>X: return hits in plan order with no pool
+        else miss plans remain
+            X->>X: one task per miss plan, in workers processes
+        end
     else workers = 1
         X->>X: parse in this process
     end
@@ -202,8 +207,9 @@ sequenceDiagram
 
 Discovery resolves paths and reads sidecars; it never parses a body. That split
 is what makes the parse phase parallel: the whole closure is known before any
-parse starts, so a worker needs nothing but a path, and the assembled registry
-does not depend on which worker finished first.
+parse starts, so the parent can check every plan in the AST cache before a pool
+exists, and the assembled registry does not depend on which worker finished
+first.
 
 A plan is identified by its **resolved artifact identity**
 (`ArtifactIdentity`), which is the resolved code path compared by the platform's
@@ -305,6 +311,37 @@ A skipped-file finding belongs to no loaded unit, so every target reports it.
 A plan that never finished because its target failed is rolled back before the
 next target is planned, so a later target can plan the same artifact cleanly. A
 dependency that did finish before the failure stays planned and is reused.
+
+### Shallow single-target resolution
+
+`SattLineProject.load_shallow(roots, mode, target, ...)` is the explicit partial
+entry point for a single file/target. Ordinary `load` and `load_many` remain
+unchanged. `ProjectResolution` names `closure` and `shallow`; shallow returns a
+`ShallowLoadResult` whose `complete` is always false and whose `partial` is
+always true. It never presents the subset as a complete project.
+
+Shallow planning strictly loads the target and its effective direct
+dependencies, resolving cross-edges among that resolved subset. Every declared
+dependency beyond that frontier becomes a `ProjectUnresolvedFact` with the
+owning unit identity, program spelling, dependency name, source ownership,
+sidecar span, and shared `UNRESOLVED`/`CLOSURE_GAP` outcome. Distant bodies and
+sidecars are not opened or read. A failure inside the needed set still raises
+the normal project load error; an out-of-scope provider is explicit unresolved
+coverage rather than a false unknown-type diagnostic. `LoadedShallowTarget`
+carries the per-target shallow result, and the subset snapshot exposes its
+programs, diagnostics, and cache counters.
+
+Validation for a partial unit marks visibility incomplete in its shared
+validation context (`partial_unit_keys`). A record type whose declaration
+cannot be selected because the closure is incomplete, or whose selected owner
+is outside the partial unit, resolves to an unproven untranscribed shape instead
+of a missing or builtin-only shape. Field checks through such a shape stay
+unproven, so a shallow load does not report a false `UNDEFINED_VARIABLE` when a
+skipped provider or a shadowing dependency could supply the field. Known local
+record shapes, including records declared in a partial unit itself, still report
+definite missing fields. The same distinction reaches the standalone
+`validate_basepicture` and `validate_moduletype_definitions` entry points
+through their `partial_unit_keys` parameter.
 
 ## Dependencies and direct visibility
 
@@ -608,6 +645,7 @@ classDiagram
         from_programs(programs)
         load(roots, mode, targets)
         load_many(roots, mode, targets)
+        load_shallow(roots, mode, target)
         get(name)
         programs()
         diagnostics()
@@ -896,21 +934,43 @@ The snapshot is what makes the lazy index safe: `project.index` cannot go stale
 because the tree it was built from cannot change. Build a new project if the
 source changed.
 
+`SattLineProject.validation_context` returns the owner-aware
+`ValidationLoadContext` attached to the snapshot. A load shares one context
+across assembly, every target validator, and all `load_many` targets; a
+`from_programs` snapshot creates one lazily when the property is first read.
+The context caches builtin record definitions, unit declarations, owner-keyed
+record definitions, unit visibility contexts, and origin-to-owner mappings, with
+no process-global mutable cache. Ambiguous origins resolve to no owner instead
+of leaking a definition between units or libraries. The shared builtin record
+catalogue is immutable and read-only.
+
 ## Resolved introspection
 
 `SattLineProject.index` is a resolved `ProjectIndex` over the immutable snapshot.
 It builds definition, reference, call, module tree, access, storage, semantic,
 and instantiation families lazily on first access and caches each family for the
-lifetime of the project. `IndexFamily` names the families and
-`ProjectIndex.ensure_family(family, unit=...)` selects one; scoped accessors
+lifetime of the project. Unit-scoped accessors
 `definitions_for(unit)`, `references_for(unit)`, `calls_for(unit)`,
-`accesses_for(unit)`, and `module_trees()` restrict a query to one unit or
-return every unit's tree. Accessing the index or definitions never expands
-storage or computes semantic facts. Rebuilding an index from the same snapshot
-yields the same declaration keys and ordered fact tuples, and reading
-`project.index` again returns the same object. The index shares the ordered
-`DefinitionResolver` pair and `ScopeBuilder`; it has no second resolver and no
-process-global cache.
+`accesses_for(unit)`, `module_tree(unit)`, `type_graph(unit)`,
+`scope_graph(unit)`, and the scoped storage, semantic, instantiation, and
+parameter-binding queries build only the unit contexts they need, including the
+dependency closure those facts resolve through. `ensure_family(family, unit=...)`
+uses the same unit scoping. The all-unit aggregates and `module_trees()` merge
+the same cached unit results when read, and a unit-scoped result equals the
+filtered all-unit projection. `ProjectIndex.programs_by_unit()` returns a
+read-only mapping from unit key to loaded program without building definitions,
+references, or any resolved family; fact and query commands use it as a
+lightweight unit catalog. Storage expansion resolves dependency type graphs
+through a cached per-unit type-graph builder and computes declaration keys
+through a pruned declaration-only walk instead of forcing full unit contexts,
+so units that only supply module-type declarations or datatype fields are not
+given scope graphs, references, or calls. Module-type reachability traverses
+submodule containers directly and caches each unit's result. Accessing the
+index or definitions never expands storage or computes semantic facts.
+Rebuilding an index from the same snapshot yields the same declaration keys and
+ordered fact tuples, and reading `project.index` again returns the same object.
+The index shares the ordered `DefinitionResolver` pair and `ScopeBuilder`; it
+has no second resolver and no process-global cache.
 
 ```mermaid
 flowchart LR
@@ -1151,14 +1211,24 @@ snapshot. `StorageBudget` carries validated `max_depth`, `max_instances`,
 `max_locations`, `max_calls`, `max_assignments`, and `max_code_blocks` limits,
 with `DEFAULT_STORAGE_BUDGET` as the default. `build_storage_expansion` and
 `build_storage_inventory` accept `targets` (unit keys or mapping keys) so only
-those roots expand, plus a `budget`, and `StorageExpansion.budget_exhausted`
-reports whether any limit fired. `ProjectIndex.storage_expansion(unit=None,
-budget=None)` returns the full expansion, scoped to one unit or all units;
-`storage_inventory_for`, `expanded_module_instances`, `storage_locations`, and
-`unresolved_storage` accept the same optional budget and scope. A target-scoped
-expansion spends its own budget instead of sharing one global budget with every
-loaded unit, and each exhausted limit emits an explicit `expansion-limit`
-unresolved fact.
+those roots expand, plus a `budget` and an optional `StorageExpansionScope`, and
+`StorageExpansion.budget_exhausted` reports whether a subject limit fired.
+`ProjectIndex.storage_expansion(unit=None, budget=None, scope=None)` returns the
+full expansion, scoped to one unit or all units; `storage_inventory_for`,
+`expanded_module_instances`, `storage_locations`, and `unresolved_storage`
+accept the same optional budget and scope. A target-scoped expansion spends its
+own budget instead of sharing one global budget with every loaded unit, and each
+exhausted limit emits an explicit `expansion-limit` unresolved fact.
+
+`StorageExpansionScope` narrows one expansion to a selected subject without
+turning sibling or ancestor expansion into budget failures. `paths` names
+absolute runtime paths whose subtrees are the subject. Ancestor paths expand as
+non-budgeted support context so alias canonical paths stay stable, depth is
+measured relative to the subject root, and only subject expansion spends the
+budget. `moduletype_key` with an optional `relative_path` scopes a module-type
+definition by expanding every matching concrete instance and selecting the
+relative subtree under each instance path. Paths outside the subject are pruned
+rather than reported as unrelated budget exhaustion.
 
 | Type or query | Meaning |
 | --- | --- |
@@ -1192,9 +1262,40 @@ reports an unresolved `expansion-limit` fact instead of expanding without
 bound. A module-type expansion that cannot resolve a definition or would
 recurse reports an unresolved fact instead of inventing storage.
 
-`ProjectIndex.type_graph(unit)` exposes the owner-aware record graph used for a
-unit. The same resolved declaration and owning unit answer ordinary references,
-expression datatype inference, and journal layouts.
+`ProjectIndex.type_graph(unit)` returns the public owner-aware `RecordGraph` for
+a loaded unit. The graph resolves record and field lookups with explicit unit
+and library ownership, distinguishes declared, builtin, fieldless, opaque, and
+untranscribed shapes, derives modifiers through one shared helper, and reports
+ambiguous duplicates through explicit candidates. Missing fields on known shapes
+are unresolved, while field access on unknown or opaque shapes is unproven. The
+same resolved declaration and owning unit answer ordinary references, expression
+datatype inference, and journal layouts; `ProjectIndex._type_graph(unit)` keeps
+the canonical internal graph for internal consumers.
+
+Leaf expansion is shared through `sattline_parser.semantics.expand_leaf_paths`.
+Storage expansion and the legacy `TypeGraph` leaf helpers route through that
+core, and storage maps expansion issues onto its existing
+`StorageUnresolvedReason` values and budget limits. Storage expansion keeps
+terminal locations for fieldless, empty, opaque, unknown, and cyclic shapes.
+Two adapters remain outside the core: `validation/mapping_storage.py` walks
+mapping segments and `project/semantic_facts.py` builds journal layout
+components. Both share the canonical graph. Journal layout conformance and the
+mapping field walker boundary over nested, fieldless, opaque, ambiguous, cyclic,
+unknown-record, and unknown-field shapes are pinned by tests against public
+leaf expansion.
+
+`ProjectIndex.scope_graph(unit)` returns the public owner-aware `ScopeGraph` for
+a loaded unit. It wraps the same `ScopeBuilder`, record graph, and mapping
+resolver used by validation; lookups return shared outcomes for missing names,
+boundary blocks, inactive mappings, broken aliases, alias cycles, missing module
+types, and `GLOBAL` top, cycle, capability, source, and field failures.
+`ProjectIndex._lookup_global` routes through the shared `resolve_global`
+resolver, and `VisibleDefinitions` uses later-entry precedence matching ordered
+visibility. Storage expansion reuses the canonical scope helpers, mapping
+builder, and alias and `GLOBAL` resolvers, while its runtime-expanded scopes
+keep manual sibling-path disambiguation and budget accounting; conformance tests
+compare public scope resolution against parameter bindings and expanded storage
+sequences.
 
 ### Journal identity, event storage, and assignment control flow
 
@@ -1219,6 +1320,133 @@ Conditional `IF` branches start from the same incoming state, branch-local
 assignments expire at the branch boundary, and a merged value stays known only
 when every reachable path agrees on the same literal. Slot and containment
 facts still read the same selected storage aliases and offsets.
+
+### Fact query projection
+
+`query_facts(project, family, *, unit=None, module=None, name=None,
+instance=None, formal=None, unresolved_only=False, limit=None, budget=None)`
+projects one policy-free fact family from a loaded project or `ProjectIndex`.
+`FactFamily` names six families: `storage-inventory`, `semantic-facts`,
+`journal-facts`, `event-facts`, `call-arguments`, and `parameter-bindings`.
+`FactRow` carries common ownership and source fields (`owner`, `program`,
+`library`, `source`, `file`, `span`, `line`, `column`), a family-specific payload,
+and a shared `ResolutionOutcome` when the fact has a resolution status.
+`FactRow.to_json(fields=...)` projects optional family fields while always
+keeping common identity fields. The projection reuses the existing index,
+storage, semantic fact, call, and binding APIs; it does not recompute facts or
+walk the AST. It resolves the unit catalog from `programs_by_unit()` without
+constructing definitions, and unit-scoped queries keep index work confined to
+the selected unit and its dependency closure.
+
+`storage-inventory` includes expanded instances, unique storage locations,
+unresolved facts, aliases, modifiers, paths, and expansion limits. The query
+accepts an optional `StorageBudget` and reports `budget_exhausted` and explicit
+`expansion-limit` rows. Raw resolution status fields are not duplicated beside
+the shared `outcome`; unresolved storage rows use `gap_kind` for the structural
+gap kind. `semantic-facts`, `journal-facts`, and `event-facts` project their
+existing groups; event constraints keep their raw state under
+`constraint_outcome`. Journal and event rows include explicit no-location facts
+such as `pending_time_filter_status` and `queue_layout` with null ownership and
+source fields. `call-arguments` includes instance-aware calls and their
+argument facts. `parameter-bindings` supports formal-level and unresolved-only
+queries. Every family propagates `budget_exhausted` when a supplied budget
+truncated its underlying storage expansion.
+
+Unit selection uses the loaded unit key or name and rejects an unknown unit.
+Module selectors use the shared canonical rules: slash and dot separators,
+quoted segments, normalized `TypeDef:` prefixes, full module path prefixes, and
+single module-type names. A selector matches declared module paths, instance
+paths, and enclosing module-type names where those paths belong to the row.
+Name matching uses the language fold. `unresolved_only` keeps rows whose
+outcome is unresolved, ambiguous, or unproven. Unknown units, instances,
+formals, families, or module selectors raise `FactQueryError`. A known module or
+module type whose exact path does not match any row of the requested family
+raises an explicit path-shape explanation when other rows were filtered, while
+a valid filter with no matching rows returns an empty successful result.
+
+`FactQueryResult` reports its projection state: `limit`, `limit_truncated`,
+`truncated`, `filter_matched`, `empty_reason` (`filter`, `budget`, or `None`),
+and `expansion_required`, along with `kind_counts()`, `outcome_counts()`, and
+`summary()`. Row limits stop generation as soon as enough rows are collected
+instead of materializing the full family first.
+
+### Module contract summary
+
+`module_contract(project, *, unit, module_path=None, instance_path=None,
+formal=None, budget=None, unresolved_limit=None, unresolved_all=False,
+show_unresolved=False, unresolved_group_by="reason", summary=False)` returns a
+`ModuleContract` for a module definition or concrete instance. Definition
+selection uses canonical module paths, including slash or dot separators,
+quoted segments, normalized `TypeDef:<name>` segments, scope paths, and
+module-type or definition names; instance selection uses the concrete expanded
+instance path. Selectors and formals are validated before storage expansion
+runs. Unknown subjects raise `ContractQueryError`; invalid selector combinations
+raise `ContractOptionError`.
+
+Storage expansion is scoped to the selected subject through
+`StorageExpansionScope`. A module-type definition expands from its matching
+instances with a relative path free of synthetic `TypeDef:` segments, and a
+definition nested in a module type scopes through its nearest enclosing module
+type; a concrete instance expands its own subtree. An empty
+`StorageExpansionScope()` behaves like no scope and treats the whole target unit
+as the subject. Ancestor paths expand as non-budgeted support context, depth is
+measured from the subject, and `budget_exhausted` reports only subject-scoped
+exhaustion.
+
+Formal rows carry datatype, direction derived from body access evidence,
+initializer/default presence, const/state/modifiers, declaration span, record
+shape, and binding outcome. Definition queries mark formals without an instance
+as `unproven`/`parameter_unresolved`. Variable rows report access status and
+modifiers. Mapping rows include selected, duplicate/unselected, and extra
+entries from the shared mapping core with explicit outcomes and storage
+snapshots. Instance queries include direct child instances, caller bindings
+with source storage/aliases, and instance-aware calls whose argument references
+point back to caller declarations. Unresolved storage facts scoped to the
+subject and every expansion-limit fact are included, with `budget_exhausted`
+always reported.
+
+Unresolved detail rows default to `DEFAULT_UNRESOLVED_LIMIT` (10). The result
+always carries `unresolved_total`, `unresolved_truncated`, `unresolved_summary`
+grouped by reason, and a `ContractSummary` with `outcomes` counted by kind and
+reason, `unresolved_by_reason`, `unresolved_total`, `unresolved_shown`,
+`unresolved_truncated`, and `budget_exhausted`. `unresolved_limit` and
+`unresolved_all` control the shown detail rows, and `summary=True` drops
+detailed formals, variables, mappings, children, and unresolved rows unless
+`show_unresolved=True` or the unresolved limit options keep them.
+
+### Project-aware query and structural search
+
+`ProjectIndex` also backs explicit project queries in the CLI for definitions,
+references, calls, accesses, instances, and mappings. Rows preserve ownership,
+source location, module and instance paths, and shared outcomes instead of raw
+unresolved status fields. `ProjectQueryRequest` validates one request,
+`parse_query_requests` parses newline-delimited JSON batch requests, and
+`ProjectQuerySession` holds one loaded project and its resolved index across
+queries. `ProjectQuerySession.query(request)` returns projected rows,
+`execute(request)` returns a `ProjectQueryOutcome` with rows or a captured
+`ProjectQueryError`, and `execute_many(requests)` runs a batch in order on the
+same loaded project and index. The CLI `query --queries-file` batch mode uses
+the session so one project load serves every request. Unknown units, malformed
+requests, and unmatched module selectors are explicit query errors.
+
+`parse_structural_pattern(text)` accepts a deterministic JSON pattern with a
+public `node` name and optional `fields` constraints. Exact JSON scalars, nested
+node patterns, `{"length": N}`, and `{"items": [...]}` are supported. Duplicate
+keys, unknown nodes or fields, bare arrays, wildcard, regex, or approximate
+constructs, non-finite numbers, and nesting deeper than 32 levels raise
+`PatternSyntaxError`. `structural_node_catalog()` lists every supported node kind
+and field name. `search_structural(project, pattern, *, unit=None, module=None,
+name=None, limit=None, resolve=True)` walks loaded ASTs through the public walker
+and returns `StructuralMatch` values with ownership, source location, module and
+structural paths, span, node and pattern evidence, and shared resolution
+outcomes for reference, call, and instance facts. Search builds the resolved
+project index only when a matched pattern kind needs resolution evidence, and
+`resolve=False` skips resolution facts entirely, so non-resolving structural
+searches do not expand the index. Module selectors use the shared canonical
+rules, filter on the walked candidate module path even when resolved output
+reports a resolved module path, and reject unmatched selectors explicitly.
+Search never matches formatted text; a valid pattern with no matches returns an
+empty success.
 
 ## Caches
 
@@ -1265,9 +1493,11 @@ disabled after construction. A project built by `from_programs` reports
 The counters describe this load. A cold load reports AST misses; a warm load of
 an unchanged tree reports AST hits and no misses. They let a consumer report
 real loading performance and verify cache integration without inspecting the
-private cache directory. A parallel load counts a worker's cache read from its
-outcome, so the snapshot covers the whole load rather than only the parent
-process.
+private cache directory. A parallel load performs the AST cache prelookup in the
+parent before any pool starts. Each plan is counted once: parent hits are served
+in order, miss plans go to workers with `lookup_cache=False` so workers skip the
+duplicate lookup, and the snapshot covers the whole load rather than only the
+parent process.
 
 ### Lookup cache
 
@@ -1309,7 +1539,10 @@ temporary sibling, `fsync`, then `os.replace`.
 ### AST cache
 
 `FileASTCache` stores each parsed `BasePicture` in an HMAC-signed envelope: a
-small signed JSON metadata header followed by the pickled AST. The key includes:
+small signed JSON metadata header followed by a compact typed AST codec
+payload. The envelope magic is `SATTLINE-PARSER-AST-V2`; the codec payload
+magic is `SATTLINE-AST-CODEC`, followed by the codec version and
+`FILE_AST_CACHE_VERSION` 18. The key includes:
 
 - the code path;
 - the load mode;
@@ -1330,10 +1563,24 @@ granularity, or a restore that puts an old mtime back, is a miss and the body is
 reparsed. A cache hit still reads the source to verify the digest, so a warm
 load avoids parsing but not the source read.
 
+The payload is a small self-describing binary stream, not a pickle. It uses a
+static registry of model class tags, exact type tags, field-order encoding
+without repeated field names, a bounded object reference table that preserves
+shared spans, segments, literals, containers, and nodes, and canonical slots for
+model nodes so derived views and private caches are omitted. Decoding validates
+every tag, length, count, enum member, reference index, canonical shape, and
+model field type against fixed byte and object bounds, and reconstructs only
+registered model classes. Malformed, truncated, forged, old pickle envelopes, and older payload
+versions are cache misses, never decoding errors or arbitrary reconstruction.
+The signed JSON header and HMAC layout, private directory trust boundary,
+source digest checks, pruning, parent-only writes, and miss behavior are
+unchanged.
+
 Decoding, span remapping, and identifier folding all change the parsed AST, so
 they are part of the fingerprint: a fix there invalidates a cached body through
 the key rather than through a version bump. `FILE_AST_CACHE_VERSION` tracks the
-envelope shape only.
+envelope and payload codec shape, and the cache format magic belongs to
+`sattline-parser`.
 
 The snapshot is taken from the exact bytes that are parsed, and the entry
 records those bytes' digest, so an entry can never claim a source revision it
@@ -1379,8 +1626,13 @@ real boundary is a directory proven private to this user:
   the validated descriptor. A read with no key is a miss, so a reader never
   creates a key. Entry files and the key are created `0600`.
 
-A read-only worker handle performs the same revalidation but never prunes,
-rewrites the identity marker, touches an entry, or writes one.
+A read-only handle performs the same revalidation but never prunes, rewrites
+the identity marker, touches an entry, or writes one. The parent uses
+`FileASTCache.load_read_only` as its non-touching prelookup before a worker pool
+starts, serving every hit whose envelope, metadata, stat, and source digest
+match exactly; workers on miss tasks skip the lookup and use their read-only
+handle only to decide whether they can snapshot parsed bytes for the parent to
+cache.
 
 #### Pruning and bounds
 
@@ -1388,16 +1640,20 @@ Pruning drops an entry whose file name carries another identity, an entry whose
 signed header records a source path that no longer exists (a rename, a branch
 switch, a deleted temporary checkout), and abandoned `*.tmp` siblings older than
 an hour. The vanished-source check reads only the signed header, so it never
-unpickles a payload it cannot verify and never stats a path from an unverified
+decodes a payload it cannot verify and never stats a path from an unverified
 header. Entry-level validity (envelope, version, source revision) is decided by
-the load path, which is the only place that unpickles a payload.
+the load path, which is the only place that decodes a payload.
 
 The least recently used entries past `MAX_AST_CACHE_ENTRIES` (1024 by default;
 the library constructor accepts `max_entries=`) are dropped as well. A
-successful load touches the entry, so eviction follows last use rather than the
-time the entry was written. The cap runs at startup and again during a run after
-`max_entries // 8` writes (capped at 64, at least 1), so a single process can
-overshoot the cap by at most that many entries; the next load starts at the cap.
+successful read/write `load` touches the entry, so eviction follows an mtime
+approximation of last use. Non-touching `load_read_only` and parent prelookups
+leave entry mtimes unchanged, so repeated parallel warm loads do not refresh
+that approximation; this deliberate tradeoff keeps parent prelookup read-only
+and avoids mtime writes on every parallel hit. The cap runs at startup and again
+during a run after `max_entries // 8` writes (capped at 64, at least 1), so a
+single process can overshoot the cap by at most that many entries; the next load
+starts at the cap.
 The full identity and vanished-source pass runs when the cache identity changes,
 because the count check only stats files.
 
@@ -1619,14 +1875,22 @@ re-parsing the body.
 ## Loading performance
 
 - Each resolved body is parsed once, by resolved code path.
-- The parser is shared across files.
+- The parser is shared across files, and lexer scanners compile lazily per
+  process with effective-terminal-set deduplication.
 - The lookup cache skips repeated ordered scans for a stable layout.
 - The AST cache skips re-parsing an unchanged file, and a source is hashed only
   when an enabled cache can store the result.
+- Declaration type-reference binding is deferred per unit during assembly. A
+  load that never reads a unit's `diagnostics` skips that binding work, and the
+  first read computes and caches the same ordered diagnostics tuple.
 - Dependency closures are computed once per distinct dependency set, and an
   acyclic module-type graph is cleared by one global search instead of one
   search per unit.
-- The symbol index collects definitions and usages in one AST walk.
+- The symbol index collects definitions and usages in one AST walk, and
+  unit-scoped index queries build only the selected unit and its dependency
+  contexts. Lightweight unit catalogs and declaration-only key collection avoid
+  building resolved families or full scopes for storage-expansion dependencies
+  that only supply datatypes or module-type declarations.
 - `INVOKED` scope skips additional validation of a library's unused module
   types, while still checking their type bindings.
 - Companion resolution lists each directory once per load and indexes it by
@@ -1665,28 +1929,33 @@ on the worker count: discovery fixes the plan order before any parse runs.
   forking a threaded process is deprecated in CPython and can inherit a lock
   another thread held at fork time. Python 3.14 and later keep the platform
   default, which no longer prefers `fork`. Discovery parses nothing,
-  so the parser is not built before the pool starts: every worker builds it
-  from the on-disk Lark cache, about 50 ms and 50 MB each.
+  so the parser is not built before the pool starts. The parent warms only the
+  parser itself, and every worker builds it from the on-disk Lark cache, about
+  50 ms and 50 MB each; scanner patterns stay lazy until a task reaches them.
 - A daemonic process may not start children, a process that is itself a pool
   worker must not start a second pool, and a load constructed while another
   load is resolving is nested. Each of those parses in that process instead of
   raising. The fallback logs one warning per load, not one per body, so a run
   that silently lost its parallelism does not look like a clean parallel load.
-- A worker reads the AST cache but never writes it: the parent owns every
-  write, so the per-user key and the entry signatures stay single-process, and
-  the parent stores a worker's body only under the source snapshot the worker
-  read. A cached body still crosses the pipe to the parent, which is why a warm
-  cache and `workers` do not multiply.
+- Before starting a pool, the parent performs a non-touching AST cache prelookup
+  for every plan. An all-hit load serves the ASTs in the parent, starts no pool,
+  and transfers no AST over a pipe. A mixed load sends only the miss plans to
+  workers, and each worker sets `lookup_cache=False` so it skips a duplicate
+  lookup while still computing the source snapshot from the parsed bytes when
+  caching is enabled. The parent owns every write, so the per-user key and entry
+  signatures stay single-process.
 - If a pool cannot be created (a restricted sandbox, a bootstrap failure), the
-  load logs and parses in this process rather than failing.
+  load logs and parses the missed plans in this process, retaining any
+  parent-served hits and counters rather than failing.
 - A worker that dies mid-load, for example under memory pressure, breaks the
-  pool. The load logs that at warning level and reparses the closure in the
-  parent instead of failing, because parsing is the load rather than an
-  optimisation. The warning names the pool failure, so a run that silently lost
-  its parallelism does not look like a clean parallel load.
-- `workers > 1` and a warm cache do not add up: the parent must still receive
-  every AST from a child. Use the cache for repeated loads and `workers` for a
-  cold one.
+  pool. The load logs that at warning level and reparses the missed plans in the
+  parent while retaining parent-served hits, instead of failing, because parsing
+  is the load rather than an optimisation. The warning names the pool failure,
+  so a run that silently lost its parallelism does not look like a clean
+  parallel load.
+- An all-hit warm load with `workers > 1` starts no pool and matches serial
+  order, outcomes, and `CacheInfo`. A mixed load sends only miss plans to the
+  pool; a cold load pays pool startup plus parsing for every plan.
 
 ## Tests that pin the project layer
 
@@ -1697,8 +1966,15 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | `tests/project/test_resolution.py` | Ordered definition selection and direct visibility, including the `PRIVATE_` marker |
 | `tests/project/test_formats.py` | Extension selection and companion pairing |
 | `tests/project/test_loader.py` | Recursive loading and post-order |
+| `tests/project/test_executor_parent_hits.py` | Parent-side parallel AST hits, miss-only worker dispatch, counters, debug replay, and fallbacks |
 | `tests/project/test_load_many.py` | Partial-success multi-target loading and shared closures |
+| `tests/project/test_shallow_load.py` | Shallow single-target resolution, frontier unresolved facts, and partial invariants |
 | `tests/project/test_index.py` | Definitions and usages across a loaded project |
+| `tests/project/test_index_unit_laziness.py` | Unit-scoped lazy index families and lightweight unit catalog |
+| `tests/project/test_module_selectors.py` | Canonical module path and module-type selector rules |
+| `tests/project/test_query_session.py` | Reusable project query session, batch requests, and selector errors |
+| `tests/project/test_deferred_binding.py` | Deferred per-unit type-reference binding and diagnostics order |
+| `tests/project/test_shallow_type_binding.py` | Partial-visibility record shape handling in shallow loads |
 | `tests/project/test_project_layer_branches.py` | Defensive project-layer branch paths |
 | `tests/project/test_project_layer.py` | `SattLineProject` views and graph |
 | `tests/project/test_cache_info.py` | Cache configuration and hit/miss diagnostics |
@@ -1707,12 +1983,20 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | `tests/project/test_lookup_cache.py` | Cache trust, invalidation, and a prune that never stats a recorded base |
 | `tests/project/test_ast_cache.py` | Cache key, signature, envelope header, pruning |
 | `tests/project/test_ast_cache_privacy.py` | Directory identity, key and entry links, cap during a run, foreign owner |
+| `tests/project/test_ast_codec.py` | Compact AST codec round-trip, shared identity, exact types, canonical slots, corruption bounds, and old format rejection |
+| `tests/project/test_validation_context_reuse.py` | Per-load validation context reuse, owner and library isolation, ambiguity refusal, and snapshot attachment |
 | `tests/project/test_private_directory.py` | Descriptor and path forms of the private directory handle |
 | `tests/project/test_graphics_parsing.py` | Companion parsing |
 | `tests/project/test_distribution.py` | Distribution companion parsing and pairing |
 | `tests/project/test_graphics_records.py` | Composite and picture display records |
 | `tests/project/test_companion_fixtures.py` | Committed `.l`/`.z`/`.g`/`.y`/`.p`/`.q` fixtures written from synthetic examples, and CP1252 sidecars |
 | `tests/project/test_release_audit_index.py` | Owner-aware nested records, privacy-aware visible definitions, and builtin sequence field resolution |
+| `tests/project/test_public_type_graph.py` | Public record graph ownership, modifiers, shapes, ambiguity, and shared leaf expansion |
+| `tests/project/test_public_scopes.py` | Public scope graph, owner/library lookup, aliases, and mapping and `GLOBAL` integration |
 | `tests/project/test_release_audit_semantics.py` | Journal and event identities, conditional assignment invalidation, and cross-unit journal comparison |
 | `tests/project/test_release_audit_storage.py` | Expanded module instances, recursive OpSave storage, effective identities and aliases, unresolved coverage, and instance-specialized calls |
+| `tests/project/test_facts.py` | Policy-free fact query projections, selectors, outcomes, storage limits, and journal and event rows |
+| `tests/project/test_search.py` | Conservative structural pattern matching, evidence, and refusals |
+| `tests/project/test_contracts.py` | Module contract formals, access, mappings, child effects, limits, and errors |
+| `tests/parser/test_public_scopes.py` | Typed public lexical scopes, mapping results, aliases, and `GLOBAL` resolution |
 | `tests/project/test_release_audit_graphics.py` | Authoritative cursor bindings, uncertain inspection candidates, and no graphics reference from display text or lost positioning |

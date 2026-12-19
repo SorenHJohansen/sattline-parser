@@ -1,0 +1,1 @@
+- **Project query and structural search.** Add explicit project-mode `query` selectors for resolved definitions, references, calls, accesses, instances, and mappings, plus conservative AST pattern search through `search` and `search_structural`.

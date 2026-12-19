@@ -123,8 +123,9 @@ one. `build_lark_parser` compiles the resolved grammar with:
 - `propagate_positions=True`
 - `regex=True`
 - the custom `SattLineLexer` registered through `_plugins`
-- an optional private Lark cache keyed by grammar fingerprint, start rule,
-  `propagate_positions`, Lark version, and Python major/minor version
+- an optional private Lark cache keyed by package version, parser-kernel source
+  fingerprint, grammar fingerprint, Lark and regex versions, interpreter
+  major/minor version, start rule, `propagate_positions`, and parser options
 
 Before parsing, `compact_provenance(predicate)` sets a context-local predicate
 that tells the lexer whether the input is a coded source. In coded mode a raw
@@ -175,7 +176,7 @@ failure with the same sentence and hint shape as any other invalid input.
 
 The limit exists because several consumers still recurse over the parsed
 structure: validation type inference, `format_expr`, dataclass `repr`/`eq`, and
-the pickle-based AST cache. A 256-level cap keeps all of them inside CPython's
+the typed AST cache codec. A 256-level cap keeps all of them inside CPython's
 default recursion limit with margin. The parse tree is separate: the
 non-recursive transformer, the iterative comment flattening, and the iterative
 `remap_tree_to_original` mean a source may be deeply parenthesized or carry
@@ -234,6 +235,13 @@ inside `VisitError` and propagates as a defect.
 ## Performance notes
 
 - The default parser is cached for the process.
+- Lexer scanner patterns compile lazily per process. Effective terminal-set
+  deduplication shares per-state lexer configurations, and each scanner starts
+  with per-terminal patterns before promoting to a combined pattern after 256
+  matches. `warm_default_parser` prepares only the parser, not every scanner,
+  so worker startup and small parses do not compile configurations they never
+  reach. No scanner state is persisted; the existing Lark parser cache key
+  covers the lexer and parser sources that affect scanner behavior.
 - Plain text short-circuits both the source map and the tree walk.
 - A `SourceDocument` builds its line index on first use, so a parse that never
   renders a line and column does not scan the original text.

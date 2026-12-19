@@ -14,7 +14,7 @@ from .._errors import CliError
 from .._exit import ExitCode
 from .._findings import GRAPHICS_SCAN_RULE, Finding
 from .._io import Source, display_path, read_source
-from .._json import SCHEMA_PREFIX, dumps
+from .._json import SCHEMA_PREFIX, write_document
 from .._text import sanitize_text
 from ._common import (
     SubparserRegistry,
@@ -199,7 +199,7 @@ def _emit_document(
             "messages": messages,
             **finding_fields(findings, args=args, include_warnings=True),
         }
-        print(dumps(payload, compact=bool(args.jsonl)))
+        write_document(payload, compact=bool(args.jsonl))
         return
     print(f"bindings: {len(rows)}")
     for row in rows:

@@ -23,6 +23,9 @@ Draft is `.s`, `.l`, `.g`, `.p`; official is `.x`, `.z`, `.y`, `.q`. See
 | AST models and transformation | `models/`, `transformer/` | `BasePicture`, `SLTransformer` |
 | Shared runtime typing boundaries | `models/_reflection.py`, `_json_types.py`, `_lark_errors.py` | `dataclass_field_items`, `require_json_object`, `parse_error_fields` |
 | Syntax diagnostics | `errors.py` | `describe_parse_error` |
+| Shared resolution outcomes | `outcomes.py`, `validation/outcome_adapters.py`, `project/outcome_adapters.py` | `sattline_parser.outcomes` |
+| Shared record graph, lexical scopes, and leaf expansion | `semantics.py`, `validation/type_graph.py`, `validation/leaf_expansion.py`, `validation/public_scope.py` | `sattline_parser.semantics` |
+| Source-preserving review rows | `review.py` | `review_source_text`, `review_source_file` |
 | Graphics and distribution companion parsing and data models | `project/graphics_*.py`, `project/distribution.py`, `project/models.py` | `parse_graphics_file`, `parse_distribution_file` |
 | SattLine project discovery | `project/discovery.py`, `project/formats.py` | `ProjectLookup` |
 | Draft/official resolution | `project/formats.py` | `LoadMode` |
@@ -32,6 +35,7 @@ Draft is `.s`, `.l`, `.g`, `.p`; official is `.x`, `.z`, `.y`, `.q`. See
 | Cell rendering and whole-file formatting | `formatting/` | `format_expr`, `format_source` |
 | JSON-friendly model data | `serialization.py` | `to_jsonable`, `to_json` |
 | Resolved project introspection: lazy fact families, definitions, references, calls, access roles, target views, module trees, instantiation graphs, parameter bindings, instance-aware calls, expanded storage inventory | `project/index.py`, `project/introspection.py`, `project/instantiation.py`, `project/semantic_facts.py`, `project/storage.py`, `project/instance_semantics.py` | `SattLineProject.index` |
+| Policy-free project fact, contract, shallow-load, and structural-search projections | `project/facts.py`, `project/contracts.py`, `project/shallow.py`, `project/search.py` | `query_facts`, `module_contract`, `SattLineProject.load_shallow`, `search_structural` |
 | Generic parser and project introspection | `cli/` | the `sattline` command |
 
 `preprocess_source` and `SourceDocument` are both importable from
@@ -121,7 +125,7 @@ flowchart TB
 
     subgraph Surface["Public surface"]
         API["sattline_parser.api<br/>parse_source_file, parse_source_text"]
-        CLI["sattline command<br/>check, parse, query, project, graphics, decode, diff, corpus, rules, version"]
+        CLI["sattline command<br/>check, parse, query, search, review, project, facts, contract, graphics, decode, diff, corpus, rules, version"]
         PROJ["sattline_parser.project<br/>SattLineProject.load"]
     end
 
@@ -207,8 +211,9 @@ flowchart TB
 6. **Layers point downward.** `source_io` imports neither `api` nor `project`,
    so the project layer can build on it without a cycle. The project layer may
    import the parser core. The public `api` façade re-exports the parser core
-   only; the top-level package adds the graphics and distribution entry points
-   from `project` lazily on first access.
+   only; the top-level package resolves every documented export lazily from its
+   defining module, including the graphics and distribution entry points from
+   `project`, on first access.
 
 ## Documentation maintenance
 

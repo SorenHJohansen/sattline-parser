@@ -9,7 +9,12 @@ so an agent needs neither Python glue nor a lookup table:
 * ``sattline parse`` — the structure of one unit (summary, or the AST as JSON).
 * ``sattline query`` — one structural question (symbols, references, writers,
   callers, graph/interact objects, sequences).
+* ``sattline search``: conservative structural pattern search over a project.
+* ``sattline review``: compact source-preserving structural rows with exact
+  original source slices.
 * ``sattline project`` — load a tree: programs, artifacts and dependency edges.
+* ``sattline facts``: query one policy-free project fact family.
+* ``sattline contract``: summarize one module definition or concrete instance.
 * ``sattline graphics`` — a graphics companion's bindings and scan messages.
 * ``sattline decode`` — a compact/coded source as plain text.
 * ``sattline diff`` — the findings and structural counts that moved between two
@@ -37,17 +42,28 @@ import logging
 import os
 import sys
 import traceback
-from collections.abc import Callable, Sequence
-from typing import NoReturn, Protocol, runtime_checkable
+from collections.abc import Callable, Iterable, Sequence
+from importlib import import_module
+from typing import NoReturn, Protocol, TypeVar, overload, runtime_checkable
 
 from sattline_parser.__version__ import __version__
 
 from ._errors import CliError
 from ._exit import ExitCode
+from ._metadata import COMMAND_NAMES, COMMAND_SPECS, SubparserRegistry
 from ._text import sanitize_text
-from .cmds import check, corpus, decode, diff, graphics, parse, project, query, rules, version
 
 __all__ = ["build_parser", "main"]
+
+
+def __getattr__(name: str) -> object:
+    """Expose a command module lazily for callers that import it through the CLI."""
+    if name not in COMMAND_NAMES:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module = import_module(f"{__package__}.cmds.{name}")
+    globals()[name] = module
+    return module
+
 
 _PROGRAM = "sattline"
 _DESCRIPTION = "Parse, validate and inspect SattLine sources (JSON-first)."
@@ -75,8 +91,79 @@ class _Parser(argparse.ArgumentParser):
         raise _UsageError(message)
 
 
+@runtime_checkable
+class _CommandModule(Protocol):
+    """The registration hook a command module exposes."""
+
+    def register(self, subparsers: SubparserRegistry) -> None: ...
+
+
+class _SingleParserRegistry:
+    """Hand a command module's registration call back to its lazy parser."""
+
+    def __init__(self, parser: argparse.ArgumentParser) -> None:
+        self._parser = parser
+
+    def add_parser(self, *_args: object, **_kwargs: object) -> argparse.ArgumentParser:
+        return self._parser
+
+
+_NamespaceT = TypeVar("_NamespaceT")
+
+
+class _LazyParser(_Parser):
+    """A subcommand parser that loads its command module on first use."""
+
+    _loaded: bool = False
+
+    def _ensure_loaded(self) -> None:
+        if self._loaded:
+            return
+        command = self.prog.rsplit(" ", 1)[-1]
+        module = import_module(f"{__package__}.cmds.{command}")
+        if not isinstance(module, _CommandModule):
+            raise RuntimeError(f"CLI command module {command!r} has no register function")
+        module.register(_SingleParserRegistry(self))
+        self._loaded = True
+
+    @overload
+    def parse_known_args(
+        self,
+        args: Iterable[str] | None = None,
+        namespace: None = None,
+    ) -> tuple[argparse.Namespace, list[str]]: ...
+
+    @overload
+    def parse_known_args(self, args: Iterable[str] | None, namespace: _NamespaceT) -> tuple[_NamespaceT, list[str]]: ...
+
+    @overload
+    def parse_known_args(self, *, namespace: _NamespaceT) -> tuple[_NamespaceT, list[str]]: ...
+
+    def parse_known_args(
+        self,
+        args: Iterable[str] | None = None,
+        namespace: _NamespaceT | None = None,
+    ) -> tuple[argparse.Namespace | _NamespaceT, list[str]]:
+        self._ensure_loaded()
+        if namespace is None:
+            return super().parse_known_args(args)
+        return super().parse_known_args(args, namespace)
+
+    def format_help(self) -> str:
+        self._ensure_loaded()
+        return super().format_help()
+
+    def format_usage(self) -> str:
+        self._ensure_loaded()
+        return super().format_usage()
+
+
 def build_parser() -> argparse.ArgumentParser:
-    """Build the argument parser (also the ``--help`` surface)."""
+    """Build the argument parser (also the ``--help`` surface).
+
+    Each subcommand parser loads its command module only when that command is
+    selected, so top-level help and ``version`` need no command module.
+    """
     parser = _Parser(prog=_PROGRAM, description=_DESCRIPTION)
     parser.add_argument(
         "--version",
@@ -89,9 +176,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="print loader progress, the parser failure log, and a traceback for internal errors",
     )
-    subparsers = parser.add_subparsers(dest="command", metavar="<command>", required=True)
-    for module in (check, parse, query, project, graphics, decode, diff, corpus, rules, version):
-        module.register(subparsers)
+    subparsers = parser.add_subparsers(
+        dest="command",
+        metavar="<command>",
+        required=True,
+        parser_class=_LazyParser,
+    )
+    for spec in COMMAND_SPECS:
+        subparsers.add_parser(spec.name, help=spec.help)
     return parser
 
 
@@ -181,7 +273,7 @@ def _usage_help_target(arguments: Sequence[str]) -> str:
     for token in arguments:
         if token.startswith("-"):
             continue
-        if token in version.COMMANDS:
+        if token in COMMAND_NAMES:
             return f"{_PROGRAM} {token} --help"
         break
     return f"{_PROGRAM} --help"

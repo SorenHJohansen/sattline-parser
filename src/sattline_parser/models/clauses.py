@@ -44,7 +44,7 @@ type CoordPair = tuple[float, float]
 type CoordBox = tuple[CoordPair, CoordPair]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NestedClippingValue:
     """One numeric value of a nested ``ClippingBounds = ...`` annotation.
 
@@ -57,7 +57,7 @@ class NestedClippingValue:
     tail: Tail | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NestedClipping:
     """A nested ``ClippingBounds = <values>`` annotation on one coordinate.
 
@@ -77,7 +77,7 @@ class NestedClipping:
         return tuple(value.tail for value in self.values if value.tail is not None)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PolygonPoint:
     """One ``(x, y)`` pair of a polygon, with the tails written after each value.
 
@@ -98,7 +98,7 @@ class PolygonPoint:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Alignment:
     """A ``LeftAligned``, ``CenterAligned``, or ``RightAligned`` body line."""
 
@@ -106,7 +106,7 @@ class Alignment:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EnableClause:
     """``Enable_ = True|False`` with an optional ``InVar_``/expression tail."""
 
@@ -115,7 +115,7 @@ class EnableClause:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ModuleInViewClause:
     """``Module_In_View = True|False``, stored apart from ``Enable_``."""
 
@@ -124,7 +124,7 @@ class ModuleInViewClause:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AssignClause:
     """``Name = value`` with an optional tail, as used by interactors/headers."""
 
@@ -134,7 +134,7 @@ class AssignClause:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FlagClause:
     """A bare interactor flag: a name plus an optional tail."""
 
@@ -143,7 +143,7 @@ class FlagClause:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TailedClause:
     """A ``Keyword = value`` clause: width, format string, colour, or fraction."""
 
@@ -153,7 +153,7 @@ class TailedClause:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ColourSpec:
     """One ``OutlineColour`` or ``FillColour`` block."""
 
@@ -174,7 +174,7 @@ class ColourSpec:
         return tuple(part.tail for part in parts if part is not None and part.tail is not None)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ClippingClause:
     """A resolved ``ClippingBounds`` pair and the tails on its corners."""
 
@@ -190,7 +190,7 @@ class ClippingClause:
     corner_clippings: tuple[tuple[NestedClipping, ...], ...] = ()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ScaleSelector:
     """The bare ``Relative_``/``Abs_`` interactor selector."""
 
@@ -198,7 +198,7 @@ class ScaleSelector:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PickButton:
     """``IntObjPickButton = "..."`` with its optional ``VarName`` marker.
 
@@ -211,7 +211,7 @@ class PickButton:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProcedureCall:
     """A ``ComButProc_`` procedure name and its arguments."""
 
@@ -220,7 +220,7 @@ class ProcedureCall:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ZoomLimits:
     """``ZoomLimits = <min> <max>``."""
 
@@ -229,7 +229,7 @@ class ZoomLimits:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ModuleMarker:
     """A marker-only invocation argument, e.g. ``SymbolModule``."""
 
@@ -237,7 +237,7 @@ class ModuleMarker:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ModuleArguments:
     """The typed content of a module invocation's argument list."""
 

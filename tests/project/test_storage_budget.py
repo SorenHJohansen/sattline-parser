@@ -13,6 +13,7 @@ from sattline_parser.project import (
     SattLineProgram,
     SattLineProject,
     StorageBudget,
+    StorageExpansionScope,
     StorageInstanceKind,
     StorageUnresolvedReason,
 )
@@ -250,6 +251,26 @@ def test_target_scoped_expansion_and_unknown_target() -> None:
         definition_key_for_node={},
     )
     assert any(location.definition_key == "KEY:X" for location in keyed.inventory.locations)
+
+
+def test_empty_scope_expands_whole_target_with_subject_budget() -> None:
+    project = _project()
+    index = project.index
+    assert index.storage_expansion("Main", scope=StorageExpansionScope()) == index.storage_expansion("Main")
+    budget = StorageBudget(max_instances=1)
+    empty_scoped = index.storage_expansion("Main", scope=StorageExpansionScope(), budget=budget)
+    assert empty_scoped == index.storage_expansion("Main", budget=budget)
+    assert empty_scoped.budget_exhausted is True
+    assert any(fact.reason is StorageUnresolvedReason.EXPANSION_LIMIT for fact in empty_scoped.inventory.unresolved)
+
+    subject_scoped = index.storage_expansion(
+        "Main",
+        scope=StorageExpansionScope(paths=(("Main", "Inst"),)),
+        budget=budget,
+    )
+    assert subject_scoped.budget_exhausted is False
+    assert any(instance.path == ("Main", "Inst") for instance in subject_scoped.inventory.instances)
+    assert any(location.display_path == "Main.A" for location in subject_scoped.inventory.locations)
 
 
 def test_variable_modifiers_cover_duplicate_attributes_and_flag_fallback() -> None:

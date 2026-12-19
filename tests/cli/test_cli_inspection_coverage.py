@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from sattline_parser._json_types import load_json_object, require_json_list
+from sattline_parser._json_types import load_json_object, require_json_list, require_json_object
 from sattline_parser.cli import main
 from sattline_parser.cli._exit import ExitCode
 from sattline_parser.cli.cmds import project as project_cmd
-from sattline_parser.project import ProjectIndex, SattLineProject, StorageBudget
+from sattline_parser.project import LoadMode, LoadValidation, ProjectIndex, SattLineProject, StorageBudget
 from sattline_parser.project.instantiation import ModuleInstantiationGraph
 
 
@@ -136,13 +136,17 @@ def test_inspection_helper_branches(tmp_path: Path, capsys: pytest.CaptureFixtur
     root = _root(tmp_path)
     index = SattLineProject.load(
         [root],
-        project_cmd.LoadMode.DRAFT,
+        LoadMode.DRAFT,
         ("Main",),
-        validate=project_cmd.LoadValidation.NONE,
+        validate=LoadValidation.NONE,
     ).index
 
     assert project_cmd._collect_inspection(index, "unknown", (), scoped=False, args=_args()) == []
-    assert project_cmd._row_module_matches({}, ("Main",)) is False
+    selector = project_cmd._module_selector("Main")
+    assert selector is not None
+    assert project_cmd._row_module_matches({}, selector) is False
+    assert project_cmd._row_module_matches({"module_path": [], "display_path": "..."}, selector) is False
+    assert project_cmd._row_module_matches({"display_path": "Main.Pump"}, selector) is True
     assert project_cmd._row_name_matches({"name": 3}, ("name",), "X") is False
     assert project_cmd._row_name_matches({"other": "X"}, ("name",), "X") is False
     assert project_cmd._location_text({"source": "S.s", "line": 4}) == "S.s:4"
@@ -166,6 +170,39 @@ def test_inspection_helper_branches(tmp_path: Path, capsys: pytest.CaptureFixtur
     project_cmd._print_inspection_row("accesses", {"text": "A", "unresolved_reason": "missing"})
     project_cmd._print_inspection_row("other", {"name": "O"})
     assert "unresolved" in capsys.readouterr().out
+
+    project_cmd._mark_selector_miss(None)
+    state = project_cmd._SelectorState()
+    project_cmd._mark_selector_miss(state)
+    assert state.other_candidates is True
+    relaxed = project_cmd._module_selector("Main/Pump/Child")
+    assert relaxed is not None
+    args = _args(json=True)
+    args.mode = "draft"
+    args.sarif = False
+    assert (
+        project_cmd._report_unmatched_selector(
+            "definitions",
+            args=args,
+            selector=relaxed,
+            selector_class="relaxed",
+            state=project_cmd._SelectorState(other_candidates=True),
+            has_rows=False,
+        )
+        is True
+    )
+    capsys.readouterr()
+    assert (
+        project_cmd._report_unmatched_selector(
+            "definitions",
+            args=args,
+            selector=relaxed,
+            selector_class=None,
+            state=project_cmd._SelectorState(other_candidates=True),
+            has_rows=False,
+        )
+        is False
+    )
 
 
 def test_project_sarif_target_and_rule_filters(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -199,6 +236,120 @@ def test_project_sarif_target_and_rule_filters(tmp_path: Path, capsys: pytest.Ca
     )
     assert code == ExitCode.FINDINGS
     capsys.readouterr()
+
+
+def test_instantiation_unresolved_rows_follow_module_and_name_filters(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _root(tmp_path)
+
+    code = main(
+        [
+            "project",
+            str(root),
+            "--no-cache",
+            "--workers",
+            "1",
+            "--inspect",
+            "instantiation",
+            "--of",
+            "Main",
+            "--json",
+        ]
+    )
+    assert code == ExitCode.FINDINGS
+    payload = load_json_object(capsys.readouterr().out)
+    assert [require_json_object(row)["name"] for row in require_json_list(payload["unresolved"])] == ["Broken"]
+
+    code = main(
+        [
+            "project",
+            str(root),
+            "--no-cache",
+            "--workers",
+            "1",
+            "--inspect",
+            "instantiation",
+            "--of",
+            "Main",
+            "--module",
+            "Main/Pump",
+            "--json",
+        ]
+    )
+    assert code == ExitCode.FINDINGS
+    payload = load_json_object(capsys.readouterr().out)
+    assert [require_json_object(row)["name"] for row in require_json_list(payload["nodes"])] == ["Pump"]
+    assert payload["unresolved"] == []
+
+    code = main(
+        [
+            "project",
+            str(root),
+            "--no-cache",
+            "--workers",
+            "1",
+            "--inspect",
+            "instantiation",
+            "--of",
+            "Main",
+            "--name",
+            "Pump",
+            "--json",
+        ]
+    )
+    assert code == ExitCode.FINDINGS
+    payload = load_json_object(capsys.readouterr().out)
+    assert [require_json_object(row)["name"] for row in require_json_list(payload["nodes"])] == ["Pump"]
+    assert payload["unresolved"] == []
+
+    code = main(
+        [
+            "project",
+            str(root),
+            "--no-cache",
+            "--workers",
+            "1",
+            "--inspect",
+            "instantiation",
+            "--of",
+            "Main",
+            "--name",
+            "Broken",
+            "--json",
+        ]
+    )
+    assert code == ExitCode.FINDINGS
+    payload = load_json_object(capsys.readouterr().out)
+    assert [require_json_object(row)["name"] for row in require_json_list(payload["unresolved"])] == ["Broken"]
+
+
+def test_instantiation_known_selector_without_rows_errors(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = _root(tmp_path)
+    code = main(
+        [
+            "project",
+            str(root),
+            "--no-cache",
+            "--workers",
+            "1",
+            "--inspect",
+            "instantiation",
+            "--of",
+            "Main",
+            "--module",
+            "Main/X",
+            "--json",
+        ]
+    )
+    assert code == ExitCode.FINDINGS
+    payload = load_json_object(capsys.readouterr().out)
+    findings = [require_json_object(item) for item in require_json_list(payload["findings"])]
+    assert findings
+    assert findings[0]["rule"] == "PROJECT_QUERY_ERROR"
+    message = str(findings[0]["message"])
+    assert "module selector 'Main/X' names a known module or module type" in message
+    assert "no instantiation row has a matching module or instance path" in message
 
 
 def test_instantiation_scoping_multiple_units_and_limit(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -249,9 +400,9 @@ def test_instantiation_filters_and_duplicate_dedup(
     root = _root(tmp_path)
     project = SattLineProject.load(
         [root],
-        project_cmd.LoadMode.DRAFT,
+        LoadMode.DRAFT,
         ("Main",),
-        validate=project_cmd.LoadValidation.NONE,
+        validate=LoadValidation.NONE,
     )
     graph = project.index.instantiation_graph("Main")
 
@@ -315,6 +466,7 @@ def test_inspection_rows_cover_scoped_filters_and_limits(tmp_path: Path, capsys:
     cases = (
         ("references", "--of", "Main", "--json"),
         ("references", "--module", "Nope", "--json"),
+        ("references", "--module", "Child", "--json"),
         ("references", "--limit", "1", "--json"),
         ("module-tree", "--of", "Main", "--limit", "1", "--json"),
         ("instances", "--of", "Main", "--module", "Nope", "--json"),
@@ -322,12 +474,16 @@ def test_inspection_rows_cover_scoped_filters_and_limits(tmp_path: Path, capsys:
         ("mappings", "--of", "Main", "--json"),
         ("mappings", "--of", "Main", "--name", "Nope", "--json"),
         ("mappings", "--of", "Main", "--module", "Nope", "--json"),
+        ("mappings", "--of", "Main", "--module", "Main/Broken", "--json"),
+        ("mappings", "--module", "Child", "--json"),
         ("mappings", "--of", "Main", "--limit", "1", "--json"),
         ("accesses", "--of", "Main", "--json"),
         ("accesses", "--of", "Main", "--name", "Nope", "--json"),
         ("accesses", "--of", "Main", "--module", "Nope", "--json"),
+        ("accesses", "--of", "Main", "--module", "Child", "--json"),
         ("accesses", "--of", "Main", "--limit", "1", "--json"),
         ("instantiation", "--of", "Main", "--module", "Nope", "--json"),
+        ("instantiation", "--of", "Main", "--module", "Child", "--json"),
     )
     for kind, *flags in cases:
         code = main(["project", str(root), "--no-cache", "--workers", "1", "--inspect", kind, *flags])
@@ -341,9 +497,9 @@ def test_instantiation_duplicate_dedup_branches(
     root = _root(tmp_path)
     project = SattLineProject.load(
         [root],
-        project_cmd.LoadMode.DRAFT,
+        LoadMode.DRAFT,
         ("Main",),
-        validate=project_cmd.LoadValidation.NONE,
+        validate=LoadValidation.NONE,
     )
     graph = project.index.instantiation_graph("Main")
 

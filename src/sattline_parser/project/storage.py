@@ -15,12 +15,11 @@ values built once from the immutable project snapshot.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 from sattline_parser.models._ast_model_support import InitValue
 from sattline_parser.models.ast_model import (
-    BasePicture,
     FrameModule,
     ModuleCode,
     ModuleTypeDef,
@@ -34,6 +33,12 @@ from sattline_parser.models.ast_model import (
 from sattline_parser.models.expressions import Assignment, FuncCall
 from sattline_parser.models.walk import walk
 from sattline_parser.names import fold_identifier
+from sattline_parser.outcomes import OutcomeReason
+from sattline_parser.validation.leaf_expansion import (
+    LeafExpansionOptions,
+    LeafIssueKind,
+    expand_leaf_paths_for_key,
+)
 from sattline_parser.validation.mapping_storage import (
     BindingReason,
     BindingStatus,
@@ -42,21 +47,25 @@ from sattline_parser.validation.mapping_storage import (
     MappingStorage,
     ResolvedVariableStorage,
     StorageIdentity,
-    build_mapping_storage,
     resolve_source_binding,
     resolve_variable_storage,
 )
-from sattline_parser.validation.sequence_declarations import (
-    GeneratedSequenceDeclaration,
-    collect_sequence_declarations,
+from sattline_parser.validation.scope_builder import (
+    collect_container_sequence_declarations,
+    scope_declarations,
+    scope_generated_variables,
+    scope_mappings,
+    scope_parameter_names,
+    scope_sequence_map,
 )
 from sattline_parser.validation.symbols import Scope, ScopeKind
 from sattline_parser.validation.type_graph import (
-    FieldDef,
     OwnerKey,
-    RecordDef,
     TypeGraph,
 )
+from sattline_parser.validation.type_graph import field_modifiers as derive_field_modifiers
+from sattline_parser.validation.type_graph import merge_modifiers as merge_modifier_tuples
+from sattline_parser.validation.type_graph import variable_modifiers as derive_variable_modifiers
 from sattline_parser.validation.typing import format_datatype, is_anytype_datatype, normalize_builtin_datatype
 
 from .models import SattLineProgram
@@ -71,6 +80,7 @@ __all__ = [
     "ResolvedParameterBinding",
     "StorageBudget",
     "StorageExpansion",
+    "StorageExpansionScope",
     "StorageInstanceKind",
     "StorageInstanceStatus",
     "StorageInventory",
@@ -128,6 +138,42 @@ class StorageBudget:
 
 #: Default budget shared by callers that do not pass an explicit one.
 DEFAULT_STORAGE_BUDGET = StorageBudget()
+
+
+@dataclass(frozen=True, slots=True)
+class StorageExpansionScope:
+    """Optional subject scope for one storage expansion.
+
+    ``paths`` are absolute runtime paths whose subtrees are the subject.
+    Ancestor paths are expanded as non-budgeted context so alias canonical
+    paths stay stable. ``moduletype_key`` with ``relative_path`` scopes a
+    module-type definition: every matching expanded instance contributes a
+    subject root at ``instance_path + relative_path``. Without either, the
+    whole target unit is the subject.
+    """
+
+    paths: tuple[tuple[str, ...], ...] = ()
+    moduletype_key: str | None = None
+    relative_path: tuple[str, ...] = ()
+
+
+class _ExpansionMode(StrEnum):
+    """How one runtime path participates in a scoped expansion."""
+
+    SUBJECT = "subject"
+    SUPPORT = "support"
+    DISCOVERY = "discovery"
+    PRUNE = "prune"
+
+
+def _folded_path(path: Sequence[str]) -> tuple[str, ...]:
+    return tuple(fold_identifier(segment) for segment in path)
+
+
+def _path_has_prefix(path: Sequence[str], prefix: Sequence[str]) -> bool:
+    if len(path) < len(prefix):
+        return False
+    return _folded_path(path[: len(prefix)]) == _folded_path(prefix)
 
 
 def _default_budget() -> StorageBudget:
@@ -390,23 +436,6 @@ class _ModuleTask:
     depth: int
 
 
-@dataclass(frozen=True, slots=True)
-class _StorageWork:
-    identity: StorageIdentity
-    current_type: ScalarDatatype | str
-    qualified_path: tuple[str, ...]
-    module_path: tuple[str, ...]
-    variable_path: tuple[str, ...]
-    field_path: tuple[str, ...]
-    modifiers: tuple[str, ...]
-    const: bool
-    state: bool | None
-    definition_key: str | None
-    ancestors: frozenset[tuple[OwnerKey, str]]
-    owner: OwnerKey | None
-    depth: int
-
-
 @dataclass(slots=True)
 class _LocationAccumulator:
     unit: str
@@ -432,6 +461,13 @@ class _RuntimeScope:
     ast_unit: StorageUnitInput
     runtime_unit: StorageUnitInput
     inside_moduletype: bool = False
+    record_mode: _ExpansionMode = _ExpansionMode.SUBJECT
+
+
+def _with_record_mode(runtime: _RuntimeScope, mode: _ExpansionMode) -> _RuntimeScope:
+    if runtime.record_mode is mode:
+        return runtime
+    return replace(runtime, record_mode=mode)
 
 
 class _InventoryBuilder:
@@ -444,6 +480,7 @@ class _InventoryBuilder:
         definition_key_for_node: Mapping[int, str] | None,
         targets: Sequence[str] | None = None,
         budget: StorageBudget | None = None,
+        scope: StorageExpansionScope | None = None,
     ) -> None:
         self._units = tuple(sorted(units, key=lambda unit: (unit.unit_key, unit.mapping_key)))
         self._units_by_mapping = {unit.mapping_key: unit for unit in self._units}
@@ -451,8 +488,14 @@ class _InventoryBuilder:
         self._definition_key_for_location = definition_key_for_location
         self._definition_key_for_node = definition_key_for_node
         self._budget = _default_budget() if budget is None else budget
+        if scope is not None and not scope.paths and scope.moduletype_key is None:
+            scope = None
+        self._scope = scope
+        self._scope_roots: list[tuple[str, ...]] = list(scope.paths) if scope is not None else []
         self._target_units = self._select_targets(targets)
         self._instances: list[ExpandedModuleInstance] = []
+        self._subject_instances = 0
+        self._subject_locations = 0
         self._locations: dict[StorageIdentity, _LocationAccumulator] = {}
         self._unresolved: list[StorageUnresolvedFact] = []
         self._unresolved_keys: set[tuple[object, ...]] = set()
@@ -462,6 +505,31 @@ class _InventoryBuilder:
         self._walked_code: dict[int, tuple[FuncCall | Assignment, ...]] = {}
         self._tasks: list[_ModuleTask] = []
         self._limit_unresolved: set[tuple[str, str]] = set()
+
+    def _scope_mode(self, path: tuple[str, ...]) -> _ExpansionMode:
+        if self._scope is None:
+            return _ExpansionMode.SUBJECT
+        if any(_path_has_prefix(path, root) for root in self._scope_roots):
+            return _ExpansionMode.SUBJECT
+        if any(_path_has_prefix(root, path) for root in self._scope_roots):
+            return _ExpansionMode.SUPPORT
+        if self._scope.moduletype_key is not None:
+            return _ExpansionMode.DISCOVERY
+        return _ExpansionMode.PRUNE
+
+    def _subject_depth(self, path: tuple[str, ...], fallback: int) -> int:
+        if self._scope is None:
+            return fallback
+        root_length = max(len(root) for root in self._scope_roots if _path_has_prefix(path, root))
+        return len(path) - root_length + 1
+
+    def _register_moduletype_scope(self, path: tuple[str, ...], moduletype_key: str | None) -> None:
+        scope = self._scope
+        if scope is None or scope.moduletype_key is None or moduletype_key is None:
+            return
+        if moduletype_key != scope.moduletype_key:
+            return
+        self._scope_roots.append((*path, *scope.relative_path))
 
     def _select_targets(self, targets: Sequence[str] | None) -> tuple[StorageUnitInput, ...]:
         if targets is None:
@@ -532,32 +600,44 @@ class _InventoryBuilder:
     def _build_unit(self, unit: StorageUnitInput) -> None:
         picture = unit.program.code
         path = (unit.program.name,)
-        generated = _container_generated(picture)
+        mode = self._scope_mode(path)
+        if mode is _ExpansionMode.PRUNE:
+            return
+        generated = collect_container_sequence_declarations(picture)
         root_scope = Scope(
             parent=None,
             owner=unit.unit_key,
             module_path=path,
             kind=ScopeKind.BASE_PICTURE,
-            declarations=_scope_declarations(
+            declarations=scope_declarations(
                 picture.moduleparameters,
                 picture.localvariables,
-                _generated_variables(generated),
+                scope_generated_variables(generated),
             ),
             mappings=(),
-            parameters=_parameter_names(picture.moduleparameters),
-            sequence_declarations=_sequence_map(generated),
+            parameters=scope_parameter_names(picture.moduleparameters),
+            sequence_declarations=scope_sequence_map(generated),
         )
-        root = _RuntimeScope(scope=root_scope, graph=unit.type_graph, ast_unit=unit, runtime_unit=unit)
-        self._add_instance(
-            root,
-            path=path,
-            parent_path=None,
-            kind=StorageInstanceKind.PROGRAM,
-            name=unit.program.name,
-            span=None,
+        root = _RuntimeScope(
+            scope=root_scope,
+            graph=unit.type_graph,
+            ast_unit=unit,
+            runtime_unit=unit,
+            record_mode=mode,
         )
-        self._process_declarations(root)
-        self._collect_code(root, picture.modulecode, path)
+        if mode in {_ExpansionMode.SUBJECT, _ExpansionMode.SUPPORT}:
+            self._add_instance(
+                root,
+                path=path,
+                parent_path=None,
+                kind=StorageInstanceKind.PROGRAM,
+                name=unit.program.name,
+                span=None,
+            )
+        if mode is not _ExpansionMode.DISCOVERY:
+            self._process_declarations(root)
+        if mode is _ExpansionMode.SUBJECT:
+            self._collect_code(root, picture.modulecode, path)
         self._enqueue_submodules(
             root,
             picture.submodules,
@@ -583,6 +663,8 @@ class _InventoryBuilder:
         parameter_bindings: tuple[ResolvedParameterBinding, ...] = (),
         span: SourceSpan | None = None,
     ) -> ExpandedModuleInstance:
+        if runtime.record_mode is _ExpansionMode.SUBJECT:
+            self._subject_instances += 1
         program = runtime.runtime_unit.program
         fact = ExpandedModuleInstance(
             unit=runtime.runtime_unit.unit_key,
@@ -615,6 +697,8 @@ class _InventoryBuilder:
         detail: str | None,
         span: SourceSpan | None,
     ) -> None:
+        if runtime.record_mode is not _ExpansionMode.SUBJECT:
+            return
         key: tuple[object, ...] = (runtime.runtime_unit.unit_key, path, kind, reason, detail)
         if key in self._unresolved_keys:
             return
@@ -639,6 +723,8 @@ class _InventoryBuilder:
         kind: str,
         detail: str,
     ) -> None:
+        if runtime.record_mode is not _ExpansionMode.SUBJECT:
+            return
         limit_key = (runtime.runtime_unit.unit_key, kind)
         if limit_key in self._limit_unresolved:
             return
@@ -674,11 +760,14 @@ class _InventoryBuilder:
                     ordinal += 1
                 name = f"{name}#{ordinal}"
             counts[key] = ordinal
+            child_path = (*path_prefix, name)
+            if self._scope is not None and self._scope_mode(child_path) is _ExpansionMode.PRUNE:
+                continue
             tasks.append(
                 _ModuleTask(
                     runtime=runtime,
                     child=child,
-                    path=(*path_prefix, name),
+                    path=child_path,
                     active_moduletypes=active_moduletypes,
                     depth=depth,
                 )
@@ -688,9 +777,10 @@ class _InventoryBuilder:
     def _drain_tasks(self) -> None:
         while self._tasks:
             task = self._tasks.pop()
-            if task.depth > self._budget.max_depth:
+            mode = self._scope_mode(task.path)
+            if mode is _ExpansionMode.SUBJECT and self._subject_depth(task.path, task.depth) > self._budget.max_depth:
                 self._add_limit(
-                    task.runtime,
+                    _with_record_mode(task.runtime, mode),
                     path=task.path,
                     kind="depth",
                     detail=f"expansion depth exceeds {self._budget.max_depth}",
@@ -703,6 +793,7 @@ class _InventoryBuilder:
                     path=task.path,
                     active_moduletypes=task.active_moduletypes,
                     depth=task.depth,
+                    mode=mode,
                 )
             elif isinstance(task.child, ModuleTypeInstance):
                 self._process_instance(
@@ -711,6 +802,7 @@ class _InventoryBuilder:
                     path=task.path,
                     active_moduletypes=task.active_moduletypes,
                     depth=task.depth,
+                    mode=mode,
                 )
             else:
                 self._process_single_module(
@@ -719,6 +811,7 @@ class _InventoryBuilder:
                     path=task.path,
                     active_moduletypes=task.active_moduletypes,
                     depth=task.depth,
+                    mode=mode,
                 )
 
     def _process_frame(
@@ -729,43 +822,50 @@ class _InventoryBuilder:
         path: tuple[str, ...],
         active_moduletypes: frozenset[int],
         depth: int,
+        mode: _ExpansionMode,
     ) -> None:
-        if len(self._instances) >= self._budget.max_instances:
+        current = _with_record_mode(runtime, mode)
+        if mode is _ExpansionMode.SUBJECT and self._subject_instances >= self._budget.max_instances:
             self._add_limit(
-                runtime, path=path, kind="instances", detail=f"instance count exceeds {self._budget.max_instances}"
+                current, path=path, kind="instances", detail=f"instance count exceeds {self._budget.max_instances}"
             )
             return
-        mappings = _build_mappings(
+        mappings = scope_mappings(
             child.parametermappings,
             child.moduleparameters,
-            declaring_path=path,
-            caller_path=runtime.scope.module_path,
+            declaring_module=".".join(path),
+            caller_module=".".join(runtime.scope.module_path),
         )
-        bindings = self._parameter_bindings(
-            runtime,
-            path=path,
-            mappings=child.parametermappings,
-            storages=mappings,
-            caller_scope=runtime.scope,
-            caller_graph=runtime.graph,
+        bindings = (
+            self._parameter_bindings(
+                current,
+                path=path,
+                mappings=child.parametermappings,
+                storages=mappings,
+                caller_scope=runtime.scope,
+                caller_graph=runtime.graph,
+            )
+            if mode is _ExpansionMode.SUBJECT
+            else ()
         )
-        self._add_instance(
-            runtime,
-            path=path,
-            parent_path=path[:-1],
-            kind=StorageInstanceKind.FRAME,
-            name=child.header.name,
-            parameter_bindings=bindings,
-            span=child.header.declaration_span,
-        )
+        if mode is not _ExpansionMode.DISCOVERY:
+            self._add_instance(
+                current,
+                path=path,
+                parent_path=path[:-1],
+                kind=StorageInstanceKind.FRAME,
+                name=child.header.name,
+                parameter_bindings=bindings,
+                span=child.header.declaration_span,
+            )
         frame_scope = Scope(
             parent=runtime.scope,
             owner=runtime.scope.owner,
             module_path=path,
             kind=ScopeKind.FRAME,
-            declarations=_scope_declarations(child.moduleparameters, child.localvariables),
+            declarations=scope_declarations(child.moduleparameters, child.localvariables),
             mappings=mappings,
-            parameters=_parameter_names(child.moduleparameters),
+            parameters=scope_parameter_names(child.moduleparameters),
             sequence_declarations=runtime.scope.sequence_declarations,
         )
         frame_runtime = _RuntimeScope(
@@ -774,9 +874,12 @@ class _InventoryBuilder:
             ast_unit=runtime.ast_unit,
             runtime_unit=runtime.runtime_unit,
             inside_moduletype=runtime.inside_moduletype,
+            record_mode=mode,
         )
-        self._process_declarations(frame_runtime, caller_scope=runtime.scope)
-        self._collect_code(frame_runtime, child.modulecode, path)
+        if mode is not _ExpansionMode.DISCOVERY:
+            self._process_declarations(frame_runtime, caller_scope=runtime.scope)
+        if mode is _ExpansionMode.SUBJECT:
+            self._collect_code(frame_runtime, child.modulecode, path)
         self._enqueue_submodules(
             frame_runtime,
             child.submodules,
@@ -793,32 +896,34 @@ class _InventoryBuilder:
         path: tuple[str, ...],
         active_moduletypes: frozenset[int],
         depth: int,
+        mode: _ExpansionMode,
     ) -> None:
-        if len(self._instances) >= self._budget.max_instances:
+        current = _with_record_mode(runtime, mode)
+        if mode is _ExpansionMode.SUBJECT and self._subject_instances >= self._budget.max_instances:
             self._add_limit(
-                runtime, path=path, kind="instances", detail=f"instance count exceeds {self._budget.max_instances}"
+                current, path=path, kind="instances", detail=f"instance count exceeds {self._budget.max_instances}"
             )
             return
-        mappings = _build_mappings(
+        mappings = scope_mappings(
             child.parametermappings,
             child.moduleparameters,
-            declaring_path=path,
-            caller_path=runtime.scope.module_path,
+            declaring_module=".".join(path),
+            caller_module=".".join(runtime.scope.module_path),
         )
-        generated = _container_generated(child)
+        generated = collect_container_sequence_declarations(child)
         scope = Scope(
             parent=runtime.scope,
             owner=runtime.scope.owner,
             module_path=path,
             kind=ScopeKind.SINGLE_MODULE,
-            declarations=_scope_declarations(
+            declarations=scope_declarations(
                 child.moduleparameters,
                 child.localvariables,
-                _generated_variables(generated),
+                scope_generated_variables(generated),
             ),
             mappings=mappings,
-            parameters=_parameter_names(child.moduleparameters),
-            sequence_declarations=_sequence_map(generated),
+            parameters=scope_parameter_names(child.moduleparameters),
+            sequence_declarations=scope_sequence_map(generated),
         )
         child_runtime = _RuntimeScope(
             scope=scope,
@@ -826,26 +931,34 @@ class _InventoryBuilder:
             ast_unit=runtime.ast_unit,
             runtime_unit=runtime.runtime_unit,
             inside_moduletype=runtime.inside_moduletype,
+            record_mode=mode,
         )
-        bindings = self._parameter_bindings(
-            runtime,
-            path=path,
-            mappings=child.parametermappings,
-            storages=mappings,
-            caller_scope=runtime.scope,
-            caller_graph=runtime.graph,
+        bindings = (
+            self._parameter_bindings(
+                current,
+                path=path,
+                mappings=child.parametermappings,
+                storages=mappings,
+                caller_scope=runtime.scope,
+                caller_graph=runtime.graph,
+            )
+            if mode is _ExpansionMode.SUBJECT
+            else ()
         )
-        self._add_instance(
-            runtime,
-            path=path,
-            parent_path=path[:-1],
-            kind=StorageInstanceKind.MODULE,
-            name=child.header.name,
-            parameter_bindings=bindings,
-            span=child.header.declaration_span,
-        )
-        self._process_declarations(child_runtime)
-        self._collect_code(child_runtime, child.modulecode, path)
+        if mode is not _ExpansionMode.DISCOVERY:
+            self._add_instance(
+                current,
+                path=path,
+                parent_path=path[:-1],
+                kind=StorageInstanceKind.MODULE,
+                name=child.header.name,
+                parameter_bindings=bindings,
+                span=child.header.declaration_span,
+            )
+        if mode is not _ExpansionMode.DISCOVERY:
+            self._process_declarations(child_runtime)
+        if mode is _ExpansionMode.SUBJECT:
+            self._collect_code(child_runtime, child.modulecode, path)
         self._enqueue_submodules(
             child_runtime,
             child.submodules,
@@ -862,10 +975,12 @@ class _InventoryBuilder:
         path: tuple[str, ...],
         active_moduletypes: frozenset[int],
         depth: int,
+        mode: _ExpansionMode,
     ) -> None:
-        if len(self._instances) >= self._budget.max_instances:
+        current = _with_record_mode(runtime, mode)
+        if mode is _ExpansionMode.SUBJECT and self._subject_instances >= self._budget.max_instances:
             self._add_limit(
-                runtime, path=path, kind="instances", detail=f"instance count exceeds {self._budget.max_instances}"
+                current, path=path, kind="instances", detail=f"instance count exceeds {self._budget.max_instances}"
             )
             return
         selection = self._moduletype_resolver.select(
@@ -884,19 +999,20 @@ class _InventoryBuilder:
                 if selection.is_private
                 else StorageUnresolvedReason.UNKNOWN_MODULE_TYPE
             )
-            self._add_instance(
-                runtime,
-                path=path,
-                parent_path=path[:-1],
-                kind=StorageInstanceKind.MODULE_TYPE,
-                name=child.header.name,
-                moduletype_name=child.moduletype_name,
-                status=status,
-                unresolved_reason=reason,
-                span=child.header.declaration_span,
-            )
+            if mode is not _ExpansionMode.DISCOVERY:
+                self._add_instance(
+                    current,
+                    path=path,
+                    parent_path=path[:-1],
+                    kind=StorageInstanceKind.MODULE_TYPE,
+                    name=child.header.name,
+                    moduletype_name=child.moduletype_name,
+                    status=status,
+                    unresolved_reason=reason,
+                    span=child.header.declaration_span,
+                )
             self._add_unresolved(
-                runtime,
+                current,
                 path=path,
                 kind="module-instance",
                 reason=reason,
@@ -905,21 +1021,39 @@ class _InventoryBuilder:
             )
             return
         moduletype = selection.definition
+        moduletype_key = None
+        if self._definition_key_for_node is not None:
+            moduletype_key = self._definition_key_for_node.get(id(moduletype))
+        if mode is not _ExpansionMode.SUBJECT:
+            self._register_moduletype_scope(path, moduletype_key)
+            updated = self._scope_mode(path)
+            if updated is not mode:
+                mode = updated
+                current = _with_record_mode(runtime, mode)
+                if mode is _ExpansionMode.SUBJECT and self._subject_instances >= self._budget.max_instances:
+                    self._add_limit(
+                        current,
+                        path=path,
+                        kind="instances",
+                        detail=f"instance count exceeds {self._budget.max_instances}",
+                    )
+                    return
         if id(moduletype) in active_moduletypes:
-            self._add_instance(
-                runtime,
-                path=path,
-                parent_path=path[:-1],
-                kind=StorageInstanceKind.MODULE_TYPE,
-                name=child.header.name,
-                moduletype_name=moduletype.name,
-                moduletype_owner=selection.owner,
-                status=StorageInstanceStatus.MODULE_TYPE_CYCLE,
-                unresolved_reason=StorageUnresolvedReason.MODULE_TYPE_CYCLE,
-                span=child.header.declaration_span,
-            )
+            if mode is not _ExpansionMode.DISCOVERY:
+                self._add_instance(
+                    current,
+                    path=path,
+                    parent_path=path[:-1],
+                    kind=StorageInstanceKind.MODULE_TYPE,
+                    name=child.header.name,
+                    moduletype_name=moduletype.name,
+                    moduletype_owner=selection.owner,
+                    status=StorageInstanceStatus.MODULE_TYPE_CYCLE,
+                    unresolved_reason=StorageUnresolvedReason.MODULE_TYPE_CYCLE,
+                    span=child.header.declaration_span,
+                )
             self._add_unresolved(
-                runtime,
+                current,
                 path=path,
                 kind="module-instance",
                 reason=StorageUnresolvedReason.MODULE_TYPE_CYCLE,
@@ -928,50 +1062,52 @@ class _InventoryBuilder:
             )
             return
         ast_unit = self._units_by_mapping.get(selection.owner or runtime.ast_unit.mapping_key, runtime.ast_unit)
-        mappings = _build_mappings(
+        mappings = scope_mappings(
             child.parametermappings,
             moduletype.moduleparameters,
-            declaring_path=path,
-            caller_path=runtime.scope.module_path,
+            declaring_module=".".join(path),
+            caller_module=".".join(runtime.scope.module_path),
         )
-        generated = _container_generated(moduletype)
+        generated = collect_container_sequence_declarations(moduletype)
         scope = Scope(
             parent=runtime.scope,
             owner=runtime.runtime_unit.unit_key,
             module_path=path,
             kind=ScopeKind.MODULE_TYPE_INSTANCE,
-            declarations=_scope_declarations(
+            declarations=scope_declarations(
                 moduletype.moduleparameters,
                 moduletype.localvariables,
-                _generated_variables(generated),
+                scope_generated_variables(generated),
             ),
             mappings=mappings,
-            parameters=_parameter_names(moduletype.moduleparameters),
-            sequence_declarations=_sequence_map(generated),
+            parameters=scope_parameter_names(moduletype.moduleparameters),
+            sequence_declarations=scope_sequence_map(generated),
         )
-        bindings = self._parameter_bindings(
-            runtime,
-            path=path,
-            mappings=child.parametermappings,
-            storages=mappings,
-            caller_scope=runtime.scope,
-            caller_graph=runtime.graph,
+        bindings = (
+            self._parameter_bindings(
+                current,
+                path=path,
+                mappings=child.parametermappings,
+                storages=mappings,
+                caller_scope=runtime.scope,
+                caller_graph=runtime.graph,
+            )
+            if mode is _ExpansionMode.SUBJECT
+            else ()
         )
-        moduletype_key = None
-        if self._definition_key_for_node is not None:
-            moduletype_key = self._definition_key_for_node.get(id(moduletype))
-        self._add_instance(
-            runtime,
-            path=path,
-            parent_path=path[:-1],
-            kind=StorageInstanceKind.MODULE_TYPE,
-            name=child.header.name,
-            moduletype_name=moduletype.name,
-            moduletype_key=moduletype_key,
-            moduletype_owner=selection.owner,
-            parameter_bindings=bindings,
-            span=child.header.declaration_span,
-        )
+        if mode is not _ExpansionMode.DISCOVERY:
+            self._add_instance(
+                current,
+                path=path,
+                parent_path=path[:-1],
+                kind=StorageInstanceKind.MODULE_TYPE,
+                name=child.header.name,
+                moduletype_name=moduletype.name,
+                moduletype_key=moduletype_key,
+                moduletype_owner=selection.owner,
+                parameter_bindings=bindings,
+                span=child.header.declaration_span,
+            )
         instance_graph = ast_unit.type_graph
         if ast_unit.mapping_key != runtime.runtime_unit.mapping_key:
             instance_graph = instance_graph.with_context_owners((_runtime_owner_key(runtime.runtime_unit.mapping_key),))
@@ -981,9 +1117,12 @@ class _InventoryBuilder:
             ast_unit=ast_unit,
             runtime_unit=runtime.runtime_unit,
             inside_moduletype=True,
+            record_mode=mode,
         )
-        self._process_declarations(instance_runtime)
-        self._collect_code(instance_runtime, moduletype.modulecode, path)
+        if mode is not _ExpansionMode.DISCOVERY:
+            self._process_declarations(instance_runtime)
+        if mode is _ExpansionMode.SUBJECT:
+            self._collect_code(instance_runtime, moduletype.modulecode, path)
         self._enqueue_submodules(
             instance_runtime,
             moduletype.submodules,
@@ -1180,7 +1319,6 @@ class _InventoryBuilder:
             const=resolved.const or bool(variable.const),
             state=_merge_optional_state(resolved.state, variable.state),
             definition_key=definition_key,
-            ancestors=frozenset(),
             owner=root_owner,
         )
 
@@ -1198,106 +1336,65 @@ class _InventoryBuilder:
         const: bool,
         state: bool | None,
         definition_key: str | None,
-        ancestors: frozenset[tuple[OwnerKey, str]],
         owner: OwnerKey | None,
     ) -> None:
-        stack: list[_StorageWork] = [
-            _StorageWork(
-                identity=identity,
-                current_type=current_type,
-                qualified_path=qualified_path,
+        expansion = expand_leaf_paths_for_key(
+            runtime.graph,
+            current_type,
+            owner_key=owner,
+            options=LeafExpansionOptions(max_depth=self._budget.max_depth, emit_terminal_paths=True),
+        )
+        limit_paths = {issue.path for issue in expansion.issues if issue.cause is OutcomeReason.BUDGET_LIMIT}
+        for leaf in expansion.leaves:
+            if leaf.path in limit_paths:
+                continue
+            datatype = leaf.datatype.value if isinstance(leaf.datatype, ScalarDatatype) else str(leaf.datatype)
+            if leaf.path:
+                leaf_modifiers = _merge_modifiers(modifiers, leaf.modifiers)
+                leaf_const = const or leaf.const
+                leaf_state = leaf.state
+                if leaf.declaration is not None and self._definition_key_for_node is not None:
+                    leaf_definition_key = self._definition_key_for_node.get(id(leaf.declaration))
+                else:
+                    leaf_definition_key = None
+            else:
+                leaf_modifiers = modifiers
+                leaf_const = const
+                leaf_state = state
+                leaf_definition_key = definition_key
+            if not self._record_location(
+                runtime,
+                identity=identity.append_fields(tuple(fold_identifier(segment) for segment in leaf.path)),
+                qualified_path=(*qualified_path, *leaf.path),
                 module_path=module_path,
-                variable_path=variable_path,
-                field_path=field_path,
-                modifiers=modifiers,
-                const=const,
-                state=state,
-                definition_key=definition_key,
-                ancestors=ancestors,
-                owner=owner,
-                depth=0,
-            )
-        ]
-        while stack:
-            work = stack.pop()
-            if work.depth > self._budget.max_depth:
+                variable_path=(*variable_path, *leaf.path),
+                field_path=(*field_path, *leaf.path),
+                datatype=datatype,
+                modifiers=leaf_modifiers,
+                const=leaf_const,
+                state=leaf_state,
+                definition_key=leaf_definition_key,
+            ):
+                break
+        for issue in expansion.issues:
+            issue_path = (*qualified_path, *issue.path)
+            if issue.cause is OutcomeReason.BUDGET_LIMIT:
                 self._add_limit(
                     runtime,
-                    path=work.qualified_path,
+                    path=issue_path,
                     kind="depth",
                     detail=f"storage expansion depth exceeds {self._budget.max_depth}",
                 )
                 continue
-            scalar = _scalar_type(work.current_type)
-            if scalar is not None:
-                if not self._record_location(
-                    runtime,
-                    identity=work.identity,
-                    qualified_path=work.qualified_path,
-                    module_path=work.module_path,
-                    variable_path=work.variable_path,
-                    field_path=work.field_path,
-                    datatype=scalar.value,
-                    modifiers=work.modifiers,
-                    const=work.const,
-                    state=work.state,
-                    definition_key=work.definition_key,
-                ):
-                    break
-                continue
-            record = runtime.graph.record_in_context(str(work.current_type), work.owner)
-            if record is None:
-                self._add_unresolved(
-                    runtime,
-                    path=work.qualified_path,
-                    kind="field",
-                    reason=StorageUnresolvedReason.UNKNOWN_DATATYPE,
-                    detail=f"unknown record datatype {work.current_type!s}",
-                    span=None,
-                )
-                continue
-            if not record.shape_known:
-                self._add_unresolved(
-                    runtime,
-                    path=work.qualified_path,
-                    kind="field",
-                    reason=StorageUnresolvedReason.UNMODELED_RECORD,
-                    detail=f"record shape for {record.name!r} is not modelled",
-                    span=None,
-                )
-                continue
-            record_key = (record.owner, fold_identifier(record.name))
-            if record_key in work.ancestors:
-                self._add_unresolved(
-                    runtime,
-                    path=work.qualified_path,
-                    kind="field",
-                    reason=StorageUnresolvedReason.RECORD_CYCLE,
-                    detail=f"record cycle through {record.name!r}",
-                    span=None,
-                )
-                continue
-            next_ancestors = work.ancestors | {record_key}
-            for field_def in reversed(tuple(record.fields_by_key.values())):
-                field_modifiers = _field_modifiers(field_def)
-                field_key = self._field_definition_key(runtime, record, field_def)
-                stack.append(
-                    _StorageWork(
-                        identity=work.identity.append_fields((fold_identifier(field_def.name),)),
-                        current_type=field_def.datatype,
-                        qualified_path=(*work.qualified_path, field_def.name),
-                        module_path=work.module_path,
-                        variable_path=(*work.variable_path, field_def.name),
-                        field_path=(*work.field_path, field_def.name),
-                        modifiers=_merge_modifiers(work.modifiers, field_modifiers),
-                        const=work.const or bool(field_def.const),
-                        state=field_def.state,
-                        definition_key=field_key,
-                        ancestors=next_ancestors,
-                        owner=record.owner,
-                        depth=work.depth + 1,
-                    )
-                )
+            reason, detail = _storage_issue_detail(issue.kind, issue.record, issue.detail)
+            self._add_unresolved(
+                runtime,
+                path=issue_path,
+                kind="field",
+                reason=reason,
+                detail=detail,
+                span=None,
+            )
 
     def _record_location(
         self,
@@ -1316,14 +1413,16 @@ class _InventoryBuilder:
     ) -> bool:
         existing = self._locations.get(identity)
         if existing is None:
-            if len(self._locations) >= self._budget.max_locations:
-                self._add_limit(
-                    runtime,
-                    path=qualified_path,
-                    kind="locations",
-                    detail=f"storage location count exceeds {self._budget.max_locations}",
-                )
-                return False
+            if runtime.record_mode is _ExpansionMode.SUBJECT:
+                if self._subject_locations >= self._budget.max_locations:
+                    self._add_limit(
+                        runtime,
+                        path=qualified_path,
+                        kind="locations",
+                        detail=f"storage location count exceeds {self._budget.max_locations}",
+                    )
+                    return False
+                self._subject_locations += 1
             self._locations[identity] = _LocationAccumulator(
                 unit=runtime.runtime_unit.unit_key,
                 program=runtime.runtime_unit.program.name,
@@ -1416,20 +1515,23 @@ class _InventoryBuilder:
             variable.name,
         )
 
-    def _field_definition_key(
-        self,
-        runtime: _RuntimeScope,
-        record: RecordDef,
-        field_def: FieldDef,
-    ) -> str | None:
-        del runtime, record
-        if field_def.variable is None or self._definition_key_for_node is None:
-            return None
-        return self._definition_key_for_node.get(id(field_def.variable))
-
 
 def _runtime_owner_key(mapping_key: str) -> OwnerKey:
     return ("unit", mapping_key, None)
+
+
+def _storage_issue_detail(
+    kind: LeafIssueKind,
+    record: str | None,
+    detail: str | None,
+) -> tuple[StorageUnresolvedReason, str | None]:
+    if kind is LeafIssueKind.CYCLE:
+        return StorageUnresolvedReason.RECORD_CYCLE, f"record cycle through {record!r}"
+    if kind in {LeafIssueKind.UNKNOWN_RECORD, LeafIssueKind.AMBIGUOUS_RECORD}:
+        return StorageUnresolvedReason.UNKNOWN_DATATYPE, f"unknown record datatype {record}"
+    if kind is LeafIssueKind.UNKNOWN_FIELD:
+        return StorageUnresolvedReason.UNKNOWN_FIELD, detail
+    return StorageUnresolvedReason.UNMODELED_RECORD, f"record shape for {record!r} is not modelled"
 
 
 def _merge_optional_state(left: bool | None, right: bool | None) -> bool | None:
@@ -1450,13 +1552,6 @@ def _merge_storage_datatype(left: str, right: str) -> str:
     return left
 
 
-def _scalar_type(datatype: ScalarDatatype | str) -> ScalarDatatype | None:
-    if isinstance(datatype, ScalarDatatype):
-        return datatype
-    normalized = normalize_builtin_datatype(str(datatype))
-    return normalized if isinstance(normalized, ScalarDatatype) else None
-
-
 def _unresolved_reason(reason: BindingReason) -> StorageUnresolvedReason:
     if reason is BindingReason.UNKNOWN_DATATYPE:
         return StorageUnresolvedReason.UNKNOWN_DATATYPE
@@ -1465,100 +1560,12 @@ def _unresolved_reason(reason: BindingReason) -> StorageUnresolvedReason:
     return StorageUnresolvedReason.SOURCE_UNRESOLVED
 
 
-def _variable_modifiers(variable: Variable) -> tuple[str, ...]:
-    active: list[str] = []
-    if variable.global_var:
-        active.append("global")
-    for attribute in variable.attribute_order:
-        if attribute not in active:
-            active.append(attribute)
-    flags = (
-        ("const", variable.const),
-        ("state", variable.state),
-        ("opsave", variable.opsave),
-        ("secure", variable.secure),
-    )
-    for name, enabled in flags:
-        if enabled and name not in active:
-            active.append(name)
-    return tuple(active)
-
-
-def _field_modifiers(field_def: FieldDef) -> tuple[str, ...]:
-    if field_def.variable is not None:
-        return _variable_modifiers(field_def.variable)
-    active: list[str] = []
-    if field_def.const:
-        active.append("const")
-    if field_def.state:
-        active.append("state")
-    return tuple(active)
+_variable_modifiers = derive_variable_modifiers
+_field_modifiers = derive_field_modifiers
 
 
 def _merge_modifiers(base: tuple[str, ...], extra: tuple[str, ...]) -> tuple[str, ...]:
-    merged = list(base)
-    for modifier in extra:
-        if modifier not in merged:
-            merged.append(modifier)
-    return tuple(merged)
-
-
-def _build_mappings(
-    mappings: Sequence[ParameterMapping],
-    formals: Sequence[Variable],
-    *,
-    declaring_path: tuple[str, ...],
-    caller_path: tuple[str, ...],
-) -> tuple[MappingStorage, ...]:
-    if not mappings:
-        return ()
-    return build_mapping_storage(
-        mappings,
-        formals,
-        declaring_module=".".join(declaring_path),
-        caller_module=".".join(caller_path),
-    )
-
-
-def _scope_declarations(*groups: Sequence[Variable]) -> dict[str, Variable]:
-    table: dict[str, Variable] = {}
-    for group in groups:
-        for variable in group:
-            table.setdefault(fold_identifier(variable.name), variable)
-    return table
-
-
-def _parameter_names(parameters: Sequence[Variable]) -> tuple[str, ...]:
-    return tuple(fold_identifier(parameter.name) for parameter in parameters)
-
-
-def _generated_variables(
-    declarations: Sequence[GeneratedSequenceDeclaration],
-) -> tuple[Variable, ...]:
-    return tuple(declaration.variable for declaration in declarations)
-
-
-def _sequence_map(
-    declarations: Sequence[GeneratedSequenceDeclaration],
-) -> dict[str, GeneratedSequenceDeclaration]:
-    return {fold_identifier(declaration.name): declaration for declaration in declarations}
-
-
-def _container_generated(
-    container: BasePicture | SingleModule | ModuleTypeDef,
-) -> tuple[GeneratedSequenceDeclaration, ...]:
-    collected: list[GeneratedSequenceDeclaration] = []
-
-    def visit(node: BasePicture | SingleModule | ModuleTypeDef | FrameModule) -> None:
-        modulecode: ModuleCode | None = node.modulecode
-        if modulecode is not None:
-            collected.extend(collect_sequence_declarations(modulecode))
-        for child in node.submodules:
-            if isinstance(child, FrameModule):
-                visit(child)
-
-    visit(container)
-    return tuple(collected)
+    return merge_modifier_tuples(base, extra)
 
 
 def _mapping_source_text(storage: MappingStorage) -> str | None:
@@ -1586,12 +1593,14 @@ def build_storage_expansion(
     definition_key_for_node: Mapping[int, str] | None = None,
     targets: Sequence[str] | None = None,
     budget: StorageBudget | None = None,
+    scope: StorageExpansionScope | None = None,
 ) -> StorageExpansion:
     """Build the expanded storage inventory and runtime code occurrences.
 
     ``targets`` restricts root expansion to the named units (by unit key or
     mapping key) while keeping every supplied unit available for module-type
     resolution. ``None`` expands every unit. ``budget`` bounds the whole call.
+    ``scope`` limits recording and budget accounting to one subject subtree.
     """
     builder = _InventoryBuilder(
         units,
@@ -1600,6 +1609,7 @@ def build_storage_expansion(
         definition_key_for_node=definition_key_for_node,
         targets=targets,
         budget=budget,
+        scope=scope,
     )
     return builder.build()
 

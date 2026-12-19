@@ -227,9 +227,9 @@ def test_instance_expression_datatypes_cover_every_expression_kind() -> None:
 
 
 def test_argument_segments_falls_back_when_segments_have_no_spelling() -> None:
-    argument = VarRef("Data.Value", segments=(IdentifierSegment("", False),))
+    argument = VarRef("", segments=(IdentifierSegment("", False),))
     segments = _argument_segments(argument)
-    assert [segment.spelling for segment in segments] == ["Data", "Value"]
+    assert segments == ()
 
 
 def test_definition_owner_and_field_chain_branches() -> None:

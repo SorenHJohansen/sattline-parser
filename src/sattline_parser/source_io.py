@@ -569,15 +569,13 @@ def _prune_lark_staging_files(directory: Path) -> None:
 
 
 def _warm_lark_lexers(parser: Lark) -> None:
-    """Force every contextual lexer configuration's regex scanner to build.
+    """Force every contextual lexer configuration's adaptive scanner to build.
 
-    Lark builds a ``BasicLexer`` scanner lazily on the first token, and the
-    grammar has hundreds of distinct per-state configurations, so the first
-    parse in a process otherwise pays their compilation. Forcing the scanners
-    when the parser is prepared lets a forked worker inherit the ready state
-    and lets a forkserver/spawn worker pay it once in its initializer instead of
-    interleaved with its first task. Failures are ignored: an unusual parser
-    shape still parses normally.
+    This is an explicit helper for tests and callers that want every adaptive
+    scanner object ready before a fork. ``warm_default_parser`` prepares only
+    the parser itself, so workers compile scanner patterns lazily on first use
+    and do not pay for configurations their tasks never reach. Failures are
+    ignored: an unusual parser shape still parses normally.
     """
     frontend = getattr(parser, "parser", None)
     lexer = getattr(frontend, "lexer", None)
@@ -673,9 +671,15 @@ def _default_parser() -> Lark:
 
 
 def warm_default_parser() -> None:
-    """Prepare the shared parser and its lexer scanners for worker processes."""
+    """Prepare the shared parser for worker processes.
+
+    Only the compiled grammar is shared eagerly. Scanner patterns compile
+    lazily on first use, so a forked worker inherits the parser without paying
+    for every lexer state, and a spawn or forkserver worker compiles only the
+    states its own tasks reach.
+    """
     try:
-        _warm_lark_lexers(_default_parser())
+        _default_parser()
     except Exception:  # noqa: BLE001 - warming is an optimisation, never a load failure
         return
 
@@ -816,9 +820,9 @@ def _decode_source_bytes_for_parse(path: Path) -> str:
     return _decode_bytes_for_parse(path.read_bytes())
 
 
-#: Direct test entry point for byte decoding, referenced so it stays visible to
-#: static analysis while remaining outside the parse path.
-_TEST_HOOKS = (_decode_source_bytes_for_parse,)
+#: Direct test entry points, referenced so they stay visible to static
+#: analysis while remaining outside the production paths.
+_TEST_HOOKS = (_decode_source_bytes_for_parse, _warm_lark_lexers)
 
 
 def decode_source_bytes(

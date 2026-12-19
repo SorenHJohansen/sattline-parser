@@ -11,7 +11,7 @@ from lark import Token
 from sattline_parser.grammar import constants as const
 from sattline_parser.models.ast_model import FloatLiteral, IntLiteral, SourceSpan
 
-from ._module_shared import GLOBAL_KEYWORD, GlobalKeyword
+from ._module_shared import GLOBAL_KEYWORD, GlobalKeyword, TransformSharingMixin
 
 DEFAULT_INIT = object()
 #: The ``Duration_Value`` keyword, compared by identity.
@@ -58,7 +58,7 @@ def token_span(tok: Token) -> SourceSpan | None:
     return None
 
 
-class TokensMixin:
+class TokensMixin(TransformSharingMixin):
     """Mixin providing token and terminal coercion methods."""
 
     def NAME(self, tok: Token) -> str:
@@ -80,7 +80,7 @@ class TokensMixin:
         return inner.replace('""', '"').rstrip("\r\n")
 
     def _token_span(self, tok: Token) -> SourceSpan | None:
-        return token_span(tok)
+        return self._shared_token_span(tok)
 
     def SIGNED_INT(self, tok: Token) -> IntLiteral:
         """Grammar SIGNED_INT terminal -> IntLiteral with source span.

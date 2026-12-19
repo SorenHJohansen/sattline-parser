@@ -11,7 +11,7 @@ from sattline_parser.errors import PARSE_FAILURES
 from .._exit import ExitCode
 from .._findings import DECODE_RULE, Finding, finding_from_parse_error
 from .._io import SourceDecodeError, display_path, read_source
-from .._json import to_jsonable
+from .._json import SCHEMA_PREFIX, write_document
 from .._text import sanitize_text
 from .._validate import summarise
 from ._common import (
@@ -73,11 +73,18 @@ def run(args: argparse.Namespace) -> int:
         emit_findings([finding], args=args, schema="parse", extra={"file": display}, compact=args.compact)
         return int(ExitCode.FINDINGS)
     if args.tree:
-        emit_payload(
-            {"file": display, "tree": to_jsonable(picture, depth=args.depth), "ok": True, "findings": []},
-            args=args,
-            schema="parse",
-            compact=args.compact,
+        # The envelope adds one composite level above the tree; the CLI depth
+        # argument bounds the tree itself, so encode the document one level deeper.
+        write_document(
+            {
+                "schema": f"{SCHEMA_PREFIX}.parse",
+                "file": display,
+                "tree": picture,
+                "ok": True,
+                "findings": [],
+            },
+            compact=args.compact or bool(args.jsonl),
+            depth=args.depth + 1,
         )
         return int(ExitCode.OK)
     summary = summarise(display, text, picture, coded=source.coded)

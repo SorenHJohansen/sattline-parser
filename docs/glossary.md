@@ -109,7 +109,7 @@
 | Authoritative graphics binding | A binding read by the sequential cursor reader from a valid top-level line or record field before positioning is lost. |
 | Inspection binding | A regex-scanner candidate that is never authoritative and never resolves a code variable. |
 | Lookup cache | A JSON cache of `(kind, name, mode) -> (base, extension)` resolutions. |
-| AST cache | An HMAC-signed pickle cache of parsed `BasePicture` values. |
+| AST cache | An HMAC-signed compact typed-codec cache of parsed `BasePicture` values. |
 | Hermetic load | A load with `cache_dir=None`: the project caches neither read nor write; the separate Lark grammar cache may still be written. |
 
 ## CLI
@@ -117,7 +117,7 @@
 | Term | Meaning |
 | --- | --- |
 | Finding | The one reportable-problem shape the CLI emits. |
-| Rule | The machine finding identifier carried by JSON and SARIF; text output of `check`, `parse`, `query`, and `graphics` omits it, while `rules` lists ids and names and `diff` text prints names. |
+| Rule | The machine finding identifier carried by JSON and SARIF; text output of `check`, `parse`, `query`, `review`, and `graphics` omits it, while `rules` lists ids and names and `diff` text prints names. |
 | Schema | A versioned JSON document id, `sattline.v1.<command>`. |
 | `--fail-on` | Which findings turn the exit code into `1`: `none` or `error`. |
 | `--jsonl` | A command-specific line stream: finding or row objects per line, with a summary object for finding-reporting commands and a single compact tagged document for single-unit commands. See [cli.md](cli.md#output-modes). |

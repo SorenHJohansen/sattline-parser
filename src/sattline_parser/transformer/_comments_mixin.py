@@ -13,11 +13,13 @@ inheriting this mixin.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from lark import Token
 
 from sattline_parser.models.ast_model import CodeComment, SourceSpan
 
-from ._module_shared import TransformerItem, TransformerTree, is_tree, tree_children
+from ._module_shared import TransformerItem, TransformerTree, TransformSharingMixin, is_tree, tree_children
 from ._tokens_mixin import token_span
 
 #: Tree data names of the generic (discard) comment rules. Role rules transform
@@ -54,7 +56,10 @@ def comment_pieces(comment_tree: TransformerTree) -> list[Token]:
     return pieces
 
 
-def build_code_comment(comment_tree: object) -> CodeComment:
+def build_code_comment(
+    comment_tree: object,
+    span_builder: Callable[[int, int, int, int], SourceSpan] | None = None,
+) -> CodeComment:
     """Build a :class:`CodeComment` from one structural ``comment`` tree."""
     if not is_tree(comment_tree):
         raise ValueError(f"comment rule expected a structural comment tree; got {type(comment_tree).__name__}")
@@ -65,16 +70,22 @@ def build_code_comment(comment_tree: object) -> CodeComment:
         first_span = token_span(pieces[0])
         last_span = token_span(pieces[-1])
         if first_span is not None and last_span is not None:
-            span = SourceSpan(
-                start=first_span.start,
-                end=last_span.end,
-                line=first_span.line,
-                column=first_span.column,
+            start = first_span.start
+            end = last_span.end
+            line = first_span.line
+            column = first_span.column
+            span = (
+                span_builder(start, end, line, column)
+                if span_builder is not None
+                else SourceSpan(start=start, end=end, line=line, column=column)
             )
     return CodeComment(text=text, span=span)
 
 
-def code_comments_from_run(value: object) -> list[CodeComment]:
+def code_comments_from_run(
+    value: object,
+    span_builder: Callable[[int, int, int, int], SourceSpan] | None = None,
+) -> list[CodeComment]:
     """Expand a ``comments`` or ``comment`` tree into ``CodeComment`` values.
 
     Every other value yields an empty list, so a caller can offer a raw comment
@@ -84,20 +95,20 @@ def code_comments_from_run(value: object) -> list[CodeComment]:
         return []
     tree = value
     if tree.data == "comments":
-        return [build_code_comment(child) for child in tree_children(tree)]
+        return [build_code_comment(child, span_builder) for child in tree_children(tree)]
     if tree.data == "comment":
-        return [build_code_comment(tree)]
+        return [build_code_comment(tree, span_builder)]
     return []
 
 
-class CommentsMixin:
+class CommentsMixin(TransformSharingMixin):
     """Mixin providing role-tagged comment transformation methods."""
 
     def _build_code_comment(self, items: list[TransformerItem]) -> CodeComment:
         """Build a CodeComment from a single structural ``comment`` tree."""
         if not items:
             raise ValueError("comment rule expected a structural comment tree; got no items")
-        return build_code_comment(items[0])
+        return build_code_comment(items[0], self._shared_span_values)
 
     def code_comment(self, items: list[TransformerItem]) -> CodeComment:
         """Grammar code_comment -> CodeComment kept inline in ModuleCode lists."""

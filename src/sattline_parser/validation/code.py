@@ -101,7 +101,7 @@ class ValidationContext:
     """State shared by every step of one module-code validation walk."""
 
     scope: Scope
-    records: dict[str, DataType]
+    records: Mapping[str, DataType]
     type_graph: TypeGraph
     errors: list[Diagnostic]
     sequence_declarations: Mapping[str, GeneratedSequenceDeclaration] = field(

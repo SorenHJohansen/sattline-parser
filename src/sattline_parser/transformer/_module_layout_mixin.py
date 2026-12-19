@@ -23,10 +23,10 @@ from ._module_shared import (
     CoordTail,
     InterimCoords,
     TransformerItem,
+    TransformSharingMixin,
     coord_pair,
     is_coord_box,
     is_item_list,
-    meta_span,
     require_tail,
     v_args,
 )
@@ -121,7 +121,7 @@ def _require_all[T](items: list[TransformerItem], expected: type[T], context: st
     return values
 
 
-class ModuleLayoutMixin:
+class ModuleLayoutMixin(TransformSharingMixin):
     """Mixin providing module layout and ModuleDef transformation methods."""
 
     def origo_coord(self, items: list[TransformerItem]) -> list[TransformerItem]:
@@ -214,7 +214,7 @@ class ModuleLayoutMixin:
             return CoordTail(require_tail(value, "coord_invar_tail"))
         if not isinstance(value, (str, bool, int, float, LitStringTail)):
             raise ValueError(f"coord_invar_tail expected a literal after InVar_/OutVar_; got: {value!r}")
-        return CoordTail(VarTail(direction, value, meta_span(meta)))
+        return CoordTail(VarTail(direction, value, self._shared_meta_span(meta)))
 
     def coord_clippingbounds(self, items: list[TransformerItem]) -> CoordinateClipping:
         """Grammar coord_clippingbounds -> the nested clipping specification."""
@@ -261,7 +261,7 @@ class ModuleLayoutMixin:
                 return ClippingClause(
                     item.coords,
                     tuple(item.tails or ()),
-                    meta_span(meta),
+                    self._shared_meta_span(meta),
                     corner_tails=item.coord_tails or (),
                     corner_clippings=item.coord_clippings or (),
                 )
@@ -273,7 +273,7 @@ class ModuleLayoutMixin:
         values = _float_values(items)
         if len(values) < 2:
             raise ValueError(f"zoomlimits expected two REAL values; got: {items!r}")
-        return ZoomLimits(values[-2], values[-1], meta_span(meta))
+        return ZoomLimits(values[-2], values[-1], self._shared_meta_span(meta))
 
     def ZOOMABLE(self, _: object) -> Zoomable:
         """Grammar ZOOMABLE -> the module's zoomable marker."""
@@ -344,7 +344,7 @@ class ModuleLayoutMixin:
     def moduledef(self, meta: Meta, items: list[TransformerItem]) -> ModuleDef:
         """Grammar moduledef -> ModuleDef with graphics, layout, and interact objects."""
         module_def = ModuleDef()
-        module_def.span = meta_span(meta)
+        module_def.span = self._shared_meta_span(meta)
         for it in items:
             if isinstance(it, ClippingClause):
                 self._apply_clipping_bounds(module_def, it)

@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
+from sattline_parser.cli import _project_load as project_load_cmd
 from sattline_parser.cli import main
 from sattline_parser.cli._exit import ExitCode
-from sattline_parser.cli.cmds import project as project_cmd
 from sattline_parser.project._cycles import dependency_cycles
 
 from ._cli_support import CONSECUTIVE_STEPS_SOURCE, PARSE_ERROR_SOURCE, VALID_SOURCE, write_source
@@ -161,7 +161,7 @@ def test_default_cache_dir_ignores_a_relative_xdg_cache_home(tmp_path: Path, mon
     """A relative cache root would put the cache inside the tree being read."""
     monkeypatch.setenv("XDG_CACHE_HOME", "relative-cache")
 
-    assert project_cmd._default_cache_dir() is None
+    assert project_load_cmd._default_cache_dir() is None
 
 
 def test_default_cache_dir_survives_an_unknown_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -169,15 +169,15 @@ def test_default_cache_dir_survives_an_unknown_home(tmp_path: Path, monkeypatch:
         raise RuntimeError("no home directory")
 
     monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
-    monkeypatch.setattr(project_cmd.Path, "home", classmethod(missing_home))
+    monkeypatch.setattr(project_load_cmd.Path, "home", classmethod(missing_home))
 
-    assert project_cmd._default_cache_dir() is None
+    assert project_load_cmd._default_cache_dir() is None
 
 
 def test_default_cache_dir_honours_an_absolute_xdg_cache_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
 
-    assert project_cmd._default_cache_dir() == tmp_path / "sattline-parser" / "project"
+    assert project_load_cmd._default_cache_dir() == tmp_path / "sattline-parser" / "project"
 
 
 def test_search_path_notation_uses_the_written_order(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -562,7 +562,7 @@ def test_cache_flags(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None
     _program(tmp_path, "Child", "Base")
     explicit = tmp_path / "explicit-cache"
 
-    default_cache = project_cmd._default_cache_dir()
+    default_cache = project_load_cmd._default_cache_dir()
     assert default_cache is not None
 
     assert main(["project", str(tmp_path), "--no-cache"]) == ExitCode.OK
@@ -583,7 +583,7 @@ def test_default_cache_dir_is_the_xdg_cache(
 
     assert main(["project", str(tmp_path)]) == ExitCode.OK
     assert "programs: 1" in capsys.readouterr().out
-    default_cache = project_cmd._default_cache_dir()
+    default_cache = project_load_cmd._default_cache_dir()
     assert default_cache == cache_home / "sattline-parser" / "project"
     assert default_cache is not None
     assert any(default_cache.rglob("*"))
@@ -599,12 +599,12 @@ def test_workers_flag_defaults_to_cpu_count_capped(monkeypatch: pytest.MonkeyPat
     def unknown_cpu_count() -> int | None:
         return None
 
-    monkeypatch.setattr(project_cmd.os, "cpu_count", two_cpus)
-    assert project_cmd._default_workers() == 2
-    monkeypatch.setattr(project_cmd.os, "cpu_count", sixty_four_cpus)
-    assert project_cmd._default_workers() == project_cmd._MAX_DEFAULT_WORKERS
-    monkeypatch.setattr(project_cmd.os, "cpu_count", unknown_cpu_count)
-    assert project_cmd._default_workers() == 1
+    monkeypatch.setattr(project_load_cmd.os, "cpu_count", two_cpus)
+    assert project_load_cmd._default_workers() == 2
+    monkeypatch.setattr(project_load_cmd.os, "cpu_count", sixty_four_cpus)
+    assert project_load_cmd._default_workers() == project_load_cmd._MAX_DEFAULT_WORKERS
+    monkeypatch.setattr(project_load_cmd.os, "cpu_count", unknown_cpu_count)
+    assert project_load_cmd._default_workers() == 1
 
 
 def test_workers_flag_rejects_a_count_past_the_cap(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

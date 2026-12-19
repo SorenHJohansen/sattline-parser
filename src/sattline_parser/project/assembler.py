@@ -154,7 +154,7 @@ class ProjectAssembler:
         name = plan.name
         program_name = program_of(plan)
         dependency = dependency_of(plan)
-        diagnostics = self._validator.artifact_diagnostics(
+        diagnostics_loader = self._validator.artifact_diagnostics_loader(
             basepicture,
             key=plan.key,
             artifact=artifact,
@@ -191,7 +191,8 @@ class ProjectAssembler:
             resolved_base=artifact.resolved_base,
             distribution_path=distribution_path,
             distribution=distribution,
-            diagnostics=diagnostics,
+            diagnostics=(),
+            _diagnostics_loader=diagnostics_loader,
         )
 
     def _load_companion(

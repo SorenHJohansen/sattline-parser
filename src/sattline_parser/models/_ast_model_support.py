@@ -73,11 +73,11 @@ def moduletype_def_list() -> list[ModuleTypeDef]:
     return []
 
 
-def module_declaration_list() -> list[DataType | ModuleTypeDef]:
+def module_section_list() -> list[ModuleSection]:
     return []
 
 
-def module_section_list() -> list[ModuleSection]:
+def module_declaration_list() -> list[DataType | ModuleTypeDef]:
     return []
 
 

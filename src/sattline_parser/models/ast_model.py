@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import textwrap
 from dataclasses import dataclass, field
@@ -33,6 +34,7 @@ from ._ast_model_support import (
     submodule_list,
     variable_list,
 )
+from ._schema import install_public_schema, model_view, model_view_optional
 from .clauses import ClippingClause, ModuleArguments, NestedClipping
 from .datecode import effective_datecode
 from .expressions import (
@@ -51,7 +53,7 @@ from .expressions import (
     UnaryOp,
     VarRef,
 )
-from .freeze import FrozenNode
+from .freeze import CanonicalFrozenNode, FrozenNode, freeze_ast
 from .header import HeaderInfo
 from .properties import (
     GraphProperties,
@@ -112,7 +114,7 @@ __all__ = [
 ]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SourceSpan:
     """A source range in the *original* (un-preprocessed) source text.
 
@@ -268,7 +270,7 @@ class ScalarDatatype(Enum):
         raise ValueError(f"{value!r} is not a built-in datatype")
 
 
-@dataclass
+@dataclass(slots=True)
 class Variable(FrozenNode):
     name: str
     datatype: ScalarDatatype | str  # accept either at init; we'll normalize
@@ -312,7 +314,7 @@ class Variable(FrozenNode):
         )
 
 
-@dataclass
+@dataclass(slots=True)
 class DataType(FrozenNode):
     name: str
     description: str | None
@@ -343,7 +345,7 @@ class MappingSource(StrEnum):
     VALUE = "value"
 
 
-@dataclass
+@dataclass(slots=True)
 class ParameterMapping(FrozenNode):
     target: VarRef
     source_type: MappingSource
@@ -370,7 +372,7 @@ class ParameterMapping(FrozenNode):
         return f"{tgt} => <None>"
 
 
-@dataclass
+@dataclass(slots=True)
 class GraphObject(FrozenNode):
     type: str
     properties: GraphProperties = field(default_factory=graph_properties)
@@ -379,7 +381,7 @@ class GraphObject(FrozenNode):
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass
+@dataclass(slots=True)
 class InteractObject(FrozenNode):
     #: The interactor keyword exactly as written: one of ``ComBut_``,
     #: ``OptBut_``, ``CheckBox_``, ``TextBox_``, ``MenuInteract``,
@@ -508,7 +510,7 @@ def build_graphics_payload_position_map(
     )
 
 
-@dataclass
+@dataclass(slots=True)
 class GraphicsBinding(FrozenNode):
     kind: str
     raw_text: str
@@ -527,7 +529,7 @@ class GraphicsBinding(FrozenNode):
     position_map: GraphicsPayloadPositionMap | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass
+@dataclass(slots=True)
 class ModuleDef(FrozenNode):
     #: The ``ClippingBounds`` clause, when the source wrote one. It carries
     #: both the resolved corners and the tails attached to them.
@@ -570,7 +572,7 @@ class ModuleDef(FrozenNode):
         return "\n" + textwrap.indent("\n".join(lines), "    ")
 
 
-@dataclass
+@dataclass(slots=True)
 class Sequence(FrozenNode):
     name: str | None
     type: str
@@ -602,7 +604,7 @@ class Sequence(FrozenNode):
         return render_sequence(self)
 
 
-@dataclass
+@dataclass(slots=True)
 class Equation(FrozenNode):
     """``EQUATIONBLOCK`` / ``EQUATIONS`` body.
 
@@ -629,38 +631,86 @@ class Equation(FrozenNode):
         return render_equation(self)
 
 
-@dataclass
-class ModuleCode(FrozenNode):
-    """A ``ModuleCode`` section, in written order.
-
-    ``items`` holds every written ``Sequence`` and ``Equation`` in source
-    order. ``sequences`` and ``equationblocks`` are the per-kind aggregate
-    views. An empty code section leaves all three fields ``None``.
-    Construction fills the missing side when only ``items`` or only the
-    aggregate fields are supplied, so hand-built models stay in sync.
-    """
-
+@dataclass(frozen=True, slots=True)
+class _ModuleCodeSchema:
     items: list[Sequence | Equation] | None = None
     sequences: list[Sequence] | None = None
     equationblocks: list[Equation] | None = None
 
-    def __post_init__(self) -> None:
-        if self.items is None:
-            if self.sequences is not None or self.equationblocks is not None:
-                combined: list[Sequence | Equation] = [
-                    *(self.sequences or ()),
-                    *(self.equationblocks or ()),
-                ]
-                if combined:
-                    object.__setattr__(self, "items", combined)
-            return
-        if self.sequences is None and self.equationblocks is None:
-            sequences = [item for item in self.items if isinstance(item, Sequence)]
-            equations = [item for item in self.items if isinstance(item, Equation)]
-            if sequences:
-                object.__setattr__(self, "sequences", sequences)
-            if equations:
-                object.__setattr__(self, "equationblocks", equations)
+
+@dataclass(init=False, eq=False, repr=False)
+class ModuleCode(CanonicalFrozenNode):
+    """A ``ModuleCode`` section, in written order.
+
+    ``items`` is the canonical ordered store. ``sequences`` and
+    ``equationblocks`` are derived per-kind views over it, keeping the
+    ``None`` versus empty distinction and the aggregate-only construction form.
+    """
+
+    __slots__ = ("_equationblocks_cache", "_equationblocks_present", "_sequences_cache", "_sequences_present", "items")
+    items: list[Sequence | Equation] | None
+    _sequences_present: bool
+    _equationblocks_present: bool
+    _sequences_cache: list[Sequence] | None
+    _equationblocks_cache: list[Equation] | None
+    STATE_SLOTS: ClassVar[tuple[str, ...]] = ("items", "_sequences_present", "_equationblocks_present")
+
+    def __init__(
+        self,
+        items: list[Sequence | Equation] | None = None,
+        sequences: list[Sequence] | None = None,
+        equationblocks: list[Equation] | None = None,
+    ) -> None:
+        object.__setattr__(self, "items", items)
+        object.__setattr__(self, "_sequences_present", sequences is not None)
+        object.__setattr__(self, "_equationblocks_present", equationblocks is not None)
+        if items is None and (sequences is not None or equationblocks is not None):
+            combined: list[Sequence | Equation] = [
+                *(sequences or ()),
+                *(equationblocks or ()),
+            ]
+            if combined:
+                object.__setattr__(self, "items", combined)
+
+    def _kind_view(self, kind: type[Sequence] | type[Equation], present: bool, cache_name: str) -> object:
+        frozen = self._is_frozen()
+        if frozen:
+            try:
+                return object.__getattribute__(self, cache_name)
+            except AttributeError:
+                pass
+        items = self.items
+        filtered: list[object] = [item for item in items if isinstance(item, kind)] if items else []
+        result: object
+        if filtered:
+            result = tuple(filtered) if frozen else filtered
+        elif present:
+            result = () if frozen else []
+        else:
+            result = None
+        if frozen:
+            object.__setattr__(self, cache_name, result)
+        return result
+
+    @property
+    def sequences(self) -> list[Sequence] | None:
+        """The ``Sequence`` nodes in written relative order, or ``None``."""
+        result = self._kind_view(Sequence, self._sequences_present, "_sequences_cache")
+        return model_view_optional(result, list[Sequence])
+
+    @sequences.deleter
+    def sequences(self) -> None:
+        raise AttributeError("'sequences' cannot be deleted from a model node")
+
+    @property
+    def equationblocks(self) -> list[Equation] | None:
+        """The ``Equation`` nodes in written relative order, or ``None``."""
+        result = self._kind_view(Equation, self._equationblocks_present, "_equationblocks_cache")
+        return model_view_optional(result, list[Equation])
+
+    @equationblocks.deleter
+    def equationblocks(self) -> None:
+        raise AttributeError("'equationblocks' cannot be deleted from a model node")
 
     @property
     def body(self) -> list[Sequence | Equation] | None:
@@ -671,31 +721,152 @@ class ModuleCode(FrozenNode):
         return render_module_code(self)
 
 
-@dataclass
-class ModuleHeader(FrozenNode):
+install_public_schema(ModuleCode, _ModuleCodeSchema)
+
+
+@dataclass(frozen=True, slots=True)
+class _ModuleHeaderSchema:
     name: str
     invoke_coord: tuple[float, float, float, float, float] | None = field(
         default=None, compare=False, metadata={"layout": True}
     )
     declaration_span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
-    #: The typed invocation argument list. It is the single source of truth for
-    #: the marker, layer, enable, ``Module_In_View``, zoom, and assignment
-    #: arguments; the singular fields below are read-only views over it.
     arguments: ModuleArguments = field(default_factory=ModuleArguments)
-    #: Only the tails attached to the five ``invoke_coord`` values, in order.
     invoke_coord_tails: list[Tail] = field(default_factory=tail_list)
     groupconn: VarRef | None = None
     groupconn_global: bool = False
     description_comments: list[CodeComment] = field(default_factory=code_comment_list)
-    #: The same tails, one group per ``invoke_coord`` value, so a reader can
-    #: place each one where it was written. Empty when the header was assembled
-    #: without position information. The tails are the same objects as
-    #: ``invoke_coord_tails``, never copies.
     coordinate_tails: tuple[tuple[Tail, ...], ...] = ()
-    #: Nested ``ClippingBounds`` annotations written after one ``invoke_coord``
-    #: value, one group per value in ``invoke_coord`` order. Their tails are part
-    #: of ``invoke_coord_tails``, and the annotation keeps the values themselves.
     coordinate_clippings: tuple[tuple[NestedClipping, ...], ...] = ()
+
+
+@dataclass(init=False, eq=False, repr=False)
+class ModuleHeader(CanonicalFrozenNode):
+    """A module invocation header.
+
+    Grouped ``coordinate_tails`` is the canonical layout tail store and
+    ``invoke_coord_tails`` is its flat derived view. A header built with only
+    flat tails keeps that ungrouped shape so the formatter still refuses to
+    place a tail whose coordinate is unknown.
+    """
+
+    __slots__ = (
+        "_coordinate_tails",
+        "_invoke_coord_tails_cache",
+        "_ungrouped_tails",
+        "arguments",
+        "coordinate_clippings",
+        "declaration_span",
+        "description_comments",
+        "groupconn",
+        "groupconn_global",
+        "invoke_coord",
+        "name",
+    )
+    name: str
+    invoke_coord: tuple[float, float, float, float, float] | None
+    declaration_span: SourceSpan | None
+    arguments: ModuleArguments
+    groupconn: VarRef | None
+    groupconn_global: bool
+    description_comments: list[CodeComment]
+    coordinate_clippings: tuple[tuple[NestedClipping, ...], ...]
+    _coordinate_tails: tuple[tuple[Tail, ...], ...]
+    _ungrouped_tails: list[Tail] | tuple[Tail, ...] | None
+    _invoke_coord_tails_cache: list[Tail]
+    STATE_SLOTS: ClassVar[tuple[str, ...]] = (
+        "name",
+        "invoke_coord",
+        "declaration_span",
+        "arguments",
+        "groupconn",
+        "groupconn_global",
+        "description_comments",
+        "_coordinate_tails",
+        "_ungrouped_tails",
+        "coordinate_clippings",
+    )
+
+    def __init__(
+        self,
+        name: str,
+        invoke_coord: tuple[float, float, float, float, float] | None = None,
+        declaration_span: SourceSpan | None = None,
+        arguments: ModuleArguments | None = None,
+        invoke_coord_tails: list[Tail] | None = None,
+        groupconn: VarRef | None = None,
+        groupconn_global: bool = False,
+        description_comments: list[CodeComment] | None = None,
+        coordinate_tails: tuple[tuple[Tail, ...], ...] = (),
+        coordinate_clippings: tuple[tuple[NestedClipping, ...], ...] = (),
+    ) -> None:
+        groups = tuple(tuple(group) for group in coordinate_tails)
+        flat_provided = invoke_coord_tails is not None
+        flat = [] if invoke_coord_tails is None else invoke_coord_tails
+        if groups:
+            canonical_groups = groups
+            derived_flat = [tail for group in groups for tail in group]
+            ungrouped: list[Tail] | tuple[Tail, ...] | None = (
+                flat if flat_provided and flat and list(flat) != derived_flat else None
+            )
+        else:
+            canonical_groups = ()
+            ungrouped = flat if flat else None
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "invoke_coord", invoke_coord)
+        object.__setattr__(self, "declaration_span", declaration_span)
+        object.__setattr__(self, "arguments", ModuleArguments() if arguments is None else arguments)
+        object.__setattr__(self, "groupconn", groupconn)
+        object.__setattr__(self, "groupconn_global", groupconn_global)
+        object.__setattr__(self, "description_comments", [] if description_comments is None else description_comments)
+        object.__setattr__(self, "coordinate_clippings", tuple(tuple(group) for group in coordinate_clippings))
+        object.__setattr__(self, "_coordinate_tails", canonical_groups)
+        object.__setattr__(self, "_ungrouped_tails", ungrouped)
+
+    @property
+    def invoke_coord_tails(self) -> list[Tail]:
+        """Only the tails attached to the five ``invoke_coord`` values, in order."""
+        ungrouped = self._ungrouped_tails
+        if ungrouped is not None:
+            return model_view(ungrouped, list[Tail])
+        frozen = self._is_frozen()
+        if frozen:
+            try:
+                cached_value: object = object.__getattribute__(self, "_invoke_coord_tails_cache")
+                return model_view(cached_value, list[Tail])
+            except AttributeError:
+                pass
+        flat: list[Tail] = [tail for group in self._coordinate_tails for tail in group]
+        if frozen:
+            cached: object = tuple(flat)
+            object.__setattr__(self, "_invoke_coord_tails_cache", cached)
+            return model_view(cached, list[Tail])
+        return flat
+
+    @invoke_coord_tails.setter
+    def invoke_coord_tails(self, value: list[Tail]) -> None:
+        object.__setattr__(self, "_ungrouped_tails", value)
+        with contextlib.suppress(AttributeError):
+            object.__delattr__(self, "_invoke_coord_tails_cache")
+
+    @invoke_coord_tails.deleter
+    def invoke_coord_tails(self) -> None:
+        raise AttributeError("'invoke_coord_tails' cannot be deleted from a model node")
+
+    @property
+    def coordinate_tails(self) -> tuple[tuple[Tail, ...], ...]:
+        """The same tails, one group per ``invoke_coord`` value."""
+        return self._coordinate_tails
+
+    @coordinate_tails.setter
+    def coordinate_tails(self, value: tuple[tuple[Tail, ...], ...]) -> None:
+        object.__setattr__(self, "_coordinate_tails", tuple(tuple(group) for group in value))
+        with contextlib.suppress(AttributeError):
+            object.__delattr__(self, "_invoke_coord_tails_cache")
+
+    @coordinate_tails.deleter
+    def coordinate_tails(self) -> None:
+        raise AttributeError("'coordinate_tails' cannot be deleted from a model node")
 
     @property
     def invocation_arguments(self) -> tuple[str, ...]:
@@ -737,22 +908,364 @@ class ModuleHeader(FrozenNode):
         return self.arguments.zoomable
 
 
-@dataclass
-class SingleModule(FrozenNode):
+install_public_schema(ModuleHeader, _ModuleHeaderSchema)
+
+
+def _list_arg[T](value: list[T] | None) -> list[T]:
+    return [] if value is None else value
+
+
+class _Unset:
+    __slots__ = ()
+
+
+_UNSET = _Unset()
+
+
+def _merge_module_code_sections(sections: list[ModuleSection]) -> ModuleCode | None:
+    """Merge the ordered module-code sections into the aggregate view."""
+    modulecode_sections: list[ModuleCode | None] = []
+    for section in sections:
+        if section.kind == "modulecode":
+            modulecode_sections.append(section.modulecode)
+    if len(modulecode_sections) == 1 and modulecode_sections[0] is not None:
+        return modulecode_sections[0]
+    if not modulecode_sections:
+        return None
+    items: list[Sequence | Equation] = []
+    sequences: list[Sequence] = []
+    equations: list[Equation] = []
+    for code in modulecode_sections:
+        if code is None:
+            continue
+        if code.items:
+            items.extend(code.items)
+        if code.sequences:
+            sequences.extend(code.sequences)
+        if code.equationblocks:
+            equations.extend(code.equationblocks)
+    return ModuleCode(
+        items=items if items else None,
+        sequences=sequences if sequences else None,
+        equationblocks=equations if equations else None,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _SingleModuleSchema:
     header: ModuleHeader
     datecode: int | None = None
     moduleparameters: list[Variable] = field(default_factory=variable_list)
     localvariables: list[Variable] = field(default_factory=variable_list)
     submodules: list[SingleModule | FrameModule | ModuleTypeInstance] = field(default_factory=submodule_list)
-    #: The module body's single layout block. The grammar requires one
-    #: ``ModuleDef`` and allows one optional ``ModuleCode``; ``None`` occurs only
-    #: on a synthetic view such as an empty picture.
     moduledef: ModuleDef | None = None
     modulecode: ModuleCode | None = None
     parametermappings: list[ParameterMapping] = field(default_factory=parameter_mapping_list)
     trailing_comments: list[CodeComment] = field(default_factory=code_comment_list)
-    #: Body sections in source order, keeping section kind and repetitions.
     sections: list[ModuleSection] = field(default_factory=module_section_list)
+
+
+@dataclass(frozen=True, slots=True)
+class _FrameModuleSchema:
+    header: ModuleHeader
+    datecode: int | None = None
+    moduleparameters: list[Variable] = field(default_factory=variable_list)
+    localvariables: list[Variable] = field(default_factory=variable_list)
+    submodules: list[SingleModule | FrameModule | ModuleTypeInstance] = field(default_factory=submodule_list)
+    moduledef: ModuleDef | None = None
+    modulecode: ModuleCode | None = None
+    parametermappings: list[ParameterMapping] = field(default_factory=parameter_mapping_list)
+    trailing_comments: list[CodeComment] = field(default_factory=code_comment_list)
+    sections: list[ModuleSection] = field(default_factory=module_section_list)
+
+
+@dataclass(frozen=True, slots=True)
+class _ModuleTypeDefSchema:
+    name: str
+    datecode: int | None = None
+    is_private: bool = False
+    moduleparameters: list[Variable] = field(default_factory=variable_list)
+    localvariables: list[Variable] = field(default_factory=variable_list)
+    submodules: list[SingleModule | FrameModule | ModuleTypeInstance] = field(default_factory=submodule_list)
+    moduledef: ModuleDef | None = None
+    modulecode: ModuleCode | None = None
+    groupconn: VarRef | None = None
+    groupconn_global: bool = False
+    origin_file: str | None = None
+    origin_lib: str | None = None
+    declaration_span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
+    description_comments: list[CodeComment] = field(default_factory=code_comment_list)
+    trailing_comments: list[CodeComment] = field(default_factory=code_comment_list)
+    sections: list[ModuleSection] = field(default_factory=module_section_list)
+
+
+@dataclass(frozen=True, slots=True)
+class _BasePictureSchema:
+    header: ModuleHeader
+    name: str = "BasePicture"
+    program_name: str | None = None
+    header_info: HeaderInfo | None = None
+    position: tuple[float, float, float, float, float] | None = field(
+        default=None, compare=False, metadata={"layout": True}
+    )
+    datatype_defs: list[DataType] = field(default_factory=datatype_def_list)
+    moduletype_defs: list[ModuleTypeDef] = field(default_factory=moduletype_def_list)
+    moduleparameters: list[Variable] = field(default_factory=variable_list)
+    localvariables: list[Variable] = field(default_factory=variable_list)
+    submodules: list[SingleModule | FrameModule | ModuleTypeInstance] = field(default_factory=submodule_list)
+    moduledef: ModuleDef | None = None
+    modulecode: ModuleCode | None = None
+    origin_file: str | None = None
+    origin_lib: str | None = None
+    trailing_comments: list[CodeComment] = field(default_factory=code_comment_list)
+    datecode: int | None = None
+    is_frame_module: bool = False
+    sections: list[ModuleSection] = field(default_factory=module_section_list)
+
+
+class _ModuleContainerBase(CanonicalFrozenNode):
+    """Canonical section storage shared by the four module containers.
+
+    Sections are the canonical body store. An aggregate-only manual node keeps
+    the seven aggregate views in the private state tuple; a sectioned node
+    derives them, caching the frozen views in a private slot.
+    """
+
+    __slots__ = ("_aggregate_cache", "_aggregate_state", "_sections")
+    _sections: list[ModuleSection]
+    _aggregate_state: tuple[object, ...] | None
+    _aggregate_cache: tuple[object, ...]
+
+    def _init_module_container(
+        self, sections: list[ModuleSection] | None, aggregates: tuple[object, ...] | None
+    ) -> None:
+        actual_sections: list[ModuleSection] = module_section_list() if sections is None else sections
+        object.__setattr__(self, "_sections", actual_sections)
+        if not actual_sections:
+            object.__setattr__(self, "_aggregate_state", aggregates)
+            return
+        if aggregates is None:
+            object.__setattr__(self, "_aggregate_state", None)
+            return
+        derived = self._derive_aggregates()
+        matches_derived = all(provided == expected for provided, expected in zip(aggregates, derived, strict=True))
+        object.__setattr__(self, "_aggregate_state", None if matches_derived else aggregates)
+
+    def _derive_aggregates_for(self, sections: list[ModuleSection]) -> tuple[object, ...]:
+        datatype_defs: list[DataType] = []
+        moduletype_defs: list[ModuleTypeDef] = []
+        moduleparameters: list[Variable] = []
+        localvariables: list[Variable] = []
+        submodules: list[SingleModule | FrameModule | ModuleTypeInstance] = []
+        moduledef: ModuleDef | None = None
+        for section in sections:
+            if section.kind == "definitions":
+                for declaration in section.declarations:
+                    if isinstance(declaration, DataType):
+                        datatype_defs.append(declaration)
+                    else:
+                        moduletype_defs.append(declaration)
+            elif section.kind == "moduleparameters":
+                moduleparameters.extend(section.variables)
+            elif section.kind == "localvariables":
+                localvariables.extend(section.variables)
+            elif section.kind == "submodules":
+                submodules.extend(section.submodules)
+            elif section.kind == "moduledef" and moduledef is None and section.moduledef is not None:
+                moduledef = section.moduledef
+        frozen = self._is_frozen()
+        modulecode = _merge_module_code_sections(sections)
+        if modulecode is not None and frozen:
+            modulecode = model_view_optional(freeze_ast(modulecode), ModuleCode)
+        return (
+            tuple(datatype_defs) if frozen else datatype_defs,
+            tuple(moduletype_defs) if frozen else moduletype_defs,
+            tuple(moduleparameters) if frozen else moduleparameters,
+            tuple(localvariables) if frozen else localvariables,
+            tuple(submodules) if frozen else submodules,
+            moduledef,
+            modulecode,
+        )
+
+    def _derive_aggregates(self) -> tuple[object, ...]:
+        return self._derive_aggregates_for(self._sections)
+
+    def _aggregate_values(self) -> tuple[object, ...]:
+        state = self._aggregate_state
+        if state is not None:
+            return state
+        frozen = self._is_frozen()
+        if frozen:
+            try:
+                cached_value: object = object.__getattribute__(self, "_aggregate_cache")
+                return model_view(cached_value, tuple[object, ...])
+            except AttributeError:
+                pass
+        values = self._derive_aggregates()
+        if frozen:
+            object.__setattr__(self, "_aggregate_cache", values)
+        return values
+
+    def _set_aggregate(self, index: int, value: object) -> None:
+        state = self._aggregate_state
+        if state is None:
+            state = self._derive_aggregates()
+            object.__setattr__(self, "_sections", [])
+        values = list(state)
+        values[index] = value
+        object.__setattr__(self, "_aggregate_state", tuple(values))
+        with contextlib.suppress(AttributeError):
+            object.__delattr__(self, "_aggregate_cache")
+
+    @property
+    def sections(self) -> list[ModuleSection]:
+        """Body sections in source order, keeping section kind and repetitions."""
+        return model_view(self._sections, list[ModuleSection])
+
+    @sections.setter
+    def sections(self, value: list[ModuleSection]) -> None:
+        object.__setattr__(self, "_sections", value)
+        if value:
+            object.__setattr__(self, "_aggregate_state", None)
+        with contextlib.suppress(AttributeError):
+            object.__delattr__(self, "_aggregate_cache")
+
+    @sections.deleter
+    def sections(self) -> None:
+        raise AttributeError("'sections' cannot be deleted from a model node")
+
+    @property
+    def moduleparameters(self) -> list[Variable]:
+        return model_view(self._aggregate_values()[2], list[Variable])
+
+    @moduleparameters.setter
+    def moduleparameters(self, value: list[Variable]) -> None:
+        self._set_aggregate(2, value)
+
+    @moduleparameters.deleter
+    def moduleparameters(self) -> None:
+        raise AttributeError("'moduleparameters' cannot be deleted from a model node")
+
+    @property
+    def localvariables(self) -> list[Variable]:
+        return model_view(self._aggregate_values()[3], list[Variable])
+
+    @localvariables.setter
+    def localvariables(self, value: list[Variable]) -> None:
+        self._set_aggregate(3, value)
+
+    @localvariables.deleter
+    def localvariables(self) -> None:
+        raise AttributeError("'localvariables' cannot be deleted from a model node")
+
+    @property
+    def submodules(self) -> list[SingleModule | FrameModule | ModuleTypeInstance]:
+        return model_view(self._aggregate_values()[4], list[SingleModule | FrameModule | ModuleTypeInstance])
+
+    @submodules.setter
+    def submodules(self, value: list[SingleModule | FrameModule | ModuleTypeInstance]) -> None:
+        self._set_aggregate(4, value)
+
+    @submodules.deleter
+    def submodules(self) -> None:
+        raise AttributeError("'submodules' cannot be deleted from a model node")
+
+    @property
+    def moduledef(self) -> ModuleDef | None:
+        return model_view_optional(self._aggregate_values()[5], ModuleDef)
+
+    @moduledef.setter
+    def moduledef(self, value: ModuleDef | None) -> None:
+        self._set_aggregate(5, value)
+
+    @moduledef.deleter
+    def moduledef(self) -> None:
+        raise AttributeError("'moduledef' cannot be deleted from a model node")
+
+    @property
+    def modulecode(self) -> ModuleCode | None:
+        return model_view_optional(self._aggregate_values()[6], ModuleCode)
+
+    @modulecode.setter
+    def modulecode(self, value: ModuleCode | None) -> None:
+        self._set_aggregate(6, value)
+
+    @modulecode.deleter
+    def modulecode(self) -> None:
+        raise AttributeError("'modulecode' cannot be deleted from a model node")
+
+
+@dataclass(init=False, eq=False, repr=False)
+class SingleModule(_ModuleContainerBase):
+    __slots__ = ("datecode", "header", "parametermappings", "trailing_comments")
+    header: ModuleHeader
+    datecode: int | None
+    parametermappings: list[ParameterMapping]
+    trailing_comments: list[CodeComment]
+    STATE_SLOTS: ClassVar[tuple[str, ...]] = (
+        "header",
+        "datecode",
+        "parametermappings",
+        "trailing_comments",
+        "_sections",
+        "_aggregate_state",
+    )
+
+    def __init__(
+        self,
+        header: ModuleHeader,
+        datecode: int | None = None,
+        moduleparameters: list[Variable] | None = None,
+        localvariables: list[Variable] | None = None,
+        submodules: list[SingleModule | FrameModule | ModuleTypeInstance] | None = None,
+        moduledef: ModuleDef | _Unset | None = _UNSET,
+        modulecode: ModuleCode | _Unset | None = _UNSET,
+        parametermappings: list[ParameterMapping] | None = None,
+        trailing_comments: list[CodeComment] | None = None,
+        sections: list[ModuleSection] | None = None,
+    ) -> None:
+        object.__setattr__(self, "header", header)
+        object.__setattr__(self, "datecode", datecode)
+        object.__setattr__(self, "parametermappings", _list_arg(parametermappings))
+        object.__setattr__(self, "trailing_comments", _list_arg(trailing_comments))
+        omitted = (
+            moduleparameters is None
+            and localvariables is None
+            and submodules is None
+            and isinstance(moduledef, _Unset)
+            and isinstance(modulecode, _Unset)
+        )
+        if sections and omitted:
+            self._init_module_container(sections, None)
+        elif sections:
+            derived = self._derive_aggregates_for(sections)
+            resolved_moduledef = derived[5] if isinstance(moduledef, _Unset) else moduledef
+            resolved_modulecode = derived[6] if isinstance(modulecode, _Unset) else modulecode
+            self._init_module_container(
+                sections,
+                (
+                    derived[0],
+                    derived[1],
+                    derived[2] if moduleparameters is None else moduleparameters,
+                    derived[3] if localvariables is None else localvariables,
+                    derived[4] if submodules is None else submodules,
+                    resolved_moduledef,
+                    resolved_modulecode,
+                ),
+            )
+        else:
+            self._init_module_container(
+                sections,
+                (
+                    [],
+                    [],
+                    _list_arg(moduleparameters),
+                    _list_arg(localvariables),
+                    _list_arg(submodules),
+                    None if isinstance(moduledef, _Unset) else moduledef,
+                    None if isinstance(modulecode, _Unset) else modulecode,
+                ),
+            )
 
     @property
     def effective_datecode(self) -> int | None:
@@ -763,25 +1276,80 @@ class SingleModule(FrozenNode):
         return render_single_module(self)
 
 
-@dataclass
-class FrameModule(FrozenNode):
+install_public_schema(SingleModule, _SingleModuleSchema)
+
+
+@dataclass(init=False, eq=False, repr=False)
+class FrameModule(_ModuleContainerBase):
+    __slots__ = ("datecode", "header", "parametermappings", "trailing_comments")
     header: ModuleHeader
-    datecode: int | None = None
-    moduleparameters: list[Variable] = field(default_factory=variable_list)
-    localvariables: list[Variable] = field(default_factory=variable_list)
-    submodules: list[SingleModule | FrameModule | ModuleTypeInstance] = field(default_factory=submodule_list)
-    #: The module body's single layout block. The grammar requires one
-    #: ``ModuleDef`` and allows one optional ``ModuleCode``; ``None`` occurs only
-    #: on a synthetic view such as an empty picture.
-    moduledef: ModuleDef | None = None
-    modulecode: ModuleCode | None = None
-    #: ``(P => value)`` mappings written after ``ENDDEF``. A frame module takes
-    #: the same optional invocation tail as a single module, so the mappings are
-    #: kept rather than dropped.
-    parametermappings: list[ParameterMapping] = field(default_factory=parameter_mapping_list)
-    trailing_comments: list[CodeComment] = field(default_factory=code_comment_list)
-    #: Body sections in source order, keeping section kind and repetitions.
-    sections: list[ModuleSection] = field(default_factory=module_section_list)
+    datecode: int | None
+    parametermappings: list[ParameterMapping]
+    trailing_comments: list[CodeComment]
+    STATE_SLOTS: ClassVar[tuple[str, ...]] = (
+        "header",
+        "datecode",
+        "parametermappings",
+        "trailing_comments",
+        "_sections",
+        "_aggregate_state",
+    )
+
+    def __init__(
+        self,
+        header: ModuleHeader,
+        datecode: int | None = None,
+        moduleparameters: list[Variable] | None = None,
+        localvariables: list[Variable] | None = None,
+        submodules: list[SingleModule | FrameModule | ModuleTypeInstance] | None = None,
+        moduledef: ModuleDef | _Unset | None = _UNSET,
+        modulecode: ModuleCode | _Unset | None = _UNSET,
+        parametermappings: list[ParameterMapping] | None = None,
+        trailing_comments: list[CodeComment] | None = None,
+        sections: list[ModuleSection] | None = None,
+    ) -> None:
+        object.__setattr__(self, "header", header)
+        object.__setattr__(self, "datecode", datecode)
+        object.__setattr__(self, "parametermappings", _list_arg(parametermappings))
+        object.__setattr__(self, "trailing_comments", _list_arg(trailing_comments))
+        omitted = (
+            moduleparameters is None
+            and localvariables is None
+            and submodules is None
+            and isinstance(moduledef, _Unset)
+            and isinstance(modulecode, _Unset)
+        )
+        if sections and omitted:
+            self._init_module_container(sections, None)
+        elif sections:
+            derived = self._derive_aggregates_for(sections)
+            resolved_moduledef = derived[5] if isinstance(moduledef, _Unset) else moduledef
+            resolved_modulecode = derived[6] if isinstance(modulecode, _Unset) else modulecode
+            self._init_module_container(
+                sections,
+                (
+                    derived[0],
+                    derived[1],
+                    derived[2] if moduleparameters is None else moduleparameters,
+                    derived[3] if localvariables is None else localvariables,
+                    derived[4] if submodules is None else submodules,
+                    resolved_moduledef,
+                    resolved_modulecode,
+                ),
+            )
+        else:
+            self._init_module_container(
+                sections,
+                (
+                    [],
+                    [],
+                    _list_arg(moduleparameters),
+                    _list_arg(localvariables),
+                    _list_arg(submodules),
+                    None if isinstance(moduledef, _Unset) else moduledef,
+                    None if isinstance(modulecode, _Unset) else modulecode,
+                ),
+            )
 
     @property
     def effective_datecode(self) -> int | None:
@@ -792,7 +1360,10 @@ class FrameModule(FrozenNode):
         return render_frame_module(self)
 
 
-@dataclass
+install_public_schema(FrameModule, _FrameModuleSchema)
+
+
+@dataclass(slots=True)
 class ModuleTypeInstance(FrozenNode):
     header: ModuleHeader
     moduletype_name: str
@@ -802,28 +1373,112 @@ class ModuleTypeInstance(FrozenNode):
         return render_moduletype_instance(self)
 
 
-@dataclass
-class ModuleTypeDef(FrozenNode):
+@dataclass(init=False, eq=False, repr=False)
+class ModuleTypeDef(_ModuleContainerBase):
+    __slots__ = (
+        "datecode",
+        "declaration_span",
+        "description_comments",
+        "groupconn",
+        "groupconn_global",
+        "is_private",
+        "name",
+        "origin_file",
+        "origin_lib",
+        "trailing_comments",
+    )
     name: str
-    datecode: int | None = None
-    is_private: bool = False
-    moduleparameters: list[Variable] = field(default_factory=variable_list)
-    localvariables: list[Variable] = field(default_factory=variable_list)
-    submodules: list[SingleModule | FrameModule | ModuleTypeInstance] = field(default_factory=submodule_list)
-    #: The module body's single layout block. The grammar requires one
-    #: ``ModuleDef`` and allows one optional ``ModuleCode``; ``None`` occurs only
-    #: on a synthetic view such as an empty picture.
-    moduledef: ModuleDef | None = None
-    modulecode: ModuleCode | None = None
-    groupconn: VarRef | None = None
-    groupconn_global: bool = False
-    origin_file: str | None = None
-    origin_lib: str | None = None
-    declaration_span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
-    description_comments: list[CodeComment] = field(default_factory=code_comment_list)
-    trailing_comments: list[CodeComment] = field(default_factory=code_comment_list)
-    #: Body sections in source order, keeping section kind and repetitions.
-    sections: list[ModuleSection] = field(default_factory=module_section_list)
+    datecode: int | None
+    is_private: bool
+    groupconn: VarRef | None
+    groupconn_global: bool
+    origin_file: str | None
+    origin_lib: str | None
+    declaration_span: SourceSpan | None
+    description_comments: list[CodeComment]
+    trailing_comments: list[CodeComment]
+    STATE_SLOTS: ClassVar[tuple[str, ...]] = (
+        "name",
+        "datecode",
+        "is_private",
+        "groupconn",
+        "groupconn_global",
+        "origin_file",
+        "origin_lib",
+        "declaration_span",
+        "description_comments",
+        "trailing_comments",
+        "_sections",
+        "_aggregate_state",
+    )
+
+    def __init__(
+        self,
+        name: str,
+        datecode: int | None = None,
+        is_private: bool = False,
+        moduleparameters: list[Variable] | None = None,
+        localvariables: list[Variable] | None = None,
+        submodules: list[SingleModule | FrameModule | ModuleTypeInstance] | None = None,
+        moduledef: ModuleDef | _Unset | None = _UNSET,
+        modulecode: ModuleCode | _Unset | None = _UNSET,
+        groupconn: VarRef | None = None,
+        groupconn_global: bool = False,
+        origin_file: str | None = None,
+        origin_lib: str | None = None,
+        declaration_span: SourceSpan | None = None,
+        description_comments: list[CodeComment] | None = None,
+        trailing_comments: list[CodeComment] | None = None,
+        sections: list[ModuleSection] | None = None,
+    ) -> None:
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "datecode", datecode)
+        object.__setattr__(self, "is_private", is_private)
+        object.__setattr__(self, "groupconn", groupconn)
+        object.__setattr__(self, "groupconn_global", groupconn_global)
+        object.__setattr__(self, "origin_file", origin_file)
+        object.__setattr__(self, "origin_lib", origin_lib)
+        object.__setattr__(self, "declaration_span", declaration_span)
+        object.__setattr__(self, "description_comments", _list_arg(description_comments))
+        object.__setattr__(self, "trailing_comments", _list_arg(trailing_comments))
+        omitted = (
+            moduleparameters is None
+            and localvariables is None
+            and submodules is None
+            and isinstance(moduledef, _Unset)
+            and isinstance(modulecode, _Unset)
+        )
+        if sections and omitted:
+            self._init_module_container(sections, None)
+        elif sections:
+            derived = self._derive_aggregates_for(sections)
+            resolved_moduledef = derived[5] if isinstance(moduledef, _Unset) else moduledef
+            resolved_modulecode = derived[6] if isinstance(modulecode, _Unset) else modulecode
+            self._init_module_container(
+                sections,
+                (
+                    derived[0],
+                    derived[1],
+                    derived[2] if moduleparameters is None else moduleparameters,
+                    derived[3] if localvariables is None else localvariables,
+                    derived[4] if submodules is None else submodules,
+                    resolved_moduledef,
+                    resolved_modulecode,
+                ),
+            )
+        else:
+            self._init_module_container(
+                sections,
+                (
+                    [],
+                    [],
+                    _list_arg(moduleparameters),
+                    _list_arg(localvariables),
+                    _list_arg(submodules),
+                    None if isinstance(moduledef, _Unset) else moduledef,
+                    None if isinstance(modulecode, _Unset) else modulecode,
+                ),
+            )
 
     @property
     def effective_datecode(self) -> int | None:
@@ -834,7 +1489,10 @@ class ModuleTypeDef(FrozenNode):
         return render_moduletype_def(self)
 
 
-@dataclass
+install_public_schema(ModuleTypeDef, _ModuleTypeDefSchema)
+
+
+@dataclass(slots=True)
 class ModuleSection(FrozenNode):
     """One module-body section in source order.
 
@@ -856,40 +1514,140 @@ class ModuleSection(FrozenNode):
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass
-class BasePicture(FrozenNode):
-    header: ModuleHeader
-    name: str = "BasePicture"
-    program_name: str | None = None
-    #: The three quoted header lines and the optional change description, as
-    #: written. ``program_name`` above is the convenience view over it.
-    header_info: HeaderInfo | None = None
-    position: tuple[float, float, float, float, float] | None = field(
-        default=None, compare=False, metadata={"layout": True}
+@dataclass(init=False, eq=False, repr=False)
+class BasePicture(_ModuleContainerBase):
+    __slots__ = (
+        "datecode",
+        "header",
+        "header_info",
+        "is_frame_module",
+        "name",
+        "origin_file",
+        "origin_lib",
+        "position",
+        "program_name",
+        "trailing_comments",
     )
-    datatype_defs: list[DataType] = field(default_factory=datatype_def_list)
-    moduletype_defs: list[ModuleTypeDef] = field(default_factory=moduletype_def_list)
-    moduleparameters: list[Variable] = field(default_factory=variable_list)
-    localvariables: list[Variable] = field(default_factory=variable_list)
-    submodules: list[SingleModule | FrameModule | ModuleTypeInstance] = field(default_factory=submodule_list)
-    #: The module body's single layout block. The grammar requires one
-    #: ``ModuleDef`` and allows one optional ``ModuleCode``; ``None`` occurs only
-    #: on a synthetic view such as an empty picture.
-    moduledef: ModuleDef | None = None
-    modulecode: ModuleCode | None = None
-    origin_file: str | None = None
-    origin_lib: str | None = None
-    trailing_comments: list[CodeComment] = field(default_factory=code_comment_list)
-    #: Explicit DateCode_ attribute of the root module definition, when present.
-    #: Absent is preserved as ``None``; stamping an import date is a separate
-    #: operation and must never be faked during parsing.
-    datecode: int | None = None
-    #: The root module's ``(Frame_Module)`` marker, when the source wrote one.
-    #: The marker sits after the datecode on the same definition line, so it is
-    #: not an invocation argument.
-    is_frame_module: bool = False
-    #: Body sections in source order, keeping section kind and repetitions.
-    sections: list[ModuleSection] = field(default_factory=module_section_list)
+    header: ModuleHeader
+    name: str
+    program_name: str | None
+    header_info: HeaderInfo | None
+    position: tuple[float, float, float, float, float] | None
+    origin_file: str | None
+    origin_lib: str | None
+    trailing_comments: list[CodeComment]
+    datecode: int | None
+    is_frame_module: bool
+    STATE_SLOTS: ClassVar[tuple[str, ...]] = (
+        "header",
+        "name",
+        "program_name",
+        "header_info",
+        "position",
+        "origin_file",
+        "origin_lib",
+        "trailing_comments",
+        "datecode",
+        "is_frame_module",
+        "_sections",
+        "_aggregate_state",
+    )
+
+    def __init__(
+        self,
+        header: ModuleHeader,
+        name: str = "BasePicture",
+        program_name: str | None = None,
+        header_info: HeaderInfo | None = None,
+        position: tuple[float, float, float, float, float] | None = None,
+        datatype_defs: list[DataType] | None = None,
+        moduletype_defs: list[ModuleTypeDef] | None = None,
+        moduleparameters: list[Variable] | None = None,
+        localvariables: list[Variable] | None = None,
+        submodules: list[SingleModule | FrameModule | ModuleTypeInstance] | None = None,
+        moduledef: ModuleDef | _Unset | None = _UNSET,
+        modulecode: ModuleCode | _Unset | None = _UNSET,
+        origin_file: str | None = None,
+        origin_lib: str | None = None,
+        trailing_comments: list[CodeComment] | None = None,
+        datecode: int | None = None,
+        is_frame_module: bool = False,
+        sections: list[ModuleSection] | None = None,
+    ) -> None:
+        object.__setattr__(self, "header", header)
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "program_name", program_name)
+        object.__setattr__(self, "header_info", header_info)
+        object.__setattr__(self, "position", position)
+        object.__setattr__(self, "origin_file", origin_file)
+        object.__setattr__(self, "origin_lib", origin_lib)
+        object.__setattr__(self, "trailing_comments", _list_arg(trailing_comments))
+        object.__setattr__(self, "datecode", datecode)
+        object.__setattr__(self, "is_frame_module", is_frame_module)
+        omitted = (
+            datatype_defs is None
+            and moduletype_defs is None
+            and moduleparameters is None
+            and localvariables is None
+            and submodules is None
+            and isinstance(moduledef, _Unset)
+            and isinstance(modulecode, _Unset)
+        )
+        if sections and omitted:
+            self._init_module_container(sections, None)
+        elif sections:
+            derived = self._derive_aggregates_for(sections)
+            resolved_moduledef = derived[5] if isinstance(moduledef, _Unset) else moduledef
+            resolved_modulecode = derived[6] if isinstance(modulecode, _Unset) else modulecode
+            self._init_module_container(
+                sections,
+                (
+                    derived[0] if datatype_defs is None else datatype_defs,
+                    derived[1] if moduletype_defs is None else moduletype_defs,
+                    derived[2] if moduleparameters is None else moduleparameters,
+                    derived[3] if localvariables is None else localvariables,
+                    derived[4] if submodules is None else submodules,
+                    resolved_moduledef,
+                    resolved_modulecode,
+                ),
+            )
+        else:
+            self._init_module_container(
+                sections,
+                (
+                    datatype_def_list() if datatype_defs is None else datatype_defs,
+                    moduletype_def_list() if moduletype_defs is None else moduletype_defs,
+                    _list_arg(moduleparameters),
+                    _list_arg(localvariables),
+                    _list_arg(submodules),
+                    None if isinstance(moduledef, _Unset) else moduledef,
+                    None if isinstance(modulecode, _Unset) else modulecode,
+                ),
+            )
+
+    @property
+    def datatype_defs(self) -> list[DataType]:
+        return model_view(self._aggregate_values()[0], list[DataType])
+
+    @datatype_defs.setter
+    def datatype_defs(self, value: list[DataType]) -> None:
+        self._set_aggregate(0, value)
+
+    @datatype_defs.deleter
+    def datatype_defs(self) -> None:
+        raise AttributeError("'datatype_defs' cannot be deleted from a model node")
+
+    @property
+    def moduletype_defs(self) -> list[ModuleTypeDef]:
+        return model_view(self._aggregate_values()[1], list[ModuleTypeDef])
+
+    @moduletype_defs.setter
+    def moduletype_defs(self, value: list[ModuleTypeDef]) -> None:
+        self._set_aggregate(1, value)
+
+    @moduletype_defs.deleter
+    def moduletype_defs(self) -> None:
+        raise AttributeError("'moduletype_defs' cannot be deleted from a model node")
 
     @property
     def effective_datecode(self) -> int | None:
@@ -900,14 +1658,17 @@ class BasePicture(FrozenNode):
         return render_base_picture(self)
 
 
-@dataclass
+install_public_schema(BasePicture, _BasePictureSchema)
+
+
+@dataclass(slots=True)
 class SFCCodeBlocks(FrozenNode):
     enter: list[CodeItem] = field(default_factory=code_item_list)
     active: list[CodeItem] = field(default_factory=code_item_list)
     exit: list[CodeItem] = field(default_factory=code_item_list)
 
 
-@dataclass
+@dataclass(slots=True)
 class SFCStep(FrozenNode):
     kind: str  # 'init' or 'step'
     name: str | None
@@ -918,7 +1679,7 @@ class SFCStep(FrozenNode):
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass
+@dataclass(slots=True)
 class SFCTransition(FrozenNode):
     name: str | None
     #: Guard expression; ``None`` when the source omits ``WAIT_FOR`` entirely.
@@ -930,19 +1691,19 @@ class SFCTransition(FrozenNode):
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass
+@dataclass(slots=True)
 class SFCAlternative(FrozenNode):
     branches: list[list[SFCBodyItem]]  # each branch is a list of SFC nodes
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass
+@dataclass(slots=True)
 class SFCParallel(FrozenNode):
     branches: list[list[SFCBodyItem]]
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass
+@dataclass(slots=True)
 class SFCSubsequence(FrozenNode):
     #: ``SUBSEQUENCE`` / ``SUBSEQSTEP`` name; both are optional.
     name: str | None
@@ -954,14 +1715,14 @@ class SFCSubsequence(FrozenNode):
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass
+@dataclass(slots=True)
 class SFCTransitionSub(FrozenNode):
     name: str | None
     body: list[SFCBodyItem]
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass
+@dataclass(slots=True)
 class SFCFork(FrozenNode):
     """``SEQFORK`` jump list, optionally closed by ``SEQBREAK``.
 

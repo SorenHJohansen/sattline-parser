@@ -49,10 +49,10 @@ from ._module_shared import (
     QuotedDescription,
     TransformerItem,
     TransformerTree,
+    TransformSharingMixin,
     coord_pair,
     is_item_list,
     is_tree,
-    meta_span,
     tree_children,
     v_args,
 )
@@ -150,7 +150,7 @@ def _sequence_code(tree: TransformerTree, rule: str = "sequence") -> list[SFCBod
     return code
 
 
-class SFCMixin:
+class SFCMixin(TransformSharingMixin):
     """Mixin providing SFC (sequence function chart) transformation methods."""
 
     def _flatten_code_body(self, items: list[TransformerItem]) -> list[CodeItem]:
@@ -399,7 +399,7 @@ class SFCMixin:
             (SFCStep, SFCTransition, SFCTransitionSub, SFCAlternative, SFCParallel, SFCSubsequence),
         ):
             raise ValueError(f"seq_element expected an element; got: {type(node).__name__}: {node!r}")
-        span = meta_span(meta)
+        span = self._shared_meta_span(meta)
         if span is not None:
             node.span = span
         return node
@@ -501,7 +501,7 @@ class SFCMixin:
             seqtimer=seqtimer,
             code=code,
             layer_info=layer_info,
-            declaration_span=meta_span(meta),
+            declaration_span=self._shared_meta_span(meta),
         )
 
     @v_args(meta=True)
@@ -556,7 +556,7 @@ class SFCMixin:
             size=size,
             code=code,
             layer_info=layer_info,
-            declaration_span=meta_span(meta),
+            declaration_span=self._shared_meta_span(meta),
         )
 
 

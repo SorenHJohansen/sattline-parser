@@ -33,8 +33,8 @@ from sattline_parser.models.tails import LitStringTail, Tail, VarTail
 from ._module_shared import (
     OUTVAR_TOKEN,
     TransformerItem,
+    TransformSharingMixin,
     is_item_list,
-    meta_span,
     require_expression,
     require_tail,
     v_args,
@@ -78,15 +78,19 @@ def _passthrough(items: list[TransformerItem], rule: str) -> object:
     raise ValueError(f"{rule} expected a non-Token child; got: {items!r}")
 
 
-def _boolean_chain(items: list[TransformerItem], meta: Meta, op: Literal["OR", "AND"]) -> SLExpression:
+def _boolean_chain(
+    items: list[TransformerItem],
+    span: SourceSpan | None,
+    op: Literal["OR", "AND"],
+) -> SLExpression:
     """Build one n-ary ``BoolOp``, or pass a single expression through."""
     exprs = [require_expression(it, "boolean expression") for it in items if not isinstance(it, Token)]
     if len(exprs) == 1:
         return exprs[0]
-    return BoolOp(op=op, operands=tuple(exprs), span=meta_span(meta))
+    return BoolOp(op=op, operands=tuple(exprs), span=span)
 
 
-def _fold_binary(items: list[TransformerItem], meta: Meta) -> SLExpression | None:
+def _fold_binary(items: list[TransformerItem], span: SourceSpan | None) -> SLExpression | None:
     """Fold an additive or multiplicative chain left-associatively into ``BinOp``."""
     values = [
         require_expression(it, "binary expression") for it in items if it is not None and not isinstance(it, Token)
@@ -96,11 +100,11 @@ def _fold_binary(items: list[TransformerItem], meta: Meta) -> SLExpression | Non
         return values[0] if values else None
     result = values[0]
     for op, rhs in zip(operators, values[1:], strict=False):
-        result = BinOp(left=result, op=op, right=rhs, span=meta_span(meta))
+        result = BinOp(left=result, op=op, right=rhs, span=span)
     return result
 
 
-class _ExpressionsMixin:
+class _ExpressionsMixin(TransformSharingMixin):
     """Mixin providing expression and statement transformation methods."""
 
     def value(self, items: list[TransformerItem]) -> SLExpression:
@@ -124,12 +128,12 @@ class _ExpressionsMixin:
     @v_args(meta=True)
     def invar(self, meta: Meta, items: list[TransformerItem]) -> VarTail:
         """Grammar invar -> the bound ``InVar_``/``OutVar_`` tail."""
-        return _bound_tail(items, meta_span(meta))
+        return _bound_tail(items, self._shared_meta_span(meta))
 
     @v_args(meta=True)
     def invar_tail(self, meta: Meta, items: list[TransformerItem]) -> VarTail:
         """Grammar invar_tail -> the bound ``InVar_``/``OutVar_`` tail."""
-        return _bound_tail(items, meta_span(meta))
+        return _bound_tail(items, self._shared_meta_span(meta))
 
     @v_args(meta=True)
     def litstring_tail(self, meta: Meta, items: list[TransformerItem]) -> LitStringTail:
@@ -142,7 +146,7 @@ class _ExpressionsMixin:
                 text = item
         if text is None:
             raise ValueError(f"litstring_tail expected a STRING; got: {items!r}")
-        return LitStringTail(keyword=const.GRAMMAR_VALUE_LITSTRING, text=text, span=meta_span(meta))
+        return LitStringTail(keyword=const.GRAMMAR_VALUE_LITSTRING, text=text, span=self._shared_meta_span(meta))
 
     def plain_value(self, items: list[TransformerItem]) -> SLExpression:
         """Grammar plain_value -> the literal without tail detection."""
@@ -159,12 +163,12 @@ class _ExpressionsMixin:
     @v_args(meta=True)
     def or_expression(self, meta: Meta, items: list[TransformerItem]) -> SLExpression:
         """Grammar or_expression -> BoolOp("OR", ...) | single expression."""
-        return _boolean_chain(items, meta, "OR")
+        return _boolean_chain(items, self._shared_meta_span(meta), "OR")
 
     @v_args(meta=True)
     def and_expression(self, meta: Meta, items: list[TransformerItem]) -> SLExpression:
         """Grammar and_expression -> BoolOp("AND", ...) | single expression."""
-        return _boolean_chain(items, meta, "AND")
+        return _boolean_chain(items, self._shared_meta_span(meta), "AND")
 
     @v_args(meta=True)
     def not_expression(self, meta: Meta, items: list[TransformerItem]) -> SLExpression:
@@ -176,7 +180,7 @@ class _ExpressionsMixin:
             if not isinstance(it, Token):
                 expr = require_expression(it, "not_expression")
         if expr is not None:
-            return NotOp(operand=expr, span=meta_span(meta))
+            return NotOp(operand=expr, span=self._shared_meta_span(meta))
         return require_expression(items[-1], "not_expression")
 
     @v_args(meta=True)
@@ -190,17 +194,17 @@ class _ExpressionsMixin:
         operators = [str(it) for it in items if isinstance(it, Token)]
         if len(values) <= 1:
             return values[0] if values else None
-        return Compare(left=values[0], op=operators[0], right=values[1], span=meta_span(meta))
+        return Compare(left=values[0], op=operators[0], right=values[1], span=self._shared_meta_span(meta))
 
     @v_args(meta=True)
     def additive_expression(self, meta: Meta, items: list[TransformerItem]) -> SLExpression | None:
         """Grammar additive_expression -> BinOp (left-associative) | single expression."""
-        return _fold_binary(items, meta)
+        return _fold_binary(items, self._shared_meta_span(meta))
 
     @v_args(meta=True)
     def multiplicative_expression(self, meta: Meta, items: list[TransformerItem]) -> SLExpression | None:
         """Grammar multiplicative_expression -> BinOp (left-associative) | single expression."""
-        return _fold_binary(items, meta)
+        return _fold_binary(items, self._shared_meta_span(meta))
 
     @v_args(meta=True)
     def unary_expression(self, meta: Meta, items: list[TransformerItem]) -> SLExpression:
@@ -217,7 +221,7 @@ class _ExpressionsMixin:
         if op is None or expr is None:
             raise ValueError(f"unary_expression expected operator and expression; got: {items}")
         op_str = "-" if op.type == const.KEY_MINUS else "+"
-        return UnaryOp(op=op_str, operand=expr, span=meta_span(meta))
+        return UnaryOp(op=op_str, operand=expr, span=self._shared_meta_span(meta))
 
     @v_args(meta=True)
     def function_call(self, meta: Meta, items: list[TransformerItem]) -> FuncCall:
@@ -234,7 +238,7 @@ class _ExpressionsMixin:
                     args.append(require_expression(it, "function_call"))
         if fn_name is None:
             raise ValueError(f"function_call missing name; got: {items}")
-        return FuncCall(name=fn_name, args=tuple(args), span=meta_span(meta))
+        return FuncCall(name=fn_name, args=tuple(args), span=self._shared_meta_span(meta))
 
     def argument_list(self, items: list[TransformerItem]) -> list[SLExpression]:
         """Grammar argument_list -> expression (COMMA expression)*."""
@@ -263,7 +267,7 @@ class _ExpressionsMixin:
                 i += 2
             else:
                 i += 1
-        return TernaryOp(branches=tuple(branches), else_expr=else_expr, span=meta_span(meta))
+        return TernaryOp(branches=tuple(branches), else_expr=else_expr, span=self._shared_meta_span(meta))
 
     @v_args(meta=True)
     def assignment_statement(self, meta: Meta, items: list[TransformerItem]) -> Assignment:
@@ -274,7 +278,7 @@ class _ExpressionsMixin:
         return Assignment(
             target=target_raw,
             value=require_expression(expr, "assignment_statement"),
-            span=meta_span(meta),
+            span=self._shared_meta_span(meta),
         )
 
     @v_args(meta=True)
@@ -322,7 +326,7 @@ class _ExpressionsMixin:
                 else_block = tuple(elst)
             else:
                 i += 1
-        return IfStmt(branches=tuple(branches), else_block=else_block, span=meta_span(meta))
+        return IfStmt(branches=tuple(branches), else_block=else_block, span=self._shared_meta_span(meta))
 
     @v_args(meta=True)
     def statement(self, meta: Meta, items: list[TransformerItem]) -> CodeItem:
@@ -333,7 +337,7 @@ class _ExpressionsMixin:
             # Wrap a bare FuncCall in FuncCallStmt; everything else is already
             # a code item.
             if isinstance(it, FuncCall):
-                return FuncCallStmt(call=it, span=meta_span(meta))
+                return FuncCallStmt(call=it, span=self._shared_meta_span(meta))
             if isinstance(it, (Assignment, FuncCallStmt, IfStmt, CodeComment)):
                 return it
             raise ValueError(f"statement expected a code item; got: {type(it).__name__}: {it!r}")

@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sattline_parser.source_io import private_cache_dir
+from sattline_parser.validation.context import ValidationLoadContext
 
 from . import parallel as _parallel
 from .assembler import ProjectAssembler
@@ -54,10 +55,17 @@ from .models import (
     LoadValidation,
     SattLineProgram,
 )
-from .planner import ProjectPlanner, read_dependency_declarations, read_dependency_names
+from .planner import ProjectPlanner, UnresolvedPlanDependency, read_dependency_declarations, read_dependency_names
 from .scope import ProjectValidator
+from .shallow import ProjectUnresolvedFact, unresolved_fact_for_entry
 
-__all__ = ["LoadedTarget", "ProjectLoader", "read_dependency_declarations", "read_dependency_names"]
+__all__ = [
+    "LoadedShallowTarget",
+    "LoadedTarget",
+    "ProjectLoader",
+    "read_dependency_declarations",
+    "read_dependency_names",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +79,23 @@ class LoadedTarget:
 
     programs: Mapping[str, SattLineProgram]
     identity_views: Mapping[str, str]
+    diagnostics: tuple[LoadDiagnostic, ...]
+    cache_info: CacheInfo
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedShallowTarget:
+    """One partial shallow resolution produced by :meth:`ProjectLoader.resolve_shallow`.
+
+    ``programs`` holds the complete resolved subset: the target and the direct
+    dependencies that were strictly loaded. ``unresolved`` holds every declared
+    dependency beyond that set with its owner and shared outcome reason.
+    """
+
+    target: str
+    programs: Mapping[str, SattLineProgram]
+    identity_views: Mapping[str, str]
+    unresolved: tuple[ProjectUnresolvedFact, ...]
     diagnostics: tuple[LoadDiagnostic, ...]
     cache_info: CacheInfo
 
@@ -152,6 +177,7 @@ class ProjectLoader:
         #: Plan key -> the assembled unit. The public view keeps one unit per
         #: folded name; this registry keeps every resolved body.
         self._registry: dict[str, SattLineProgram] = {}
+        self._validation_context = ValidationLoadContext()
         self._validator = ProjectValidator(
             validate=validate,
             registry=self._registry,
@@ -159,6 +185,7 @@ class ProjectLoader:
             lookup_dependencies=self._planner.lookup_dependencies,
             dependency_entries=self._planner.dependency_entries,
             target_plan_keys=self._planner.target_plan_keys,
+            validation_context=self._validation_context,
         )
         #: A batch load defers target-scoped validation until it has split the
         #: registry into per-target closures, so assembly computes only the
@@ -171,6 +198,7 @@ class ProjectLoader:
                 lookup_dependencies=self._planner.lookup_dependencies,
                 dependency_entries=self._planner.dependency_entries,
                 target_plan_keys=set(),
+                validation_context=self._validation_context,
             )
             if defer_validation
             else self._validator
@@ -224,6 +252,11 @@ class ProjectLoader:
     def diagnostics(self) -> tuple[LoadDiagnostic, ...]:
         """Non-fatal load findings, in discovery then assembly order."""
         return tuple(self._diagnostics)
+
+    @property
+    def validation_context(self) -> ValidationLoadContext:
+        """The per-load validation context shared by every unit and target."""
+        return self._validation_context
 
     @property
     def identity_views(self) -> Mapping[str, str]:
@@ -302,6 +335,55 @@ class ProjectLoader:
         finally:
             if self._lookup_cache is not None:
                 self._lookup_cache.flush()
+
+    def resolve_shallow(self, target: str) -> LoadedShallowTarget:
+        """Load *target* and its direct dependencies only.
+
+        The target and every direct dependency it declares follow the ordinary
+        strict discovery, parse, assembly, and validation rules. Declared
+        dependencies of those direct dependencies that lie beyond that directly
+        needed set are recorded as unresolved facts and never opened, read, or
+        parsed. Type-reference unknown-name diagnostics for a direct dependency
+        with skipped providers are withheld because the skipped scope explains
+        the gap explicitly.
+        """
+        if self._resolved:
+            raise RuntimeError("this ProjectLoader has already resolved a load; construct another loader")
+        if self._defer_validation:
+            raise RuntimeError("this ProjectLoader defers validation; use resolve_many for a batch load")
+        self._resolved = True
+        self._reset_for_resolve()
+        try:
+            with _parallel.load_in_progress():
+                self._phase = "discovery"
+                self._planner.resolve_shallow(target)
+                partial_keys = frozenset(item.owner_key for item in self._planner.unresolved_dependencies)
+                self._validator.set_partial_plan_keys(partial_keys)
+                self._phase = "assembly"
+                outcomes = self._executor.parse(self._planner.plans)
+                self._assembler.assemble(self._planner.plans, outcomes=outcomes)
+                self._assert_registry_post_order()
+                self._validator.assert_no_moduletype_cycles()
+                if self._validate is LoadValidation.INVOKED:
+                    self._validator.validate_invoked()
+                programs, view_of_plan = self._name_registry(self._registry)
+                identity_views = self._identity_view_registry(self._registry, view_of_plan)
+                unresolved = tuple(self._build_unresolved(item) for item in self._planner.unresolved_dependencies)
+                return LoadedShallowTarget(
+                    target=target,
+                    programs=programs,
+                    identity_views=identity_views,
+                    unresolved=unresolved,
+                    diagnostics=self.diagnostics,
+                    cache_info=self.cache_info,
+                )
+        finally:
+            if self._lookup_cache is not None:
+                self._lookup_cache.flush()
+
+    def _build_unresolved(self, item: UnresolvedPlanDependency) -> ProjectUnresolvedFact:
+        """Build one unresolved fact against its loaded owning program."""
+        return unresolved_fact_for_entry(self._registry[item.owner_key], item.entry)
 
     def resolve_many(self, targets: Sequence[str]) -> tuple[dict[str, LoadedTarget], dict[str, ProjectLoadError]]:
         """Load targets independently while sharing every closure that succeeds.
@@ -443,6 +525,7 @@ class ProjectLoader:
             lookup_dependencies=lookup_dependencies,
             dependency_entries=dependency_entries,
             target_plan_keys={target_key},
+            validation_context=self._validation_context,
         )
         try:
             validator.assert_no_moduletype_cycles()

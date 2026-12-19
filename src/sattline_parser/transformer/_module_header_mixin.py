@@ -18,29 +18,35 @@ from sattline_parser.models.clauses import (
 )
 from sattline_parser.models.tails import Tail
 
-from ._module_shared import InterimCoords, ModuleHeaderLayout, TransformerItem, float_tuple, meta_span, v_args
+from ._module_shared import (
+    InterimCoords,
+    ModuleHeaderLayout,
+    TransformerItem,
+    TransformSharingMixin,
+    float_tuple,
+    v_args,
+)
 from ._payloads import Zoomable
-from ._tokens_mixin import token_span
 
 
-class ModuleHeaderMixin:
+class ModuleHeaderMixin(TransformSharingMixin):
     """Mixin providing module header and argument transformation methods."""
 
     def IGNOREMAXMODULE(self, tok: Token) -> ModuleMarker:
         """Grammar IGNOREMAXMODULE terminal -> the ignore-max marker argument."""
-        return ModuleMarker(const.GRAMMAR_VALUE_IGNOREMAXMODULE, token_span(tok))
+        return ModuleMarker(const.GRAMMAR_VALUE_IGNOREMAXMODULE, self._shared_token_span(tok))
 
     def LAYERMODULE(self, tok: Token) -> ModuleMarker:
         """Grammar LAYERMODULE terminal -> the layer marker argument."""
-        return ModuleMarker(const.GRAMMAR_VALUE_LAYERMODULE, token_span(tok))
+        return ModuleMarker(const.GRAMMAR_VALUE_LAYERMODULE, self._shared_token_span(tok))
 
     def SYMBOLMODULE(self, tok: Token) -> ModuleMarker:
         """Grammar SYMBOLMODULE terminal -> the symbol marker argument."""
-        return ModuleMarker(const.GRAMMAR_VALUE_SYMBOLMODULE, token_span(tok))
+        return ModuleMarker(const.GRAMMAR_VALUE_SYMBOLMODULE, self._shared_token_span(tok))
 
     def NON_ZOOMABLE(self, tok: Token) -> ModuleMarker:
         """Grammar NON_ZOOMABLE terminal -> the non-zoomable marker argument."""
-        return ModuleMarker(const.GRAMMAR_VALUE_NON_ZOOMABLE, token_span(tok))
+        return ModuleMarker(const.GRAMMAR_VALUE_NON_ZOOMABLE, self._shared_token_span(tok))
 
     def argument(self, items: list[TransformerItem]) -> TransformerItem | None:
         """Grammar argument rule -> pass through single non-Token child."""
@@ -96,7 +102,7 @@ class ModuleHeaderMixin:
             zoomable=zoomable,
             markers=tuple(markers),
             assigns=tuple(assigns),
-            span=meta_span(meta),
+            span=self._shared_meta_span(meta),
         )
 
     def module_header_layout(self, items: list[TransformerItem]) -> ModuleHeaderLayout:
@@ -150,7 +156,7 @@ class ModuleHeaderMixin:
         return ModuleHeader(
             name=name or "",
             invoke_coord=coords5,
-            declaration_span=meta_span(meta),
+            declaration_span=self._shared_meta_span(meta),
             arguments=arguments,
             invoke_coord_tails=coord_tails,
             description_comments=description_comments,

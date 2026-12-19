@@ -26,6 +26,7 @@ __all__ = [
     "PARSE_RULE",
     "PROJECT_LOAD_RULE",
     "PROJECT_QUERY_RULE",
+    "PROJECT_UNRESOLVED_RULE",
     "READ_RULE",
     "SYNTHETIC_RULE_SUMMARIES",
     "Finding",
@@ -44,6 +45,8 @@ DECODE_RULE = "DECODE_ERROR"
 PROJECT_LOAD_RULE = "PROJECT_LOAD_ERROR"
 #: Rule id for a project question whose subject is not in the loaded graph.
 PROJECT_QUERY_RULE = "PROJECT_QUERY_ERROR"
+#: Rule id for a dependency left unresolved by an explicitly partial resolution.
+PROJECT_UNRESOLVED_RULE = "PROJECT_UNRESOLVED"
 #: Rule id for a graphics companion's own scan messages.
 GRAPHICS_SCAN_RULE = "GRAPHICS_SCAN"
 #: Rule id for a corpus file that cannot be read.
@@ -55,6 +58,7 @@ SYNTHETIC_RULE_SUMMARIES: dict[str, str] = {
     DECODE_RULE: "The source does not decode.",
     PROJECT_LOAD_RULE: "The project tree does not load.",
     PROJECT_QUERY_RULE: "The project graph has no such subject.",
+    PROJECT_UNRESOLVED_RULE: "A dependency is outside the shallow project resolution scope.",
     READ_RULE: "The source cannot be read.",
     GRAPHICS_SCAN_RULE: "A graphics companion reported a scan message.",
 }
@@ -62,9 +66,10 @@ SYNTHETIC_RULE_SUMMARIES: dict[str, str] = {
 #: Finding ids that do not come from the validation registry but can still be
 #: selected with ``--rule``. Each command declares the subset it can emit, so an
 #: id that belongs to another command is a usage error rather than a filter that
-#: silently matches nothing. ``check`` reports parse and decode failures; the
-#: validator codes themselves come from the registry.
-CHECK_RULE_IDS: frozenset[str] = frozenset({PARSE_RULE, DECODE_RULE})
+#: silently matches nothing. ``check`` reports parse and decode failures and a
+#: shallow resolution's unresolved-dependency findings; the validator codes
+#: themselves come from the registry.
+CHECK_RULE_IDS: frozenset[str] = frozenset({PARSE_RULE, DECODE_RULE, PROJECT_UNRESOLVED_RULE})
 
 #: Upper bound on a finding's message, so an unbounded source token embedded in
 #: a transformer rejection cannot become the whole report or an internal error.

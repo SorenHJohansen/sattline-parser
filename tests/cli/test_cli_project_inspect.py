@@ -390,3 +390,94 @@ def test_project_inspection_text_output(tmp_path: Path, capsys: pytest.CaptureFi
     out = capsys.readouterr().out
     assert "module-tree: 4" in out
     assert "instance Main.Pump" in out
+
+
+def test_project_inspect_shared_module_type_selectors_and_unknown_selector(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = _module_project(tmp_path)
+
+    by_type = _project_json(root, "--inspect", "definitions", "--module", "CoreType", capsys=capsys)
+    names = [row["name"] for row in _objects(by_type["rows"])]
+    assert "CoreType" in names
+    assert "Speed" in names
+
+    instances = _project_json(root, "--inspect", "instances", "--of", "Main", "--module", "CoreType", capsys=capsys)
+    assert [row["name"] for row in _objects(instances["rows"])] == ["Pump"]
+
+    mappings = _project_json(root, "--inspect", "mappings", "--of", "Main", "--module", "CoreType", capsys=capsys)
+    assert [row["formal_name"] for row in _objects(mappings["rows"])] == ["Speed"]
+
+    code = main(
+        [
+            "project",
+            str(root),
+            "--no-cache",
+            "--workers",
+            "1",
+            "--inspect",
+            "definitions",
+            "--module",
+            "Nope",
+            "--json",
+        ]
+    )
+    assert code == ExitCode.FINDINGS
+    payload = load_json_object(capsys.readouterr().out)
+    findings = _objects(payload["findings"])
+    assert findings
+    assert findings[0]["rule"] == "PROJECT_QUERY_ERROR"
+    assert "module selector 'Nope' is not in the loaded project" in require_json_string(findings[0]["message"])
+
+
+def test_project_inspect_known_selector_without_rows_and_name_filtered_empty_success(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = _module_project(tmp_path)
+
+    code = main(
+        [
+            "project",
+            str(root),
+            "--no-cache",
+            "--workers",
+            "1",
+            "--inspect",
+            "definitions",
+            "--module",
+            "Main/Pump",
+            "--json",
+        ]
+    )
+    assert code == ExitCode.FINDINGS
+    payload = load_json_object(capsys.readouterr().out)
+    findings = _objects(payload["findings"])
+    assert findings
+    assert findings[0]["rule"] == "PROJECT_QUERY_ERROR"
+    message = require_json_string(findings[0]["message"])
+    assert "module selector 'Main/Pump' names a known module or module type" in message
+    assert "no definitions row has a matching module or instance path" in message
+    assert payload["rows"] == []
+
+    code = main(
+        [
+            "project",
+            str(root),
+            "--no-cache",
+            "--workers",
+            "1",
+            "--inspect",
+            "definitions",
+            "--module",
+            "CoreType",
+            "--name",
+            "NoSuchDefinition",
+            "--json",
+        ]
+    )
+    assert code == ExitCode.OK
+    payload = load_json_object(capsys.readouterr().out)
+    assert payload["rows"] == []
+    assert "findings" not in payload

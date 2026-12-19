@@ -9,13 +9,13 @@ parsed programs.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import cast
 
 from sattline_parser.models.ast_model import BasePicture
 from sattline_parser.models.freeze import copy_frozen_ast, freeze_ast
+from sattline_parser.validation.context import ValidationLoadContext
 
 from ._cycles import dependency_cycles
 from .errors import ProjectLoadError, clone_load_error
@@ -36,6 +36,7 @@ from .models import (
 from .reachability import invoked_moduletypes as _invoked_moduletypes
 from .resolution import dependency_entries_from_programs, lookup_dependencies_from_programs, moduletype_resolver
 from .semantic_facts import SemanticFacts
+from .shallow import ShallowLoadResult
 from .storage import ResolvedParameterBinding, StorageBudget
 
 
@@ -59,6 +60,7 @@ class SattLineProject:
         self._identity_views: dict[str, str] = {}
         self._diagnostics: tuple[LoadDiagnostic, ...] = ()
         self._index: ProjectIndex | None = None
+        self._validation_context: ValidationLoadContext | None = None
         self._cache_info = CacheInfo(enabled=False, disabled_reason=CacheDisabledReason.NOT_CONFIGURED)
 
     def _attach(
@@ -67,6 +69,7 @@ class SattLineProject:
         *,
         copy_ast: bool,
         identity_views: Mapping[str, str] | None = None,
+        validation_context: ValidationLoadContext | None = None,
     ) -> None:
         """Install the registry as an immutable snapshot.
 
@@ -79,11 +82,12 @@ class SattLineProject:
         registry: dict[str, SattLineProgram] = {}
         for key, program in programs.items():
             code = copy_frozen_ast(program.code) if copy_ast else freeze_ast(program.code)
-            registry[key] = replace(program, code=cast(BasePicture, code))
+            registry[key] = program.with_code(cast(BasePicture, code))
         self._programs = registry
         self._identity_views = {UnitIdentity.of(program.name).key: key for key, program in registry.items()}
         for identity, view in (identity_views or {}).items():
             self._identity_views.setdefault(identity, view)
+        self._validation_context = validation_context
 
     @classmethod
     def from_programs(cls, programs: Mapping[str, SattLineProgram]) -> SattLineProject:
@@ -180,10 +184,60 @@ class SattLineProject:
         )
         program_registry = loader.resolve(targets)
         project = cls()
-        project._attach(program_registry, copy_ast=False, identity_views=loader.identity_views)
+        project._attach(
+            program_registry,
+            copy_ast=False,
+            identity_views=loader.identity_views,
+            validation_context=loader.validation_context,
+        )
         project._diagnostics = loader.diagnostics
         project._cache_info = loader.cache_info
         return project
+
+    @classmethod
+    def load_shallow(
+        cls,
+        roots: Sequence[Path],
+        mode: LoadMode,
+        target: str,
+        *,
+        debug: Callable[[str], None] | None = None,
+        cache_dir: Path | None = None,
+        validate: LoadValidation = LoadValidation.INVOKED,
+        workers: int = 1,
+        strict: bool = True,
+    ) -> ShallowLoadResult:
+        """Load one target and only the definitions directly needed by it.
+
+        The target and its effective direct dependencies are strict-loaded and
+        validated normally. Declared dependencies beyond that directly needed
+        set are not resolved or opened; each becomes an explicit
+        :class:`~sattline_parser.project.ProjectUnresolvedFact` on the returned
+        partial :class:`~sattline_parser.project.ShallowLoadResult`. The result
+        always reports ``complete=False`` and ``partial=True`` and never
+        masquerades as a complete project. Use :meth:`load` for the ordinary
+        all-or-nothing transitive closure.
+        """
+        loader = ProjectLoader(
+            roots=roots,
+            mode=mode,
+            debug=debug,
+            cache_dir=cache_dir,
+            validate=validate,
+            workers=workers,
+            strict=strict,
+        )
+        loaded = loader.resolve_shallow(target)
+        project = cls()
+        project._attach(
+            loaded.programs,
+            copy_ast=False,
+            identity_views=loaded.identity_views,
+            validation_context=loader.validation_context,
+        )
+        project._diagnostics = loaded.diagnostics
+        project._cache_info = loaded.cache_info
+        return ShallowLoadResult(target=target, project=project, unresolved=loaded.unresolved)
 
     @classmethod
     def load_many(
@@ -247,7 +301,12 @@ class SattLineProject:
                 continue
             payload = loaded[target]
             project = cls()
-            project._attach(payload.programs, copy_ast=False, identity_views=payload.identity_views)
+            project._attach(
+                payload.programs,
+                copy_ast=False,
+                identity_views=payload.identity_views,
+                validation_context=loader.validation_context,
+            )
             project._diagnostics = payload.diagnostics
             project._cache_info = payload.cache_info
             results[target] = TargetLoadResult(target=target, project=project)
@@ -336,6 +395,13 @@ class SattLineProject:
         cache answered.
         """
         return self._cache_info
+
+    @property
+    def validation_context(self) -> ValidationLoadContext:
+        """The owner-aware validation context attached to this snapshot."""
+        if self._validation_context is None:
+            self._validation_context = ValidationLoadContext()
+        return self._validation_context
 
     def cycles(self) -> tuple[tuple[str, ...], ...]:
         """Every dependency cycle in the declared graph, canonical and sorted.

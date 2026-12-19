@@ -1,7 +1,7 @@
 """Privacy-boundary tests for the per-file AST cache.
 
 The cache directory is the security boundary: whoever can replace it can plant
-both the HMAC key and a matching pickle. These tests prove that a directory
+both the HMAC key and a matching payload. These tests prove that a directory
 renamed and replaced after the handle is constructed is refused, that entry and
 key reads never follow a link, and that the entry cap and vanished-source prune
 behave as the documentation says.
@@ -28,7 +28,7 @@ from sattline_parser.api import parse_source_file
 from sattline_parser.project import FileASTCache
 from sattline_parser.project._atomic import PrivateDirectory
 from sattline_parser.project.ast_cache import (
-    _PICKLE_HMAC_KEY_NAME,
+    _HMAC_KEY_NAME,
     _is_regular_file,
     _read_entry_header,
     source_snapshot,
@@ -156,7 +156,7 @@ def test_a_symlinked_key_file_is_refused(tmp_path: Path, symlink_supported: None
     cache = FileASTCache(tmp_path)
     picture = parse_source_file(code_path)
     cache.save(code_path, "draft", picture, snapshot=source_snapshot(code_path))
-    key_path = cache.cache_dir / _PICKLE_HMAC_KEY_NAME
+    key_path = cache.cache_dir / _HMAC_KEY_NAME
     outside = tmp_path / "outside-key"
     shutil.move(key_path, outside)
     key_path.symlink_to(outside)
@@ -173,7 +173,7 @@ def test_a_swapped_key_does_not_authenticate_the_entry(tmp_path: Path) -> None:
     cache = FileASTCache(tmp_path)
     picture = parse_source_file(code_path)
     cache.save(code_path, "draft", picture, snapshot=source_snapshot(code_path))
-    (cache.cache_dir / _PICKLE_HMAC_KEY_NAME).write_bytes(b"k" * 32)
+    (cache.cache_dir / _HMAC_KEY_NAME).write_bytes(b"k" * 32)
 
     assert cache.load(code_path, "draft") is None
 
@@ -202,14 +202,14 @@ def test_a_cache_under_a_group_writable_parent_is_disabled(tmp_path: Path) -> No
         os.chmod(shared, 0o700)
 
 
-def test_prune_reads_the_signed_header_without_unpickling(tmp_path: Path) -> None:
-    """A vanished source is dropped from the header alone, never from a pickle."""
+def test_prune_reads_the_signed_header_without_decoding(tmp_path: Path) -> None:
+    """A vanished source is dropped from the header alone, never from a payload."""
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
     cache.save(code_path, "draft", parse_source_file(code_path), snapshot=source_snapshot(code_path))
     code_path.unlink()
 
-    with patch(f"{_AC_PATH}.pickle.loads", side_effect=AssertionError("must not unpickle when pruning")):
+    with patch(f"{_AC_PATH}.decode_payload", side_effect=AssertionError("must not decode when pruning")):
         removed = cache.prune_stale_entries()
 
     assert removed == 1
@@ -366,7 +366,7 @@ def test_a_cache_planted_by_another_uid_is_refused(tmp_path: Path) -> None:
             "os.setuid(1)\n"
             f"os.makedirs({str(forged)!r}, mode=0o700)\n"
             f"os.chmod({str(forged)!r}, 0o755)\n"
-            f"open({str(forged / _PICKLE_HMAC_KEY_NAME)!r}, 'wb').write(b'k' * 32)\n"
+            f"open({str(forged / _HMAC_KEY_NAME)!r}, 'wb').write(b'k' * 32)\n"
         )
         result = subprocess.run(
             _namespace_command(create),
@@ -385,7 +385,7 @@ def test_a_cache_planted_by_another_uid_is_refused(tmp_path: Path) -> None:
         assert cache.load(code_path, "draft") is None
         cache.save(code_path, "draft", parse_source_file(code_path), snapshot=source_snapshot(code_path))
         assert list(forged.glob("*.pickle")) == []
-        assert (forged / _PICKLE_HMAC_KEY_NAME).read_bytes() == b"k" * 32
+        assert (forged / _HMAC_KEY_NAME).read_bytes() == b"k" * 32
     finally:
         # The forged tree belongs to the second uid, so only that uid can empty it.
         subprocess.run(

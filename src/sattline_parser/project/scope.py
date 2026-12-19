@@ -12,17 +12,18 @@ The validator never creates or removes entries.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 
 from sattline_parser.models.ast_model import BasePicture, DataType, ModuleTypeDef, SourceSpan
 from sattline_parser.models.datecode import effective_datecode
 from sattline_parser.models.walk import unit_declarations
 from sattline_parser.names import fold_identifier
 from sattline_parser.validation import validate_basepicture
+from sattline_parser.validation.context import ValidationLoadContext
 from sattline_parser.validation.declarations import check_type_references
 from sattline_parser.validation.diagnostics import Diagnostic, DiagnosticCode
-from sattline_parser.validation.type_graph import OwnerKey, RecordDef, RecordResolver, make_record_def
+from sattline_parser.validation.type_graph import OwnerKey, RecordDef, RecordResolver, RecordShapeKind
 from sattline_parser.validation.validator import validate_moduletype_definitions
 
 from ._cycles import first_cycle
@@ -42,12 +43,76 @@ from .resolution import (
 __all__ = ["ProjectValidator"]
 
 
+@dataclass(frozen=True, slots=True)
+class _UnitOwnerOf:
+    """Owner-aware callback identity shared across equal validator scopes."""
+
+    key: str
+    context: ValidationLoadContext
+
+    def __call__(self, datatype: DataType, local: bool) -> OwnerKey:
+        if local:
+            return ("unit", self.key, None)
+        mapped = self.context.owner_key_for_origin(datatype.origin_file, datatype.origin_lib)
+        if mapped is not None:
+            return mapped
+        return ("external", datatype.origin_file, datatype.origin_lib)
+
+
+def _unproven_record(type_name: str, owner: OwnerKey) -> RecordDef:
+    """A record whose shape cannot be proven while its owner is incomplete."""
+    return RecordDef(
+        name=type_name,
+        fields_by_key={},
+        shape_known=False,
+        owner=owner,
+        shape_kind=RecordShapeKind.UNTRANSCRIBED,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _ProjectRecordResolver:
+    """Record resolver callback whose equality follows the shared context."""
+
+    context: ValidationLoadContext
+    datatype_resolver: DefinitionResolver[DataType] = field(compare=False, hash=False, repr=False)
+    partial_unit_keys: frozenset[str] = frozenset()
+
+    def __call__(self, type_name: str, owner: OwnerKey) -> RecordDef | None:
+        if owner[0] != "unit" or owner[1] is None:
+            return None
+        requester = owner[1]
+        selection = self.datatype_resolver.select(
+            requester,
+            type_name,
+            namespace=DefinitionNamespace.DATATYPE,
+        )
+        if not selection.found or selection.definition is None:
+            if requester in self.partial_unit_keys:
+                return _unproven_record(type_name, owner)
+            return None
+        selected_owner = selection.owner if selection.owner is not None else requester
+        owner_key: OwnerKey = ("unit", selected_owner, None)
+        if requester in self.partial_unit_keys and selected_owner != requester:
+            return _unproven_record(type_name, owner_key)
+        return self.context.record_def_for(selection.definition, owner_key)
+
+
 def _source_file_name(program: SattLineProgram) -> str:
     """The code file name for *program*; a loaded program always records one."""
     source_path = program.source_path
     if source_path is None:
         raise AttributeError("'NoneType' object has no attribute 'name'")
     return source_path.name
+
+
+def _program_origin(program: SattLineProgram) -> tuple[str | None, str | None]:
+    """The ``(file_name, library)`` origin pair of one loaded program."""
+    file_name = program.code.origin_file
+    if file_name is None and program.source_path is not None:
+        file_name = program.source_path.name
+    library = program.library if program.library is not None else program.code.origin_lib
+    return file_name, library
 
 
 _TYPE_REFERENCE_CODES = frozenset(
@@ -77,6 +142,7 @@ class ProjectValidator:
         target_plan_keys: set[str],
         lookup_dependencies: Mapping[str, tuple[str, ...]] | None = None,
         dependency_entries: DependencyEntryInput | None = None,
+        validation_context: ValidationLoadContext | None = None,
     ) -> None:
         self._validate = validate
         self._registry = registry
@@ -89,13 +155,20 @@ class ProjectValidator:
         if dependency_entries is None:
             dependency_entries = dependency_entries_from_programs(registry)
         self._target_plan_keys = target_plan_keys
+        #: Plan keys whose shallow dependency closure was not loaded. Their type
+        #: references cannot be proven missing, because a skipped provider may
+        #: declare a name, so unknown-name binding diagnostics are withheld and
+        #: the skipped dependency is reported as an unresolved fact instead.
+        self._partial_plan_keys: frozenset[str] = frozenset()
         #: Loading closures are used only to decide which owners a structural
         #: check covers. Definition selection uses the ordered direct resolver.
         self._closure_cache: dict[frozenset[str], frozenset[str]] = {}
         self._reachable_from_cache: dict[str, frozenset[str]] = {}
         self._visible_key_cache: dict[str, frozenset[str]] = {}
         self._visible_definitions_cache: dict[str, tuple[tuple[DataType, ...], tuple[ModuleTypeDef, ...]]] = {}
-        self._record_defs_cache: dict[tuple[OwnerKey, str], RecordDef] = {}
+        self._load_context = ValidationLoadContext() if validation_context is None else validation_context
+        for plan_key, program in registry.items():
+            self._load_context.register_unit_origin(plan_key, *_program_origin(program))
         self._moduletype_resolver: DefinitionResolver[ModuleTypeDef] = moduletype_resolver(
             registry,
             lookup_dependencies,
@@ -106,14 +179,24 @@ class ProjectValidator:
             lookup_dependencies,
             dependency_entries=dependency_entries,
         )
+        self._record_resolver = _ProjectRecordResolver(
+            self._load_context,
+            self._datatype_resolver,
+            self._partial_plan_keys,
+        )
 
-    def artifact_diagnostics(
-        self,
-        basepicture: BasePicture,
-        *,
-        key: str,
-        artifact: ResolvedArtifact,
-    ) -> tuple[Diagnostic, ...]:
+    def set_partial_plan_keys(self, keys: Iterable[str]) -> None:
+        """Mark plan keys whose dependency closure is only partially loaded."""
+        self._partial_plan_keys = frozenset(keys)
+        self._record_resolver = _ProjectRecordResolver(
+            self._load_context,
+            self._datatype_resolver,
+            self._partial_plan_keys,
+        )
+        self._visible_definitions_cache.clear()
+
+    def _binding_diagnostics(self, basepicture: BasePicture, *, key: str) -> tuple[Diagnostic, ...]:
+        """Check declaration type references owned by one unit."""
         datatypes, moduletypes = self._visible_definitions(key)
         binding_diagnostics: list[Diagnostic] = []
         check_type_references(
@@ -122,15 +205,26 @@ class ProjectValidator:
             external_datatypes=datatypes,
             external_moduletype_defs=moduletypes,
         )
+        if key in self._partial_plan_keys:
+            binding_diagnostics = [
+                diagnostic for diagnostic in binding_diagnostics if diagnostic.code not in _TYPE_REFERENCE_CODES
+            ]
+        return tuple(binding_diagnostics)
+
+    def _artifact_extra_diagnostics(
+        self,
+        basepicture: BasePicture,
+        *,
+        key: str,
+        artifact: ResolvedArtifact,
+    ) -> tuple[Diagnostic, ...]:
+        """Diagnostics that are not the always-on type-reference binding."""
         if self._validate is not LoadValidation.INVOKED:
-            return (
-                *binding_diagnostics,
-                *self._program_diagnostics(
-                    basepicture,
-                    library=artifact.library,
-                    file_name=artifact.code_path.name,
-                    key=key,
-                ),
+            return self._program_diagnostics(
+                basepicture,
+                library=artifact.library,
+                file_name=artifact.code_path.name,
+                key=key,
             )
         # Module diagnostics need the whole graph. Datecode findings belong to
         # an explicitly selected unit; a library import is not the place to
@@ -138,17 +232,52 @@ class ProjectValidator:
         # from discovery order, so a target that was first reached as a
         # dependency still reports its own conflict whatever the target order.
         if key not in self._target_plan_keys:
-            return tuple(binding_diagnostics)
-        return (
-            *binding_diagnostics,
-            *tuple(
-                self._datecode_conflicts(
-                    basepicture,
-                    library=artifact.library,
-                    file_name=artifact.code_path.name,
-                )
-            ),
+            return ()
+        return tuple(
+            self._datecode_conflicts(
+                basepicture,
+                library=artifact.library,
+                file_name=artifact.code_path.name,
+            )
         )
+
+    def artifact_diagnostics_loader(
+        self,
+        basepicture: BasePicture,
+        *,
+        key: str,
+        artifact: ResolvedArtifact,
+    ) -> Callable[[], tuple[Diagnostic, ...]]:
+        """Build the per-unit diagnostics loader with deferred type binding.
+
+        The non-binding diagnostics still belong to the current validation
+        scope and are produced now, while declaration type-reference binding is
+        deferred until this unit's diagnostics are read. The result is the same
+        ordered tuple as eager assembly would produce.
+        """
+        self._load_context.register_unit_origin(key, artifact.code_path.name, artifact.library)
+        extra = self._artifact_extra_diagnostics(basepicture, key=key, artifact=artifact)
+        if extra:
+
+            def loader_with_extra() -> tuple[Diagnostic, ...]:
+                return (*self._binding_diagnostics(basepicture, key=key), *extra)
+
+            return loader_with_extra
+
+        def loader() -> tuple[Diagnostic, ...]:
+            return self._binding_diagnostics(basepicture, key=key)
+
+        return loader
+
+    def artifact_diagnostics(
+        self,
+        basepicture: BasePicture,
+        *,
+        key: str,
+        artifact: ResolvedArtifact,
+    ) -> tuple[Diagnostic, ...]:
+        """Compute a unit's artifact diagnostics eagerly."""
+        return self.artifact_diagnostics_loader(basepicture, key=key, artifact=artifact)()
 
     def assert_no_moduletype_cycles(self) -> None:
         """Reject a module type whose instantiation chain returns to itself.
@@ -208,11 +337,13 @@ class ProjectValidator:
                         check_depth=False,
                         owner_of=owner_of,
                         record_resolver=record_resolver,
+                        validation_context=self._load_context,
+                        unit_key=key,
+                        partial_unit_keys=self._partial_plan_keys,
                     )
                     if diagnostic.code not in _TYPE_REFERENCE_CODES
                 )
-            diagnostics = [*program.diagnostics, *module_diagnostics]
-            self._registry[key] = replace(program, diagnostics=tuple(diagnostics))
+            self._registry[key] = program.with_appended_diagnostics(module_diagnostics)
 
     def apply_scope(self) -> None:
         """Apply this validator's configured scope to an already assembled registry.
@@ -234,7 +365,7 @@ class ProjectValidator:
                     file_name=_source_file_name(program),
                     key=key,
                 )
-                self._registry[key] = replace(program, diagnostics=(*program.diagnostics, *extra))
+                self._registry[key] = program.with_appended_diagnostics(extra)
             return
         for key in sorted(self._target_plan_keys):
             program = self._registry[key]
@@ -243,7 +374,7 @@ class ProjectValidator:
                 library=program.library,
                 file_name=_source_file_name(program),
             )
-            self._registry[key] = replace(program, diagnostics=(*program.diagnostics, *extra))
+            self._registry[key] = program.with_appended_diagnostics(extra)
         self.validate_invoked()
 
     def _reachable_from(self, key: str) -> frozenset[str]:
@@ -306,7 +437,7 @@ class ProjectValidator:
                 continue
             program = self._registry.get(owner)
             if program is not None:
-                datatypes.extend(unit_declarations(program.code)[0])
+                datatypes.extend(self._load_context.declarations_for(program.code)[0])
         moduletypes = tuple(
             definition for owner, definition in self._moduletype_resolver.selected_definitions(key) if owner != key
         )
@@ -319,46 +450,7 @@ class ProjectValidator:
         key: str,
     ) -> tuple[Callable[[DataType, bool], OwnerKey], RecordResolver]:
         """Owner-aware type-graph inputs for validating one unit."""
-        origin_keys: dict[tuple[str | None, str | None], str] = {}
-        for plan_key, program in self._registry.items():
-            file_name = program.code.origin_file
-            if file_name is None and program.source_path is not None:
-                file_name = program.source_path.name
-            library = program.library if program.library is not None else program.code.origin_lib
-            if file_name is not None:
-                origin_keys[(file_name, library)] = plan_key
-
-        def owner_of(datatype: DataType, local: bool) -> OwnerKey:
-            if local:
-                return ("unit", key, None)
-            mapped = origin_keys.get((datatype.origin_file, datatype.origin_lib))
-            if mapped is not None:
-                return ("unit", mapped, None)
-            return ("external", datatype.origin_file, datatype.origin_lib)
-
-        return owner_of, self._project_record_resolver
-
-    def _project_record_resolver(self, type_name: str, owner: OwnerKey) -> RecordDef | None:
-        """Resolve a record in the defining unit's ordered direct visibility."""
-        if owner[0] != "unit" or owner[1] is None:
-            return None
-        requester = owner[1]
-        selection = self._datatype_resolver.select(
-            requester,
-            type_name,
-            namespace=DefinitionNamespace.DATATYPE,
-        )
-        if not selection.found or selection.definition is None:
-            return None
-        selected_owner = selection.owner if selection.owner is not None else requester
-        owner_key: OwnerKey = ("unit", selected_owner, None)
-        cache_key = (owner_key, fold_identifier(type_name))
-        cached = self._record_defs_cache.get(cache_key)
-        if cached is not None:
-            return cached
-        record = make_record_def(selection.definition, owner_key)
-        self._record_defs_cache[cache_key] = record
-        return record
+        return _UnitOwnerOf(key, self._load_context), self._record_resolver
 
     def _validate_code(self, code: BasePicture, *, key: str) -> tuple[Diagnostic, ...]:
         visible_datatypes, visible_moduletypes = self._visible_definitions(key)
@@ -372,6 +464,9 @@ class ProjectValidator:
                 check_depth=False,
                 owner_of=owner_of,
                 record_resolver=record_resolver,
+                validation_context=self._load_context,
+                unit_key=key,
+                partial_unit_keys=self._partial_plan_keys,
             )
             if diagnostic.code not in _TYPE_REFERENCE_CODES
         )
@@ -426,7 +521,7 @@ class ProjectValidator:
         unit's own declarations are compared.
         """
         source_label = f"{library}/{file_name}"
-        local_datatypes, local_moduletypes = unit_declarations(basepicture)
+        local_datatypes, local_moduletypes = self._load_context.declarations_for(basepicture)
         moduletype_versions: dict[str, dict[int, set[str]]] = {}
         for moduletype in local_moduletypes:
             version = effective_datecode(moduletype.datecode)

@@ -345,6 +345,19 @@ comment opener in a position the grammar does not allow reaches the parser as
 a rejected `*)` is reported as the comment end rather than as the `*` that
 `MULTIPLY` matches on its own.
 
+Per-state lexers are deduplicated by their effective accepted-terminal set
+after ignore and always-accept filtering, so states that differ only in
+nonterminals or ignored names share one `BasicLexer`. Lexer validation and
+terminal-collision checks run once for the root and comment configurations.
+The root and comment scanners compile lazily on first use: each starts with
+one pattern per accepted terminal, which lets the active regex module reuse
+compiled terminal patterns across configurations, and promotes to the standard
+combined alternation after 256 match calls for long-lived processes. Scanner
+state is not persisted in the parser cache; the existing Lark cache key still
+covers the grammar fingerprint, lexer and other parser-kernel source files,
+Lark and regex versions, interpreter, package, start rule, positioning, and
+parser options.
+
 ### Comment roles
 
 Comments are not stripped. The grammar gives them roles:

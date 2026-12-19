@@ -16,7 +16,7 @@ into findings in the scope that encloses the container:
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from typing import TypeGuard
 
 from sattline_parser.grammar import constants as const
@@ -194,11 +194,7 @@ def _interact_object_tails(node: m.InteractObject) -> Iterator[tuple[object, str
 
 
 def _module_header_tails(header: m.ModuleHeader) -> Iterator[tuple[object, str]]:
-    coordinate_tails: list[Tail] = list(header.invoke_coord_tails)
-    if not coordinate_tails:
-        for group in header.coordinate_tails:
-            coordinate_tails.extend(group)
-    for tail in coordinate_tails:
+    for tail in header.invoke_coord_tails:
         yield tail, _COORDINATE
     arguments = header.arguments
     if arguments.enable is not None and arguments.enable.tail is not None:
@@ -241,7 +237,7 @@ def _iter_container_tails(
 def _check_coordinate_real(
     tail: SLExpression,
     scope: Scope,
-    records: dict[str, m.DataType],
+    records: Mapping[str, m.DataType],
     type_graph: TypeGraph,
     errors: list[Diagnostic],
 ) -> None:
@@ -283,7 +279,7 @@ def _expression_span(expr: SLExpression) -> SourceSpan | None:
 def _check_enable_condition(
     tail: SLExpression,
     scope: Scope,
-    records: dict[str, m.DataType],
+    records: Mapping[str, m.DataType],
     type_graph: TypeGraph,
     errors: list[Diagnostic],
 ) -> None:
@@ -388,7 +384,7 @@ def _module_def_may_have_tail(module_def: m.ModuleDef) -> bool:
 def check_annotation_tails(
     container: m.ModuleHeader | m.ModuleDef | m.GraphObject | m.InteractObject,
     scope: Scope,
-    records: dict[str, m.DataType],
+    records: Mapping[str, m.DataType],
     type_graph: TypeGraph,
     errors: list[Diagnostic],
 ) -> None:

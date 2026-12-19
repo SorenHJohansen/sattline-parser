@@ -1,0 +1,1 @@
+- **Project facts query.** Add the policy-free `query_facts` library projection and `sattline facts` command for storage inventory, semantic, journal, event, call-argument, and parameter-binding facts with shared resolution outcomes.

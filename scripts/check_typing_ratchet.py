@@ -65,6 +65,9 @@ ALLOWLIST: dict[str, dict[str, int]] = {
     "src/sattline_parser/models/_reflection.py": {
         "getattr": 1,  # dataclass field value read
     },
+    "src/sattline_parser/models/_schema.py": {
+        "cast": 3,  # canonical field map and public view adapters for mutable and optional views
+    },
     "src/sattline_parser/_json_types.py": {
         "cast": 4,  # runtime-checked list and dict shapes
     },

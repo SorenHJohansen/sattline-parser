@@ -13,7 +13,7 @@ declaration while the same source loads and parses from disk; see
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 
 from sattline_parser.builtins.records import BUILTIN_RECORD_SPECS
 from sattline_parser.grammar import constants as const
@@ -372,7 +372,7 @@ def check_sibling_submodules(submodules: list[Submodule], errors: list[Diagnosti
 
 def check_variable_declarations(
     variables: list[Variable],
-    records: dict[str, DataType],
+    records: Mapping[str, DataType],
     errors: list[Diagnostic],
     *,
     allow_unresolved_external_datatypes: bool = False,
@@ -393,7 +393,7 @@ def check_variable_declarations(
 
 
 def check_record_fields(
-    records: dict[str, DataType],
+    records: Mapping[str, DataType],
     errors: list[Diagnostic],
     *,
     owned_records: Sequence[DataType],
@@ -520,7 +520,7 @@ def _check_attribute_combination(variable: Variable, errors: list[Diagnostic]) -
 
 def _check_datatype_reference(
     variable: Variable,
-    records: dict[str, DataType],
+    records: Mapping[str, DataType],
     errors: list[Diagnostic],
     *,
     allow_unresolved_external_datatypes: bool = False,
