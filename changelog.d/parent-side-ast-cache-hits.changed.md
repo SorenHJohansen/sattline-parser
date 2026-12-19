@@ -1,0 +1,1 @@
+- **Parent-side AST cache hits.** Serve parallel AST cache hits in the parent before starting workers, send only miss plans to the pool, and keep counters, snapshots, debug replay, and fallbacks unchanged. An all-hit warm load with `workers > 1` starts no pool.
