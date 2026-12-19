@@ -498,7 +498,7 @@ wheel, and the top-level package does not re-export them. Import
 
 | Group | Names |
 | --- | --- |
-| Loading | `SattLineProject` (including `from_programs`, `load`, and `load_many`), `ProjectLoader`, `LoadedTarget`, `LoadMode`, `LoadValidation`, `FallbackPolicy`, `TargetLoadResult` |
+| Loading | `SattLineProject` (including `from_programs`, `load`, `load_many`, and `load_shallow`), `ProjectLoader`, `LoadedTarget`, `LoadedShallowTarget`, `ProjectResolution`, `ProjectUnresolvedFact`, `ShallowLoadResult`, `LoadMode`, `LoadValidation`, `FallbackPolicy`, `TargetLoadResult` |
 | Models | `SattLineProgram`, `DependencyGraph`, `ProgramFormat`, `SidecarState` |
 | Dependencies | `DependencyDeclarations`, `DependencyEntry`, `DependencyNameProblem`, `MAX_DEPENDENCY_NAME_BYTES`, `parse_dependency_text`, `read_dependency_declarations` |
 | Resolution | `DefinitionNamespace`, `DefinitionResolver`, `DefinitionSelection`, `SelectionStatus`, `moduletype_resolver`, `datatype_resolver`, `resolve_program_key`, `lookup_dependencies_from_programs`, `dependency_entries_from_programs`, `dependency_entries_from_pairs` |
@@ -515,8 +515,14 @@ wheel, and the top-level package does not re-export them. Import
 | Distribution | `DistributionData`, `DistributionTarget`, `DistributionTargetRole`, `DistributionVersionFamily`, `DistributionDownloadSetting`, `DistributionSystemKind`, `DistributionSection`, `DistributionSectionKind`, `DistributionGroup`, `DistributionScalar`, `DistributionFact`, `DistributionFactKind`, `DistributionMessage`, `DistributionParseError`, `MAX_DISTRIBUTION_COMPANION_BYTES`, `MAX_SYSTEM_NAME_BYTES`, `parse_distribution_file`, `parse_distribution_syntax`, `parse_distribution_text`, `resolve_distribution_companion_path` |
 | Caches | `FileLookupCache`, `FileASTCache`, `CacheInfo`, `CacheDisabledReason`, `LOOKUP_CACHE_VERSION`, `FILE_AST_CACHE_VERSION`, `DEFAULT_LOOKUP_CACHE_FLUSH_INTERVAL` |
 | Fact query | `FACT_FAMILIES`, `FactFamily`, `FactRow`, `FactQueryResult`, `FactQueryError`, `query_facts` |
+| Structural search | `StructuralPattern`, `StructuralMatch`, `StructuralSearchResult`, `SequenceLength`, `SequenceItems`, `PatternSyntaxError`, `StructuralSearchError`, `parse_structural_pattern`, `search_structural` |
+| Module contract | `ModuleContract`, `ContractFormal`, `ContractVariable`, `ContractMapping`, `ContractChildInstance`, `ContractCall`, `ContractCallArgument`, `ContractBinding`, `ContractUnresolved`, `ContractDirection`, `ContractAccessStatus`, `ContractQueryError`, `ContractOptionError`, `module_contract` |
 
 `query_facts(project, family, *, unit=None, module=None, name=None, instance=None, formal=None, unresolved_only=False, limit=None, budget=None)` projects one policy-free fact family from a loaded `SattLineProject` or `ProjectIndex`. `FactFamily` names `storage-inventory`, `semantic-facts`, `journal-facts`, `event-facts`, `call-arguments`, and `parameter-bindings`. Each `FactRow` carries common ownership and source fields, family-specific values, and a shared `ResolutionOutcome` when the fact has a resolution status. Unknown families, units, instances, or formals raise `FactQueryError`; valid no-match filters return an empty `FactQueryResult`.
+
+`module_contract(project, *, unit, module_path=None, instance_path=None, formal=None, budget=None)` summarizes one module definition or concrete expanded instance. The result contains formals and their access/direction evidence, declared variables, resolved/unresolved/extra mappings, child-instance effects mapped to caller storage, instance-aware calls, explicit unresolved facts, and expansion limits. `ContractQueryError` reports an unknown subject; `ContractOptionError` reports invalid selector combinations.
+
+`parse_structural_pattern(text)` parses a conservative JSON structural pattern with only `node` and `fields` keys. Supported field constraints are exact JSON scalars, nested node patterns, `{"length": N}`, and `{"items": [...]}`. Unsupported constructs raise `PatternSyntaxError`. `search_structural(project, pattern, *, unit=None, module=None, name=None, limit=None)` walks loaded ASTs through `walk` and returns `StructuralSearchResult` matches with ownership, source location, path, span, pattern evidence, and shared resolution outcomes where applicable. It never matches formatted source text.
 
 `DistributionData` keeps every section, repeated section, unknown section,
 version declaration, and owner declaration. It exposes `version`, `versions`,
@@ -529,6 +535,13 @@ missing case: `None` when no companion was found. `DistributionParseError` is a
 `ValueError` raised by the parser, not a `ProjectLoadError`; the loader wraps it
 in `ArtifactLoadError` or `DependencyParseError`. See
 [project.md](project.md#distribution-companion).
+
+`SattLineProject.load_shallow(roots, mode, target, ...)` returns a
+`ShallowLoadResult` with `complete=False`, `partial=True`, `resolution=SHALLOW`,
+the resolved subset, and `ProjectUnresolvedFact` rows for dependencies beyond
+the direct frontier. Each unresolved fact carries ownership, span, and a shared
+`ResolutionOutcome` with the `CLOSURE_GAP` reason. Normal `load` and `load_many`
+remain complete/all-or-nothing or per-target formal contracts.
 
 `SattLineProgram.dependency_declarations` is a `DependencyDeclarations` carrying
 every raw sidecar entry and the effective lookup order. Each `DependencyEntry`

@@ -23,6 +23,22 @@ from __future__ import annotations
 from sattline_parser.models.ast_model import GraphicsPayloadPosition, GraphicsPayloadPositionMap
 
 from .ast_cache import FILE_AST_CACHE_VERSION, FileASTCache
+from .contracts import (
+    ContractAccessStatus,
+    ContractBinding,
+    ContractCall,
+    ContractCallArgument,
+    ContractChildInstance,
+    ContractDirection,
+    ContractFormal,
+    ContractMapping,
+    ContractOptionError,
+    ContractQueryError,
+    ContractUnresolved,
+    ContractVariable,
+    ModuleContract,
+    module_contract,
+)
 from .dependencies import (
     MAX_DEPENDENCY_NAME_BYTES,
     DependencyDeclarations,
@@ -130,7 +146,13 @@ from .introspection import (
     SymbolKind,
     UnresolvedReason,
 )
-from .loader import LoadedTarget, ProjectLoader, read_dependency_declarations, read_dependency_names
+from .loader import (
+    LoadedShallowTarget,
+    LoadedTarget,
+    ProjectLoader,
+    read_dependency_declarations,
+    read_dependency_names,
+)
 from .lookup_cache import DEFAULT_LOOKUP_CACHE_FLUSH_INTERVAL, LOOKUP_CACHE_VERSION, FileLookupCache
 from .models import (
     GRAPHICS_SELECTOR_EDITOR_LIMIT,
@@ -196,6 +218,17 @@ from .resolution import (
     lookup_dependencies_from_programs,
     moduletype_resolver,
     resolve_program_key,
+)
+from .search import (
+    PatternSyntaxError,
+    SequenceItems,
+    SequenceLength,
+    StructuralMatch,
+    StructuralPattern,
+    StructuralSearchError,
+    StructuralSearchResult,
+    parse_structural_pattern,
+    search_structural,
 )
 from .semantic_facts import (
     EVENT_CONDITION_NAME_LIMIT_BYTES,
@@ -271,6 +304,7 @@ from .semantic_facts import (
     event_condition_name_fact,
     journal_tag_identity,
 )
+from .shallow import ProjectResolution, ProjectUnresolvedFact, ShallowLoadResult
 from .storage import (
     DEFAULT_STORAGE_BUDGET,
     ExpandedModuleInstance,
@@ -315,6 +349,18 @@ __all__ = [
     "CacheInfo",
     "CallArgumentFact",
     "CallKind",
+    "ContractAccessStatus",
+    "ContractBinding",
+    "ContractCall",
+    "ContractCallArgument",
+    "ContractChildInstance",
+    "ContractDirection",
+    "ContractFormal",
+    "ContractMapping",
+    "ContractOptionError",
+    "ContractQueryError",
+    "ContractUnresolved",
+    "ContractVariable",
     "CursorMark",
     "DefinitionNamespace",
     "DefinitionResolver",
@@ -449,7 +495,9 @@ __all__ = [
     "LoadDiagnosticKind",
     "LoadMode",
     "LoadValidation",
+    "LoadedShallowTarget",
     "LoadedTarget",
+    "ModuleContract",
     "ModuleInstantiationEdge",
     "ModuleInstantiationGraph",
     "ModuleInstantiationNode",
@@ -460,11 +508,14 @@ __all__ = [
     "ModuleTypeCycleError",
     "OrderedMergeEntry",
     "OrderedMergeView",
+    "PatternSyntaxError",
     "ProgramFormat",
     "ProjectIndex",
     "ProjectLoadError",
     "ProjectLoader",
     "ProjectLookup",
+    "ProjectResolution",
+    "ProjectUnresolvedFact",
     "ReferenceOrigin",
     "ResolvedAccess",
     "ResolvedCall",
@@ -479,6 +530,9 @@ __all__ = [
     "SemanticFacts",
     "SemanticRelationshipKind",
     "SemanticUnitContext",
+    "SequenceItems",
+    "SequenceLength",
+    "ShallowLoadResult",
     "SidecarState",
     "SourceIndex",
     "StorageBudget",
@@ -489,7 +543,11 @@ __all__ = [
     "StorageLocation",
     "StorageUnresolvedFact",
     "StorageUnresolvedReason",
+    "StructuralMatch",
+    "StructuralPattern",
     "StructuralProjectError",
+    "StructuralSearchError",
+    "StructuralSearchResult",
     "SymbolKind",
     "TargetLoadResult",
     "TargetView",
@@ -520,6 +578,7 @@ __all__ = [
     "invoked_moduletypes",
     "journal_tag_identity",
     "lookup_dependencies_from_programs",
+    "module_contract",
     "moduletype_resolver",
     "ordered_lookup_bases",
     "parse_dependency_text",
@@ -532,6 +591,7 @@ __all__ = [
     "parse_graphics_module_path",
     "parse_graphics_text",
     "parse_search_path",
+    "parse_structural_pattern",
     "preferred_extension",
     "query_facts",
     "read_dependency_declarations",
@@ -539,4 +599,5 @@ __all__ = [
     "resolve_distribution_companion_path",
     "resolve_graphics_companion_path",
     "resolve_program_key",
+    "search_structural",
 ]

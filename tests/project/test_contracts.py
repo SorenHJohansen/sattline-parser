@@ -1,0 +1,835 @@
+"""Policy-free per-module contract summaries."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from sattline_parser import parse_source_text
+from sattline_parser._json_types import JsonValue, validate_json
+from sattline_parser.outcomes import (
+    OutcomeKind,
+    OutcomeReason,
+    OutcomeStorage,
+    ResolutionOutcome,
+)
+from sattline_parser.project import (
+    AccessRole,
+    SattLineProgram,
+    SattLineProject,
+    StorageBudget,
+)
+from sattline_parser.project.contracts import (
+    ContractAccessStatus,
+    ContractChildInstance,
+    ContractDirection,
+    ContractFormal,
+    ContractOptionError,
+    ContractQueryError,
+    ContractSubjectKind,
+    ContractVariable,
+    ModuleContract,
+    _alias_paths,
+    _bool_text,
+    _mapping_source_text,
+    _require_definition,
+    _require_variable,
+    module_contract,
+)
+from sattline_parser.project.storage import StorageIdentity, StorageLocation
+from sattline_parser.semantics import (
+    MappingSourceKind,
+    ScopeDeclaration,
+    ScopeGraph,
+    ScopeMapping,
+    ScopePathResolution,
+)
+from sattline_parser.validation.mapping_storage import FieldPath
+
+from .._typing_support import invalid_value
+
+_MAIN_SOURCE = """\
+"Syntax version 2.23, date: 2026-06-19-12:00:00.000 N"
+"Original file date: ---"
+"Program date: 2026-06-19-12:00:00.000, name: Main"
+
+BasePicture Invocation
+   ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0
+    ) : MODULEDEFINITION DateCode_ 1
+TYPEDEFINITIONS
+   RecA = RECORD DateCode_ 1
+      Value: real OpSave;
+   ENDDEF (*RecA*);
+TYPEDEFINITIONS
+   ChildType = MODULEDEFINITION DateCode_ 1
+   MODULEPARAMETERS
+      Param: integer := 3;
+      Gain: integer;
+      OutOnly: integer;
+      Defaulted: integer := DEFAULT;
+      UnusedParam: integer;
+   LOCALVARIABLES
+      LocalCount: integer State := 0;
+      Alias: integer := 0;
+      GlobalInside: GLOBAL integer := 0;
+   ModuleDef
+   ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
+   ModuleCode
+   EQUATIONBLOCK ChildType COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :
+      Param = Param + Gain;
+      OutOnly = LocalCount;
+      LocalCount = Param;
+      Alias = LocalCount;
+      Abs(Gain);
+   ENDDEF (*ChildType*);
+LOCALVARIABLES
+   Shared: integer State := 0;
+   Fixed: integer Const := 5;
+   Sink: integer := 0;
+   OnlyField: integer := 0;
+   GlobalVal: GLOBAL integer := 0;
+   Unused: integer := 0;
+   Holder: RecA;
+   Ghost: NoSuchRecord;
+   ExprDefault: integer := DEFAULT;
+SUBMODULES
+   First Invocation ( 0.0 , 0.0 , 0.0 , 0.5 , 0.5 ) : ChildType (
+      Param => Shared,
+      Gain => Fixed,
+      OutOnly => Sink,
+      Extra => Sink,
+      Gain => Sink);
+   Unmapped Invocation ( 0.0 , 0.0 , 0.0 , 0.5 , 0.5 ) : ChildType (
+      Gain => Fixed);
+   Literal Invocation ( 0.0 , 0.0 , 0.0 , 0.5 , 0.5 ) : ChildType (
+      Param => 7,
+      Gain => Fixed);
+   NoSource Invocation ( 0.0 , 0.0 , 0.0 , 0.5 , 0.5 ) : ChildType (
+      Param => Shared,
+      Gain => MissingGlobal);
+   Broken Invocation ( 0.0 , 0.0 , 0.0 , 0.5 , 0.5 ) : MissingType (
+      Anything => Sink,
+      Anything => Shared);
+ModuleDef
+ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
+ModuleCode
+   EQUATIONBLOCK Main COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :
+      Sink = Abs(Shared + Fixed);
+      Sink = OnlyField.MissingField;
+ENDDEF (*BasePicture*);
+"""
+
+_NESTED_SOURCE = """\
+"Syntax version 2.23, date: 2026-06-19-12:00:00.000 N"
+"Original file date: ---"
+"Program date: 2026-06-19-12:00:00.000, name: Main"
+
+BasePicture Invocation
+   ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0
+    ) : MODULEDEFINITION DateCode_ 1
+TYPEDEFINITIONS
+   InnerType = MODULEDEFINITION DateCode_ 1
+   MODULEPARAMETERS
+      IP: integer;
+   ModuleDef
+   ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
+   ModuleCode
+   EQUATIONBLOCK InnerType COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :
+      IP = Abs(IP);
+   ENDDEF (*InnerType*);
+TYPEDEFINITIONS
+   Outer = MODULEDEFINITION DateCode_ 1
+   MODULEPARAMETERS
+      P: integer := 3;
+   LOCALVARIABLES
+      OL: integer := 0;
+   SUBMODULES
+      InnerFrame Invocation ( 0.1 , 0.1 , 0.0 , 0.3 , 0.3 ) : MODULEDEFINITION DateCode_ 2 (Frame_Module)
+      MODULEPARAMETERS
+         FP: integer;
+      LOCALVARIABLES
+         FL: integer := 0;
+      ModuleDef
+      ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
+      ModuleCode
+      EQUATIONBLOCK InnerFrame COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :
+         FL = FP;
+      ENDDEF (*InnerFrame*) (FP => P);
+      InnerInst Invocation ( 0.1 , 0.1 , 0.0 , 0.3 , 0.3 ) : InnerType ( IP => P );
+      Broken Invocation ( 0.1 , 0.1 , 0.0 , 0.3 , 0.3 ) : MissingType;
+   ModuleDef
+   ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
+   ModuleCode
+   EQUATIONBLOCK Outer COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :
+      OL = P;
+   ENDDEF (*Outer*);
+LOCALVARIABLES
+   Shared: integer State := 0;
+   Ghost: NoSuchRecord;
+SUBMODULES
+   OuterInst Invocation ( 0.0 , 0.0 , 0.0 , 0.5 , 0.5 ) : Outer ( P => Shared );
+   OtherInst Invocation ( 0.0 , 0.0 , 0.0 , 0.5 , 0.5 ) : InnerType ( IP => Shared );
+   RootFrame Invocation ( 0.0 , 0.0 , 0.0 , 0.5 , 0.5 ) : MODULEDEFINITION DateCode_ 3 (Frame_Module)
+   MODULEPARAMETERS
+      RFP: integer;
+   LOCALVARIABLES
+      RFL: integer := 0;
+   SUBMODULES
+      Nested Invocation ( 0.1 , 0.1 , 0.0 , 0.3 , 0.3 ) : MODULEDEFINITION DateCode_ 4
+      LOCALVARIABLES
+         NL: integer := 0;
+      ModuleDef
+      ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
+      ModuleCode
+      EQUATIONBLOCK Nested COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :
+         NL = 1;
+      ENDDEF (*Nested*);
+   TYPEDEFINITIONS
+      LocalType = MODULEDEFINITION DateCode_ 5
+      MODULEPARAMETERS
+         LP: integer;
+      ModuleDef
+      ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
+      ENDDEF (*LocalType*);
+   ModuleDef
+   ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
+   ModuleCode
+   EQUATIONBLOCK RootFrame COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :
+      RFL = RFP;
+   ENDDEF (*RootFrame*) (RFP => GLOBAL Shared);
+ModuleDef
+ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
+ModuleCode
+   EQUATIONBLOCK Main COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :
+      Shared = Abs(Shared);
+ENDDEF (*BasePicture*);
+"""
+
+_DUPLICATE_SOURCE = """\
+"Syntax version 2.23, date: 2026-06-19-12:00:00.000 N"
+"Original file date: ---"
+"Program date: 2026-06-19-12:00:00.000, name: Main"
+
+BasePicture Invocation
+   ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0
+    ) : MODULEDEFINITION DateCode_ 1
+TYPEDEFINITIONS
+   RecA = RECORD DateCode_ 1
+      V: integer;
+   ENDDEF (*RecA*);
+SUBMODULES
+   FrameA Invocation ( 0.1 , 0.1 , 0.0 , 0.3 , 0.3 ) : MODULEDEFINITION DateCode_ 2 (Frame_Module)
+   ModuleDef
+   ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
+   ENDDEF (*FrameA*);
+   FrameA Invocation ( 0.2 , 0.2 , 0.0 , 0.3 , 0.3 ) : MODULEDEFINITION DateCode_ 3 (Frame_Module)
+   ModuleDef
+   ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
+   ENDDEF (*FrameA*);
+ModuleDef
+ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
+ENDDEF (*BasePicture*);
+"""
+
+_FORBIDDEN_KEYS = {"severity", "rule", "finding", "verdict"}
+
+
+def _project(source: str = _MAIN_SOURCE) -> SattLineProject:
+    return SattLineProject.from_programs(
+        {"Main": SattLineProgram(name="Main", code=parse_source_text(source, log_failures=False))}
+    )
+
+
+def _json_keys(value: JsonValue) -> set[str]:
+    keys: set[str] = set()
+    if isinstance(value, dict):
+        for key, item in value.items():
+            keys.add(key)
+            keys |= _json_keys(item)
+    elif isinstance(value, list):
+        for item in value:
+            keys |= _json_keys(item)
+    return keys
+
+
+def _contract_keys(value: object) -> set[str]:
+    return _json_keys(validate_json(value))
+
+
+def _formal(contract: ModuleContract, name: str) -> ContractFormal:
+    return next(item for item in contract.formals if item.name == name)
+
+
+def _variable(contract: ModuleContract, name: str) -> ContractVariable:
+    return next(item for item in contract.variables if item.name == name)
+
+
+def _child(contract: ModuleContract, name: str) -> ContractChildInstance:
+    return next(item for item in contract.children if item.name == name)
+
+
+def _assert_root_variables(contract: ModuleContract) -> None:
+    shared = _variable(contract, "Shared")
+    assert shared.access is ContractAccessStatus.READ
+    assert shared.state is True
+    assert shared.const is False
+    assert shared.modifiers == ("state",)
+    assert shared.initializer == 0
+    assert shared.has_default is True
+    fixed = _variable(contract, "Fixed")
+    assert fixed.const is True
+    assert fixed.modifiers == ("const",)
+    assert fixed.access is ContractAccessStatus.READ
+    assert _variable(contract, "Sink").access is ContractAccessStatus.READ_WRITE
+    assert _variable(contract, "OnlyField").access is ContractAccessStatus.UNPROVEN
+    global_value = _variable(contract, "GlobalVal")
+    assert global_value.is_global is True
+    assert global_value.modifiers == ("global",)
+    assert global_value.access is ContractAccessStatus.NO_EVIDENCE
+    assert _variable(contract, "Unused").access is ContractAccessStatus.NO_EVIDENCE
+    assert _variable(contract, "Holder").record_shape == "declared"
+    assert _variable(contract, "Ghost").record_shape is None
+    expr_default = _variable(contract, "ExprDefault")
+    assert expr_default.initializer is None
+    assert expr_default.has_default is True
+
+
+def test_root_definition_variables_children_unresolved_and_no_policy_fields() -> None:
+    project = _project()
+    contract = module_contract(project, unit="Main")
+    assert contract.subject_kind is ContractSubjectKind.DEFINITION
+    assert contract.subject_name == "Main"
+    assert contract.unit == "MAIN"
+    assert contract.program == "Main"
+    assert contract.module_path == ("Main",)
+    assert contract.scope_path == ("Main",)
+    assert contract.instance_path is None
+    assert contract.module_kind == "base_picture"
+    assert contract.definition_key is not None
+    assert contract.outcome.kind is OutcomeKind.RESOLVED
+    assert contract.formals == ()
+    assert contract.mappings == ()
+    assert contract.budget_exhausted is False
+    _assert_root_variables(contract)
+
+    first = _child(contract, "First")
+    assert first.kind == "instance"
+    assert first.moduletype_name == "ChildType"
+    assert first.outcome.kind is OutcomeKind.RESOLVED
+    assert first.bindings == ()
+    assert first.calls == ()
+    broken = _child(contract, "Broken")
+    assert broken.outcome.kind is OutcomeKind.UNRESOLVED
+    assert broken.outcome.reason is OutcomeReason.NO_SELECTED_OWNER
+
+    unresolved = {(item.kind, item.path): item for item in contract.unresolved}
+    assert ("field", ("Main", "Ghost")) in unresolved
+    assert unresolved[("field", ("Main", "Ghost"))].outcome.reason is OutcomeReason.UNKNOWN_DATATYPE
+    module_gap = unresolved[("module-instance", ("Main", "Broken"))]
+    assert module_gap.outcome.kind is OutcomeKind.UNRESOLVED
+    assert module_gap.outcome.reason is OutcomeReason.UNKNOWN_MODULE_TYPE
+    assert _contract_keys(contract.to_json()).isdisjoint(_FORBIDDEN_KEYS)
+    assert contract.to_json()["subject_kind"] == "definition"
+    assert "variable Shared" in contract.to_text()
+    assert "budget_exhausted=False" in contract.to_text()
+
+
+def test_moduletype_definition_formals_directions_defaults_and_unproven_bindings() -> None:
+    project = _project()
+    contract = module_contract(project, unit="Main", module_path="Main/TypeDef:ChildType")
+    assert contract.subject_kind is ContractSubjectKind.DEFINITION
+    assert contract.module_path == ("Main", "TypeDef:ChildType")
+    assert contract.scope_path == ("ChildType",)
+    assert contract.moduletype_name == "ChildType"
+    assert contract.moduletype_owner == "MAIN"
+    assert contract.mappings == ()
+    assert [item.name for item in contract.formals] == [
+        "Param",
+        "Gain",
+        "OutOnly",
+        "Defaulted",
+        "UnusedParam",
+    ]
+    param = _formal(contract, "Param")
+    assert param.datatype == "integer"
+    assert param.direction is ContractDirection.INOUT
+    assert param.access is ContractAccessStatus.READ_WRITE
+    assert param.initializer == 3
+    assert param.has_default is True
+    assert param.span is not None
+    assert param.owner == "MAIN"
+    assert param.definition_key is not None
+    assert param.record_shape is None
+    assert param.binding.kind is OutcomeKind.UNPROVEN
+    assert param.binding.reason is OutcomeReason.PARAMETER_UNRESOLVED
+    assert param.binding.detail == "formal is not bound until an instance exists"
+    assert _formal(contract, "Gain").direction is ContractDirection.INPUT
+    assert _formal(contract, "OutOnly").direction is ContractDirection.OUTPUT
+    assert _formal(contract, "OutOnly").access is ContractAccessStatus.WRITE
+    assert _formal(contract, "Defaulted").direction is ContractDirection.UNPROVEN
+    assert _formal(contract, "Defaulted").has_default is True
+    assert _formal(contract, "UnusedParam").access is ContractAccessStatus.NO_EVIDENCE
+
+    assert [item.name for item in contract.variables] == ["LocalCount", "Alias", "GlobalInside"]
+    local = _variable(contract, "LocalCount")
+    assert local.access is ContractAccessStatus.READ_WRITE
+    assert local.state is True
+    assert local.modifiers == ("state",)
+    assert _variable(contract, "Alias").access is ContractAccessStatus.WRITE
+    assert _variable(contract, "GlobalInside").is_global is True
+
+    by_scope_path = module_contract(project, unit="Main", module_path="ChildType")
+    assert by_scope_path.module_path == contract.module_path
+    assert by_scope_path.to_json() == contract.to_json()
+
+
+def test_concrete_instance_mappings_and_aliases() -> None:
+    project = _project()
+    first = module_contract(project, unit="Main", instance_path="Main/First")
+    assert first.subject_kind is ContractSubjectKind.INSTANCE
+    assert first.subject_name == "First"
+    assert first.instance_path == ("Main", "First")
+    assert first.module_path == ("Main", "TypeDef:ChildType")
+    assert first.scope_path == ("ChildType",)
+    assert first.module_kind == "module_type_instance"
+    assert first.moduletype_name == "ChildType"
+    assert first.definition_key is not None
+    assert first.outcome.kind is OutcomeKind.RESOLVED
+
+    param = _formal(first, "Param")
+    assert param.binding.kind is OutcomeKind.INHERITED
+    assert _formal(first, "Gain").direction is ContractDirection.INPUT
+    assert _formal(first, "Gain").binding.kind is OutcomeKind.INHERITED
+    assert _formal(first, "OutOnly").direction is ContractDirection.OUTPUT
+    for missing in ("Defaulted", "UnusedParam"):
+        binding = _formal(first, missing).binding
+        assert binding.kind is OutcomeKind.UNRESOLVED
+        assert binding.reason is OutcomeReason.SOURCE_MISSING
+        assert binding.detail == "formal has no selected parameter mapping"
+    assert [item.name for item in first.variables] == ["LocalCount", "Alias", "GlobalInside"]
+
+    assert [item.target_name for item in first.mappings] == [
+        "Param",
+        "Gain",
+        "OutOnly",
+        "Extra",
+        "Gain",
+    ]
+    assert [item.selected for item in first.mappings] == [True, True, True, False, False]
+    assert [item.extra for item in first.mappings] == [False, False, False, True, False]
+    assert [item.formal_name for item in first.mappings] == [
+        "Param",
+        "Gain",
+        "OutOnly",
+        None,
+        "Gain",
+    ]
+    extra = first.mappings[3]
+    assert extra.outcome.kind is OutcomeKind.UNRESOLVED
+    assert extra.outcome.reason is OutcomeReason.MAPPING_INACTIVE
+    assert extra.source_storage is None
+    duplicate = first.mappings[4]
+    assert duplicate.outcome.reason is OutcomeReason.MAPPING_INACTIVE
+    selected_param = first.mappings[0]
+    assert selected_param.source_kind is MappingSourceKind.VARIABLE
+    assert selected_param.source_path == ("Shared",)
+    assert selected_param.outcome.kind is OutcomeKind.INHERITED
+    assert selected_param.source_storage is not None
+    assert selected_param.source_storage.segments == ("SHARED",)
+    assert ("Main", "First", "Param") in selected_param.alias_paths
+
+
+def test_child_instance_effects_mapped_to_callers() -> None:
+    project = _project()
+    index = project.index
+    root_instance = module_contract(project, unit="Main", instance_path="Main")
+    assert root_instance.subject_kind is ContractSubjectKind.INSTANCE
+    assert root_instance.module_path == ("Main",)
+    assert root_instance.instance_path == ("Main",)
+    assert root_instance.scope_path == ("Main",)
+    child = _child(root_instance, "First")
+    assert child.moduletype_name == "ChildType"
+    assert child.moduletype_owner == "main"
+    assert [binding.formal_name for binding in child.bindings] == ["Param", "Gain", "OutOnly"]
+    gain_binding = child.bindings[1]
+    assert gain_binding.source_text == "Fixed"
+    assert gain_binding.source_storage is not None
+    assert gain_binding.source_storage.segments == ("FIXED",)
+    assert ("Main", "First", "Gain") in gain_binding.alias_paths
+    assert gain_binding.outcome.kind is OutcomeKind.INHERITED
+    assert len(child.calls) == 1
+    call = child.calls[0]
+    assert call.name == "Abs"
+    assert call.target == "abs"
+    assert call.call_kind == "function"
+    assert call.outcome.kind is OutcomeKind.RESOLVED
+    assert call.instance_path == ("Main", "First")
+    assert call.module_path == ("Main", "First")
+    assert len(call.arguments) == 1
+    argument = call.arguments[0]
+    assert argument.position == 1
+    assert argument.kind == "variable"
+    assert argument.text == "Gain"
+    assert argument.datatype == "integer"
+    assert argument.direction == "in"
+    assert argument.reference_key == index.definitions_of("Fixed")[0].key
+    broken = _child(root_instance, "Broken")
+    assert broken.outcome.kind is OutcomeKind.UNRESOLVED
+    assert broken.outcome.reason is OutcomeReason.UNKNOWN_MODULE_TYPE
+    rendered = root_instance.to_text()
+    assert "  binding Param Shared" in rendered
+    assert "  call Abs target=abs" in rendered
+    assert _contract_keys(root_instance.to_json()).isdisjoint(_FORBIDDEN_KEYS)
+
+
+def test_mapping_resolution_cases_literal_unmapped_unresolved_and_broken() -> None:
+    project = _project()
+    unmapped = module_contract(project, unit="Main", instance_path="Main/Unmapped")
+    assert [item.target_name for item in unmapped.mappings] == ["Gain"]
+    unmapped_param = _formal(unmapped, "Param")
+    assert unmapped_param.binding.kind is OutcomeKind.UNRESOLVED
+    assert unmapped_param.binding.reason is OutcomeReason.SOURCE_MISSING
+    assert _formal(unmapped, "Gain").binding.kind is OutcomeKind.INHERITED
+    assert _formal(unmapped, "OutOnly").binding.reason is OutcomeReason.SOURCE_MISSING
+
+    literal = module_contract(project, unit="Main", instance_path="Main/Literal")
+    literal_mapping = literal.mappings[0]
+    assert literal_mapping.target_name == "Param"
+    assert literal_mapping.source_kind is MappingSourceKind.LITERAL
+    assert literal_mapping.source_literal == 7
+    assert literal_mapping.literal_value == 7
+    assert literal_mapping.outcome.kind is OutcomeKind.RESOLVED
+    assert literal_mapping.source_storage is None
+    assert literal_mapping.alias_paths == ()
+    assert _formal(literal, "Param").binding.kind is OutcomeKind.RESOLVED
+
+    no_source = module_contract(project, unit="Main", instance_path="Main/NoSource")
+    bad_mapping = next(item for item in no_source.mappings if item.target_name == "Gain")
+    assert bad_mapping.outcome.kind is OutcomeKind.UNRESOLVED
+    assert bad_mapping.outcome.reason is OutcomeReason.SOURCE_UNRESOLVED
+    assert bad_mapping.source_storage is None
+    assert _formal(no_source, "Gain").binding.kind is OutcomeKind.UNRESOLVED
+    unresolved_paths = {(item.kind, item.path) for item in no_source.unresolved}
+    assert ("parameter", ("Main", "NoSource", "Gain")) in unresolved_paths
+    assert ("variable", ("Main", "NoSource", "Gain")) in unresolved_paths
+
+    broken = module_contract(project, unit="Main", instance_path="Main/Broken")
+    assert broken.outcome.kind is OutcomeKind.UNRESOLVED
+    assert broken.outcome.reason is OutcomeReason.UNKNOWN_MODULE_TYPE
+    assert broken.formals == ()
+    assert broken.variables == ()
+    assert [(item.target_name, item.selected, item.extra, item.formals_known) for item in broken.mappings] == [
+        ("Anything", True, False, False),
+        ("Anything", False, False, False),
+    ]
+    assert broken.mappings[0].outcome.kind is OutcomeKind.UNPROVEN
+    assert broken.mappings[0].outcome.reason is OutcomeReason.FORMALS_UNKNOWN
+    assert broken.mappings[1].outcome.kind is OutcomeKind.UNRESOLVED
+    assert broken.mappings[1].outcome.reason is OutcomeReason.MAPPING_INACTIVE
+    assert any(item.kind == "module-instance" for item in broken.unresolved)
+
+
+def test_formal_filter_errors_project_forms_and_selectors() -> None:
+    project = _project()
+    index = project.index
+    first_filtered = module_contract(project, unit="Main", instance_path="Main/First", formal="param")
+    assert [item.name for item in first_filtered.formals] == ["Param"]
+    assert [item.target_name for item in first_filtered.mappings] == ["Param"]
+    assert "Param" in first_filtered.to_text()
+
+    via_index = module_contract(index, unit="Main")
+    assert via_index.to_json() == module_contract(project, unit="Main").to_json()
+    via_sequence = module_contract(
+        project,
+        unit="Main",
+        module_path=("Main", "TypeDef:ChildType"),
+    )
+    assert via_sequence.module_path == ("Main", "TypeDef:ChildType")
+
+    with pytest.raises(ContractQueryError, match="not declared"):
+        module_contract(project, unit="Main", instance_path="Main/First", formal="Missing")
+    with pytest.raises(ContractQueryError, match="not in the loaded graph"):
+        module_contract(project, unit="MissingUnit")
+    with pytest.raises(ContractQueryError, match="not in the loaded project"):
+        module_contract(project, unit="Main", module_path="Main/Missing")
+    with pytest.raises(ContractQueryError, match="not in the loaded project"):
+        module_contract(project, unit="Main", module_path="Main/First")
+    with pytest.raises(ContractQueryError, match="not in the loaded project"):
+        module_contract(project, unit="Main", module_path="Main/TypeDef:RecA")
+    with pytest.raises(ContractQueryError, match="not in the loaded project"):
+        module_contract(project, unit="Main", instance_path="Main/Missing")
+    with pytest.raises(ContractOptionError, match="cannot be combined"):
+        module_contract(project, unit="Main", module_path="Main", instance_path="Main")
+    with pytest.raises(ContractOptionError, match="requires a path"):
+        module_contract(project, unit="Main", module_path="")
+    with pytest.raises(ContractOptionError, match="requires a path"):
+        module_contract(project, unit="Main", instance_path=())
+    with pytest.raises(TypeError, match="expected SattLineProject or ProjectIndex"):
+        module_contract(invalid_value("not a project"), unit="Main")
+
+
+def test_budget_exhaustion_is_explicit_and_completed_queries_have_unresolved_rows() -> None:
+    project = _project()
+    budget = StorageBudget(max_instances=1)
+    root_instance = module_contract(project, unit="Main", instance_path="Main", budget=budget)
+    assert root_instance.budget_exhausted is True
+    assert root_instance.children == ()
+    limit = next(item for item in root_instance.unresolved if item.kind == "instances")
+    assert limit.outcome.kind is OutcomeKind.UNRESOLVED
+    assert limit.outcome.reason is OutcomeReason.BUDGET_LIMIT
+    assert limit.detail is not None and "exceeds 1" in limit.detail
+    assert root_instance.to_json()["budget_exhausted"] is True
+
+    root_definition = module_contract(project, unit="Main", budget=budget)
+    assert root_definition.budget_exhausted is True
+    assert any(item.outcome.reason is OutcomeReason.BUDGET_LIMIT for item in root_definition.unresolved)
+
+    child_definition = module_contract(
+        project,
+        unit="Main",
+        module_path="Main/TypeDef:ChildType",
+        budget=budget,
+    )
+    assert child_definition.budget_exhausted is True
+    assert any(item.outcome.reason is OutcomeReason.BUDGET_LIMIT for item in child_definition.unresolved)
+
+
+def test_nested_modules_frames_and_mappings() -> None:
+    project = _project(_NESTED_SOURCE)
+    root_frame = module_contract(project, unit="Main", module_path="Main/RootFrame")
+    assert root_frame.module_path == ("Main", "RootFrame")
+    assert root_frame.scope_path == ("Main", "RootFrame")
+    assert root_frame.mappings[0].source_kind is MappingSourceKind.GLOBAL
+    assert root_frame.mappings[0].source_text == "GLOBAL Shared"
+    assert root_frame.mappings[0].outcome.kind is OutcomeKind.INHERITED
+    assert root_frame.mappings[0].source_storage is not None
+    assert root_frame.mappings[0].source_storage.segments == ("SHARED",)
+    assert [child.name for child in root_frame.children] == ["Nested"]
+    assert root_frame.children[0].kind == "module"
+
+    nested = module_contract(project, unit="Main", module_path="Main/RootFrame/Nested")
+    assert nested.module_kind == "single_module"
+    assert _variable(nested, "NL").access is ContractAccessStatus.WRITE
+    nested_instance = module_contract(project, unit="Main", instance_path="Main/RootFrame/Nested")
+    assert nested_instance.subject_kind is ContractSubjectKind.INSTANCE
+    assert nested_instance.instance_path == ("Main", "RootFrame", "Nested")
+    assert _variable(nested_instance, "NL").access is ContractAccessStatus.WRITE
+
+    root_frame_instance = module_contract(project, unit="Main", instance_path="Main/RootFrame")
+    assert _formal(root_frame_instance, "RFP").binding.kind is OutcomeKind.INHERITED
+    assert root_frame_instance.mappings[0].source_text == "GLOBAL Shared"
+
+    outer_definition = module_contract(project, unit="Main", module_path="Main/TypeDef:Outer")
+    assert [child.name for child in outer_definition.children] == [
+        "InnerFrame",
+        "InnerInst",
+        "Broken",
+    ]
+    assert any(
+        item.path == ("Main", "OuterInst", "Broken") and item.outcome.reason is OutcomeReason.UNKNOWN_MODULE_TYPE
+        for item in outer_definition.unresolved
+    )
+
+    outer_instance = module_contract(project, unit="Main", instance_path="Main/OuterInst")
+    assert _formal(outer_instance, "P").binding.kind is OutcomeKind.INHERITED
+    inner_frame = _child(outer_instance, "InnerFrame")
+    assert inner_frame.bindings[0].formal_name == "FP"
+    assert inner_frame.bindings[0].source_storage is not None
+    assert inner_frame.bindings[0].source_storage.segments == ("SHARED",)
+    assert ("Main", "OuterInst", "InnerFrame", "FP") in inner_frame.bindings[0].alias_paths
+    inner_type = _child(outer_instance, "InnerInst")
+    assert inner_type.moduletype_name == "InnerType"
+    assert inner_type.calls[0].name == "Abs"
+    assert _child(outer_instance, "Broken").outcome.reason is OutcomeReason.UNKNOWN_MODULE_TYPE
+
+
+def test_nested_moduletype_fallback_filter_and_definition() -> None:
+    project = _project(_NESTED_SOURCE)
+    outer_filtered = module_contract(
+        project,
+        unit="Main",
+        instance_path="Main/OuterInst",
+        formal="P",
+    )
+    assert [item.name for item in outer_filtered.formals] == ["P"]
+    assert [item.target_name for item in outer_filtered.mappings] == ["P"]
+    assert all(child.bindings == () for child in outer_filtered.children)
+
+    nested_definition = module_contract(
+        project,
+        unit="Main",
+        module_path="Main/TypeDef:Outer/InnerFrame",
+    )
+    assert _formal(nested_definition, "FP").direction is ContractDirection.UNPROVEN
+    assert nested_definition.mappings[0].source_text == "P"
+    assert all(item.path != ("Main", "Ghost") for item in nested_definition.unresolved)
+
+    nested_frame_instance = module_contract(
+        project,
+        unit="Main",
+        instance_path="Main/OuterInst/InnerFrame",
+    )
+    assert nested_frame_instance.module_path == ("Main", "TypeDef:Outer", "InnerFrame")
+    assert nested_frame_instance.mappings[0].source_storage is not None
+    assert nested_frame_instance.mappings[0].source_storage.segments == ("SHARED",)
+
+    nested_inner_instance = module_contract(
+        project,
+        unit="Main",
+        instance_path="Main/OuterInst/InnerInst",
+    )
+    assert nested_inner_instance.module_path == ("Main", "TypeDef:InnerType")
+    assert _formal(nested_inner_instance, "IP").direction is ContractDirection.INOUT
+    assert _formal(nested_inner_instance, "IP").binding.kind is OutcomeKind.INHERITED
+
+    nested_broken = module_contract(
+        project,
+        unit="Main",
+        instance_path="Main/OuterInst/Broken",
+    )
+    assert nested_broken.outcome.kind is OutcomeKind.UNRESOLVED
+    assert nested_broken.outcome.reason is OutcomeReason.UNKNOWN_MODULE_TYPE
+    assert any(item.kind == "module-instance" for item in nested_broken.unresolved)
+
+    local_type = module_contract(
+        project,
+        unit="Main",
+        module_path="Main/RootFrame/TypeDef:LocalType",
+    )
+    assert _formal(local_type, "LP").direction is ContractDirection.UNPROVEN
+
+
+def test_duplicate_sibling_instance_without_scope_is_a_query_error() -> None:
+    project = _project(_DUPLICATE_SOURCE)
+    assert module_contract(project, unit="Main", instance_path="Main/FrameA").subject_name == "FrameA"
+    with pytest.raises(ContractQueryError, match="has no lexical scope"):
+        module_contract(project, unit="Main", instance_path="Main/FrameA#2")
+
+
+def test_scope_missing_guards_raise_query_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    project = _project()
+    nested = _project(_NESTED_SOURCE)
+    original = ScopeGraph.scope_at
+
+    def patch_missing(target: tuple[str, ...]) -> None:
+        def scope_at(self: ScopeGraph, path: tuple[str, ...] | str) -> ScopePathResolution:
+            segments = (path,) if isinstance(path, str) else tuple(path)
+            if segments == target:
+                outcome = ResolutionOutcome(kind=OutcomeKind.UNRESOLVED, reason=OutcomeReason.SCOPE_MISSING)
+                return ScopePathResolution(outcome=outcome)
+            return original(self, path)
+
+        monkeypatch.setattr(ScopeGraph, "scope_at", scope_at)
+
+    patch_missing(("ChildType",))
+    with pytest.raises(ContractQueryError, match="has no lexical scope"):
+        module_contract(project, unit="Main", module_path="Main/TypeDef:ChildType")
+
+    patch_missing(("ChildType",))
+    with pytest.raises(ContractQueryError, match="module type 'ChildType' has no lexical scope"):
+        module_contract(project, unit="Main", instance_path="Main/First")
+
+    patch_missing(("Outer", "InnerFrame"))
+    with pytest.raises(ContractQueryError, match="has no lexical scope"):
+        module_contract(nested, unit="Main", instance_path="Main/OuterInst/InnerFrame")
+
+    patch_missing(("InnerType",))
+    with pytest.raises(ContractQueryError, match="module type 'InnerType' has no lexical scope"):
+        module_contract(nested, unit="Main", instance_path="Main/OuterInst/InnerInst")
+
+
+def test_private_contract_helpers_cover_empty_sources_and_duplicate_aliases() -> None:
+    def mapping_scope(
+        *,
+        source_kind: MappingSourceKind = MappingSourceKind.VARIABLE,
+        source_path: tuple[str, ...] = ("A",),
+        source_literal: int | None = None,
+    ) -> ScopeMapping:
+        return ScopeMapping(
+            target_name="Target",
+            target_key="MAIN:Target",
+            target_declaration=None,
+            target_datatype=None,
+            occurrence_index=1,
+            source_kind=source_kind,
+            source_path=source_path,
+            source_literal=source_literal,
+            declaring_module="Main",
+            caller_module="Main",
+            field_offset=(),
+            selected=True,
+            is_duration=False,
+            formals_known=True,
+        )
+
+    assert _mapping_source_text(mapping_scope(source_kind=MappingSourceKind.LITERAL, source_literal=7)) == "7"
+    assert _mapping_source_text(mapping_scope(source_kind=MappingSourceKind.LITERAL, source_literal=None)) is None
+    assert _mapping_source_text(mapping_scope(source_path=())) is None
+    assert _mapping_source_text(mapping_scope(source_kind=MappingSourceKind.GLOBAL)) == "GLOBAL A"
+    assert _mapping_source_text(mapping_scope()) == "A"
+
+    def location(
+        module_path: tuple[str, ...],
+        segments: tuple[str, ...],
+        aliases: tuple[tuple[str, ...], ...],
+    ) -> StorageLocation:
+        storage = StorageIdentity(
+            owner="MAIN",
+            module_path=module_path,
+            folded_segments=segments,
+            field_offset=FieldPath(),
+        )
+        return StorageLocation(
+            unit="MAIN",
+            program="Main",
+            library=None,
+            storage=storage,
+            qualified_path=(*module_path, *segments),
+            module_path=module_path,
+            variable_path=segments,
+            field_path=(),
+            datatype="integer",
+            modifiers=(),
+            const=False,
+            state=None,
+            definition_key=None,
+            alias_paths=aliases,
+        )
+
+    source = OutcomeStorage(owner="MAIN", module_path=("Main",), segments=("A",))
+    locations = (
+        location(("Other",), ("A",), (("Other", "Alias"),)),
+        location(("Main",), ("B",), (("Main", "Wrong"),)),
+        location(("Main",), ("A", "F"), (("Main", "Alias1"), ("Main", "Alias1"), ("Main", "Alias2"))),
+    )
+    assert _alias_paths(source, locations) == (("Main", "Alias1"), ("Main", "Alias2"))
+    assert _alias_paths(None, locations) == ()
+    assert _bool_text(None) == "unknown"
+    with pytest.raises(ContractQueryError, match="missing from the project index"):
+        _require_definition(_project().index, None)
+    with pytest.raises(ContractQueryError, match="missing from the project index"):
+        _require_definition(_project().index, "absent-key")
+    declaration = ScopeDeclaration(
+        name="Missing",
+        datatype="integer",
+        state=None,
+        const=None,
+        modifiers=(),
+        parameter=True,
+        generated=False,
+    )
+    with pytest.raises(ContractQueryError, match="no source variable"):
+        _require_variable(declaration)
+
+
+def test_contract_module_source_is_lightweight_and_reuses_public_surfaces() -> None:
+    project = _project()
+    index = project.index
+    contract = module_contract(project, unit="Main", instance_path="Main/First")
+    assert "Param" in contract.to_text()
+    assert isinstance(contract.to_text(), str)
+    assert index.definitions_for("Main")
+    assert index.references_for("Main")
+    assert any(access.role is AccessRole.MAPPING_TARGET for access in index.accesses_for("Main"))
+    assert Path(__file__).exists()
