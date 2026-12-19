@@ -21,16 +21,25 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Iterator, Mapping
-from typing import TYPE_CHECKING, TypeGuard, overload
+from typing import TYPE_CHECKING, ClassVar, TypeGuard, overload
 
 from ._reflection import dataclass_field_items, dataclass_field_values, is_dataclass_instance, is_immutable_leaf
+from ._schema import FrozenPublicValue, public_state, restore_state
 
 if TYPE_CHECKING:
     from .ast_model import FloatLiteral, IntLiteral
 
-__all__ = ["FrozenMapping", "FrozenNode", "copy_frozen_ast", "freeze_ast"]
+__all__ = ["CanonicalFrozenNode", "FrozenMapping", "FrozenNode", "copy_frozen_ast", "freeze_ast"]
 
 _SCALAR_TYPES: frozenset[type] = frozenset({str, int, float, bool, type(None)})
+
+
+def _frozen_flag(value: object) -> bool:
+    """Slot-safe read of the ``FrozenNode`` lock flag."""
+    try:
+        return bool(object.__getattribute__(value, "_frozen"))
+    except AttributeError:
+        return False
 
 
 def _is_object_dict(value: object) -> TypeGuard[dict[object, object]]:
@@ -119,18 +128,44 @@ class FrozenNode:
     """Mixin that rejects attribute mutation after :func:`freeze_ast` runs.
 
     The lock is an instance flag rather than a dataclass field, so it does not
-    participate in equality, serialization, or field-coverage tests.
+    participate in equality, serialization, or field-coverage tests. It is a
+    slot declared by the mixin, and every read uses a slot-safe probe so an
+    uninitialised flag reads as not frozen.
     """
 
+    __slots__ = ("_frozen",)
+    __dataclass_fields__: ClassVar[dict[str, dataclasses.Field[object]]]
+
     def __setattr__(self, name: str, value: object) -> None:
-        if self.__dict__.get("_frozen", False):
+        if _frozen_flag(self):
             raise dataclasses.FrozenInstanceError(f"cannot assign to field {name!r} on a frozen AST node")
         object.__setattr__(self, name, value)
 
     def __delattr__(self, name: str) -> None:
-        if self.__dict__.get("_frozen", False):
+        if _frozen_flag(self):
             raise dataclasses.FrozenInstanceError(f"cannot delete field {name!r} on a frozen AST node")
         object.__delattr__(self, name)
+
+    def _is_frozen(self) -> bool:
+        """Whether this node has been locked by :func:`freeze_ast`."""
+        return _frozen_flag(self)
+
+
+class CanonicalFrozenNode(FrozenNode, FrozenPublicValue):
+    """A mutable node with canonical slots and an installed public field view.
+
+    Equality and repr come from the public view; pickling and copying carry the
+    canonical slots only, so private caches never enter a payload.
+    """
+
+    __slots__ = ()
+    STATE_SLOTS: ClassVar[tuple[str, ...]] = ()
+
+    def __getstate__(self) -> dict[str, object]:
+        return public_state(self, self.STATE_SLOTS)
+
+    def __setstate__(self, state: dict[str, object]) -> None:
+        restore_state(self, state)
 
 
 def freeze_ast(value: object) -> object:
@@ -205,6 +240,10 @@ def _copy_literal(value: IntLiteral | FloatLiteral) -> object:
     return type(value)(int(value), value.span, value.clamped, value.written)
 
 
+def _canonical_slot_values(value: CanonicalFrozenNode) -> tuple[object, ...]:
+    return tuple(object.__getattribute__(value, name) for name in type(value).STATE_SLOTS)
+
+
 def _composite_children(value: object) -> tuple[object, ...]:
     """The direct child values of a composite value."""
     if _is_literal(value):
@@ -215,6 +254,8 @@ def _composite_children(value: object) -> tuple[object, ...]:
         return tuple(value)
     if _is_object_tuple(value):
         return tuple(value)
+    if isinstance(value, CanonicalFrozenNode):
+        return _canonical_slot_values(value)
     return dataclass_field_values(value)
 
 
@@ -233,8 +274,15 @@ def _rebuild(value: object, memo: dict[int, object]) -> object:
         return tuple(_resolve(item, memo) for item in value)
     if _is_object_dict(value):
         return FrozenMapping({key: _resolve(item, memo) for key, item in value.items()})
+    if isinstance(value, CanonicalFrozenNode):
+        copy: object = type(value).__new__(type(value))
+        for name in type(value).STATE_SLOTS:
+            item = object.__getattribute__(value, name)
+            object.__setattr__(copy, name, _resolve(item, memo))
+        object.__setattr__(copy, "_frozen", True)
+        return copy
     fields = {name: _resolve(item, memo) for name, item in dataclass_field_items(value)}
-    copy: object = type(value)(**fields)
+    copy = type(value)(**fields)
     if isinstance(copy, FrozenNode):
         object.__setattr__(copy, "_frozen", True)
     return copy
@@ -254,15 +302,25 @@ def _freeze(value: object, memo: dict[int, object]) -> object:
         memo[identity] = copied
         return copied
     if isinstance(value, FrozenNode):
-        if value.__dict__.get("_frozen", False):
+        if _frozen_flag(value):
             memo[identity] = value
             return value
         memo[identity] = value
-        for name, item in dataclass_field_items(value):
-            if type(item) in _SCALAR_TYPES:
-                continue
-            object.__setattr__(value, name, _freeze(item, memo))
+        if isinstance(value, CanonicalFrozenNode):
+            for name in type(value).STATE_SLOTS:
+                item = object.__getattribute__(value, name)
+                if type(item) in _SCALAR_TYPES:
+                    continue
+                object.__setattr__(value, name, _freeze(item, memo))
+        else:
+            for name, item in dataclass_field_items(value):
+                if type(item) in _SCALAR_TYPES:
+                    continue
+                object.__setattr__(value, name, _freeze(item, memo))
         object.__setattr__(value, "_frozen", True)
+        return value
+    if isinstance(value, FrozenPublicValue):
+        memo[identity] = value
         return value
     if _is_object_list(value):
         frozen = tuple(item if type(item) in _SCALAR_TYPES else _freeze(item, memo) for item in value)

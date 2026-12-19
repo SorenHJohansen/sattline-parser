@@ -191,6 +191,42 @@ can place each one. A nested `ClippingBounds` annotation on one of those values
 lives in `coordinate_clippings`, under the same grouping. The tail views hold
 the same objects, never copies.
 
+### Canonical storage and slots
+
+AST nodes are slotted dataclasses, and `FrozenNode` carries its `_frozen` lock
+in a slot with slot-safe checks. The `int` and `float` literal subclasses
+(`IntLiteral`, `LayerInfo`, and `FloatLiteral`) remain unslotted because Python
+does not allow nonempty slots on variable-size builtin subclasses; they keep
+their metadata and custom reduction.
+
+Several node families keep one canonical store and expose derived public views:
+
+- Module containers (`BasePicture`, `SingleModule`, `FrameModule`, and
+  `ModuleTypeDef`) store `sections` canonically and derive their aggregate
+  fields. Aggregate-only manual construction remains supported, and explicit
+  aggregate overrides alongside sections stay representable.
+- `ModuleCode` stores `items` canonically and derives `sequences` and
+  `equationblocks`, preserving `None` versus empty distinctions and
+  aggregate-only construction.
+- `ModuleHeader` stores grouped `coordinate_tails` canonically and derives the
+  flat `invoke_coord_tails` view. A header given only flat tails keeps that
+  ungrouped shape representable so the formatter still refuses to place a tail
+  with an unknown coordinate.
+- `VarRef` stores canonical `segments` and derives `name`. Supplying both a
+  name and segments that disagree raises `ValueError` instead of silently
+  choosing one.
+
+Derived mutable views return lists and frozen views return tuples, while the
+public dataclass field names, order, metadata, equality, hashing, pickle,
+copy, JSON serialization, and formatter behavior stay unchanged. Derived-view
+caches are private slots, never dataclass fields and never process-global.
+Mutable nodes recompute views; frozen nodes may cache them in private slots
+that pickle and deepcopy exclude.
+
+Spans and identifier segments are shared only within one parse or transform
+sharing window. The window resets at transform boundaries and never uses a
+process-global interning table or crosses coordinate systems.
+
 ## Declarations
 
 ```mermaid
@@ -760,9 +796,10 @@ single quotes, so `'A.B'.C` yields `IdentifierSegment("'A.B'", True)` and
 Each segment exposes `content` without the delimiters, `folded` over the written
 spelling including quotes, and `byte_length` counting the written spelling
 including quote delimiters, matching the 20-byte declaration capacity. A `VarRef`
-built without `segments` derives them from `name`; one built with segments fills
-`name` from their spellings. `IdentifierSegment` and `parse_identifier_segments`
-are exported from `sattline_parser.ast`.
+built without `segments` derives them from `name`; one built with segments
+derives `name` from their spellings. Supplying both a nonempty `name` and
+segments that disagree raises `ValueError`. `IdentifierSegment` and
+`parse_identifier_segments` are exported from `sattline_parser.ast`.
 
 Type aliases:
 
@@ -843,14 +880,15 @@ become `CodeComment` values.
 
 ## Serialization and pickling
 
-The AST is plain dataclasses, so it pickles and unpickles without retained
-parser state, and a frozen tree pickles and deep-copies the same way because its
-read-only mappings and tuples support both protocols. The file AST cache is
-versioned. When the model shape changes, `FILE_AST_CACHE_VERSION` is bumped and
-older entries are discarded rather than decoded into the current model. The
-module section and identifier segment models bumped the version to 15, and the
-`ModuleCode` ordered-item model bumped the version to 16; older entries are not
-decoded into the current shape.
+AST nodes are dataclasses with canonical slots, so they pickle and unpickle
+without retained parser state, and a frozen tree pickles and deep-copies the
+same way because its read-only mappings and tuples support both protocols. The
+file AST cache is versioned. When the model shape changes,
+`FILE_AST_CACHE_VERSION` is bumped and older entries are discarded rather than
+decoded into the current model. The module section and identifier segment
+models bumped the version to 15, the `ModuleCode` ordered-item model bumped the
+version to 16, and the slotted canonical storage bumped the version to 17;
+older entries are not decoded into the current shape.
 
 `sattline_parser.serialization.to_jsonable` emits enum members as their plain
 value, including `StrEnum` and `IntEnum` members, and never as a placeholder at
@@ -1207,6 +1245,8 @@ key or write it from its `KEY_*` grammar constant.
 | Test | What it protects |
 | --- | --- |
 | `tests/parser/test_parser_core_ast_model.py` | Dataclass defaults, comments, spans, record descriptions, datecodes, per-variable init payloads, and `ModuleSection` payloads |
+| `tests/parser/test_ast_characterization.py` | Equality, hashing, freezing, deepcopy, pickle, walk order, serialization, fingerprints, and construction before and after canonical storage |
+| `tests/parser/test_ast_canonical_storage.py` | Slotted canonical stores, derived views, `VarRef` disagreement rejection, ungrouped header tails, bounded sharing, and cache-slot exclusion |
 | `tests/parser/test_parser_core_expressions.py` | Expression shapes and precedence |
 | `tests/parser/test_parser_core_modules.py` | Module nesting and assembly, including omitted invocation layout |
 | `tests/parser/test_parser_core_sfc.py` | SFC node shapes, sequence option order, and omitted layout |

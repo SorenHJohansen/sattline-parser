@@ -46,7 +46,7 @@
         "ratio": 1.15
       },
       "unit": "bytes",
-      "value": 73085
+      "value": 71123
     },
     "ast.graph.objects": {
       "budget": {
@@ -55,7 +55,7 @@
         "ratio": 1.05
       },
       "unit": "objects",
-      "value": 1332
+      "value": 1221
     },
     "ast.memory.retained_bytes": {
       "budget": {
@@ -64,7 +64,7 @@
         "ratio": 1.15
       },
       "unit": "bytes",
-      "value": 90107
+      "value": 71397
     },
     "ast.walk.events": {
       "budget": {
@@ -82,7 +82,7 @@
         "ratio": 1.15
       },
       "unit": "bytes",
-      "value": 14753
+      "value": 12908
     },
     "ast_cache.payload_bytes": {
       "budget": {
@@ -91,7 +91,7 @@
         "ratio": 1.15
       },
       "unit": "bytes",
-      "value": 14130
+      "value": 12286
     },
     "cli.import.command_module_count": {
       "budget": {

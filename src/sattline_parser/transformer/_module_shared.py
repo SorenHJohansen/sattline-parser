@@ -15,6 +15,7 @@ from sattline_parser.grammar import constants as const
 from sattline_parser.models.ast_model import CodeItem, FrameModule, ModuleTypeInstance, SingleModule, SourceSpan, VarRef
 from sattline_parser.models.clauses import CoordBox, CoordPair, ModuleArguments, NestedClipping
 from sattline_parser.models.expressions import SLExpression
+from sattline_parser.models.identifiers import IdentifierSegment, parse_identifier_segments
 from sattline_parser.models.tails import LitStringTail, Tail, VarTail, is_expression_tail
 
 TransformerTree = Tree[object]
@@ -30,7 +31,7 @@ _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CoordTail:
     """One ``coord_invar_tail`` payload: a tail after a coordinate REAL.
 
@@ -43,7 +44,7 @@ class CoordTail:
     value: Tail
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class InterimCoords:
     """Coordinate payload passed between layout/graphics transformer rules.
 
@@ -66,12 +67,12 @@ class InterimCoords:
     coord_clippings: tuple[tuple[NestedClipping, ...], ...] | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PrivateMarker:
     """The ``PRIVATE_`` keyword on a module type definition."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GlobalKeyword:
     """The written ``GLOBAL`` keyword.
 
@@ -85,7 +86,7 @@ class GlobalKeyword:
 GLOBAL_KEYWORD = GlobalKeyword()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GroupConnInfo:
     """``scan_group`` payload: an optional group connection and its global flag."""
 
@@ -93,7 +94,7 @@ class GroupConnInfo:
     is_global: bool
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CodeBlockPayload:
     """One SFC code block (enter/active/exit) with its flattened statements."""
 
@@ -101,7 +102,7 @@ class CodeBlockPayload:
     items: tuple[CodeItem, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TextContent:
     """One ``text_content`` payload and the source span of its STRING token.
 
@@ -114,14 +115,14 @@ class TextContent:
     span: SourceSpan | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class QuotedDescription:
     """The unquoted text of a ``quoted_description`` rule."""
 
     text: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LayoutPayload:
     """The required coordinate/size pair of a ``layout`` rule."""
 
@@ -129,7 +130,7 @@ class LayoutPayload:
     size: CoordPair
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ModuleHeaderLayout:
     """The optional graphical layout of a module header."""
 
@@ -267,14 +268,8 @@ def _meta_field(meta: Meta, name: str) -> object:
     return getattr(meta, name, None)
 
 
-def meta_span(meta: Meta | None) -> SourceSpan | None:
-    """Extract source span from Lark meta.
-
-    Returns a span carrying character offsets (``start``/``end``) plus the
-    one-based line/column of the span start. Requires ``start_pos``/``end_pos``,
-    which Lark populates when ``propagate_positions`` is enabled; returns
-    ``None`` when the meta is absent or lacks them.
-    """
+def meta_span_values(meta: Meta | None) -> tuple[int, int, int, int] | None:
+    """Extract ``(start, end, line, column)`` from a Lark meta, when present."""
     if meta is None:
         return None
     line = _meta_field(meta, "line")
@@ -285,7 +280,110 @@ def meta_span(meta: Meta | None) -> SourceSpan | None:
         return None
     if not isinstance(start_pos, int) or not isinstance(end_pos, int):
         return None
-    return SourceSpan(start=start_pos, end=end_pos, line=line, column=column)
+    return (start_pos, end_pos, line, column)
+
+
+def token_span_values(tok: Token) -> tuple[int, int, int, int] | None:
+    """Extract ``(start, end, line, column)`` from a positioned token."""
+    line = tok.line
+    column = tok.column
+    start_pos = tok.start_pos
+    end_pos = tok.end_pos
+    if (
+        isinstance(line, int)
+        and isinstance(column, int)
+        and line > 0
+        and column > 0
+        and isinstance(start_pos, int)
+        and isinstance(end_pos, int)
+    ):
+        return (start_pos, end_pos, line, column)
+    return None
+
+
+class TransformSharingMixin:
+    """Per-transform sharing for immutable spans and identifier segments.
+
+    The caches exist only between ``_begin_sharing`` and ``_end_sharing`` of a
+    single transform call, so sharing never crosses coordinate systems and no
+    process-global table survives a transform. Direct harness calls without an
+    active sharing window allocate fresh values.
+    """
+
+    _span_cache: dict[tuple[int, int, int, int], SourceSpan]
+    _segment_cache: dict[tuple[str, bool], IdentifierSegment]
+
+    def _begin_sharing(self) -> None:
+        object.__setattr__(self, "_span_cache", {})
+        object.__setattr__(self, "_segment_cache", {})
+
+    def _end_sharing(self) -> None:
+        object.__delattr__(self, "_span_cache")
+        object.__delattr__(self, "_segment_cache")
+
+    def _shared_span_values(self, start: int, end: int, line: int, column: int) -> SourceSpan:
+        try:
+            cache = self._span_cache
+        except AttributeError:
+            return SourceSpan(start=start, end=end, line=line, column=column)
+        key = (start, end, line, column)
+        span = cache.get(key)
+        if span is None:
+            span = SourceSpan(start=start, end=end, line=line, column=column)
+            cache[key] = span
+        return span
+
+    def _shared_meta_span(self, meta: Meta | None) -> SourceSpan | None:
+        values = meta_span_values(meta)
+        if values is None:
+            return None
+        return self._shared_span_values(*values)
+
+    def _shared_token_span(self, tok: Token) -> SourceSpan | None:
+        values = token_span_values(tok)
+        if values is None:
+            return None
+        return self._shared_span_values(*values)
+
+    def _shared_segment(self, spelling: str, quoted: bool) -> IdentifierSegment:
+        try:
+            cache = self._segment_cache
+        except AttributeError:
+            return IdentifierSegment(spelling, quoted)
+        key = (spelling, quoted)
+        segment = cache.get(key)
+        if segment is None:
+            segment = IdentifierSegment(spelling, quoted)
+            cache[key] = segment
+        return segment
+
+    def _shared_varref(
+        self,
+        name: str,
+        *,
+        state: str | None = None,
+        span: SourceSpan | None = None,
+    ) -> VarRef:
+        segments = (
+            tuple(self._shared_segment(segment.spelling, segment.quoted) for segment in parse_identifier_segments(name))
+            if name
+            else ()
+        )
+        return VarRef("", state=state, span=span, segments=segments)
+
+
+def meta_span(meta: Meta | None) -> SourceSpan | None:
+    """Extract source span from Lark meta.
+
+    Returns a span carrying character offsets (``start``/``end``) plus the
+    one-based line/column of the span start. Requires ``start_pos``/``end_pos``,
+    which Lark populates when ``propagate_positions`` is enabled; returns
+    ``None`` when the meta is absent or lacks them.
+    """
+    values = meta_span_values(meta)
+    if values is None:
+        return None
+    return SourceSpan(*values)
 
 
 def flatten_items(items: Iterable[TransformerItem]) -> Iterator[TransformerItem]:
@@ -315,6 +413,7 @@ __all__ = [
     "ModuleHeaderLayout",
     "ModuleInvocation",
     "QuotedDescription",
+    "TransformSharingMixin",
     "TransformerItem",
     "TransformerTree",
     "coord_pair",
@@ -330,9 +429,11 @@ __all__ = [
     "is_token",
     "is_tree",
     "meta_span",
+    "meta_span_values",
     "require_expression",
     "require_tail",
     "submodule_children",
+    "token_span_values",
     "tree_children",
     "v_args",
 ]

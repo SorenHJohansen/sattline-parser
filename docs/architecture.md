@@ -227,6 +227,7 @@ The important import-direction rules:
 | `src/sattline_parser/preprocessing/` | Coded stream decoding, compressed markers, IDE layout | You change source decoding |
 | `src/sattline_parser/models/` | AST dataclasses and expression nodes | You change the tree |
 | `src/sattline_parser/models/_reflection.py` | Typed dataclass field reflection returning `object` values | You traverse AST nodes structurally |
+| `src/sattline_parser/models/_schema.py` | Public dataclass field views, generic equality, repr, hash, and canonical slot state for slotted model nodes | You change canonical AST storage or model method plumbing |
 | `src/sattline_parser/models/datecode.py` | Written and effective reduced datecode helper | You change datecode semantics |
 | `src/sattline_parser/models/identifiers.py` | Identifier segments, folded segment paths, and quoted-segment parsing | You change dotted name structure |
 | `src/sattline_parser/models/semantics.py` | Versioned semantic fingerprint, presentation field-role registry, and closed expression and statement kinds | You change semantic comparison, field classification, or node kinds |

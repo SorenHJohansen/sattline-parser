@@ -32,7 +32,7 @@ __all__ = [
 ]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LitStringTail:
     """A ``LitString "Name"`` tail: the symbol is quoted, not a variable path."""
 
@@ -41,7 +41,7 @@ class LitStringTail:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VarTail:
     """A ``: InVar_ ...`` or ``: OutVar_ ...`` tail.
 

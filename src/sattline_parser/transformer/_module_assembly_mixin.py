@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from copy import deepcopy
-from dataclasses import dataclass
 from typing import Literal, cast
 
 from lark import Token, Tree
@@ -16,7 +15,6 @@ from sattline_parser.models.ast_model import (
     BasePicture,
     CodeComment,
     DataType,
-    Equation,
     FrameModule,
     MappingSource,
     ModuleCode,
@@ -26,7 +24,6 @@ from sattline_parser.models.ast_model import (
     ModuleTypeDef,
     ModuleTypeInstance,
     ParameterMapping,
-    Sequence,
     SingleModule,
     SourceSpan,
     Variable,
@@ -38,34 +35,20 @@ from ._module_shared import (
     GLOBAL_KEYWORD,
     GlobalKeyword,
     GroupConnInfo,
-    ModuleInvocation,
     PrivateMarker,
     TransformerItem,
     TransformerTree,
+    TransformSharingMixin,
     flatten_items,
     is_item_list,
     is_object_tuple,
     is_time_value_mapping,
     is_tree,
-    meta_span,
     submodule_children,
     tree_children,
     v_args,
 )
 from ._tokens_mixin import DEFAULT_INIT, DURATION_VALUE_SENTINEL
-
-
-@dataclass(frozen=True)
-class _SectionFields:
-    """The flattened fields aggregated from a module's ordered sections."""
-
-    datatype_defs: list[DataType]
-    moduletype_defs: list[ModuleTypeDef]
-    moduleparameters: list[Variable]
-    localvariables: list[Variable]
-    submodules: list[ModuleInvocation]
-    moduledef: ModuleDef | None
-    modulecode: ModuleCode | None
 
 
 def _iter_section_entries(items: Iterable[TransformerItem]) -> Iterator[TransformerItem]:
@@ -127,67 +110,6 @@ def _section_from_tree(tree: TransformerTree) -> ModuleSection | None:
     return None
 
 
-def _aggregate_sections(sections: list[ModuleSection]) -> _SectionFields:
-    datatype_defs: list[DataType] = []
-    moduletype_defs: list[ModuleTypeDef] = []
-    moduleparameters: list[Variable] = []
-    localvariables: list[Variable] = []
-    submodules: list[ModuleInvocation] = []
-    moduledef: ModuleDef | None = None
-    modulecode_sections: list[ModuleCode | None] = []
-
-    for section in sections:
-        if section.kind == "definitions":
-            for declaration in section.declarations:
-                if isinstance(declaration, DataType):
-                    datatype_defs.append(declaration)
-                else:
-                    moduletype_defs.append(declaration)
-        elif section.kind == "moduleparameters":
-            moduleparameters.extend(section.variables)
-        elif section.kind == "localvariables":
-            localvariables.extend(section.variables)
-        elif section.kind == "submodules":
-            submodules.extend(section.submodules)
-        elif section.kind == "moduledef":
-            if moduledef is None and section.moduledef is not None:
-                moduledef = section.moduledef
-        elif section.kind == "modulecode":
-            modulecode_sections.append(section.modulecode)
-
-    modulecode: ModuleCode | None = None
-    if len(modulecode_sections) == 1 and modulecode_sections[0] is not None:
-        modulecode = modulecode_sections[0]
-    elif modulecode_sections:
-        items: list[Sequence | Equation] = []
-        sequences: list[Sequence] = []
-        equations: list[Equation] = []
-        for code in modulecode_sections:
-            if code is None:
-                continue
-            if code.items:
-                items.extend(code.items)
-            if code.sequences:
-                sequences.extend(code.sequences)
-            if code.equationblocks:
-                equations.extend(code.equationblocks)
-        modulecode = ModuleCode(
-            items=items if items else None,
-            sequences=sequences if sequences else None,
-            equationblocks=equations if equations else None,
-        )
-
-    return _SectionFields(
-        datatype_defs=datatype_defs,
-        moduletype_defs=moduletype_defs,
-        moduleparameters=moduleparameters,
-        localvariables=localvariables,
-        submodules=submodules,
-        moduledef=moduledef,
-        modulecode=modulecode,
-    )
-
-
 def _is_quoted_identifier(spelling: str) -> bool:
     return len(spelling) >= 2 and spelling.startswith("'") and spelling.endswith("'")
 
@@ -223,7 +145,7 @@ def _scan_variable_modifiers(items: list[TransformerItem], idx: int) -> tuple[di
     return flags, tuple(order), idx
 
 
-class ModuleAssemblyMixin:
+class ModuleAssemblyMixin(TransformSharingMixin):
     """Mixin providing module body normalization and AST assembly methods."""
 
     def PRIVATE_KW(self, _: object) -> PrivateMarker:
@@ -256,13 +178,13 @@ class ModuleAssemblyMixin:
             kind="definitions",
             definitions_kind=definitions_kind,
             declarations=declarations,
-            span=meta_span(meta),
+            span=self._shared_meta_span(meta),
         )
 
     @v_args(meta=True)
     def module_section(self, meta: Meta, items: list[TransformerItem]) -> ModuleSection:
         """Grammar module_section -> one ordered ``ModuleSection``."""
-        span = meta_span(meta)
+        span = self._shared_meta_span(meta)
         for item in items:
             if isinstance(item, Token):
                 continue
@@ -383,7 +305,6 @@ class ModuleAssemblyMixin:
                 datecode = it
 
         sections = self._sections_from_items(items[1:])
-        fields = _aggregate_sections(sections)
         if scan_group_info:
             header.groupconn = scan_group_info.groupconn
             header.groupconn_global = scan_group_info.is_global
@@ -392,13 +313,6 @@ class ModuleAssemblyMixin:
             header=header,
             name="BasePicture",
             position=header.invoke_coord,
-            datatype_defs=fields.datatype_defs,
-            moduletype_defs=fields.moduletype_defs,
-            moduleparameters=fields.moduleparameters,
-            localvariables=fields.localvariables,
-            submodules=fields.submodules,
-            moduledef=fields.moduledef,
-            modulecode=fields.modulecode,
             trailing_comments=trailing_comments,
             datecode=datecode,
             is_frame_module=is_frame_module,
@@ -432,7 +346,6 @@ class ModuleAssemblyMixin:
             raise ValueError("Missing module header")
 
         sections = self._sections_from_items(items)
-        fields = _aggregate_sections(sections)
         if scan_group_info:
             header.groupconn = scan_group_info.groupconn
             header.groupconn_global = scan_group_info.is_global
@@ -441,11 +354,6 @@ class ModuleAssemblyMixin:
             return FrameModule(
                 header=header,
                 datecode=datecode,
-                moduleparameters=fields.moduleparameters,
-                localvariables=fields.localvariables,
-                submodules=fields.submodules,
-                moduledef=fields.moduledef,
-                modulecode=fields.modulecode,
                 parametermappings=param_mappings,
                 trailing_comments=trailing_comments,
                 sections=sections,
@@ -453,11 +361,6 @@ class ModuleAssemblyMixin:
         return SingleModule(
             header=header,
             datecode=datecode,
-            moduleparameters=fields.moduleparameters,
-            localvariables=fields.localvariables,
-            submodules=fields.submodules,
-            moduledef=fields.moduledef,
-            modulecode=fields.modulecode,
             parametermappings=param_mappings,
             trailing_comments=trailing_comments,
             sections=sections,
@@ -514,18 +417,18 @@ class ModuleAssemblyMixin:
             if isinstance(child, Token):
                 if child.type == const.KEY_NAME:
                     spelling = str(child)
-                    segments.append(IdentifierSegment(spelling, _is_quoted_identifier(spelling)))
+                    segments.append(self._shared_segment(spelling, _is_quoted_identifier(spelling)))
                 elif child.type == const.KEY_STATE_SUFFIX:
                     state = child.value[1:].strip().lower()
             elif isinstance(child, str):
-                segments.append(IdentifierSegment(child, _is_quoted_identifier(child)))
+                segments.append(self._shared_segment(child, _is_quoted_identifier(child)))
 
         segment_tuple = tuple(segments)
         return VarRef(
             name=".".join(segment.spelling for segment in segment_tuple),
             segments=segment_tuple,
             state=state,
-            span=meta_span(meta),
+            span=self._shared_meta_span(meta),
         )
 
     @v_args(meta=True)
@@ -564,17 +467,11 @@ class ModuleAssemblyMixin:
             raise ValueError("module type definition has no name; the source cannot be transformed")
 
         sections = self._sections_from_items(items)
-        fields = _aggregate_sections(sections)
         moduletype = ModuleTypeDef(
             name=name,
             datecode=datecode,
             is_private=is_private,
-            moduleparameters=fields.moduleparameters,
-            localvariables=fields.localvariables,
-            submodules=fields.submodules,
-            moduledef=fields.moduledef,
-            modulecode=fields.modulecode,
-            declaration_span=meta_span(meta),
+            declaration_span=self._shared_meta_span(meta),
             description_comments=description_comments,
             trailing_comments=trailing_comments,
             sections=sections,
@@ -611,7 +508,7 @@ class ModuleAssemblyMixin:
         if isinstance(target_raw, VarRef):
             target_val: VarRef = target_raw
         elif isinstance(target_raw, str):
-            target_val = VarRef(str(target_raw))
+            target_val = self._shared_varref(str(target_raw))
             if len(target_val.segments) != 1:
                 raise ValueError(f"moduletype_par_transfer target must be one formal identifier; got: {target_raw!r}")
         else:
@@ -653,7 +550,7 @@ class ModuleAssemblyMixin:
             is_duration=is_duration,
             source=source_var,
             source_literal=source_literal,
-            span=meta_span(meta),
+            span=self._shared_meta_span(meta),
         )
 
     def moduletype_par_list(self, items: list[TransformerItem]) -> TransformerTree:
@@ -688,7 +585,7 @@ class ModuleAssemblyMixin:
         desc = None
         if len(items) > 1 and isinstance(items[1], str):
             desc = items[1]
-        return (name, desc, meta_span(meta))
+        return (name, desc, self._shared_meta_span(meta))
 
     def duration_value(self, items: list[TransformerItem]) -> tuple[TransformerItem, bool]:
         """Grammar duration_value -> (quoted content, is_duration=True) tuple."""
@@ -871,7 +768,7 @@ class ModuleAssemblyMixin:
             description=description,
             datecode=datecode,
             var_list=fields,
-            declaration_span=meta_span(meta),
+            declaration_span=self._shared_meta_span(meta),
             trailing_comments=trailing_comments,
         )
 

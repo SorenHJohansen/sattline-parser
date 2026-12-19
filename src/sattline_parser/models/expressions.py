@@ -44,6 +44,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
+from ._schema import FrozenPublicValue, install_public_schema, public_hash
 from .identifiers import IdentifierSegment, parse_identifier_segments
 
 if TYPE_CHECKING:
@@ -72,7 +73,7 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CodeComment:
     """A preserved SattLine ``(* ... *)`` comment classified by syntactic role.
 
@@ -101,28 +102,77 @@ class CodeComment:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class VarRef:
-    """A variable or dotted field reference, optionally with :Old / :New suffix.
-
-    ``name`` is the full dotted path, e.g. ``"Sensor.Calibrated"`` or
-    ``"Counter"``; ``state`` is ``"old"``, ``"new"``, or ``None``.  ``span``
-    is the source position of the reference's first token (set by the
-    transformer for parsed references).
-    """
-
+@dataclass(frozen=True, slots=True)
+class _VarRefSchema:
     name: str
     state: str | None = None
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
-    #: The dotted path split into segments, keeping quoted spellings intact.
     segments: tuple[IdentifierSegment, ...] = field(default_factory=tuple)
 
-    def __post_init__(self) -> None:
-        if not self.segments:
-            if self.name:
-                object.__setattr__(self, "segments", parse_identifier_segments(self.name))
-        elif not self.name:
-            object.__setattr__(self, "name", ".".join(segment.spelling for segment in self.segments))
+
+@dataclass(frozen=True, init=False, eq=False, repr=False)
+class VarRef(FrozenPublicValue):
+    """A variable or dotted field reference, optionally with :Old / :New suffix.
+
+    ``segments`` is the canonical store; ``name`` is derived from the segment
+    spellings. A constructor call that supplies both and disagrees is rejected
+    instead of silently choosing one. ``state`` is ``"old"``, ``"new"``, or
+    ``None``, and ``span`` is the source position of the reference's first token.
+    """
+
+    __slots__ = ("_name_cache", "_segments", "span", "state")
+    _segments: tuple[IdentifierSegment, ...]
+    state: str | None
+    span: SourceSpan | None
+    _name_cache: str | None
+
+    def __init__(
+        self,
+        name: str = "",
+        state: str | None = None,
+        span: SourceSpan | None = None,
+        segments: tuple[IdentifierSegment, ...] = (),
+    ) -> None:
+        segment_tuple = tuple(segments)
+        if segment_tuple:
+            derived_name = ".".join(segment.spelling for segment in segment_tuple)
+            if name and name != derived_name:
+                raise ValueError(f"VarRef name {name!r} disagrees with its segments ({derived_name!r})")
+            canonical_segments = segment_tuple
+        else:
+            canonical_segments = parse_identifier_segments(name) if name else ()
+        object.__setattr__(self, "_segments", canonical_segments)
+        object.__setattr__(self, "state", state)
+        object.__setattr__(self, "span", span)
+
+    @property
+    def name(self) -> str:
+        """The full dotted path derived from the canonical segments."""
+        try:
+            cached: str = object.__getattribute__(self, "_name_cache")
+        except AttributeError:
+            derived = ".".join(segment.spelling for segment in self._segments)
+            object.__setattr__(self, "_name_cache", derived)
+            return derived
+        return cached
+
+    @property
+    def segments(self) -> tuple[IdentifierSegment, ...]:
+        """The dotted path split into segments, keeping quoted spellings intact."""
+        return self._segments
+
+    def __hash__(self) -> int:
+        return public_hash(self)
+
+    def __getstate__(self) -> dict[str, object]:
+        return {"_segments": self._segments, "state": self.state, "span": self.span}
+
+    def __setstate__(self, state: dict[str, object]) -> None:
+        for name, value in state.items():
+            object.__setattr__(self, name, value)
+
+
+install_public_schema(VarRef, _VarRefSchema)
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +180,7 @@ class VarRef:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BoolOp:
     """N-ary logical OR or AND.  ``operands`` always contains ≥ 2 items."""
 
@@ -139,7 +189,7 @@ class BoolOp:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NotOp:
     """Logical NOT."""
 
@@ -147,7 +197,7 @@ class NotOp:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Compare:
     """Binary comparison: left op right."""
 
@@ -157,7 +207,7 @@ class Compare:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BinOp:
     """Binary arithmetic or bitwise operator (left-associative fold).
 
@@ -170,7 +220,7 @@ class BinOp:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class UnaryOp:
     """Unary plus or minus."""
 
@@ -179,7 +229,7 @@ class UnaryOp:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FuncCall:
     """Function or built-in call.  ``args`` may be empty."""
 
@@ -188,7 +238,7 @@ class FuncCall:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TernaryOp:
     """Expression-context IF / ELSIF / ELSE / ENDIF.
 
@@ -214,7 +264,7 @@ type SLExpression = (
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Assignment:
     """Variable assignment: ``target = value``."""
 
@@ -223,7 +273,7 @@ class Assignment:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FuncCallStmt:
     """A function call used as a statement (no assignment target)."""
 
@@ -231,7 +281,7 @@ class FuncCallStmt:
     span: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class IfStmt:
     """Imperative IF / ELSIF / ELSE / ENDIF.
 
