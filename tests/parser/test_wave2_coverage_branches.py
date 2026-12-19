@@ -34,7 +34,6 @@ from sattline_parser.grammar import constants as const
 from sattline_parser.models.walk import iter_child_nodes
 from sattline_parser.names import fold_identifier
 from sattline_parser.transformer._module_assembly_mixin import (
-    _aggregate_sections,
     _declarations_kind,
     _iter_section_entries,
     _section_from_tree,
@@ -383,20 +382,21 @@ def test_sections_from_items_flushes_pending_declarations_before_sections() -> N
 def test_aggregate_sections_merges_modulecode_sections_and_ignores_none() -> None:
     sequence = Sequence(name="S", type="SEQUENCE", position=(0.0, 0.0), size=(1.0, 1.0))
     equation = Equation(name="E")
-    fields = _aggregate_sections(
-        [
+    picture = BasePicture(
+        header=_header("Root"),
+        sections=[
             ModuleSection(kind="modulecode", modulecode=None),
             ModuleSection(
                 kind="modulecode",
                 modulecode=ModuleCode(sequences=[sequence], equationblocks=[equation]),
             ),
             ModuleSection(kind=invalid_value("unknown")),
-        ]
+        ],
     )
 
-    assert fields.modulecode is not None
-    assert fields.modulecode.sequences == [sequence]
-    assert fields.modulecode.equationblocks == [equation]
+    assert picture.modulecode is not None
+    assert picture.modulecode.sequences == [sequence]
+    assert picture.modulecode.equationblocks == [equation]
 
 
 def test_moduletype_and_datatype_tree_collectors_ignore_unknown_items() -> None:
@@ -503,7 +503,7 @@ def test_parameter_mapping_dotted_target_paths_on_scalar_record_and_opaque() -> 
 
 def test_resolve_var_chain_returns_empty_without_segments() -> None:
     scope = build_scope(None, [_var("X", "integer")])
-    empty_segment = VarRef("X", segments=(IdentifierSegment("", False),))
+    empty_segment = VarRef("", segments=(IdentifierSegment("", False),))
 
     assert resolve_var_chain(VarRef(""), scope, {}) == ()
     assert resolve_var_chain(empty_segment, scope, {}) == ()

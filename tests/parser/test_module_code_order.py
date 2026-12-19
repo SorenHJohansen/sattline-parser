@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from sattline_parser import parse_source_text, walk
 from sattline_parser.formatting import format_source
-from sattline_parser.models.ast_model import Equation, ModuleCode, ModuleSection, Sequence
+from sattline_parser.models.ast_model import BasePicture, Equation, ModuleCode, ModuleHeader, ModuleSection, Sequence
 from sattline_parser.models.expressions import CodeComment
 from sattline_parser.models.semantics import FieldRole, field_role, semantic_fingerprint
-from sattline_parser.transformer._module_assembly_mixin import ModuleAssemblyMixin, _aggregate_sections
 
 _HEADER = (
     '"Syntax version 2.23"\n'
@@ -187,16 +186,15 @@ def test_manual_module_code_empty_and_single_kind_combinations() -> None:
 
 
 def test_aggregate_sections_skips_none_and_empty_module_code_sections() -> None:
-    assert ModuleAssemblyMixin is not None
     sections = [
         ModuleSection(kind="modulecode", modulecode=None),
         ModuleSection(kind="modulecode", modulecode=ModuleCode()),
     ]
-    aggregated = _aggregate_sections(sections)
-    assert aggregated.modulecode is not None
-    assert aggregated.modulecode.items is None
-    assert aggregated.modulecode.sequences is None
-    assert aggregated.modulecode.equationblocks is None
+    picture = BasePicture(header=ModuleHeader(name="Root"), sections=sections)
+    assert picture.modulecode is not None
+    assert picture.modulecode.items is None
+    assert picture.modulecode.sequences is None
+    assert picture.modulecode.equationblocks is None
 
 
 def test_walk_visits_module_code_items_once_in_written_order() -> None:

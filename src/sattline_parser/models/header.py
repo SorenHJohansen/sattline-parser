@@ -28,7 +28,7 @@ def _field_after(text: str, prefix: str) -> str | None:
     return text[len(prefix) :].strip().lstrip(":").strip()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HeaderInfo:
     """What the file header says, plus the optional change description.
 

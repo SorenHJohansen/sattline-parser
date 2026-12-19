@@ -748,6 +748,33 @@ def test_load_rejects_version_mismatch(tmp_path: Path) -> None:
     assert cache.load(code_path, "draft") is None
 
 
+def test_ast_cache_version_is_17_and_version_16_entries_are_misses(tmp_path: Path) -> None:
+    code_path = _write_code(tmp_path)
+    cache = FileASTCache(tmp_path)
+    stat_result = code_path.stat()
+    _save_pickle_payload(
+        cache._path(code_path, "draft"),
+        {
+            "version": 16,
+            "meta": {
+                "path": str(code_path),
+                "mode": "draft",
+                "parser_version": __version__,
+                "grammar": grammar_fingerprint(),
+                "runtime": _runtime_identity(),
+                "code": cache._fingerprint,
+                "mtime_ns": stat_result.st_mtime_ns,
+                "size": stat_result.st_size,
+                "sha256": hashlib.sha256(code_path.read_bytes()).hexdigest(),
+            },
+            "ast": _picture(code_path),
+        },
+    )
+
+    assert FILE_AST_CACHE_VERSION == 17
+    assert cache.load(code_path, "draft") is None
+
+
 def test_cache_key_includes_package_version_grammar_and_code(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)

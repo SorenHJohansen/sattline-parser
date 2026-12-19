@@ -194,11 +194,7 @@ def _interact_object_tails(node: m.InteractObject) -> Iterator[tuple[object, str
 
 
 def _module_header_tails(header: m.ModuleHeader) -> Iterator[tuple[object, str]]:
-    coordinate_tails: list[Tail] = list(header.invoke_coord_tails)
-    if not coordinate_tails:
-        for group in header.coordinate_tails:
-            coordinate_tails.extend(group)
-    for tail in coordinate_tails:
+    for tail in header.invoke_coord_tails:
         yield tail, _COORDINATE
     arguments = header.arguments
     if arguments.enable is not None and arguments.enable.tail is not None:

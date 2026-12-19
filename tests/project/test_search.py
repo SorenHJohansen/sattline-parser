@@ -632,7 +632,7 @@ def test_node_span_and_name_handle_absent_or_non_matching_values() -> None:
     reference = VarRef(name="V")
     assert search_module._node_span(reference) is None
     assert search_module._node_name(reference) == "V"
-    assert search_module._node_name(VarRef(name=invalid_value(None))) is None
+    assert search_module._node_name(Variable(name=invalid_value(None), datatype="integer")) is None
     project = _project()
     program = project.get("Main")
     instance = next(event.node for event in walk(program.code) if isinstance(event.node, ModuleTypeInstance))

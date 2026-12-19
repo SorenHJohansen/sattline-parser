@@ -40,11 +40,11 @@ from ._module_shared import (
     TextContent,
     TransformerItem,
     TransformerTree,
+    TransformSharingMixin,
     is_item_list,
     is_object_tuple,
     is_tail,
     is_tree,
-    meta_span,
     require_expression,
     require_tail,
     tree_children,
@@ -57,7 +57,6 @@ from ._module_shared import (
     is_coord_pair as _is_coord_pair,
 )
 from ._payloads import CommonProperties
-from ._tokens_mixin import token_span
 
 #: The folded spellings the colour and text-object clauses compare their keys
 #: against. A source may write ``Width_`` or ``WIDTH_``; the model keeps the
@@ -271,7 +270,7 @@ def _text_object_properties(go: GraphObject, items: list[TransformerItem]) -> No
         go.properties[const.KEY_ALIGNMENTS] = alignments
 
 
-class _GraphicsInteractMixin:
+class _GraphicsInteractMixin(TransformSharingMixin):
     """Mixin providing graphics and interact object transformation methods."""
 
     def polygon_type(self, items: list[TransformerItem]) -> list[str]:
@@ -371,12 +370,12 @@ class _GraphicsInteractMixin:
     @v_args(meta=True)
     def format_string_tailed(self, meta: Meta, items: list[TransformerItem]) -> TailedClause:
         """Grammar format_string_tailed -> the format string clause and its tail."""
-        return self._tailed_clause(items, meta_span(meta))
+        return self._tailed_clause(items, self._shared_meta_span(meta))
 
     @v_args(meta=True)
     def format_string_plain(self, meta: Meta, items: list[TransformerItem]) -> TailedClause:
         """Grammar format_string_plain -> the format string clause without a tail."""
-        return self._tailed_clause(items, meta_span(meta))
+        return self._tailed_clause(items, self._shared_meta_span(meta))
 
     def format_string(self, items: list[TransformerItem]) -> TailedClause:
         """Grammar format_string -> pass through the typed clause."""
@@ -385,12 +384,12 @@ class _GraphicsInteractMixin:
     @v_args(meta=True)
     def value_fraction_tailed(self, meta: Meta, items: list[TransformerItem]) -> TailedClause:
         """Grammar value_fraction_tailed -> the fraction clause and its tail."""
-        return self._tailed_clause(items, meta_span(meta))
+        return self._tailed_clause(items, self._shared_meta_span(meta))
 
     @v_args(meta=True)
     def value_fraction_plain(self, meta: Meta, items: list[TransformerItem]) -> TailedClause:
         """Grammar value_fraction_plain -> the fraction clause without a tail."""
-        return self._tailed_clause(items, meta_span(meta))
+        return self._tailed_clause(items, self._shared_meta_span(meta))
 
     def value_fraction(self, items: list[TransformerItem]) -> TailedClause:
         """Grammar value_fraction -> pass through the typed clause."""
@@ -399,12 +398,12 @@ class _GraphicsInteractMixin:
     @v_args(meta=True)
     def width_tailed(self, meta: Meta, items: list[TransformerItem]) -> TailedClause:
         """Grammar width_tailed -> the width clause and its tail."""
-        return self._tailed_clause(items, meta_span(meta))
+        return self._tailed_clause(items, self._shared_meta_span(meta))
 
     @v_args(meta=True)
     def width_plain(self, meta: Meta, items: list[TransformerItem]) -> TailedClause:
         """Grammar width_plain -> the width clause without a tail."""
-        return self._tailed_clause(items, meta_span(meta))
+        return self._tailed_clause(items, self._shared_meta_span(meta))
 
     def width(self, items: list[TransformerItem]) -> TailedClause:
         """Grammar width -> pass through the typed clause."""
@@ -413,12 +412,12 @@ class _GraphicsInteractMixin:
     @v_args(meta=True)
     def assign_colour_tailed(self, meta: Meta, items: list[TransformerItem]) -> TailedClause:
         """Grammar assign_colour_tailed -> the colour assignment and its tail."""
-        return self._tailed_clause(items, meta_span(meta))
+        return self._tailed_clause(items, self._shared_meta_span(meta))
 
     @v_args(meta=True)
     def assign_colour_plain(self, meta: Meta, items: list[TransformerItem]) -> TailedClause:
         """Grammar assign_colour_plain -> the colour assignment without a tail."""
-        return self._tailed_clause(items, meta_span(meta))
+        return self._tailed_clause(items, self._shared_meta_span(meta))
 
     def assign_colour(self, items: list[TransformerItem]) -> TailedClause:
         """Grammar assign_colour -> pass through the typed clause."""
@@ -427,12 +426,12 @@ class _GraphicsInteractMixin:
     @v_args(meta=True)
     def colour_style_tailed(self, meta: Meta, items: list[TransformerItem]) -> TailedClause:
         """Grammar colour_style_tailed -> the style clause and its tail."""
-        return self._tailed_clause(items, meta_span(meta))
+        return self._tailed_clause(items, self._shared_meta_span(meta))
 
     @v_args(meta=True)
     def colour_style_plain(self, meta: Meta, items: list[TransformerItem]) -> TailedClause:
         """Grammar colour_style_plain -> the style clause without a tail."""
-        return self._tailed_clause(items, meta_span(meta))
+        return self._tailed_clause(items, self._shared_meta_span(meta))
 
     def colour_style(self, items: list[TransformerItem]) -> TailedClause:
         """Grammar colour_style -> pass through the typed clause."""
@@ -477,12 +476,12 @@ class _GraphicsInteractMixin:
     @v_args(meta=True)
     def outline_colour(self, meta: Meta, items: list[TransformerItem]) -> ColourSpec:
         """Grammar outline_colour -> the typed outline colour block."""
-        return self._colour_spec("outline", items, meta_span(meta))
+        return self._colour_spec("outline", items, self._shared_meta_span(meta))
 
     @v_args(meta=True)
     def fill_colour(self, meta: Meta, items: list[TransformerItem]) -> ColourSpec:
         """Grammar fill_colour -> the typed fill colour block."""
-        return self._colour_spec("fill", items, meta_span(meta))
+        return self._colour_spec("fill", items, self._shared_meta_span(meta))
 
     def color_properties(self, items: list[TransformerItem]) -> ColourSpec:
         """Grammar color_properties -> pass through the single colour block."""
@@ -527,9 +526,9 @@ class _GraphicsInteractMixin:
                 previous -= 1
             candidate = items[previous] if previous >= 0 else None
             if isinstance(candidate, TextContent):
-                text_vars.append(VarRef(candidate.text, span=candidate.span))
+                text_vars.append(self._shared_varref(candidate.text, span=candidate.span))
             else:
-                text_vars.append(VarRef("", span=token_span(item)))
+                text_vars.append(self._shared_varref("", span=self._shared_token_span(item)))
         return text_vars
 
     def text_object(self, items: list[TransformerItem]) -> GraphObject:
@@ -558,7 +557,7 @@ class _GraphicsInteractMixin:
         """Grammar text_content -> the text and the span of its STRING token."""
         for it in items:
             if isinstance(it, str):
-                return TextContent(it, meta_span(meta))
+                return TextContent(it, self._shared_meta_span(meta))
         types = ", ".join(type(x).__name__ for x in items)
         raise ValueError(f"text_content expected a str; got: {types}")
 
@@ -663,7 +662,7 @@ class _GraphicsInteractMixin:
         """
         for item in items:
             if isinstance(item, GraphObject):
-                item.span = meta_span(meta)
+                item.span = self._shared_meta_span(meta)
                 return item
         types = ", ".join(type(x).__name__ for x in items)
         raise ValueError(f"graph_object expected a GraphObject in items; got: {types}")
@@ -761,7 +760,7 @@ class _GraphicsInteractMixin:
         return InteractObject(
             type=itype,
             properties=properties,
-            span=meta_span(meta),
+            span=self._shared_meta_span(meta),
         )
 
     def procedure_args(self, items: list[TransformerItem]) -> list[Tail]:
@@ -782,7 +781,7 @@ class _GraphicsInteractMixin:
                 args.append(require_tail(it, "procedure_call"))
         if name is None:
             raise ValueError(f"procedure_call missing name; got: {items!r}")
-        return ProcedureCall(name=name, args=tuple(args), span=meta_span(meta))
+        return ProcedureCall(name=name, args=tuple(args), span=self._shared_meta_span(meta))
 
     def _enable_clause(self, items: list[TransformerItem], span: SourceSpan | None = None) -> EnableClause:
         enabled = True
@@ -807,7 +806,7 @@ class _GraphicsInteractMixin:
         expression, the latter written by the compressor as
         `Enable_ = True : ( NOT EnableVar)`.
         """
-        return self._enable_clause(items, meta_span(meta))
+        return self._enable_clause(items, self._shared_meta_span(meta))
 
     @v_args(meta=True)
     def enable_interact(self, meta: Meta, items: list[TransformerItem]) -> EnableClause:
@@ -817,12 +816,12 @@ class _GraphicsInteractMixin:
         parenthesised one with AliasSym Expected, which is why this is a
         separate rule from `enable`.
         """
-        return self._enable_clause(items, meta_span(meta))
+        return self._enable_clause(items, self._shared_meta_span(meta))
 
     @v_args(meta=True)
     def enable_combut(self, meta: Meta, items: list[TransformerItem]) -> EnableClause:
         """Grammar enable_combut -> ENABLE_PREFIX '=' BOOL enable_expression."""
-        return self._enable_clause(items, meta_span(meta))
+        return self._enable_clause(items, self._shared_meta_span(meta))
 
     @v_args(meta=True)
     def module_in_view(self, meta: Meta, items: list[TransformerItem]) -> ModuleInViewClause:
@@ -842,7 +841,7 @@ class _GraphicsInteractMixin:
                 saw_flag = True
             else:
                 tail = require_tail(item, "module_in_view")
-        return ModuleInViewClause(in_view=in_view, tail=tail, span=meta_span(meta))
+        return ModuleInViewClause(in_view=in_view, tail=tail, span=self._shared_meta_span(meta))
 
     def enable_expression(self, items: list[TransformerItem]) -> Tail:
         """Grammar enable_expression -> expression within enable context."""
@@ -877,7 +876,7 @@ class _GraphicsInteractMixin:
         body: list[InteractBodyEntry] = []
         for item in items:
             if is_comment_tree(item):
-                body.extend(code_comments_from_run(item))
+                body.extend(code_comments_from_run(item, self._shared_span_values))
             else:
                 body.append(_require_interact_body_entry(item, "interact_body_seq"))
         return body
@@ -911,7 +910,7 @@ class _GraphicsInteractMixin:
         tails = _tails_of(items[1:], bare_literals=True)
         if tails:
             properties[const.KEY_TAILS] = tails
-        return InteractObject(type=itype, properties=properties, span=meta_span(meta))
+        return InteractObject(type=itype, properties=properties, span=self._shared_meta_span(meta))
 
     def _assign_clause(self, items: list[TransformerItem], span: SourceSpan | None = None) -> AssignClause:
         name: str | None = None
@@ -931,12 +930,12 @@ class _GraphicsInteractMixin:
     @v_args(meta=True)
     def interact_assign_variable_tailed(self, meta: Meta, items: list[TransformerItem]) -> AssignClause:
         """Grammar interact_assign_variable_tailed -> variable assignment with tail."""
-        return self._assign_clause(items, meta_span(meta))
+        return self._assign_clause(items, self._shared_meta_span(meta))
 
     @v_args(meta=True)
     def interact_assign_variable_plain(self, meta: Meta, items: list[TransformerItem]) -> AssignClause:
         """Grammar interact_assign_variable_plain -> variable assignment without tail."""
-        return self._assign_clause(items, meta_span(meta))
+        return self._assign_clause(items, self._shared_meta_span(meta))
 
     def interact_assign_variable(self, items: list[TransformerItem]) -> AssignClause:
         """Grammar interact_assign_variable -> the typed assignment payload."""
@@ -963,7 +962,7 @@ class _GraphicsInteractMixin:
                 tail = require_tail(it, "interact_flag")
         if name is None:
             raise ValueError(f"interact_flag expected a flag name; got: {items!r}")
-        return FlagClause(name=name, tail=tail, span=meta_span(meta))
+        return FlagClause(name=name, tail=tail, span=self._shared_meta_span(meta))
 
     @v_args(meta=True)
     def interact_scale_selector(self, meta: Meta, items: list[TransformerItem]) -> ScaleSelector:
@@ -972,9 +971,9 @@ class _GraphicsInteractMixin:
             if isinstance(it, Token):
                 folded = str(it).casefold()
                 if folded == const.GRAMMAR_VALUE_RELATIVE.casefold():
-                    return ScaleSelector("relative", meta_span(meta))
+                    return ScaleSelector("relative", self._shared_meta_span(meta))
                 if folded == const.GRAMMAR_VALUE_ABS.casefold():
-                    return ScaleSelector("abs", meta_span(meta))
+                    return ScaleSelector("abs", self._shared_meta_span(meta))
         raise ValueError(f"interact_scale_selector expected Relative_/Abs_; got: {items!r}")
 
     @v_args(meta=True)
@@ -985,11 +984,11 @@ class _GraphicsInteractMixin:
             raise ValueError(f"alignment expected LeftAligned/CenterAligned/RightAligned; got: {items!r}")
         folded = str(token).casefold()
         if folded == const.GRAMMAR_VALUE_LEFTALIGNED.casefold():
-            return Alignment("left", meta_span(meta))
+            return Alignment("left", self._shared_meta_span(meta))
         if folded == const.GRAMMAR_VALUE_CENTERALIGNED.casefold():
-            return Alignment("center", meta_span(meta))
+            return Alignment("center", self._shared_meta_span(meta))
         if folded == const.GRAMMAR_VALUE_RIGHTALIGNED.casefold():
-            return Alignment("right", meta_span(meta))
+            return Alignment("right", self._shared_meta_span(meta))
         raise ValueError(f"alignment expected LeftAligned/CenterAligned/RightAligned; got: {token}")
 
     @v_args(meta=True)
@@ -1011,8 +1010,8 @@ class _GraphicsInteractMixin:
                 text = it
         if text is None:
             raise ValueError(f"interact_pick_button expected a STRING; got: {items!r}")
-        reference = VarRef(text, span=meta_span(meta)) if has_reference else None
-        return PickButton(value=text, reference=reference, span=meta_span(meta))
+        reference = self._shared_varref(text, span=self._shared_meta_span(meta)) if has_reference else None
+        return PickButton(value=text, reference=reference, span=self._shared_meta_span(meta))
 
     def interact_value_line(self, items: list[TransformerItem]) -> Tail:
         """Grammar interact_value_line -> the single value or bound tail."""

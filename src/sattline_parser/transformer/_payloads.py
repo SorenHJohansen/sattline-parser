@@ -25,7 +25,7 @@ __all__ = [
 ]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CommonProperties:
     """The ``common_properties`` run shared by graphics objects.
 
@@ -56,26 +56,26 @@ class CommonProperties:
         return tuple(tails)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Zoomable:
     """The ``Zoomable`` marker argument."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TwoLayers:
     """``Two_Layers_ LayerLimit_ = <real>``, the zoom level that switches to layer 2."""
 
     layer_limit: float
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Grid:
     """``Grid = <real>``."""
 
     spacing: float
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ModuleOptions:
     """Every ``moduledef_option`` merged into one payload."""
 
@@ -121,7 +121,7 @@ class ModuleOptions:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ClipValue:
     """One numeric value in a nested ``ClippingBounds = ...`` coordinate tail."""
 
@@ -129,7 +129,7 @@ class ClipValue:
     tail: Tail | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CoordinateClipping:
     """A nested ``ClippingBounds = <values>`` annotation on a coordinate.
 
