@@ -1,9 +1,10 @@
-"""Public semantic facade for shared outcomes, record graphs, and leaf expansion.
+"""Public semantic facade for shared outcomes, record graphs, scopes, and expansion.
 
 This module is the document-facing import door for the shared language
 semantics. It imports only ``outcomes`` and the validation layer, never the
-project layer. Project callers reach the same owner-aware graph through
-:meth:`sattline_parser.project.ProjectIndex.type_graph`.
+project layer. Project callers reach the same owner-aware graph and scope
+resolver through :meth:`sattline_parser.project.ProjectIndex.type_graph` and
+:meth:`sattline_parser.project.ProjectIndex.scope_graph`.
 """
 
 from __future__ import annotations
@@ -25,6 +26,31 @@ from sattline_parser.validation.leaf_expansion import (
     LeafOrder,
     LeafPath,
 )
+from sattline_parser.validation.public_scope import (
+    FieldAvailability,
+    GeneratedSequenceDeclaration,
+    LexicalScope,
+    MappingSourceKind,
+    ScopeBindingResolution,
+    ScopeDeclaration,
+    ScopeDeclarationResolution,
+    ScopeGlobalResolution,
+    ScopeGraph,
+    ScopeKind,
+    ScopeMapping,
+    ScopeModuleTypeResolution,
+    ScopeOrigin,
+    ScopePathResolution,
+    ScopeVariableResolution,
+    SequenceKind,
+    VisibleDefinitions,
+    available_fields,
+    resolve_global,
+    resolve_mapping,
+    resolve_moduletype,
+    resolve_name,
+    resolve_variable,
+)
 from sattline_parser.validation.type_graph import (
     LEAF_EXPANSION_CACHE_LIMIT,
     FieldPathResolution,
@@ -43,13 +69,17 @@ from sattline_parser.validation.type_graph import (
 
 __all__ = [
     "LEAF_EXPANSION_CACHE_LIMIT",
+    "FieldAvailability",
     "FieldPathResolution",
     "FieldResolution",
+    "GeneratedSequenceDeclaration",
     "LeafExpansion",
     "LeafExpansionIssue",
     "LeafIssueKind",
     "LeafOrder",
     "LeafPath",
+    "LexicalScope",
+    "MappingSourceKind",
     "OutcomeCandidate",
     "OutcomeKind",
     "OutcomeLink",
@@ -66,6 +96,25 @@ __all__ = [
     "RecordShapeKind",
     "RecordType",
     "ResolutionOutcome",
+    "ScopeBindingResolution",
+    "ScopeDeclaration",
+    "ScopeDeclarationResolution",
+    "ScopeGlobalResolution",
+    "ScopeGraph",
+    "ScopeKind",
+    "ScopeMapping",
+    "ScopeModuleTypeResolution",
+    "ScopeOrigin",
+    "ScopePathResolution",
+    "ScopeVariableResolution",
+    "SequenceKind",
+    "VisibleDefinitions",
+    "available_fields",
     "expand_leaf_paths",
+    "resolve_global",
+    "resolve_mapping",
+    "resolve_moduletype",
+    "resolve_name",
+    "resolve_variable",
     "variable_modifiers",
 ]

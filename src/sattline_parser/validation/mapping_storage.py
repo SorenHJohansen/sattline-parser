@@ -29,7 +29,7 @@ from sattline_parser.models.ast_model import (
 from sattline_parser.models.expressions import VarRef
 from sattline_parser.models.identifiers import IdentifierSegment, parse_identifier_segments
 from sattline_parser.names import fold_identifier
-from sattline_parser.validation.symbols import Scope
+from sattline_parser.validation.symbols import Scope, ScopeKind
 from sattline_parser.validation.type_graph import OwnerKey, TypeGraph
 from sattline_parser.validation.type_rules import TypeOutcome, mapped_literal_outcome, mapped_variable_outcome
 from sattline_parser.validation.typing import (
@@ -235,6 +235,7 @@ class GlobalResolution:
     root_datatype: ScalarDatatype | str | None
     alias_chain: tuple[MappingStorage, ...] = ()
     detail: str | None = None
+    root_scope: Scope | None = None
 
     @property
     def actual_identity(self) -> StorageIdentity | None:
@@ -366,6 +367,21 @@ def _mapping_source_scope(scope: Scope) -> Scope:
         return caller
     parent = scope.parent
     return parent if parent is not None else scope
+
+
+def _mapping_variable_scope(storage: MappingStorage, caller_scope: Scope) -> Scope:
+    """The scope that resolves a variable mapping source.
+
+    A mapping source may name a formal declared in the module-type instance or
+    a caller variable supplied to it. The instance is checked explicitly first;
+    only an absent root name falls through to the caller scope.
+    """
+    if caller_scope.kind is not ScopeKind.MODULE_TYPE_INSTANCE:
+        return caller_scope
+    segments = storage.source_segments
+    if segments and segments[0].folded in caller_scope.declarations:
+        return caller_scope
+    return _mapping_source_scope(caller_scope)
 
 
 def _is_parameter_declaration(scope: Scope, variable: Variable) -> bool:
@@ -602,8 +618,6 @@ def _resolve_variable_source(
     root = segments[0]
     field_segments = segments[1:]
     match = scope.lookup_declaration(root.spelling)
-    if match is None and str(scope.kind) == "module_type_instance" and scope.parent is not None:
-        match = scope.parent.lookup_declaration(root.spelling)
     if match is None:
         return _unresolved_source(BindingReason.SOURCE_UNRESOLVED)
     declaring_scope, variable = match
@@ -685,7 +699,12 @@ def _resolve_alias_source(
                 owner=caller_owner,
             )
             if walked is None:
-                return _unresolved_source(failure or BindingReason.FIELD_UNRESOLVED)
+                return _unresolved_source(
+                    failure or BindingReason.FIELD_UNRESOLVED,
+                    alias_chain=global_chain,
+                    field_offset=global_result.field_offset.extend(outer_folded),
+                    source_name=global_name,
+                )
             datatype = walked.datatype
             const = walked.const
             state: bool | None = walked.state
@@ -752,7 +771,12 @@ def _resolve_alias_source(
             owner=caller_owner,
         )
         if walked is None:
-            return _unresolved_source(failure or BindingReason.FIELD_UNRESOLVED)
+            return _unresolved_source(
+                failure or BindingReason.FIELD_UNRESOLVED,
+                alias_chain=nested_chain,
+                field_offset=nested.field_offset.extend(outer_folded),
+                source_name=nested.source_name,
+            )
         datatype = walked.datatype
         const = walked.const
         state_value: bool | None = walked.state
@@ -787,7 +811,7 @@ def _resolve_alias_literal(
     if literal is None:
         return _unresolved_source(BindingReason.SOURCE_MISSING)
     if outer_fields:
-        return _unresolved_source(BindingReason.FIELD_UNKNOWN)
+        return _unresolved_source(BindingReason.FIELD_UNKNOWN, alias_chain=(alias,))
     actual = infer_literal_datatype(literal, is_duration=alias.is_duration)
     if actual is None:
         return _SourceResolution(
@@ -839,7 +863,13 @@ def _resolve_alias_literal(
     )
 
 
-def _unresolved_source(reason: BindingReason) -> _SourceResolution:
+def _unresolved_source(
+    reason: BindingReason,
+    *,
+    alias_chain: tuple[MappingStorage, ...] = (),
+    field_offset: FieldPath | None = None,
+    source_name: str | None = None,
+) -> _SourceResolution:
     return _SourceResolution(
         status=BindingStatus.UNRESOLVED,
         reason=reason,
@@ -848,9 +878,9 @@ def _unresolved_source(reason: BindingReason) -> _SourceResolution:
         const=False,
         state=None,
         writable=False,
-        alias_chain=(),
-        field_offset=FieldPath(),
-        source_name=None,
+        alias_chain=alias_chain,
+        field_offset=FieldPath() if field_offset is None else field_offset,
+        source_name=source_name,
     )
 
 
@@ -937,9 +967,13 @@ def resolve_source_binding(
         declared_type = _target_field_datatype(formal, storage.field_offset, graph)
     if storage.source_kind is MappingSourceKind.LITERAL:
         return _resolve_literal_binding(storage, formal, declared_type)
+    source_scope = (
+        _mapping_source_scope(caller_scope) if caller_scope.kind is ScopeKind.MODULE_TYPE_INSTANCE else caller_scope
+    )
     if storage.source_kind is MappingSourceKind.GLOBAL:
-        return _resolve_global_binding(storage, caller_scope, records, graph, formal, declared_type)
-    return _resolve_variable_binding(storage, caller_scope, records, graph, formal, declared_type)
+        return _resolve_global_binding(storage, source_scope, records, graph, formal, declared_type)
+    variable_scope = _mapping_variable_scope(storage, caller_scope)
+    return _resolve_variable_binding(storage, variable_scope, records, graph, formal, declared_type)
 
 
 def resolve_variable_storage(
@@ -1215,6 +1249,7 @@ def _global_unresolved(
     root_variable: Variable | None = None,
     root_datatype: ScalarDatatype | str | None = None,
     detail: str | None = None,
+    root_scope: Scope | None = None,
 ) -> GlobalResolution:
     return GlobalResolution(
         status=BindingStatus.UNRESOLVED,
@@ -1229,6 +1264,7 @@ def _global_unresolved(
         root_variable=root_variable,
         root_datatype=root_datatype,
         detail=detail,
+        root_scope=root_scope,
     )
 
 
@@ -1280,6 +1316,7 @@ def resolve_global(
                 root_variable=variable,
                 root_datatype=variable.datatype,
                 detail=f"GLOBAL root {variable.name!r} found at this module level has an unknown field path",
+                root_scope=level,
             )
         field_offset = FieldPath(tuple(segment.folded for segment in field_segments))
         is_parameter = _is_parameter_declaration(level, variable)
@@ -1302,6 +1339,7 @@ def resolve_global(
             field_offset=field_offset,
             root_variable=variable,
             root_datatype=variable.datatype,
+            root_scope=level,
         )
     return _global_unresolved(segments, BindingReason.GLOBAL_TOP)
 

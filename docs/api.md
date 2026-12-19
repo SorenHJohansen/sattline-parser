@@ -27,7 +27,7 @@ flowchart LR
     FAÇADE --> VALID["validate_basepicture"]
     FACTS["sattline_parser.types<br/>scalar type facts"] --> VALIDATION["validation type facts"]
     OUTCOMES["sattline_parser.outcomes<br/>shared resolution outcomes"] --> ASTTYPES
-    SEMANTICS["sattline_parser.semantics<br/>record graph and leaf expansion"] --> OUTCOMES
+    SEMANTICS["sattline_parser.semantics<br/>outcomes, records, scopes, leaf expansion"] --> OUTCOMES
     SEMANTICS --> VALIDATION
     REVIEW["sattline_parser.review<br/>source-preserving review rows"] --> CORE
     REVIEW --> MODELS
@@ -41,7 +41,8 @@ points on the top-level package are lazy, so this import does not load
 `sattline_parser.project`. Use `sattline_parser.ast` when you
 need the model itself. Use `sattline_parser.types` for scalar type facts and
 literal inference, `sattline_parser.semantics` for the shared outcome model,
-owner-aware record graph, and leaf expansion, `sattline_parser.review` for the
+owner-aware record graph, lexical scopes, and leaf expansion,
+`sattline_parser.review` for the
 compact source-preserving review rows, `sattline_parser.outcomes` for shared
 policy-free resolution outcomes, `sattline_parser.formatting` to render expressions, statements, and
 whole files, and `sattline_parser.serialization` to turn the model into
@@ -187,9 +188,9 @@ the model with the record graph and leaf expansion APIs.
 ## Shared record graph and leaf expansion
 
 `sattline_parser.semantics` is the public façade over the shared outcome model,
-the owner-aware record graph, and reusable leaf expansion. It imports validation
-and outcomes, never project. `ProjectIndex.type_graph(unit)` returns the public
-`RecordGraph` for a loaded unit.
+the owner-aware record graph, lexical scopes, and reusable leaf expansion. It
+imports validation and outcomes, never project. `ProjectIndex.type_graph(unit)`
+returns the public `RecordGraph` for a loaded unit.
 
 | Name | Meaning |
 | --- | --- |
@@ -223,6 +224,34 @@ there is no process-global mutable cache. The public expansion does not emit a
 terminal record path for a fieldless, opaque, unknown, or cyclic shape; the
 historical legacy helper uses an internal option to emit those terminal paths,
 and `LeafOrder.LEGACY` preserves its leaf order.
+
+## Shared lexical scopes and resolution
+
+`sattline_parser.semantics` also publishes typed read-only lexical scopes,
+mapping binding resolution, parameter aliases, and `GLOBAL` climbing. The public
+surface wraps the canonical `ScopeBuilder` and mapping resolver, and every
+lookup returns a shared `ResolutionOutcome` instead of collapsing missing,
+blocked, inactive, broken, or unproven results into `None`.
+
+| Group | Names |
+| --- | --- |
+| Graphs and scopes | `ScopeGraph`, `LexicalScope`, `ScopeKind`, `ScopeOrigin`, `VisibleDefinitions` |
+| Declarations and mappings | `ScopeDeclaration`, `ScopeMapping`, `MappingSourceKind`, `FieldAvailability`, `SequenceKind`, `GeneratedSequenceDeclaration`, `available_fields` |
+| Results | `ScopeDeclarationResolution`, `ScopeVariableResolution`, `ScopeBindingResolution`, `ScopeGlobalResolution`, `ScopeModuleTypeResolution`, `ScopePathResolution` |
+| Functions | `resolve_name`, `resolve_variable`, `resolve_mapping`, `resolve_global`, `resolve_moduletype` |
+
+`ScopeGraph.from_basepicture(picture, *, record_graph=None,
+visible_definitions=None, owner=None)` exposes the root scope and `scope_at`
+lookup by module path. `LexicalScope` exposes `lookup`, `resolve_variable`,
+`resolve_mapping`, `resolve_global`, and parent, caller, formal, and frame
+relationships. Public scopes preserve declarations, parameters, mappings,
+generated sequence declarations, field-prefix reconstruction through the public
+record graph, transitive alias chains, const/state/writable facts, and explicit
+`GLOBAL` outcomes for top, cycle, capability, missing source, and unknown field.
+`VisibleDefinitions` applies later-entry precedence, matching ordered
+visibility. Project callers reach the same owner-aware scope graph through
+`ProjectIndex.scope_graph(unit)`; `_lookup_global` routes through the shared
+`resolve_global` resolver.
 
 ## Type facts
 

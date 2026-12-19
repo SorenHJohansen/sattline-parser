@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from sattline_parser.models.ast_model import (
     BasePicture,
@@ -39,9 +39,16 @@ from sattline_parser.validation.sequence_declarations import (
 from sattline_parser.validation.symbols import Scope, ScopeKind, ScopeOrigin
 
 __all__ = [
+    "ModuleTypeLookup",
     "ScopeBuilder",
     "TargetView",
     "VisibleDefinitions",
+    "collect_container_sequence_declarations",
+    "scope_declarations",
+    "scope_generated_variables",
+    "scope_mappings",
+    "scope_parameter_names",
+    "scope_sequence_map",
 ]
 
 ScopeContainer = BasePicture | SingleModule | FrameModule | ModuleTypeDef
@@ -55,7 +62,9 @@ class VisibleDefinitions:
     ``datatypes`` and ``moduletypes`` accept either a sequence of definitions
     or a mapping from name to definition. Both are normalized to immutable
     tuples in input order. Lookup folds every name with
-    :func:`fold_identifier` and returns the first definition for a folded name.
+    :func:`fold_identifier`; when two definitions share a folded name the later
+    entry wins, matching ordered selection lists built from lowest to highest
+    precedence.
     """
 
     datatypes: tuple[DataType, ...]
@@ -72,21 +81,21 @@ class VisibleDefinitions:
         moduletype_items = tuple(moduletypes.values()) if isinstance(moduletypes, Mapping) else tuple(moduletypes)
         datatypes_by_key: dict[str, DataType] = {}
         for definition in datatype_items:
-            datatypes_by_key.setdefault(fold_identifier(definition.name), definition)
+            datatypes_by_key[fold_identifier(definition.name)] = definition
         moduletypes_by_key: dict[str, ModuleTypeDef] = {}
         for definition in moduletype_items:
-            moduletypes_by_key.setdefault(fold_identifier(definition.name), definition)
+            moduletypes_by_key[fold_identifier(definition.name)] = definition
         object.__setattr__(self, "datatypes", datatype_items)
         object.__setattr__(self, "moduletypes", moduletype_items)
         object.__setattr__(self, "_datatypes_by_key", datatypes_by_key)
         object.__setattr__(self, "_moduletypes_by_key", moduletypes_by_key)
 
     def lookup_datatype(self, name: str) -> DataType | None:
-        """Return the first visible datatype whose folded name matches."""
+        """Return the winning visible datatype whose folded name matches."""
         return self._datatypes_by_key.get(fold_identifier(name))
 
     def lookup_moduletype(self, name: str) -> ModuleTypeDef | None:
-        """Return the first visible module type whose folded name matches."""
+        """Return the winning visible module type whose folded name matches."""
         return self._moduletypes_by_key.get(fold_identifier(name))
 
 
@@ -96,6 +105,86 @@ class TargetView(Protocol):
     def lookup_datatype(self, name: str) -> DataType | None: ...
 
     def lookup_moduletype(self, name: str) -> ModuleTypeDef | None: ...
+
+
+@runtime_checkable
+class TargetViewWithOrigin(Protocol):
+    """Optional target view that reports the selected module-type owner."""
+
+    def lookup_moduletype_origin(self, name: str) -> ModuleTypeLookup | None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ModuleTypeLookup:
+    """Result of resolving a module-type name through the builder sources."""
+
+    requested_name: str
+    moduletype: ModuleTypeDef | None = None
+    source: str | None = None
+    owner: str | None = None
+    library: str | None = None
+
+
+def scope_declarations(*groups: Sequence[Variable]) -> dict[str, Variable]:
+    """Flatten declaration groups by folded name, keeping the first spelling."""
+    table: dict[str, Variable] = {}
+    for group in groups:
+        for variable in group:
+            table.setdefault(fold_identifier(variable.name), variable)
+    return table
+
+
+def scope_parameter_names(parameters: Sequence[Variable]) -> tuple[str, ...]:
+    """Folded names of a scope's formal parameters in declaration order."""
+    return tuple(fold_identifier(parameter.name) for parameter in parameters)
+
+
+def scope_generated_variables(declarations: Sequence[GeneratedSequenceDeclaration]) -> tuple[Variable, ...]:
+    """The ordinary variables generated from sequence declarations."""
+    return tuple(declaration.variable for declaration in declarations)
+
+
+def scope_sequence_map(
+    declarations: Sequence[GeneratedSequenceDeclaration],
+) -> dict[str, GeneratedSequenceDeclaration]:
+    """Generated sequence declarations keyed by folded name."""
+    return {fold_identifier(declaration.name): declaration for declaration in declarations}
+
+
+def scope_mappings(
+    mappings: Sequence[ParameterMapping],
+    formals: Sequence[Variable] | None,
+    *,
+    declaring_module: object | None,
+    caller_module: object | None,
+) -> tuple[MappingStorage, ...]:
+    """Build canonical mapping storage for one scope declaration."""
+    if not mappings:
+        return ()
+    return build_mapping_storage(
+        mappings,
+        formals,
+        declaring_module=declaring_module,
+        caller_module=caller_module,
+    )
+
+
+def collect_container_sequence_declarations(
+    container: ScopeContainer,
+) -> tuple[GeneratedSequenceDeclaration, ...]:
+    """Sequence declarations owned by one container and its nested frames."""
+    collected: list[GeneratedSequenceDeclaration] = []
+
+    def visit(node: ScopeContainer) -> None:
+        modulecode = node.modulecode
+        if modulecode is not None:
+            collected.extend(collect_sequence_declarations(modulecode))
+        for child in node.submodules:
+            if isinstance(child, FrameModule):
+                visit(child)
+
+    visit(container)
+    return tuple(collected)
 
 
 class ScopeBuilder:
@@ -145,6 +234,33 @@ class ScopeBuilder:
             self._index = index
         return index
 
+    def scopes(self) -> tuple[Scope, ...]:
+        """Every scope this builder created, in creation order."""
+        self._ensure_built()
+        return tuple(self._scopes_by_id.values())
+
+    def resolve_moduletype(self, name: str) -> ModuleTypeLookup:
+        """Resolve a module-type name through local, visible, and target sources."""
+        local = self._local_moduletype_map().get(fold_identifier(name))
+        if local is not None:
+            return ModuleTypeLookup(requested_name=name, moduletype=local, source="local")
+        visible = self._visible_definitions
+        if visible is not None:
+            found = visible.lookup_moduletype(name)
+            if found is not None:
+                return ModuleTypeLookup(requested_name=name, moduletype=found, source="visible")
+        target_view = self._target_view
+        if target_view is not None:
+            if isinstance(target_view, TargetViewWithOrigin):
+                origin_lookup = target_view.lookup_moduletype_origin(name)
+                if origin_lookup is not None and origin_lookup.moduletype is not None:
+                    return origin_lookup
+            else:
+                found = target_view.lookup_moduletype(name)
+                if found is not None:
+                    return ModuleTypeLookup(requested_name=name, moduletype=found, source="target_view")
+        return ModuleTypeLookup(requested_name=name)
+
     def _ensure_built(self) -> None:
         if self._root is None:
             self._build_tree()
@@ -158,7 +274,8 @@ class ScopeBuilder:
     def _build_tree(self) -> None:
         generated = self._collect_generated()
         picture = self._picture
-        root_path = (picture.header.name,) if picture.header.name else ()
+        root_name = picture.program_name or picture.header.name
+        root_path = (root_name,) if root_name else ()
         root_scope = Scope(
             parent=None,
             owner=self._scope_owner(),
@@ -185,27 +302,31 @@ class ScopeBuilder:
 
     def _collect_generated(self) -> dict[int, tuple[GeneratedSequenceDeclaration, ...]]:
         """Collect sequence declarations per owning non-frame module."""
-        collected: dict[int, list[GeneratedSequenceDeclaration]] = {}
+        collected: dict[int, tuple[GeneratedSequenceDeclaration, ...]] = {}
 
-        def visit(container: ScopeContainer, owner_node: ScopeContainer) -> None:
-            modulecode = container.modulecode
-            if modulecode is not None:
-                bucket = collected.setdefault(id(owner_node), [])
-                bucket.extend(collect_sequence_declarations(modulecode))
-            for child in container.submodules:
+        def add_owner(owner: ScopeContainer) -> None:
+            declarations = collect_container_sequence_declarations(owner)
+            if declarations:
+                collected[id(owner)] = declarations
+
+        def visit_owners(children: Sequence[Submodule]) -> None:
+            for child in children:
                 if isinstance(child, ModuleTypeInstance):
                     continue
                 if isinstance(child, FrameModule):
-                    visit(child, owner_node)
+                    visit_owners(child.submodules)
                 else:
-                    visit(child, child)
+                    add_owner(child)
+                    visit_owners(child.submodules)
 
         picture = self._picture
-        visit(picture, picture)
+        add_owner(picture)
+        visit_owners(picture.submodules)
         _records, moduletypes = unit_declarations(picture)
         for moduletype in moduletypes:
-            visit(moduletype, moduletype)
-        return {key: tuple(variables) for key, variables in collected.items()}
+            add_owner(moduletype)
+            visit_owners(moduletype.submodules)
+        return collected
 
     def _build_moduletype(
         self,
@@ -311,25 +432,21 @@ class ScopeBuilder:
 
     @staticmethod
     def _declarations(*groups: Sequence[Variable]) -> dict[str, Variable]:
-        table: dict[str, Variable] = {}
-        for group in groups:
-            for variable in group:
-                table.setdefault(fold_identifier(variable.name), variable)
-        return table
+        return scope_declarations(*groups)
 
     @staticmethod
     def _parameter_names(parameters: Sequence[Variable]) -> tuple[str, ...]:
-        return tuple(fold_identifier(parameter.name) for parameter in parameters)
+        return scope_parameter_names(parameters)
 
     @staticmethod
     def _generated_variables(declarations: Sequence[GeneratedSequenceDeclaration]) -> tuple[Variable, ...]:
-        return tuple(declaration.variable for declaration in declarations)
+        return scope_generated_variables(declarations)
 
     @staticmethod
     def _sequence_map(
         declarations: Sequence[GeneratedSequenceDeclaration],
     ) -> dict[str, GeneratedSequenceDeclaration]:
-        return {fold_identifier(declaration.name): declaration for declaration in declarations}
+        return scope_sequence_map(declarations)
 
     @staticmethod
     def _build_mappings(
@@ -339,9 +456,7 @@ class ScopeBuilder:
         declaring_module: str,
         caller_module: str,
     ) -> tuple[MappingStorage, ...]:
-        if not mappings:
-            return ()
-        return build_mapping_storage(
+        return scope_mappings(
             mappings,
             formals,
             declaring_module=declaring_module,
@@ -360,15 +475,4 @@ class ScopeBuilder:
         return table
 
     def _resolve_moduletype(self, name: str) -> ModuleTypeDef | None:
-        local = self._local_moduletype_map().get(fold_identifier(name))
-        if local is not None:
-            return local
-        visible = self._visible_definitions
-        if visible is not None:
-            found = visible.lookup_moduletype(name)
-            if found is not None:
-                return found
-        target_view = self._target_view
-        if target_view is not None:
-            return target_view.lookup_moduletype(name)
-        return None
+        return self.resolve_moduletype(name).moduletype
