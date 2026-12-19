@@ -202,13 +202,37 @@ sattline query --project-root programs/ --project-what calls --name Abs
 `--project-root` (alias `--project-dir`) is repeatable, `--project-target`
 selects one loaded unit, and `--project-what` accepts `definitions`,
 `references`, `calls`, `accesses`, `instances`, and `mappings`. Project mode
-accepts the shared project load flags and `--name`, `--module`, and `--limit`.
-Rows carry ownership and source location (`owner`, `program`, `library`,
-`source`, `file`, `span`, `line`, `column`), module and instance paths, target
-or shared `outcome` evidence, and family fields. Raw status fields are omitted
-in favor of `ResolutionOutcome`. Project JSON uses `schema: sattline.v1.query`
-with `mode`, `what`, `ok`, `counts`, `findings`, and `rows`; load and selector
-errors use `PROJECT_LOAD_ERROR` or `PROJECT_QUERY_ERROR`.
+accepts the shared project load flags and `--name`, `--module`, `--limit`, and
+`--queries-file`. Rows carry ownership and source location (`owner`, `program`,
+`library`, `source`, `file`, `span`, `line`, `column`), module and instance
+paths, target or shared `outcome` evidence, and family fields. Raw status fields
+are omitted in favor of `ResolutionOutcome`. Project JSON uses
+`schema: sattline.v1.query` with `mode`, `what`, `ok`, `counts`, `findings`,
+and `rows`; load and selector errors use `PROJECT_LOAD_ERROR` or
+`PROJECT_QUERY_ERROR`.
+
+`--module PATH` accepts a slash or dot separated module path prefix, quoted
+segments, `TypeDef:<name>` segments in either spelling, or a single module-type
+name. It matches declared module paths, instance paths, and enclosing
+module-type names where relevant. An unknown selector is a
+`PROJECT_QUERY_ERROR`. When the selector names a known module or module type but
+no row in the requested family matches while other rows were filtered, the
+error explains that no matching module or instance path exists; a selector
+combined with `--name` that matches no rows returns an empty success.
+
+`--queries-file FILE` reads newline-delimited JSON query requests, one object
+per line, with only the keys `what`, `target`, `module`, `name`, and `limit`.
+Blank lines are ignored. The file is read and validated before the project
+loads, and all requests run on one loaded project and one shared
+`ProjectQuerySession` index. `--queries-file` cannot be combined with
+`--project-what`, `--project-target`, `--name`, `--module`, or `--limit`, and
+the request file carries those selectors per line. With `--json` the document
+has `schema`, `mode`, `batch: true`, `ok`, `counts`, `findings`, `count`, and
+`results`, where each result is the per-query document with `schema`, `mode`,
+`what`, `ok`, `counts`, `findings`, and `rows`. `--jsonl` emits one per-query
+document per line. Text output prints each error or row in request order. Any
+query error makes the exit code `1` while the remaining requests still run; a
+project load failure emits a batch document with `results: []`.
 
 ### `search`
 
@@ -226,16 +250,26 @@ N}`, and `{"items": [...]}`. Booleans, integers, reals, and enum strings match
 exactly. Duplicate keys, unknown nodes or fields, bare arrays, wildcard,
 regex, or approximate constructs, non-finite numbers, and nesting beyond 32
 levels are usage errors (exit `2`). A valid pattern with no matches exits `0`
-with empty `rows`/`matches`.
+with empty `rows`.
 
-`--pattern` or `--pattern-file` supplies the pattern. Positional roots and the
-shared project load flags load the project; `--of`/`--unit`, `--module`,
-`--name`, and `--limit` filter matches. Each match carries ownership, source
-location, module and structural path, span, node and pattern evidence, and a
-shared `ResolutionOutcome` for resolved reference, call, and instance facts.
-The JSON document has `schema: sattline.v1.search`, `mode`, `pattern`, `ok`,
-`counts`, `findings`, `rows`, `matches`, and `count`; `--jsonl` emits one compact
-schema-tagged document.
+`--pattern` or `--pattern-file` supplies the pattern. `--node NODE` with
+repeatable `--field NAME=VALUE` builds a flat scalar pattern as shorthand;
+values parse as JSON scalars when valid (including `true`, `false`, numeric
+values, and quoted strings) and otherwise match as strings, while arrays and
+objects require `--pattern`. `--list-nodes` prints every supported AST node
+kind and its fields and exits `0`. Positional roots and the shared project load
+flags load the project; `--of`/`--unit`, `--module`, `--name`, and `--limit`
+filter matches. `--module` accepts a module path prefix or module-type name;
+an unmatched selector is a `PROJECT_QUERY_ERROR`. `--no-resolve` skips
+resolution evidence for `VarRef`, `FuncCall`, and `ModuleTypeInstance` matches.
+Search builds the resolved project index only when a matched pattern kind needs
+resolution evidence, so structural searches over ownership, spans, and other
+non-resolving facts do not expand the project index. Each match carries
+ownership, source location, module and structural path, span, node and pattern
+evidence, and a shared `ResolutionOutcome` for resolved reference, call, and
+instance facts. The JSON document has `schema: sattline.v1.search`, `mode`,
+`pattern`, `ok`, `counts`, `findings`, `rows`, and `count`; `--jsonl` emits one
+compact schema-tagged document.
 
 ### `review`
 
@@ -255,16 +289,22 @@ decoded text for a coded stream. `written` and `clamped` literal metadata and
 comment text are preserved, and source is never rendered through the
 formatter.
 
-`--module PATH` keeps rows in that module path or its subtree. `--limit N`
-stops after `N` rows. `--json` emits one document with `file`, `encoding`,
-`program`, `ok`, `counts`, `findings`, and `rows`. Each row has `kind`,
-`module_path`, `name`, `line`, `column`, `start`, `end`, `source`, `written`,
-`clamped`, `comments`, and `detail`. `detail` is a structured object whose keys
-depend on the row kind; `comments` is a list of comment strings. `--jsonl`
-streams one compact row object per line and a schema-tagged summary object.
-A parse or decode failure emits the standard finding and exits `1`. Companion
-inputs are refused like the other source commands, and stdin requires
-`--stdin-name`.
+`--module PATH` keeps rows in the matching module path prefix or rows whose
+module-type name matches. An unmatched selector is a usage error. `--kind KIND`
+is repeatable or comma-separated, accepts singular or plural row kinds, and is
+combined with `--no-comments`, `--no-literals`, and `--outline` (modules,
+equations, sequences, steps, and transitions). `--lines START:END` keeps rows
+whose one-based start line is inside the inclusive range, and `--limit N` stops
+after `N` rows. `--json` emits one document with `file`, `encoding`, `program`,
+`ok`, `counts`, `findings`, and `rows`. Each row has `kind`, `module_path`,
+`name`, `line`, `column`, `start`, `end`, `source`, `written`, `clamped`,
+`comments`, and `detail`. Rows are ordered by original source start offset,
+line, and column; a module-definition row covers its full definition and keeps
+its `span_scope` in `detail`. `detail` is a structured object whose keys depend
+on the row kind; `comments` is a list of comment strings. `--jsonl` streams one
+compact row object per line and a schema-tagged summary object. A parse or
+decode failure emits the standard finding and exits `1`. Companion inputs are
+refused like the other source commands, and stdin requires `--stdin-name`.
 
 ### `rules`
 
@@ -341,7 +381,7 @@ empty list. See [project.md](project.md#distribution-companion).
 | `--inspect KIND` | Inspect one resolved fact family: `module-tree` (aliases `module-trees`, `tree`), `definitions`, `references`, `instances`, `mappings`, `accesses`, or `instantiation` |
 | `--module-tree`, `--definitions`, `--references`, `--instances`, `--mappings`, `--accesses`, `--instantiation` | Convenience flags selecting the same inspection kinds; choose only one |
 | `--name NAME` | With an inspection kind, keep rows whose name matches under the language fold |
-| `--module PATH` | With an inspection kind, keep rows under this module path prefix. Slashes and dots inside quoted names are literal. |
+| `--module PATH` | With an inspection kind, keep rows matching this module path prefix or module-type name. Slashes and dots inside quoted names are literal. |
 | `--limit N` | With an inspection kind, stop after `N` rows |
 | `--target NAME` | Only validation rows for this program, and inspection only for this unit; repeatable, comma-separated names accepted, raises `PROJECT_QUERY_ERROR` for an unknown name |
 | `--rule RULE` | Only validation rows for this active rule id or enum name; repeatable and validated before loading |
@@ -354,8 +394,13 @@ Rows expose resolved definitions, references with `access_role`, module tree
 nodes, expanded instances and bindings, parameter mapping rows with storage and
 unresolved reasons, access rows with `role` and `mode`, node and edge rows with
 status and unresolved reasons, and instantiation gap rows. Text output prints
-one line per row. `--inspect` cannot be combined with `--graph` or `--sarif`,
-and `--reverse` or `--depth` still require `--graph`.
+one line per row. A known module or module-type selector that matches no row of
+the requested inspection kind while other rows were filtered is a
+`PROJECT_QUERY_ERROR` explaining the path shape; a selector combined with
+`--name` that excludes every row returns an empty success. The `instantiation`
+kind applies `--name` and `--module` to nodes, edges, and unresolved gap rows
+consistently. `--inspect` cannot be combined with `--graph` or `--sarif`, and
+`--reverse` or `--depth` still require `--graph`.
 
 `--target` and `--rule` filter validation output without weakening the strict
 load or validation scope: validation still runs with the requested
@@ -394,15 +439,26 @@ projects one policy-free fact family. `--family` is required and accepts
 `storage-inventory`, `semantic-facts`, `journal-facts`, `event-facts`,
 `call-arguments`, and `parameter-bindings`.
 
-`--of NAME` restricts the query to one loaded unit. `--module PATH` filters a
-module path prefix, `--name NAME` matches under the language fold, and
-`--limit N` stops after `N` rows. `--instance PATH` restricts to an instance path
-prefix, and `--formal NAME` restricts `parameter-bindings` to one formal;
-`--formal` with another family is a usage error. `--unresolved-only` keeps rows
-whose shared outcome is unresolved, ambiguous, or unproven. An unknown family is
-a usage error; an unknown unit, instance, or formal is a `PROJECT_QUERY_ERROR`
-finding, never an empty success. A valid filter with no matches is an empty
-success.
+`--of NAME` restricts the query to one loaded unit. `--module PATH` accepts a
+module path prefix or a module-type name and matches module paths, instance
+paths, and enclosing module-type names. `--name NAME` matches under the
+language fold, and `--limit N` stops after `N` rows. `--instance PATH`
+restricts to an instance path prefix, and `--formal NAME` restricts
+`parameter-bindings` to one formal; `--formal` with another family is a usage
+error. `--unresolved-only` keeps rows whose shared outcome is unresolved,
+ambiguous, or unproven. `--fields FIELDS` keeps the named comma-separated
+family fields in row output (common identity fields are always kept), and
+`--summary` emits counts by family, row kind, and outcome instead of per-row
+payloads.
+
+An unknown family is a usage error; an unknown unit, instance, formal, or
+module selector is a `PROJECT_QUERY_ERROR` finding, never an empty success. A
+valid filter with no matches is an empty success. When an exact module selector
+names a known module or module type but no row of the requested family matches
+while other rows were filtered by the selector, the command reports a
+`PROJECT_QUERY_ERROR` explaining the path shape instead of returning an
+unexplained empty result; a `--name` filter that already excludes every row
+still returns an empty success.
 
 Each row carries `family`, `kind`, common ownership and source fields (`owner`,
 `program`, `library`, `source`, `file`, `span`, `line`, `column`), a shared
@@ -420,9 +476,13 @@ family whenever a supplied `StorageBudget` truncated the underlying expansion,
 including on failure documents.
 
 `--json` and `--jsonl` emit one document with `schema`, `mode`, `family`, `ok`,
-`counts`, `findings`, `rows`, `count`, and `budget_exhausted`. `--jsonl` emits
-the compact form of that document, matching `project`. Text output prints the
-family and row count followed by one compact line per row.
+`counts`, `findings`, `rows`, `count`, `budget_exhausted`, `limit`,
+`limit_truncated`, `truncated`, `filter_matched`, `empty_reason` (`filter`,
+`budget`, or `null`), and `expansion_required`. With `--summary`, `rows` is
+empty, `rows_omitted` is `true`, and `summary` holds `family`, `total`,
+`by_kind`, and `by_outcome`. `--jsonl` emits the compact form of that document,
+matching `project`. Text output prints the family and row count followed by one
+compact line per row, or kind and outcome counts with `--summary`.
 
 ### `contract`
 
@@ -434,25 +494,41 @@ sattline contract programs/ libs/ --of Main --module Child --max-locations 500 -
 
 `contract` loads the project with the shared project-load flags and summarizes
 one module definition or concrete instance for `--of UNIT`. `--module PATH`
-selects a definition (the default is the unit root); `--instance PATH` selects a
-concrete expanded instance; combining both is a usage error. `--formal NAME`
-restricts formals, mappings, and child bindings. The optional `--max-depth`,
+selects a definition (the default is the unit root) by module path or
+module-type/definition name; `--instance PATH` selects a concrete expanded
+instance by slash or dot separated path; combining both is a usage error.
+`--formal NAME` restricts formals, mappings, and child bindings. Selectors and
+formals are validated before storage expansion runs. The optional `--max-depth`,
 `--max-instances`, `--max-locations`, `--max-calls`, `--max-assignments`, and
 `--max-code-blocks` flags override `StorageBudget` limits.
 
-The summary reports formals with datatype, direction derived from body access
+Storage expansion is scoped to the selected subject. Ancestor paths above the
+subject expand as support context without spending the subject budget, and depth
+is measured relative to the subject. `budget_exhausted` therefore reports
+subject-scoped exhaustion, not unrelated siblings or support context. The
+summary reports formals with datatype, direction derived from body access
 evidence, defaults, declaration spans, record shape, and body read/write status;
 declared variables with access status, modifiers, const/state, initializers, and
 generation; resolved, unresolved, and extra mappings from the shared mapping
 core; child instance effects and instance-aware calls mapped back to caller
 storage; and storage unresolved facts plus every expansion-limit fact.
 Definition queries mark unbound formals with explicit `unproven` outcomes.
-Unknown unit, module, instance, or formal is a `PROJECT_QUERY_ERROR`; a
-completed query exits `0` even when it contains unresolved facts or budget
-exhaustion. The JSON document has `schema: sattline.v1.contract`, `mode`, `ok`,
-`counts`, `findings`, and the contract fields; `--jsonl` emits the compact
-schema-tagged document. Text output starts with the definition or instance path
-and includes explicit `budget_exhausted=...` and unresolved lines.
+
+Unresolved detail rows default to at most 10 (`DEFAULT_UNRESOLVED_LIMIT`).
+`--unresolved-limit N` changes the shown detail count (`0` shows none),
+`--unresolved-all` shows every unresolved row, and `--show-unresolved` keeps
+unresolved detail rows alongside `--summary`. `--unresolved-group-by reason`
+groups the unresolved summary counts by reason. `--summary` omits per-row
+formals, variables, mappings, children, and unresolved detail by default while
+keeping `unresolved_total`, `unresolved_truncated`, `unresolved_summary`, and
+the `summary` object with outcome counts by kind and reason, unresolved total
+and shown counts, truncation, and budget state. Unknown unit, module, instance,
+or formal is a `PROJECT_QUERY_ERROR`; a completed query exits `0` even when it
+contains unresolved facts or budget exhaustion. The JSON document has
+`schema: sattline.v1.contract`, `mode`, `ok`, `counts`, `findings`, and the
+contract fields; `--jsonl` emits the compact schema-tagged document. Text output
+starts with the definition or instance path and includes explicit
+`budget_exhausted=...`, unresolved, and summary lines.
 
 ### `graphics`
 
@@ -714,7 +790,7 @@ apply to it, and the exit code is the same as for text output.
 | `--limit N` | `query`, `search`, `review`, `facts`, `project --inspect` | Stop after `N` rows or matches |
 | `--fail-on none\|error` | `check`, `project`, `facts`, `corpus`, `query`, `search`, `contract` | Which findings make the exit code `1`; facts accepts it for project flag parity and does not emit validation rows |
 | `--semantic`, `--by-module` | `diff` | Also compare modules by semantic fingerprint |
-| `--module PATH` | `diff --semantic`, `review`, `facts`, `project --inspect`, `query`, `search`, `contract` | On `diff`, limit the semantic diff to a module path, repeatable, requires `--semantic`; elsewhere filter or select by module path |
+| `--module PATH` | `diff --semantic`, `review`, `facts`, `project --inspect`, `query`, `search`, `contract` | On `diff`, limit the semantic diff to a module path, repeatable, requires `--semantic`; elsewhere filter or select by module path prefix or module-type name |
 | `--compact` | `parse` | Emit JSON on one line |
 | `--sarif` | `check`, `project` | Emit a SARIF 2.1.0 log instead of text or JSON |
 | `--depth N` | `parse --tree`, `project --of` | Bound output or traversal |

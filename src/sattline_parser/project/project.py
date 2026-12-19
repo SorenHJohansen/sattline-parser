@@ -9,7 +9,6 @@ parsed programs.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import cast
@@ -83,7 +82,7 @@ class SattLineProject:
         registry: dict[str, SattLineProgram] = {}
         for key, program in programs.items():
             code = copy_frozen_ast(program.code) if copy_ast else freeze_ast(program.code)
-            registry[key] = replace(program, code=cast(BasePicture, code))
+            registry[key] = program.with_code(cast(BasePicture, code))
         self._programs = registry
         self._identity_views = {UnitIdentity.of(program.name).key: key for key, program in registry.items()}
         for identity, view in (identity_views or {}).items():

@@ -1,0 +1,1 @@
+- **Shallow resolution false field findings.** Treat record shapes from unavailable or shadowing providers as unproven in partial unit validation, including builtin-only record fallbacks, so shallow loads no longer report false `UNDEFINED_VARIABLE` findings while known local record shapes still report definite missing fields.

@@ -16,6 +16,7 @@ policy verdict.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -29,7 +30,15 @@ from sattline_parser.names import fold_identifier
 from sattline_parser.outcomes import OutcomeKind, OutcomeReason, ResolutionOutcome
 
 from .index import ProjectIndex
-from .introspection import CallArgumentFact, ResolvedCall, SymbolKind
+from .introspection import CallArgumentFact, ResolvedCall, ResolvedDefinition
+from .module_selectors import (
+    ModuleSelector,
+    classify_module_selector,
+    instance_moduletype_names,
+    known_selector_paths,
+    module_selector_matches_paths,
+    parse_module_selector,
+)
 from .outcome_adapters import (
     adapt_event_failure_fact,
     adapt_event_failure_kind,
@@ -44,6 +53,7 @@ from .outcome_adapters import (
     adapt_storage_location,
     adapt_storage_unresolved_fact,
 )
+from .ownership import program_ownership
 from .project import SattLineProject
 from .semantic_facts import (
     EventConditionNameFact,
@@ -97,6 +107,9 @@ FACT_FAMILIES: tuple[str, ...] = (
 _PATH_SEGMENT_RE = re.compile(r"\s*((?:TypeDef:)?'[^'\r\n]+'(?:#\d+)?|[^./\\]+)", re.IGNORECASE)
 _UNRESOLVED_KINDS = frozenset({OutcomeKind.UNRESOLVED, OutcomeKind.AMBIGUOUS, OutcomeKind.UNPROVEN})
 _COMMON_FIELD_KEYS = frozenset({"owner", "program", "library", "source", "file", "span", "line", "column"})
+_COMMON_ROW_KEYS = frozenset(
+    {"family", "kind", "owner", "program", "library", "source", "file", "span", "line", "column", "outcome"}
+)
 
 
 class FactFamily(StrEnum):
@@ -139,9 +152,10 @@ class FactRow:
     column: int | None = None
     fields: Mapping[str, object] = field(default_factory=_empty_fields)
     outcome: ResolutionOutcome | None = None
+    match_names: tuple[str, ...] = ()
 
-    def to_json(self) -> dict[str, object]:
-        """Return a JSON-ready mapping with common fields and row payload."""
+    def to_json(self, *, fields: Sequence[str] | None = None) -> dict[str, object]:
+        """Return a JSON-ready mapping with common fields and optional projection."""
         payload: dict[str, object] = {
             "family": self.family.value,
             "kind": self.kind,
@@ -156,11 +170,14 @@ class FactRow:
         payload["line"] = self.line
         payload["column"] = self.column
         payload["outcome"] = None if self.outcome is None else to_jsonable(self.outcome)
+        if fields is not None:
+            selected = set(fields)
+            payload = {key: value for key, value in payload.items() if key in _COMMON_ROW_KEYS or key in selected}
         return payload
 
-    def to_text(self) -> str:
+    def to_text(self, *, fields: Sequence[str] | None = None) -> str:
         """Return a compact human-readable line for text output."""
-        payload = self.to_json()
+        payload = self.to_json(fields=fields)
         location = _location_text(self.source, self.line, self.column)
         parts = [self.family.value, self.kind, location]
         if self.program is not None:
@@ -193,16 +210,66 @@ class FactRow:
 
 @dataclass(frozen=True, slots=True)
 class FactQueryResult:
-    """The ordered rows of one fact query."""
+    """The ordered rows of one fact query and its projection state."""
 
     family: FactFamily
     rows: tuple[FactRow, ...]
     budget_exhausted: bool = False
+    limit: int | None = None
+    limit_truncated: bool = False
+    expansion_required: bool = True
 
     @property
     def count(self) -> int:
         """Number of rows in this result."""
         return len(self.rows)
+
+    @property
+    def filter_matched(self) -> bool:
+        """Whether any row matched the selectors and filters."""
+        return bool(self.rows)
+
+    @property
+    def truncated(self) -> bool:
+        """Whether a row limit or an expansion budget truncated the result."""
+        return self.limit_truncated or self.budget_exhausted
+
+    @property
+    def empty_reason(self) -> str | None:
+        """Why an empty result is empty, or ``None`` when it has rows."""
+        if self.rows:
+            return None
+        return "budget" if self.budget_exhausted else "filter"
+
+    def metadata_fields(self) -> dict[str, object]:
+        """Additive result fields that report truncation and expansion state."""
+        return {
+            "limit": self.limit,
+            "limit_truncated": self.limit_truncated,
+            "truncated": self.truncated,
+            "filter_matched": self.filter_matched,
+            "empty_reason": self.empty_reason,
+            "expansion_required": self.expansion_required,
+        }
+
+    def kind_counts(self) -> dict[str, int]:
+        """Return row counts by family row kind."""
+        counts: Counter[str] = Counter(row.kind for row in self.rows)
+        return dict(sorted(counts.items()))
+
+    def outcome_counts(self) -> dict[str, int]:
+        """Return row counts by shared outcome kind, or ``none`` when absent."""
+        counts: Counter[str] = Counter("none" if row.outcome is None else row.outcome.kind.value for row in self.rows)
+        return dict(sorted(counts.items()))
+
+    def summary(self) -> dict[str, object]:
+        """Return compact counts by family, row kind, and outcome kind."""
+        return {
+            "family": self.family.value,
+            "total": self.count,
+            "by_kind": self.kind_counts(),
+            "by_outcome": self.outcome_counts(),
+        }
 
     def __iter__(self) -> Iterator[FactRow]:
         return iter(self.rows)
@@ -217,6 +284,7 @@ class FactQueryResult:
             "rows": [row.to_json() for row in self.rows],
             "count": self.count,
             "budget_exhausted": self.budget_exhausted,
+            **self.metadata_fields(),
         }
 
 
@@ -316,6 +384,7 @@ def _make_row(
     fields: Mapping[str, object],
     *,
     outcome: ResolutionOutcome | None = None,
+    match_names: tuple[str, ...] = (),
 ) -> FactRow:
     prepared = _prepare_fields(fields)
     for key in _COMMON_FIELD_KEYS:
@@ -334,6 +403,7 @@ def _make_row(
         column=column,
         fields=FrozenMapping(prepared),
         outcome=outcome,
+        match_names=match_names,
     )
 
 
@@ -383,18 +453,15 @@ def _fact_fields(fact: object, *, renames: Mapping[str, str] | None = None) -> d
 
 def _unit_catalog(index: ProjectIndex) -> tuple[_UnitRecord, ...]:
     catalog: list[_UnitRecord] = []
-    seen: set[str] = set()
-    for definition in index.definitions_for():
-        if definition.kind is not SymbolKind.PROGRAM or definition.owner in seen:
-            continue
-        seen.add(definition.owner)
+    for unit_key, program in index.programs_by_unit().items():
+        file, library, source = program_ownership(program)
         catalog.append(
             _UnitRecord(
-                owner=definition.owner,
-                program=definition.program,
-                file=definition.file,
-                library=definition.library,
-                source=definition.source,
+                owner=unit_key,
+                program=program.name,
+                file=file,
+                library=library,
+                source=source,
             )
         )
     return tuple(catalog)
@@ -459,11 +526,15 @@ def _validate_instance(
     return parsed
 
 
-def _validate_formal(bindings: Sequence[ResolvedParameterBinding], formal: str | None) -> str | None:
+def _validate_formal(expansion: StorageExpansion, formal: str | None) -> str | None:
     if formal is None:
         return None
     wanted = fold_identifier(formal)
-    if not any(fold_identifier(binding.formal_name) == wanted for binding in bindings):
+    if not any(
+        fold_identifier(binding.formal_name) == wanted
+        for instance in expansion.inventory.instances
+        for binding in instance.parameter_bindings
+    ):
         raise FactQueryError(f"formal {formal!r} is not bound in the loaded project")
     return wanted
 
@@ -486,16 +557,6 @@ def _storage_expansion(
     budget: StorageBudget | None,
 ) -> StorageExpansion:
     return index.storage_expansion(unit_key, budget=budget)
-
-
-def _budget_exhausted(
-    index: ProjectIndex,
-    unit_key: str | None,
-    budget: StorageBudget | None,
-) -> bool:
-    if budget is None:
-        return False
-    return _storage_expansion(index, unit_key, budget).budget_exhausted
 
 
 _CALL_FACT_TYPES = (
@@ -557,9 +618,12 @@ def _storage_rows(
     index: ProjectIndex,
     expansion: StorageExpansion,
     catalog: Sequence[_UnitRecord],
-) -> list[FactRow]:
-    rows: list[FactRow] = []
+) -> Iterator[FactRow]:
     family = FactFamily.STORAGE_INVENTORY
+    definitions_by_unit: dict[str, dict[str, ResolvedDefinition]] = {}
+    moduletype_names = instance_moduletype_names(
+        (instance.path, instance.moduletype_name) for instance in expansion.inventory.instances
+    )
     for instance in expansion.inventory.instances:
         record = _catalog_for_owner(catalog, instance.unit)
         common = _Common(
@@ -575,18 +639,25 @@ def _storage_rows(
         fields.pop("unresolved_reason", None)
         fields["display_path"] = instance.display_path
         fields.setdefault("name", instance.name)
-        rows.append(
-            _make_row(
-                family,
-                "instances",
-                common,
-                fields,
-                outcome=adapt_expanded_module_instance(instance),
-            )
+        yield _make_row(
+            family,
+            "instances",
+            common,
+            fields,
+            outcome=adapt_expanded_module_instance(instance),
+            match_names=moduletype_names.get(instance.path, ()),
         )
     for location in expansion.inventory.locations:
         record = _catalog_for_owner(catalog, location.unit)
-        definition = index.definition(location.definition_key) if location.definition_key is not None else None
+        definition: ResolvedDefinition | None = None
+        if location.definition_key is not None:
+            unit_definitions = definitions_by_unit.get(location.unit)
+            if unit_definitions is None:
+                unit_definitions = {
+                    definition_item.key: definition_item for definition_item in index.definitions_for(location.unit)
+                }
+                definitions_by_unit[location.unit] = unit_definitions
+            definition = unit_definitions.get(location.definition_key)
         span = definition.span if definition is not None else None
         common = _Common(
             owner=location.unit,
@@ -616,14 +687,12 @@ def _storage_rows(
             "all_paths": [list(path) for path in location.all_paths],
             "storage": _storage_json(location.storage),
         }
-        rows.append(
-            _make_row(
-                family,
-                "locations",
-                common,
-                fields,
-                outcome=adapt_storage_location(location),
-            )
+        yield _make_row(
+            family,
+            "locations",
+            common,
+            fields,
+            outcome=adapt_storage_location(location),
         )
     for fact in expansion.inventory.unresolved:
         record = _catalog_for_owner(catalog, fact.unit)
@@ -644,20 +713,16 @@ def _storage_rows(
             "detail": fact.detail,
             "budget_limit": fact.reason is StorageUnresolvedReason.EXPANSION_LIMIT,
         }
-        rows.append(
-            _make_row(
-                family,
-                "unresolved",
-                common,
-                fields,
-                outcome=adapt_storage_unresolved_fact(fact),
-            )
+        yield _make_row(
+            family,
+            "unresolved",
+            common,
+            fields,
+            outcome=adapt_storage_unresolved_fact(fact),
         )
-    return rows
 
 
-def _semantic_fact_rows(facts: SemanticFacts) -> list[FactRow]:
-    rows: list[FactRow] = []
+def _semantic_fact_rows(facts: SemanticFacts) -> Iterator[FactRow]:
     family = FactFamily.SEMANTIC_FACTS
     for relationship in facts.relationships:
         call = relationship.call
@@ -681,16 +746,13 @@ def _semantic_fact_rows(facts: SemanticFacts) -> list[FactRow]:
             "detail": relationship.detail,
             "call": _json_mapping(call),
         }
-        rows.append(
-            _make_row(
-                family,
-                "relationships",
-                _call_common(call),
-                fields,
-                outcome=_call_outcome(call),
-            )
+        yield _make_row(
+            family,
+            "relationships",
+            _call_common(call),
+            fields,
+            outcome=_call_outcome(call),
         )
-    return rows
 
 
 def _journal_outcome(
@@ -759,8 +821,7 @@ def _fact_rows_for_group(
     *,
     renames: Mapping[str, str] | None = None,
     outcome_fn: Callable[[str, object], ResolutionOutcome | None],
-) -> list[FactRow]:
-    rows: list[FactRow] = []
+) -> Iterator[FactRow]:
     for fact in facts:
         call = _primary_call(fact)
         fields = _fact_fields(fact, renames=renames)
@@ -780,19 +841,16 @@ def _fact_rows_for_group(
         if isinstance(fact, EventPendingTimeFilterStatusFact):
             fields.setdefault("name", None)
         outcome = outcome_fn(group, fact)
-        rows.append(
-            _make_row(
-                family,
-                group,
-                _fact_common(fact),
-                fields,
-                outcome=outcome,
-            )
+        yield _make_row(
+            family,
+            group,
+            _fact_common(fact),
+            fields,
+            outcome=outcome,
         )
-    return rows
 
 
-def _journal_rows(facts: SemanticFacts) -> list[FactRow]:
+def _journal_rows(facts: SemanticFacts) -> Iterator[FactRow]:
     journal = facts.journal
     family = FactFamily.JOURNAL_FACTS
     groups: tuple[tuple[str, Sequence[object], Mapping[str, str]], ...] = (
@@ -805,21 +863,17 @@ def _journal_rows(facts: SemanticFacts) -> list[FactRow]:
         ("actions", journal.actions, {}),
         ("effects", journal.effects, {"kind": "effect_kind"}),
     )
-    rows: list[FactRow] = []
     for group, items, renames in groups:
-        rows.extend(
-            _fact_rows_for_group(
-                family,
-                group,
-                items,
-                renames=renames,
-                outcome_fn=_journal_outcome,
-            )
+        yield from _fact_rows_for_group(
+            family,
+            group,
+            items,
+            renames=renames,
+            outcome_fn=_journal_outcome,
         )
-    return rows
 
 
-def _event_rows(facts: SemanticFacts) -> list[FactRow]:
+def _event_rows(facts: SemanticFacts) -> Iterator[FactRow]:
     event = facts.event
     family = FactFamily.EVENT_FACTS
     groups: tuple[tuple[str, Sequence[object], Mapping[str, str]], ...] = (
@@ -836,18 +890,14 @@ def _event_rows(facts: SemanticFacts) -> list[FactRow]:
         ("queue_layout", (event.queue_layout,), {}),
         ("queue_outputs", event.queue_outputs, {}),
     )
-    rows: list[FactRow] = []
     for group, items, renames in groups:
-        rows.extend(
-            _fact_rows_for_group(
-                family,
-                group,
-                items,
-                renames=renames,
-                outcome_fn=_event_outcome,
-            )
+        yield from _fact_rows_for_group(
+            family,
+            group,
+            items,
+            renames=renames,
+            outcome_fn=_event_outcome,
         )
-    return rows
 
 
 def _argument_fact_json(argument: CallArgumentFact) -> dict[str, object]:
@@ -883,34 +933,25 @@ def _call_argument_rows(
     index: ProjectIndex,
     facts: SemanticFacts,
     unit_key: str | None,
-) -> list[FactRow]:
+) -> Iterator[FactRow]:
     family = FactFamily.CALL_ARGUMENTS
-    rows: list[FactRow] = []
-    if unit_key is None:
-        calls: Sequence[ResolvedCall] = index.calls
-    else:
-        calls = index.calls_for(unit_key)
+    calls: Sequence[ResolvedCall] = index.calls if unit_key is None else index.calls_for(unit_key)
     for call in calls:
-        rows.append(
-            _make_row(
-                family,
-                "calls",
-                _call_row_common(call),
-                _call_fields(call),
-                outcome=_call_outcome(call),
-            )
+        yield _make_row(
+            family,
+            "calls",
+            _call_row_common(call),
+            _call_fields(call),
+            outcome=_call_outcome(call),
         )
     for call in facts.instance_calls:
-        rows.append(
-            _make_row(
-                family,
-                "instance_calls",
-                _call_row_common(call),
-                _call_fields(call),
-                outcome=_call_outcome(call),
-            )
+        yield _make_row(
+            family,
+            "instance_calls",
+            _call_row_common(call),
+            _call_fields(call),
+            outcome=_call_outcome(call),
         )
-    return rows
 
 
 def _storage_identity_fields(binding: ResolvedParameterBinding) -> dict[str, object] | None:
@@ -918,59 +959,73 @@ def _storage_identity_fields(binding: ResolvedParameterBinding) -> dict[str, obj
 
 
 def _binding_rows(
-    bindings: Sequence[ResolvedParameterBinding],
+    expansion: StorageExpansion,
     catalog: Sequence[_UnitRecord],
-) -> list[FactRow]:
+    moduletype_names: Mapping[tuple[str, ...], tuple[str, ...]],
+) -> Iterator[FactRow]:
     family = FactFamily.PARAMETER_BINDINGS
-    rows: list[FactRow] = []
-    for binding in bindings:
-        program = binding.instance_path[0] if binding.instance_path else None
-        record = _catalog_for_program(catalog, program)
-        common = _Common(
-            owner=record.owner if record is not None else None,
-            program=program,
-            library=record.library if record is not None else None,
-            source=record.source if record is not None else None,
-            file=record.file if record is not None else None,
-            span=None,
-        )
-        fields = {
-            "name": binding.formal_name,
-            "call_name": binding.formal_name,
-            "instance_path": list(binding.instance_path),
-            "display_path": ".".join(binding.instance_path),
-            "formal_name": binding.formal_name,
-            "formal_datatype": binding.formal_datatype,
-            "position": binding.position,
-            "source_kind": binding.source_kind.value,
-            "source_text": binding.source_text,
-            "source_storage": _storage_identity_fields(binding),
-            "source_datatype": binding.source_datatype,
-            "literal_value": to_jsonable(binding.literal_value),
-            "alias_depth": binding.alias_depth,
-        }
-        outcome = adapt_resolved_parameter_binding(
-            binding,
-            owner=common.owner,
-            library=common.library,
-            path=binding.instance_path,
-            span=common.span,
-            scope="parameter-binding",
-        )
-        rows.append(
-            _make_row(
+    for instance in expansion.inventory.instances:
+        module_names = moduletype_names.get(instance.path, ())
+        for binding in instance.parameter_bindings:
+            program = binding.instance_path[0] if binding.instance_path else None
+            record = _catalog_for_program(catalog, program)
+            common = _Common(
+                owner=record.owner if record is not None else None,
+                program=program,
+                library=record.library if record is not None else None,
+                source=record.source if record is not None else None,
+                file=record.file if record is not None else None,
+                span=None,
+            )
+            fields = {
+                "name": binding.formal_name,
+                "call_name": binding.formal_name,
+                "instance_path": list(binding.instance_path),
+                "display_path": ".".join(binding.instance_path),
+                "moduletype_name": instance.moduletype_name,
+                "moduletype_owner": instance.moduletype_owner,
+                "formal_name": binding.formal_name,
+                "formal_datatype": binding.formal_datatype,
+                "position": binding.position,
+                "source_kind": binding.source_kind.value,
+                "source_text": binding.source_text,
+                "source_storage": _storage_identity_fields(binding),
+                "source_datatype": binding.source_datatype,
+                "literal_value": to_jsonable(binding.literal_value),
+                "alias_depth": binding.alias_depth,
+            }
+            outcome = adapt_resolved_parameter_binding(
+                binding,
+                owner=common.owner,
+                library=common.library,
+                path=binding.instance_path,
+                span=common.span,
+                scope="parameter-binding",
+            )
+            yield _make_row(
                 family,
                 "bindings",
                 common,
                 fields,
                 outcome=outcome,
+                match_names=module_names,
             )
-        )
-    return rows
 
 
 def _row_module_paths(row: FactRow) -> tuple[tuple[str, ...], ...]:
-    return _row_paths(row, include_module=True)
+    paths = list(_row_paths(row, include_module=True))
+    module_names = list(row.match_names)
+    moduletype_name = row.fields.get("moduletype_name")
+    if isinstance(moduletype_name, str) and moduletype_name:
+        module_names.append(moduletype_name)
+        moduletype_owner = row.fields.get("moduletype_owner")
+        root = moduletype_owner if isinstance(moduletype_owner, str) and moduletype_owner else row.program
+        if root is not None:
+            paths.append((root, f"TypeDef:{moduletype_name}"))
+    for name in module_names:
+        if name:
+            paths.append((name,))
+    return tuple(paths)
 
 
 def _row_instance_paths(row: FactRow) -> tuple[tuple[str, ...], ...]:
@@ -1038,16 +1093,16 @@ def _row_name_candidates(row: FactRow) -> tuple[str, ...]:
     return tuple(names)
 
 
-def _matches_filters(
+def _matches_non_module_filters(
     row: FactRow,
     *,
-    module_folded: tuple[str, ...] | None,
+    unit_key: str | None,
     name_folded: str | None,
     instance_folded: tuple[str, ...] | None,
     formal_folded: str | None,
     unresolved_only: bool,
 ) -> bool:
-    if module_folded is not None and not any(_path_has_prefix(path, module_folded) for path in _row_module_paths(row)):
+    if unit_key is not None and row.owner != unit_key:
         return False
     if instance_folded is not None and not any(
         _path_has_prefix(path, instance_folded) for path in _row_instance_paths(row)
@@ -1062,34 +1117,8 @@ def _matches_filters(
     return not (unresolved_only and (row.outcome is None or row.outcome.kind not in _UNRESOLVED_KINDS))
 
 
-def _apply_filters(
-    rows: Sequence[FactRow],
-    *,
-    unit_key: str | None,
-    module_folded: tuple[str, ...] | None,
-    name_folded: str | None,
-    instance_folded: tuple[str, ...] | None,
-    formal_folded: str | None,
-    unresolved_only: bool,
-    limit: int | None,
-) -> tuple[FactRow, ...]:
-    filtered: list[FactRow] = []
-    for row in rows:
-        if unit_key is not None and row.owner != unit_key:
-            continue
-        if not _matches_filters(
-            row,
-            module_folded=module_folded,
-            name_folded=name_folded,
-            instance_folded=instance_folded,
-            formal_folded=formal_folded,
-            unresolved_only=unresolved_only,
-        ):
-            continue
-        filtered.append(row)
-        if limit is not None and len(filtered) >= limit:
-            break
-    return tuple(filtered)
+def _matches_module_filter(row: FactRow, selector: ModuleSelector) -> bool:
+    return module_selector_matches_paths(selector, _row_module_paths(row))
 
 
 def _split_project(project: SattLineProject | ProjectIndex) -> tuple[SattLineProject | None, ProjectIndex]:
@@ -1104,18 +1133,6 @@ def _split_project_object(project: object) -> tuple[SattLineProject | None, Proj
     raise TypeError(f"expected SattLineProject or ProjectIndex, got {type(project).__name__}")
 
 
-def _validated_instance_filter(
-    index: ProjectIndex,
-    unit_key: str | None,
-    budget: StorageBudget | None,
-    parsed: tuple[str, ...],
-    display: str,
-) -> tuple[str, ...]:
-    expansion = _storage_expansion(index, unit_key, budget)
-    _validate_instance(expansion, parsed, display)
-    return _folded_path(parsed)
-
-
 def _rows_for_family(
     family: FactFamily,
     index: ProjectIndex,
@@ -1126,20 +1143,25 @@ def _rows_for_family(
     instance_selector: tuple[str, ...] | None,
     instance_display: str,
     formal: str | None,
-) -> tuple[list[FactRow], bool, str | None]:
+) -> tuple[Iterator[FactRow], bool, str | None]:
     if family is FactFamily.STORAGE_INVENTORY:
         expansion = _storage_expansion(index, unit_key, budget)
         _validate_instance(expansion, instance_selector, instance_display)
-        rows = _storage_rows(index, expansion, catalog)
-        return rows, expansion.budget_exhausted, None
+        return _storage_rows(index, expansion, catalog), expansion.budget_exhausted, None
     if family is FactFamily.PARAMETER_BINDINGS:
-        bindings = index.parameter_bindings(unit_key, budget=budget)
-        formal_folded = _validate_formal(bindings, formal)
-        if instance_selector is not None:
-            _validated_instance_filter(index, unit_key, budget, instance_selector, instance_display)
-        return _binding_rows(bindings, catalog), _budget_exhausted(index, unit_key, budget), formal_folded
-    if instance_selector is not None:
-        _validated_instance_filter(index, unit_key, budget, instance_selector, instance_display)
+        expansion = _storage_expansion(index, unit_key, budget)
+        _validate_instance(expansion, instance_selector, instance_display)
+        formal_folded = _validate_formal(expansion, formal)
+        moduletype_names = instance_moduletype_names(
+            (instance.path, instance.moduletype_name) for instance in expansion.inventory.instances
+        )
+        return (
+            _binding_rows(expansion, catalog, moduletype_names),
+            expansion.budget_exhausted,
+            formal_folded,
+        )
+    expansion = _storage_expansion(index, unit_key, budget)
+    _validate_instance(expansion, instance_selector, instance_display)
     facts = _semantic_facts(index, unit_key, budget)
     if family is FactFamily.SEMANTIC_FACTS:
         rows = _semantic_fact_rows(facts)
@@ -1149,7 +1171,7 @@ def _rows_for_family(
         rows = _event_rows(facts)
     else:
         rows = _call_argument_rows(index, facts, unit_key)
-    return rows, _budget_exhausted(index, unit_key, budget), None
+    return rows, expansion.budget_exhausted, None
 
 
 def query_facts(
@@ -1170,9 +1192,11 @@ def query_facts(
     ``family`` selects one of the six fact families. ``unit`` scopes the query
     to one loaded unit; an unknown unit raises :class:`FactQueryError`.
     ``module``, ``name``, ``instance``, ``formal`` and ``unresolved_only`` are
-    optional filters. Unknown instance paths and formal names raise
-    :class:`FactQueryError` instead of returning an empty success; filters that
-    are valid but match no rows return an empty successful result.
+    optional filters. Unknown units, instances, formals, and module selector
+    names raise :class:`FactQueryError`; a valid filter that matches no rows
+    returns an empty successful result. ``limit`` stops row projection early
+    and reports whether more matching rows remained, while ``budget`` still
+    requires the underlying storage expansion and reports ``budget_exhausted``.
     """
     project_value, index = _split_project(project)
     resolved_family = _parse_family(family)
@@ -1183,12 +1207,22 @@ def query_facts(
     catalog = _unit_catalog(index)
     unit_record = _resolve_unit(project_value, catalog, unit) if unit is not None else None
     unit_key = unit_record.owner if unit_record is not None else None
-    module_selector = _parse_path_selector(module, label="module")
-    module_folded = None if module_selector is None else _folded_path(module_selector)
+    try:
+        module_selector = None if module is None else parse_module_selector(module)
+    except ValueError as exc:
+        raise FactQueryError(str(exc)) from None
+    module_class: str | None = None
+    if module_selector is not None:
+        programs = index.programs_by_unit()
+        scoped_programs = {key: program for key, program in programs.items() if unit_key is None or key == unit_key}
+        known_paths = known_selector_paths(index, scoped_programs, all_programs=programs)
+        module_class = classify_module_selector(module_selector, known_paths)
+        if module_class == "unknown":
+            raise FactQueryError(f"module selector {module_selector.display!r} is not in the loaded graph")
     instance_selector = _parse_path_selector(instance, label="instance")
     instance_display = _display_selector(instance)
     name_folded = None if name is None else fold_identifier(name)
-    rows, budget_exhausted, formal_folded = _rows_for_family(
+    rows_iter, budget_exhausted, formal_folded = _rows_for_family(
         resolved_family,
         index,
         catalog,
@@ -1198,21 +1232,43 @@ def query_facts(
         instance_display=instance_display,
         formal=formal,
     )
-    if instance_selector is not None:
-        instance_folded: tuple[str, ...] | None = _folded_path(instance_selector)
-    else:
-        instance_folded = None
-    filtered = _apply_filters(
-        rows,
-        unit_key=unit_key,
-        module_folded=module_folded,
-        name_folded=name_folded,
-        instance_folded=instance_folded,
-        formal_folded=formal_folded,
-        unresolved_only=unresolved_only,
+    instance_folded = None if instance_selector is None else _folded_path(instance_selector)
+    selected: list[FactRow] = []
+    limit_truncated = False
+    other_candidates = False
+    for row in rows_iter:
+        if not _matches_non_module_filters(
+            row,
+            unit_key=unit_key,
+            name_folded=name_folded,
+            instance_folded=instance_folded,
+            formal_folded=formal_folded,
+            unresolved_only=unresolved_only,
+        ):
+            continue
+        if module_selector is not None and not _matches_module_filter(row, module_selector):
+            other_candidates = True
+            continue
+        if limit is not None and len(selected) >= limit:
+            limit_truncated = True
+            break
+        selected.append(row)
+    if module_selector is not None and not selected:
+        if module_class == "relaxed":
+            raise FactQueryError(f"module selector {module_selector.display!r} is not in the loaded graph")
+        if module_class == "exact" and other_candidates:
+            raise FactQueryError(
+                f"module selector {module_selector.display!r} names a known module or module type, "
+                f"but no {resolved_family.value} row has a matching module or instance path"
+            )
+    return FactQueryResult(
+        family=resolved_family,
+        rows=tuple(selected),
+        budget_exhausted=budget_exhausted,
         limit=limit,
+        limit_truncated=limit_truncated,
+        expansion_required=True,
     )
-    return FactQueryResult(family=resolved_family, rows=filtered, budget_exhausted=budget_exhausted)
 
 
 def _location_text(source: str | None, line: int | None, column: int | None) -> str:

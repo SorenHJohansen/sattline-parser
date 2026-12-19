@@ -477,8 +477,15 @@ class TypeGraph:
         local_candidates: Mapping[str, tuple[RecordDef, ...]] | None = None,
         extra_owners: frozenset[OwnerKey] = frozenset(),
         public_owners: Mapping[OwnerKey, RecordOwner] | None = None,
+        declared_record_keys: frozenset[str] = frozenset(),
+        visibility_incomplete: bool = False,
     ) -> None:
         self._records_by_key = records_by_key
+        #: Record names the unit or its loaded visibility actually declared,
+        #: without builtin transcriptions. A partial visibility can shadow a
+        #: builtin name with a declaration from an unloaded dependency.
+        self._declared_record_keys = declared_record_keys
+        self._visibility_incomplete = visibility_incomplete
         #: Names declared more than once in the same file. Two shapes are two
         #: valid readings, so both a missing field and a field's datatype are
         #: unproven rather than whichever definition happened to be read last.
@@ -532,6 +539,7 @@ class TypeGraph:
         extra_owners: Iterable[OwnerKey] = (),
         public_owners: Mapping[OwnerKey, RecordOwner] | None = None,
         record_def_builder: Callable[[DataType, OwnerKey], RecordDef] | None = None,
+        visibility_incomplete: bool = False,
     ) -> TypeGraph:
         """Build a graph with declared records above the builtin transcriptions.
 
@@ -556,6 +564,7 @@ class TypeGraph:
         records: dict[str, RecordDef] = dict(cls._builtin_records())
         owner_records: dict[tuple[OwnerKey, str], RecordDef] = {}
         local_candidates: dict[str, list[RecordDef]] = {}
+        declared_record_keys: set[str] = set()
 
         def build_record(datatype: DataType, owner: OwnerKey) -> RecordDef:
             if record_def_builder is not None:
@@ -571,6 +580,7 @@ class TypeGraph:
             owner = resolve_owner(datatype, False)
             record = build_record(datatype, owner)
             key = fold_identifier(datatype.name)
+            declared_record_keys.add(key)
             records[key] = record
             owner_records[(owner, key)] = record
         seen: set[str] = set()
@@ -581,6 +591,7 @@ class TypeGraph:
             if key in seen:
                 duplicated.add(key)
             seen.add(key)
+            declared_record_keys.add(key)
             owner = resolve_owner(datatype, True)
             local_owners.add(owner)
             record = build_record(datatype, owner)
@@ -596,6 +607,8 @@ class TypeGraph:
             local_candidates={key: tuple(value) for key, value in local_candidates.items()},
             extra_owners=frozenset(extra_owners),
             public_owners=public_owners,
+            declared_record_keys=frozenset(declared_record_keys),
+            visibility_incomplete=visibility_incomplete,
         )
 
     def with_context_owners(self, owners: Iterable[OwnerKey]) -> TypeGraph:
@@ -615,6 +628,8 @@ class TypeGraph:
             local_candidates=self._local_candidates,
             extra_owners=self._extra_owners,
             public_owners=self._public_owners,
+            declared_record_keys=self._declared_record_keys,
+            visibility_incomplete=self._visibility_incomplete,
         )
 
     def leaf_cache_get(self, key: object) -> object | None:
@@ -654,6 +669,18 @@ class TypeGraph:
             return key
         return None
 
+    def _unproven_incomplete_record(self, type_name: str, record: RecordDef) -> RecordDef:
+        """A builtin transcription an incomplete dependency set may shadow."""
+        del type_name
+        return RecordDef(
+            name=record.name,
+            fields_by_key={},
+            shape_known=False,
+            owner=record.owner,
+            shape_kind=RecordShapeKind.UNTRANSCRIBED,
+            declaration_span=record.declaration_span,
+        )
+
     def record_in_context(self, type_name: str, owner: OwnerKey | None = None) -> RecordDef | None:
         """Resolve a record in its owner unit, or in the visible table at root."""
         key = fold_identifier(type_name)
@@ -662,6 +689,8 @@ class TypeGraph:
         if owner is None:
             visible = self._records_by_key.get(key)
             if visible is not None:
+                if self._visibility_incomplete and visible.owner[0] == "builtin":
+                    return self._unproven_incomplete_record(type_name, visible)
                 return visible
             if self._record_resolver is not None:
                 for context_owner in self._context_owners:

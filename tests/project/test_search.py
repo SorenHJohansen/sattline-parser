@@ -39,6 +39,7 @@ from sattline_parser.project.search import (
     StructuralSearchError,
     parse_structural_pattern,
     search_structural,
+    structural_node_catalog,
 )
 
 from .._typing_support import assert_isinstance, invalid_value
@@ -502,6 +503,7 @@ def test_private_compiler_branches_and_fact_lookup_edge_cases() -> None:
         search_module._compile_pattern({"node": "VarRef", "fields": {invalid_value(1): "X"}}, depth=0)
 
     empty = search_module._UnitResolution(references={}, calls={})
+    assert search_module._fact_lookup(Variable(name="V", datatype="integer"), empty) == (None, None, None, None)
     assert search_module._fact_lookup(VarRef("NoSpan"), empty) == (None, None, None, None)
     span = SourceSpan(0, 1, 1, 1)
     assert search_module._fact_lookup(VarRef("X", span=span), empty) == (None, None, None, None)
@@ -581,21 +583,207 @@ def test_resolution_index_skips_graphics_and_unspanned_facts() -> None:
     assert [(key[0], key[1]) for key in resolution.calls] == [(0, 1)]
 
 
-def test_record_lookup_and_missing_program_branch(
+def test_non_resolving_pattern_never_builds_index_or_resolution(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project = _project()
-    records = search_module._unit_records(project.index)
+
+    def fail_index(_self: SattLineProject) -> object:
+        raise AssertionError("non-resolving search must not build project.index")
+
+    def fail_resolution(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("non-resolving search must not build resolution facts")
+
+    monkeypatch.setattr(SattLineProject, "index", property(fail_index))
+    monkeypatch.setattr(search_module, "_resolution_index", fail_resolution)
+    assignment = search_structural(project, '{"node": "Assignment"}')
+    assert assignment.count >= 1
+    assert all(match.outcome is None and match.target is None for match in assignment.matches)
+    assert search_structural(project, '{"node": "BasePicture"}').count == 2
+
+
+def test_resolving_pattern_builds_only_needed_family_and_skips_no_match_units(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = _project()
+    recorded: list[tuple[str, bool, bool]] = []
+    original = search_module._resolution_index
+
+    def recording(
+        index: search_module.ProjectIndex,
+        owner: str,
+        *,
+        references: bool = True,
+        calls: bool = True,
+    ) -> search_module._UnitResolution:
+        recorded.append((owner, references, calls))
+        return original(index, owner, references=references, calls=calls)
+
+    monkeypatch.setattr(search_module, "_resolution_index", recording)
+    variables = search_structural(project, '{"node": "VarRef", "fields": {"name": "SpeedRef"}}')
+    assert variables.count >= 1
+    assert all(item[1:] == (True, False) for item in recorded)
+    assert {item[0] for item in recorded} == {"MAIN"}
+
+    recorded.clear()
+    func_calls = search_structural(project, '{"node": "FuncCall", "fields": {"name": "Abs"}}')
+    assert func_calls.count >= 1
+    assert all(item[1:] == (False, True) for item in recorded)
+
+    recorded.clear()
+    empty = search_structural(project, '{"node": "VarRef", "fields": {"name": "NoSuchName"}}')
+    assert empty.count == 0
+    assert recorded == []
+
+
+def test_no_resolve_skips_resolution_evidence_for_resolving_kinds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = _project()
+
+    def fail_resolution(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("resolve=False must not build resolution facts")
+
+    monkeypatch.setattr(search_module, "_resolution_index", fail_resolution)
+    var_ref = search_structural(
+        project,
+        _pattern('{"node": "VarRef", "fields": {"name": "SpeedRef"}}'),
+        resolve=False,
+    )
+    assert var_ref.count >= 1
+    for match in var_ref.matches:
+        assert match.outcome is None
+        assert match.target is None
+        assert match.instance_path == ()
+        assert match.evidence["resolution"] is None
+
+    func_call = search_structural(project, _pattern('{"node": "FuncCall", "fields": {"name": "Abs"}}'), resolve=False)
+    assert func_call.count >= 1
+    assert all(match.evidence["resolution"] is None for match in func_call.matches)
+
+    instance = search_structural(
+        project,
+        _pattern('{"node": "ModuleTypeInstance", "fields": {"moduletype_name": "Reader"}}'),
+        resolve=False,
+    )
+    assert instance.count >= 1
+    assert all(match.outcome is None for match in instance.matches)
+
+
+def test_module_selector_accepts_module_type_name_and_rejects_unmatched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = _project()
+    pattern = '{"node": "FuncCall", "fields": {"name": "Abs"}}'
+    full = search_structural(project, pattern, module="Main/TypeDef:Reader")
+    assert full.count >= 1
+    assert search_structural(project, pattern, module="Reader").matches == full.matches
+    assert search_structural(project, pattern, module="TypeDef:Reader").matches == full.matches
+    assert search_structural(project, pattern, module="Main/Reader").matches == full.matches
+    assert search_structural(project, pattern, module="main/typedef:reader").matches == full.matches
+
+    with pytest.raises(StructuralSearchError, match="module selector 'Missing' is not in the loaded graph"):
+        search_structural(project, pattern, module="Missing")
+    with pytest.raises(StructuralSearchError, match="not in the loaded graph"):
+        search_structural(project, pattern, unit="Main", module="Other")
+
+    no_match = search_structural(project, '{"node": "VarRef", "fields": {"name": "NoSuchName"}}', module="Reader")
+    assert no_match.count == 0
+
+    def fail_resolution(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("selector logic must not need resolution for a non-resolving pattern")
+
+    monkeypatch.setattr(search_module, "_resolution_index", fail_resolution)
+    base = search_structural(project, '{"node": "SingleModule"}', module="Reader", unit="Main")
+    assert base.count == 0
+
+
+def test_module_selector_uses_walked_paths_for_instance_and_mapping_source() -> None:
+    project = _project()
+    instance_pattern = _pattern('{"node": "ModuleTypeInstance", "fields": {"moduletype_name": "Reader"}}')
+    source_pattern = _pattern('{"node": "VarRef", "fields": {"name": "A"}}')
+
+    instance_resolved = search_structural(project, instance_pattern, module="Main/First", resolve=True)
+    instance_unresolved = search_structural(project, instance_pattern, module="Main/First", resolve=False)
+    assert instance_resolved.count == 1
+    assert instance_unresolved.count == 1
+    assert instance_resolved.matches[0].path == instance_unresolved.matches[0].path
+    assert instance_resolved.matches[0].module_path == ("Main",)
+    assert instance_resolved.matches[0].outcome is not None
+    assert instance_resolved.matches[0].outcome.kind is OutcomeKind.RESOLVED
+    assert instance_unresolved.matches[0].module_path == ("Main", "First")
+    assert instance_unresolved.matches[0].outcome is None
+    assert search_structural(project, instance_pattern, module="First", resolve=True).count == 1
+    assert search_structural(project, instance_pattern, module="First", resolve=False).count == 1
+
+    source_resolved = search_structural(project, source_pattern, module="Main/First", resolve=True)
+    source_unresolved = search_structural(project, source_pattern, module="Main/First", resolve=False)
+    assert source_resolved.count == 1
+    assert source_unresolved.count == 1
+    assert source_resolved.matches[0].path == source_unresolved.matches[0].path
+    assert source_resolved.matches[0].module_path == ("Main",)
+    assert source_resolved.matches[0].outcome is not None
+    assert source_resolved.matches[0].outcome.kind is OutcomeKind.RESOLVED
+    assert source_unresolved.matches[0].module_path == ("Main", "First")
+    assert source_unresolved.matches[0].outcome is None
+    assert search_structural(project, source_pattern, module="First", resolve=True).count == 1
+    assert search_structural(project, source_pattern, module="First", resolve=False).count == 1
+
+
+def test_unit_records_derive_from_programs_and_handle_owner_collisions() -> None:
+    project = _project()
+    records = search_module._unit_records(project)
+    assert set(records) == {"MAIN", "OTHER"}
+    main = records["MAIN"]
+    assert main.program == "Main"
+    assert main.owner == "MAIN"
+    assert main.program_model is project.get("Main")
     assert search_module._record_for_program(records, "Other").owner == "OTHER"
     with pytest.raises(StructuralSearchError, match="not in the loaded graph"):
         search_module._record_for_program(records, "Missing")
 
-    def no_programs(_self: SattLineProject) -> Mapping[str, SattLineProgram]:
-        return {}
+    class _FakeProject:
+        def programs(self) -> Mapping[str, SattLineProgram]:
+            return {
+                "a": _program("Main", _OTHER_SOURCE),
+                "b": _program("MAIN", _OTHER_SOURCE),
+            }
 
-    monkeypatch.setattr(SattLineProject, "programs", no_programs)
-    with pytest.raises(StructuralSearchError, match="not in the loaded graph"):
-        search_structural(project, '{"node": "VarRef"}')
+    collided = search_module._unit_records(invalid_value(_FakeProject()))
+    assert set(collided) == {"MAIN", "MAIN\x00b"}
+
+
+def test_resolution_index_family_flags_skip_unrequested_facts() -> None:
+    calls: list[str] = []
+
+    class _FakeIndex:
+        def references_for(self, _owner: str) -> tuple[ResolvedReference, ...]:
+            calls.append("references")
+            return ()
+
+        def calls_for(self, _owner: str) -> tuple[ResolvedCall, ...]:
+            calls.append("calls")
+            return ()
+
+    only_references = search_module._resolution_index(invalid_value(_FakeIndex()), "MAIN", references=True, calls=False)
+    assert only_references.references == {}
+    assert only_references.calls == {}
+    assert calls == ["references"]
+
+    calls.clear()
+    only_calls = search_module._resolution_index(invalid_value(_FakeIndex()), "MAIN", references=False, calls=True)
+    assert only_calls.references == {}
+    assert only_calls.calls == {}
+    assert calls == ["calls"]
+
+
+def test_structural_node_catalog_lists_nodes_and_fields() -> None:
+    catalog = structural_node_catalog()
+    assert list(catalog) == sorted(catalog)
+    assert "FuncCall" in catalog
+    assert {"name", "args"} <= set(catalog["FuncCall"])
+    assert catalog["FuncCall"] == tuple(sorted(catalog["FuncCall"]))
+    assert "name" in catalog["VarRef"]
 
 
 def test_match_text_and_evidence_cover_unspanned_and_span_fields() -> None:

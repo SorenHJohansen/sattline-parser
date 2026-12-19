@@ -1,0 +1,1 @@
+- **Structural search workflow and performance.** Avoid building the project index for non-resolving structural patterns, add `search_structural(resolve=False)`, `search --node`, repeatable `--field NAME=VALUE`, `--list-nodes`, and `--no-resolve`, and emit search JSON rows only under `rows`. Module selectors accept module-type names and reject unmatched selectors.

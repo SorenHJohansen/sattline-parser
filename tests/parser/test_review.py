@@ -9,11 +9,16 @@ import pytest
 
 from sattline_parser.api import PARSE_FAILURES
 from sattline_parser.ast import IntLiteral, Variable
+from sattline_parser.module_selectors import parse_module_selector
 from sattline_parser.review import (
     ReviewDocument,
+    ReviewFilterError,
     ReviewRow,
     ReviewText,
+    _in_line_range,
+    _is_literal_row,
     _literal_rows,
+    _row_matches_module,
     review_source_file,
     review_source_text,
 )
@@ -495,6 +500,22 @@ def test_review_records_varref_state_and_expression_variants() -> None:
     assert stateful[0].source == "Count:Old"
 
 
+def test_review_module_selector_keeps_quoted_module_name_with_slash() -> None:
+    source = _REVIEW_SOURCE.replace("   Child = MODULEDEFINITION", "   'Child/One' = MODULEDEFINITION")
+
+    by_name = review_source_text(source, module="'Child/One'")
+    assert by_name.rows
+    _assert_slices(by_name.rows, source)
+    assert {row.module_path for row in by_name.rows} == {"'Child/One'", "'Child/One'/Deep"}
+    assert any(
+        row.kind == "module" and row.module_path == "'Child/One'" and row.name == "'Child/One'" for row in by_name.rows
+    )
+
+    by_prefix = review_source_text(source, module="'child/one'//Deep")
+    assert {row.module_path for row in by_prefix.rows} == {"'Child/One'/Deep"}
+    assert any(row.kind == "module" and row.name == "Deep" for row in by_prefix.rows)
+
+
 def test_review_source_text_strips_leading_bom_before_slicing() -> None:
     source = "\ufeff" + _QUOTED_SOURCE
     document = review_source_text(source)
@@ -511,10 +532,194 @@ def test_review_module_and_limit_filters() -> None:
     assert deeper.rows
     assert all(row.module_path == "Child/Deep" for row in deeper.rows)
 
-    empty = review_source_text(_REVIEW_SOURCE, module="")
-    assert empty.rows == ()
+    by_type = review_source_text(_REVIEW_SOURCE, module="Child").rows
+    assert any(row.kind == "module_instance" and row.name == "Inst" for row in by_type)
+    assert all(
+        (row.module_path is not None and row.module_path.startswith("Child"))
+        or (row.kind == "module_instance" and row.detail is not None and row.detail["moduletype_name"] == "Child")
+        for row in by_type
+    )
+
+    with pytest.raises(ReviewFilterError, match="requires a path"):
+        review_source_text(_REVIEW_SOURCE, module="")
+    with pytest.raises(ReviewFilterError, match="matched no rows"):
+        review_source_text(_REVIEW_SOURCE, module="Absent")
+    with pytest.raises(ReviewFilterError, match="matched no rows"):
+        review_source_text(_REVIEW_SOURCE, module="Child/Deep/Absent")
     with pytest.raises(ValueError, match="limit must be 1 or greater"):
         review_source_text(_REVIEW_SOURCE, limit=0)
+
+
+def test_review_rows_are_in_deterministic_source_order() -> None:
+    rows = review_source_text(_REVIEW_SOURCE).rows
+
+    assert all(row.start is not None and row.line is not None and row.column is not None for row in rows)
+    keys = [(row.start, row.line, row.column) for row in rows]
+    assert keys == sorted(keys)
+    assert rows[0].kind == "comment"
+    assert rows[0].line == 4
+    assert rows[0].source == "(* Review description comment *)"
+    assert rows[1].kind == "module"
+    assert rows[1].line == 5
+
+    same_start = [row for row in rows if row.start == 802]
+    assert [(row.kind, row.name) for row in same_start] == [
+        ("statement", "InnerValue"),
+        ("expression", "InnerValue"),
+    ]
+
+
+def test_review_module_slices_keep_exact_overlaps_with_comment_rows() -> None:
+    rows = review_source_text(_REVIEW_SOURCE).rows
+    child = next(row for row in rows if row.kind == "module" and row.module_path == "Child")
+    root = next(row for row in rows if row.kind == "module" and row.module_path is None)
+    assert child.start is not None and child.end is not None
+
+    _assert_slices(rows, _REVIEW_SOURCE)
+    assert root.detail is not None and root.detail["span_scope"] == "header"
+    assert root.source == "BasePicture Invocation ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0 )"
+    assert child.detail is not None and child.detail["span_scope"] == "definition"
+    assert child.source is not None
+    assert child.source == _REVIEW_SOURCE[child.start : child.end]
+    assert "(* Child equation comment *)" in child.source
+    assert "(*Deep*)" in child.source
+    assert "(*Child*)" in child.source
+    comments = [row for row in rows if row.kind == "comment"]
+    assert any(row.source == "(*Child*)" for row in comments)
+    assert any(row.source is not None and row.source == "(*Deep*)" and row.source in child.source for row in comments)
+
+
+def test_review_kind_filters_accept_aliases_commas_and_repetition() -> None:
+    modules_and_equations = review_source_text(_REVIEW_SOURCE, kinds="modules,equations").rows
+    assert {row.kind for row in modules_and_equations} == {"module", "equation"}
+    repeated = review_source_text(_REVIEW_SOURCE, kinds=["module", "equation"]).rows
+    assert [(row.kind, row.module_path, row.name) for row in modules_and_equations] == [
+        (row.kind, row.module_path, row.name) for row in repeated
+    ]
+
+    literals = review_source_text(_REVIEW_SOURCE, kinds=["literals"]).rows
+    assert literals
+    assert all(row.kind == "expression" and _is_literal_row(row) for row in literals)
+    expressions = review_source_text(_REVIEW_SOURCE, kinds="expression").rows
+    assert {row.kind for row in expressions} == {"expression"}
+    assert len(expressions) > len(literals)
+
+    instances = review_source_text(_REVIEW_SOURCE, kinds="instances").rows
+    assert [(row.kind, row.name) for row in instances] == [("module_instance", "Inst")]
+
+    comments = review_source_text(_REVIEW_SOURCE, kinds=["comments"]).rows
+    assert comments and all(row.kind == "comment" for row in comments)
+
+    outline_subset = review_source_text(_REVIEW_SOURCE, kinds="equations").rows
+    assert {row.kind for row in outline_subset} == {"equation"}
+
+    with pytest.raises(ReviewFilterError, match="requires a non-empty kind"):
+        review_source_text(_REVIEW_SOURCE, kinds=",")
+    with pytest.raises(ReviewFilterError, match="requires at least one kind"):
+        review_source_text(_REVIEW_SOURCE, kinds=[])
+    with pytest.raises(ReviewFilterError, match="unknown review kind 'widget'"):
+        review_source_text(_REVIEW_SOURCE, kinds="widget")
+    with pytest.raises(ReviewFilterError, match="unknown review kind 'widgets'"):
+        review_source_text(_REVIEW_SOURCE, kinds="widgets")
+
+
+def test_review_no_comments_no_literals_and_outline_filters() -> None:
+    without_comments = review_source_text(_REVIEW_SOURCE, include_comments=False).rows
+    assert all(row.kind != "comment" for row in without_comments)
+    assert any(row.kind == "module" for row in without_comments)
+
+    without_literals = review_source_text(_REVIEW_SOURCE, include_literals=False).rows
+    assert all(not _is_literal_row(row) for row in without_literals)
+    assert any(row.kind == "expression" and not _is_literal_row(row) for row in without_literals)
+
+    outline = review_source_text(_REVIEW_SOURCE, outline=True).rows
+    assert {row.kind for row in outline} == {"module", "equation", "sequence", "step", "transition"}
+    assert [row.name for row in outline if row.kind == "module"] == ["BasePicture", "Child", "Deep"]
+
+    outline_equations = review_source_text(_REVIEW_SOURCE, outline=True, kinds="equations").rows
+    assert {row.kind for row in outline_equations} == {"equation"}
+    empty = review_source_text(_REVIEW_SOURCE, outline=True, kinds="literal")
+    assert empty.rows == ()
+
+
+def test_review_line_range_filters_and_validation() -> None:
+    both = review_source_text(_REVIEW_SOURCE, start_line=41, end_line=44).rows
+    assert [row.line for row in both] == [41, 43, 44, 44, 44]
+    assert {row.kind for row in both} == {"step", "comment", "statement", "expression"}
+
+    from_line = review_source_text(_REVIEW_SOURCE, start_line=50).rows
+    assert from_line and all(row.line is not None and row.line >= 50 for row in from_line)
+    to_line = review_source_text(_REVIEW_SOURCE, end_line=5).rows
+    assert [row.line for row in to_line] == [4, 5]
+
+    single = review_source_text(_REVIEW_SOURCE, start_line=4, end_line=4).rows
+    assert [(row.kind, row.line) for row in single] == [("comment", 4)]
+
+    with pytest.raises(ReviewFilterError, match="start line must be 1 or greater"):
+        review_source_text(_REVIEW_SOURCE, start_line=0)
+    with pytest.raises(ReviewFilterError, match="end line must be 1 or greater"):
+        review_source_text(_REVIEW_SOURCE, end_line=0)
+    with pytest.raises(ReviewFilterError, match="line range start 9 exceeds end 4"):
+        review_source_text(_REVIEW_SOURCE, start_line=9, end_line=4)
+
+
+def test_review_filter_helpers_handle_rows_without_lines_or_details() -> None:
+    row = ReviewRow(
+        kind="expression",
+        module_path=None,
+        name=None,
+        line=None,
+        column=None,
+        start=None,
+        end=None,
+        source=None,
+        written=None,
+        clamped=None,
+        comments=(),
+        detail=None,
+    )
+    assert _in_line_range(row, start_line=1, end_line=2) is False
+    assert _is_literal_row(row) is False
+    assert _row_matches_module(row, parse_module_selector("MODULE")) is False
+    assert (
+        _row_matches_module(
+            ReviewRow(
+                kind="module_instance",
+                module_path=None,
+                name="Inst",
+                line=1,
+                column=1,
+                start=0,
+                end=1,
+                source="x",
+                written=None,
+                clamped=None,
+                comments=(),
+                detail={},
+            ),
+            parse_module_selector("CHILD"),
+        )
+        is False
+    )
+    assert (
+        _is_literal_row(
+            ReviewRow(
+                kind="expression",
+                module_path=None,
+                name="1",
+                line=1,
+                column=1,
+                start=0,
+                end=1,
+                source="1",
+                written="1",
+                clamped=False,
+                comments=(),
+                detail={"literal_type": "IntLiteral"},
+            )
+        )
+        is True
+    )
 
 
 def test_review_compressed_source_slices_the_original_marker_text() -> None:

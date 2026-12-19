@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from enum import Enum
+from typing import TypeGuard
 
 from sattline_parser.__version__ import __version__
 from sattline_parser.ast import SourceSpan
@@ -16,6 +18,7 @@ from sattline_parser.project import (
     ModuleInstantiationEdge,
     ModuleInstantiationGraph,
     ModuleInstantiationNode,
+    ModuleInstantiationUnresolved,
     ModuleNode,
     ProjectIndex,
     ProjectLoadError,
@@ -25,6 +28,16 @@ from sattline_parser.project import (
     ResolvedReference,
     SattLineProgram,
     SattLineProject,
+)
+from sattline_parser.project.module_selectors import (
+    ModuleSelector,
+    classify_module_selector,
+    instance_moduletype_names,
+    instance_selector_paths,
+    known_selector_paths,
+    module_selector_matches_paths,
+    parse_module_selector,
+    split_module_path_segments,
 )
 from sattline_parser.project.validation_rows import validation_rows as project_validation_rows
 from sattline_parser.validation.mapping_storage import StorageIdentity
@@ -47,7 +60,6 @@ from ._common import (
     project_load_failure_finding,
     require_plain_output,
     resolve_rule_filters,
-    split_module_path,
 )
 
 __all__ = ["INSPECT_CHOICES", "INSPECT_KINDS", "register", "run"]
@@ -205,6 +217,9 @@ def run(args: argparse.Namespace) -> int:
         program for program in programs.values() if allowed is None or fold_identifier(program.name) in allowed
     ]
     if inspection is not None:
+        selector, selector_class, selector_valid = _inspection_module_selector(project, allowed, args)
+        if not selector_valid:
+            return int(ExitCode.FINDINGS)
         return _run_inspection(
             project,
             inspection,
@@ -212,6 +227,8 @@ def run(args: argparse.Namespace) -> int:
             validation_rows,
             scoped=scope_active,
             args=args,
+            selector=selector,
+            selector_class=selector_class,
         )
     edges = _edges(project, args)
     if args.sarif:
@@ -222,6 +239,43 @@ def run(args: argparse.Namespace) -> int:
         _emit_programs(programs, edges, load_diagnostics, validation_rows, args=args)
     failing = _validation_fails(validation_rows, args.fail_on)
     return int(ExitCode.FINDINGS if failing else ExitCode.OK)
+
+
+def _inspection_module_selector(
+    project: SattLineProject,
+    allowed: frozenset[str] | None,
+    args: argparse.Namespace,
+) -> tuple[ModuleSelector | None, str | None, bool]:
+    """Validate ``--module`` for inspection without building the index when unused."""
+    if args.module is None:
+        return None, None, True
+    selector = _required_module_selector(args.module)
+    index = project.index
+    unit_programs = {
+        key: program
+        for key, program in index.programs_by_unit().items()
+        if allowed is None or fold_identifier(program.name) in allowed
+    }
+    known_paths = known_selector_paths(
+        index,
+        unit_programs,
+        all_programs=index.programs_by_unit(),
+    )
+    selector_class = classify_module_selector(selector, known_paths)
+    if selector_class == "unknown":
+        _report_findings(
+            [
+                Finding(
+                    severity="error",
+                    message=f"module selector {args.module!r} is not in the loaded project",
+                    rule=PROJECT_QUERY_RULE,
+                )
+            ],
+            args=args,
+            extra={"rows": [], "validation": []},
+        )
+        return selector, selector_class, False
+    return selector, selector_class, True
 
 
 def _report_findings(findings: Sequence[Finding], *, args: argparse.Namespace, extra: Mapping[str, object]) -> None:
@@ -556,26 +610,30 @@ def _wanted_name(value: str | None) -> str | None:
     return None if value is None else fold_identifier(value)
 
 
-def _module_selector(value: str | None) -> tuple[str, ...] | None:
-    """Fold a slash or dot separated module path selector into path segments."""
+def _required_module_selector(value: str) -> ModuleSelector:
+    """Parse a non-optional slash or dot separated module selector."""
+    try:
+        return parse_module_selector(value)
+    except ValueError as exc:
+        raise CliError("--module requires a module path") from exc
+
+
+def _module_selector(value: str | None) -> ModuleSelector | None:
+    """Parse an optional module path or module-type selector."""
     if value is None:
         return None
-    parts = tuple(fold_identifier(part) for part in split_module_path(value))
-    if not parts:
-        raise CliError("--module requires a module path")
-    return parts
+    return _required_module_selector(value)
 
 
-def _module_path_prefix(path: Sequence[str], wanted: Sequence[str]) -> bool:
-    """Whether *path* starts with the folded *wanted* segments."""
-    if len(path) < len(wanted):
-        return False
-    return tuple(fold_identifier(part) for part in path[: len(wanted)]) == tuple(wanted)
+def _module_path_prefix(path: Sequence[str], wanted: ModuleSelector) -> bool:
+    """Whether *path* matches the canonical module selector."""
+    return wanted.matches_path(path)
 
 
-def _display_path_prefix(display_path: str, wanted: Sequence[str]) -> bool:
-    """Whether a dotted display path starts with the folded *wanted* segments."""
-    return _module_path_prefix(split_module_path(display_path), wanted)
+def _display_path_prefix(display_path: str, wanted: ModuleSelector) -> bool:
+    """Whether a dotted display path matches the canonical module selector."""
+    parts = split_module_path_segments(display_path)
+    return bool(parts) and wanted.matches_path(parts)
 
 
 def _span_location(span: SourceSpan | None) -> tuple[int | None, int | None]:
@@ -785,8 +843,20 @@ def _instantiation_edge_row(edge: ModuleInstantiationEdge) -> dict[str, object]:
     }
 
 
-def _unresolved_row(item: object) -> object:
-    return to_jsonable(item)
+def _unresolved_row(item: ModuleInstantiationUnresolved) -> dict[str, object]:
+    return item.to_json()
+
+
+@dataclass(slots=True)
+class _SelectorState:
+    """Whether a row passed the name filter but missed the module selector."""
+
+    other_candidates: bool = False
+
+
+def _mark_selector_miss(state: _SelectorState | None) -> None:
+    if state is not None:
+        state.other_candidates = True
 
 
 def _collect_inspection(
@@ -796,19 +866,20 @@ def _collect_inspection(
     *,
     scoped: bool,
     args: argparse.Namespace,
+    selector_state: _SelectorState | None = None,
 ) -> list[dict[str, object]]:
     if kind == "definitions":
-        return _definition_rows(index, units, scoped=scoped, args=args)
+        return _definition_rows(index, units, scoped=scoped, args=args, selector_state=selector_state)
     if kind == "references":
-        return _reference_rows(index, units, scoped=scoped, args=args)
+        return _reference_rows(index, units, scoped=scoped, args=args, selector_state=selector_state)
     if kind == "module-tree":
-        return _module_tree_rows(index, units, args=args)
+        return _module_tree_rows(index, units, args=args, selector_state=selector_state)
     if kind == "instances":
-        return _instance_rows(index, units, args=args)
+        return _instance_rows(index, units, args=args, selector_state=selector_state)
     if kind == "mappings":
-        return _mapping_rows(index, units, scoped=scoped, args=args)
+        return _mapping_rows(index, units, scoped=scoped, args=args, selector_state=selector_state)
     if kind == "accesses":
-        return _access_rows(index, units, scoped=scoped, args=args)
+        return _access_rows(index, units, scoped=scoped, args=args, selector_state=selector_state)
     return []
 
 
@@ -818,6 +889,7 @@ def _definition_rows(
     *,
     scoped: bool,
     args: argparse.Namespace,
+    selector_state: _SelectorState | None = None,
 ) -> list[dict[str, object]]:
     wanted_name = _wanted_name(args.name)
     wanted_module = _module_selector(args.module)
@@ -836,6 +908,7 @@ def _definition_rows(
             _module_path_prefix(definition.module_path, wanted_module)
             or _display_path_prefix(definition.display_path, wanted_module)
         ):
+            _mark_selector_miss(selector_state)
             continue
         rows.append(_definition_row(definition))
         if limit is not None and len(rows) >= limit:
@@ -849,6 +922,7 @@ def _reference_rows(
     *,
     scoped: bool,
     args: argparse.Namespace,
+    selector_state: _SelectorState | None = None,
 ) -> list[dict[str, object]]:
     wanted_name = _wanted_name(args.name)
     wanted_module = _module_selector(args.module)
@@ -864,6 +938,7 @@ def _reference_rows(
         if wanted_name is not None and fold_identifier(reference.text) != wanted_name:
             continue
         if wanted_module is not None and not _module_path_prefix(reference.module_path, wanted_module):
+            _mark_selector_miss(selector_state)
             continue
         rows.append(_reference_row(reference))
         if limit is not None and len(rows) >= limit:
@@ -876,6 +951,7 @@ def _module_tree_rows(
     units: Sequence[SattLineProgram],
     *,
     args: argparse.Namespace,
+    selector_state: _SelectorState | None = None,
 ) -> list[dict[str, object]]:
     wanted_name = _wanted_name(args.name)
     wanted_module = _module_selector(args.module)
@@ -887,6 +963,7 @@ def _module_tree_rows(
             if wanted_name is not None and fold_identifier(node.name) != wanted_name:
                 continue
             if wanted_module is not None and not _module_path_prefix(node.path, wanted_module):
+                _mark_selector_miss(selector_state)
                 continue
             rows.append(_tree_node_row(node))
             if limit is not None and len(rows) >= limit:
@@ -899,6 +976,7 @@ def _instance_rows(
     units: Sequence[SattLineProgram],
     *,
     args: argparse.Namespace,
+    selector_state: _SelectorState | None = None,
 ) -> list[dict[str, object]]:
     wanted_name = _wanted_name(args.name)
     wanted_module = _module_selector(args.module)
@@ -906,10 +984,23 @@ def _instance_rows(
     rows: list[dict[str, object]] = []
     for unit in units:
         inventory = index.storage_inventory_for(unit.name)
-        for instance in inventory.instances:
+        instances = inventory.instances
+        moduletype_names = instance_moduletype_names(
+            (instance.path, instance.moduletype_name) for instance in instances
+        )
+        for instance in instances:
             if wanted_name is not None and fold_identifier(instance.name) != wanted_name:
                 continue
-            if wanted_module is not None and not _module_path_prefix(instance.path, wanted_module):
+            if wanted_module is not None and not module_selector_matches_paths(
+                wanted_module,
+                instance_selector_paths(
+                    instance.path,
+                    moduletype_names.get(instance.path, ()),
+                    program=instance.program,
+                    moduletype_owner=instance.moduletype_owner,
+                ),
+            ):
+                _mark_selector_miss(selector_state)
                 continue
             rows.append(_instance_row(instance))
             if limit is not None and len(rows) >= limit:
@@ -923,6 +1014,7 @@ def _mapping_rows(
     *,
     scoped: bool,
     args: argparse.Namespace,
+    selector_state: _SelectorState | None = None,
 ) -> list[dict[str, object]]:
     wanted_name = _wanted_name(args.name)
     wanted_module = _module_selector(args.module)
@@ -933,12 +1025,32 @@ def _mapping_rows(
             bindings.extend(index.parameter_bindings(unit.name))
     else:
         bindings.extend(index.parameter_bindings())
+    instance_moduletypes: dict[tuple[str, ...], tuple[str, ...]] = {}
+    if wanted_module is not None:
+        pairs: list[tuple[tuple[str, ...], str | None]] = []
+        if scoped:
+            for unit in units:
+                pairs.extend(
+                    (instance.path, instance.moduletype_name) for instance in index.expanded_module_instances(unit.name)
+                )
+        else:
+            pairs.extend((instance.path, instance.moduletype_name) for instance in index.expanded_module_instances())
+        instance_moduletypes = instance_moduletype_names(pairs)
     rows: list[dict[str, object]] = []
     for binding in bindings:
         if wanted_name is not None and fold_identifier(binding.formal_name) != wanted_name:
             continue
-        if wanted_module is not None and not _module_path_prefix(binding.instance_path, wanted_module):
-            continue
+        if wanted_module is not None:
+            program = binding.instance_path[0] if binding.instance_path else None
+            paths = instance_selector_paths(
+                binding.instance_path,
+                instance_moduletypes.get(binding.instance_path, ()),
+                program=program,
+                moduletype_owner=None,
+            )
+            if not module_selector_matches_paths(wanted_module, paths):
+                _mark_selector_miss(selector_state)
+                continue
         rows.append(_binding_row(binding))
         if limit is not None and len(rows) >= limit:
             break
@@ -951,6 +1063,7 @@ def _access_rows(
     *,
     scoped: bool,
     args: argparse.Namespace,
+    selector_state: _SelectorState | None = None,
 ) -> list[dict[str, object]]:
     wanted_name = _wanted_name(args.name)
     wanted_module = _module_selector(args.module)
@@ -966,6 +1079,7 @@ def _access_rows(
         if wanted_name is not None and fold_identifier(access.text) != wanted_name:
             continue
         if wanted_module is not None and not _module_path_prefix(access.module_path, wanted_module):
+            _mark_selector_miss(selector_state)
             continue
         rows.append(_access_row(access))
         if limit is not None and len(rows) >= limit:
@@ -973,11 +1087,32 @@ def _access_rows(
     return rows
 
 
-def _row_module_matches(row: Mapping[str, object], wanted: Sequence[str]) -> bool:
+def _is_object_list(value: object) -> TypeGuard[list[object]]:
+    return isinstance(value, list)
+
+
+def _row_module_paths(row: Mapping[str, object]) -> tuple[tuple[str, ...], ...]:
+    paths: list[tuple[str, ...]] = []
+    for key in ("module_path", "instance_path", "path", "qualified_path", "parent_path"):
+        value = row.get(key)
+        if _is_object_list(value):
+            parts = tuple(part for part in value if isinstance(part, str) and part)
+            if parts:
+                paths.append(parts)
     display = row.get("display_path")
-    if isinstance(display, str):
-        return _display_path_prefix(display, wanted)
-    return False
+    if isinstance(display, str) and display:
+        parts = split_module_path_segments(display)
+        if parts:
+            paths.append(parts)
+    for key in ("moduletype_name", "name", "instance_name", "module_name"):
+        value = row.get(key)
+        if isinstance(value, str) and value:
+            paths.append((value,))
+    return tuple(paths)
+
+
+def _row_module_matches(row: Mapping[str, object], wanted: ModuleSelector) -> bool:
+    return module_selector_matches_paths(wanted, _row_module_paths(row))
 
 
 def _row_name_matches(row: Mapping[str, object], keys: Sequence[str], wanted: str) -> bool:
@@ -994,6 +1129,7 @@ def _collect_instantiation(
     *,
     scoped: bool,
     args: argparse.Namespace,
+    selector_state: _SelectorState | None = None,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]], list[object]]:
     graphs: list[ModuleInstantiationGraph] = []
     if not scoped:
@@ -1016,6 +1152,7 @@ def _collect_instantiation(
             if wanted_name is not None and not _row_name_matches(row, ("name",), wanted_name):
                 continue
             if wanted_module is not None and not _row_module_matches(row, wanted_module):
+                _mark_selector_miss(selector_state)
                 continue
             key = str(row.get("key"))
             if key in seen_nodes:
@@ -1029,6 +1166,7 @@ def _collect_instantiation(
             ):
                 continue
             if wanted_module is not None and not _row_module_matches(row, wanted_module):
+                _mark_selector_miss(selector_state)
                 continue
             edge_key = (row.get("source_key"), row.get("target_key"), row.get("display_path"))
             if edge_key in seen_edges:
@@ -1036,13 +1174,53 @@ def _collect_instantiation(
             seen_edges.add(edge_key)
             edges.append(row)
         for item in graph.unresolved:
-            unresolved.append(_unresolved_row(item))
+            row = _unresolved_row(item)
+            if wanted_name is not None and not _row_name_matches(row, ("name", "moduletype_name"), wanted_name):
+                continue
+            if wanted_module is not None and not _row_module_matches(row, wanted_module):
+                _mark_selector_miss(selector_state)
+                continue
+            unresolved.append(row)
     if args.limit is not None:
         limit = args.limit
         nodes = nodes[:limit]
         edges = edges[:limit]
         unresolved = unresolved[:limit]
     return nodes, edges, unresolved
+
+
+def _report_unmatched_selector(
+    kind: str,
+    *,
+    args: argparse.Namespace,
+    selector: ModuleSelector | None,
+    selector_class: str | None,
+    state: _SelectorState | None,
+    has_rows: bool,
+) -> bool:
+    if selector is None or has_rows or state is None or not state.other_candidates:
+        return False
+    if selector_class == "relaxed":
+        message = f"module selector {selector.display!r} is not in the loaded project"
+    elif selector_class == "exact":
+        message = (
+            f"module selector {selector.display!r} names a known module or module type, "
+            f"but no {kind} row has a matching module or instance path"
+        )
+    else:
+        return False
+    _report_findings(
+        [
+            Finding(
+                severity="error",
+                message=message,
+                rule=PROJECT_QUERY_RULE,
+            )
+        ],
+        args=args,
+        extra={"rows": [], "validation": []},
+    )
+    return True
 
 
 def _run_inspection(
@@ -1053,10 +1231,28 @@ def _run_inspection(
     *,
     scoped: bool,
     args: argparse.Namespace,
+    selector: ModuleSelector | None = None,
+    selector_class: str | None = None,
 ) -> int:
     index = _inspect_index(project)
+    selector_state = _SelectorState() if selector is not None else None
     if kind == "instantiation":
-        nodes, edges, unresolved = _collect_instantiation(index, units, scoped=scoped, args=args)
+        nodes, edges, unresolved = _collect_instantiation(
+            index,
+            units,
+            scoped=scoped,
+            args=args,
+            selector_state=selector_state,
+        )
+        if _report_unmatched_selector(
+            kind,
+            args=args,
+            selector=selector,
+            selector_class=selector_class,
+            state=selector_state,
+            has_rows=bool(nodes or edges or unresolved),
+        ):
+            return int(ExitCode.FINDINGS)
         _emit_instantiation(
             nodes,
             edges,
@@ -1065,7 +1261,23 @@ def _run_inspection(
             args=args,
         )
     else:
-        rows = _collect_inspection(index, kind, units, scoped=scoped, args=args)
+        rows = _collect_inspection(
+            index,
+            kind,
+            units,
+            scoped=scoped,
+            args=args,
+            selector_state=selector_state,
+        )
+        if _report_unmatched_selector(
+            kind,
+            args=args,
+            selector=selector,
+            selector_class=selector_class,
+            state=selector_state,
+            has_rows=bool(rows),
+        ):
+            return int(ExitCode.FINDINGS)
         _emit_inspection(kind, rows, validation, args=args)
     failing = _validation_fails(validation, args.fail_on)
     return int(ExitCode.FINDINGS if failing else ExitCode.OK)

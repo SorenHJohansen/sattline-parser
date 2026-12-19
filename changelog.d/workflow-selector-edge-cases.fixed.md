@@ -1,0 +1,1 @@
+- **Workflow selector edge cases.** Filter resolved structural-search matches by their walked module path, preserve quoted module paths containing `/` in review selectors, report known-but-unmatched module selectors in `project --inspect` with a path-shape explanation, and apply inspection filters to instantiation unresolved rows.

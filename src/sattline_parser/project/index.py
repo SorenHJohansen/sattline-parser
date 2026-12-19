@@ -14,10 +14,11 @@ to keep for the lifetime of the project.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
+from types import MappingProxyType
 
 from sattline_parser.builtins.functions import BuiltinFunction, get_function_signature
 from sattline_parser.builtins.records import BUILTIN_RECORD_SPECS
@@ -29,6 +30,7 @@ from sattline_parser.models.ast_model import (
     FrameModule,
     IntLiteral,
     ModuleCode,
+    ModuleSection,
     ModuleTypeDef,
     ModuleTypeInstance,
     ParameterMapping,
@@ -120,6 +122,7 @@ from .storage import (
     ResolvedParameterBinding,
     StorageBudget,
     StorageExpansion,
+    StorageExpansionScope,
     StorageInventory,
     StorageLocation,
     StorageUnitInput,
@@ -145,7 +148,14 @@ _EXPRESSION_WITH_SPAN = (
 )
 _MODULE_CONTAINERS = (BasePicture, SingleModule, FrameModule, ModuleTypeDef)
 _STRUCTURAL_CONTAINERS = (BasePicture, SingleModule, FrameModule, ModuleTypeDef, DataType, ModuleTypeInstance)
+_DECLARATION_WALK_CONTAINERS = (BasePicture, SingleModule, FrameModule, ModuleTypeDef, DataType, ModuleSection)
 _BUILTIN_DEFINITION_OWNER = "<builtin>"
+
+
+def _prune_declaration_walk(node: object) -> bool:
+    """Keep only nodes that can declare a definition in a declaration-only walk."""
+    return not isinstance(node, _DECLARATION_WALK_CONTAINERS)
+
 
 type _BuiltinRecordFields = tuple[str, dict[str, tuple[str, ScalarDatatype | str]]]
 
@@ -200,6 +210,34 @@ def _normalize_file_key(key: str) -> str:
     while normalized.startswith("./"):
         normalized = normalized[2:]
     return fold_identifier(normalized)
+
+
+def _allocate_definition_key(
+    unit_key: str,
+    key_counts: dict[tuple[str, str, str], int],
+    *,
+    namespace: DefinitionNamespace,
+    kind: SymbolKind,
+    name: str,
+    module_path: tuple[str, ...],
+    field_path: tuple[str, ...],
+) -> str:
+    counter_key = (
+        kind.value,
+        fold_identifier(name),
+        "/".join(fold_identifier(segment) for segment in (*module_path, *field_path)),
+    )
+    ordinal = key_counts.get(counter_key, 0)
+    key_counts[counter_key] = ordinal + 1
+    return _definition_key(
+        owner=unit_key,
+        namespace=namespace,
+        kind=kind,
+        name=name,
+        module_path=module_path,
+        field_path=field_path,
+        ordinal=ordinal,
+    )
 
 
 def _definition_key(
@@ -313,6 +351,177 @@ class _RawCall:
     origin: ReferenceOrigin
 
 
+@dataclass(frozen=True, slots=True)
+class _UnitDeclarationKeys:
+    """Definition keys computed from a unit's declarations without a full context."""
+
+    node_keys: Mapping[int, str]
+    location_keys: Mapping[tuple[tuple[str, ...], str], str]
+
+
+class _DeclarationKeyCollector:
+    """Collect one unit's declaration keys without building a full unit context."""
+
+    def __init__(self, unit_key: str, program: SattLineProgram) -> None:
+        self._unit_key = unit_key
+        self._program = program
+        self._key_counts: dict[tuple[str, str, str], int] = {}
+        self._node_keys: dict[int, str] = {}
+        self._location_keys: dict[tuple[tuple[str, ...], str], str] = {}
+        self._record_paths: dict[int, tuple[str, ...]] = {id(program.code): (program.name,)}
+        self._record_kinds: dict[int, ModuleNodeKind] = {id(program.code): ModuleNodeKind.ROOT}
+        self._parameter_ids: set[int] = set()
+        self._defined_nodes: set[int] = set()
+        self._generated_seen: set[tuple[tuple[str, ...], str]] = set()
+
+    def collect(self) -> _UnitDeclarationKeys:
+        self._node_keys[id(self._program.code)] = self._define_key(
+            namespace=DefinitionNamespace.PROGRAM,
+            kind=SymbolKind.PROGRAM,
+            name=self._program.name,
+            module_path=(self._program.name,),
+            field_path=(),
+        )
+        for event in walk(self._program.code, prune=_prune_declaration_walk):
+            self._visit(event)
+        return _UnitDeclarationKeys(node_keys=self._node_keys, location_keys=self._location_keys)
+
+    def _define_key(
+        self,
+        *,
+        namespace: DefinitionNamespace,
+        kind: SymbolKind,
+        name: str,
+        module_path: tuple[str, ...],
+        field_path: tuple[str, ...],
+    ) -> str:
+        return _allocate_definition_key(
+            self._unit_key,
+            self._key_counts,
+            namespace=namespace,
+            kind=kind,
+            name=name,
+            module_path=module_path,
+            field_path=field_path,
+        )
+
+    def _nearest_record(self, parents: Sequence[object]) -> tuple[tuple[str, ...], ModuleNodeKind]:
+        for parent in reversed(parents):
+            path = self._record_paths.get(id(parent))
+            if path is not None:
+                return path, self._record_kinds[id(parent)]
+        return (self._program.name,), ModuleNodeKind.ROOT
+
+    def _record_container(self, node: object, path: tuple[str, ...], kind: ModuleNodeKind) -> None:
+        self._record_paths[id(node)] = path
+        self._record_kinds[id(node)] = kind
+
+    def _visit(self, event: WalkEvent) -> None:
+        node = event.node
+        if isinstance(node, BasePicture):
+            self._parameter_ids.update(id(parameter) for parameter in node.moduleparameters)
+        elif isinstance(node, (SingleModule, FrameModule)):
+            self._visit_module(node, tuple(event.parents))
+        elif isinstance(node, ModuleTypeDef):
+            self._visit_moduletype(node, tuple(event.parents))
+        elif isinstance(node, DataType):
+            self._visit_datatype(node, tuple(event.parents))
+        elif isinstance(node, Variable):
+            self._visit_variable(node, event, tuple(event.parents))
+        elif isinstance(node, ModuleCode):
+            self._visit_modulecode(node, tuple(event.parents))
+
+    def _visit_module(self, node: SingleModule | FrameModule, parents: tuple[object, ...]) -> None:
+        if id(node) in self._record_paths:
+            return
+        parent_path, _parent_kind = self._nearest_record(parents)
+        kind = ModuleNodeKind.MODULE if isinstance(node, SingleModule) else ModuleNodeKind.FRAME
+        self._record_container(node, (*parent_path, node.header.name), kind)
+        self._parameter_ids.update(id(parameter) for parameter in node.moduleparameters)
+
+    def _visit_moduletype(self, node: ModuleTypeDef, parents: tuple[object, ...]) -> None:
+        if id(node) in self._record_paths:
+            return
+        parent_path, _parent_kind = self._nearest_record(parents)
+        path = (*parent_path, f"TypeDef:{node.name}")
+        key = self._define_key(
+            namespace=DefinitionNamespace.MODULETYPE,
+            kind=SymbolKind.MODULETYPE,
+            name=node.name,
+            module_path=path,
+            field_path=(),
+        )
+        self._node_keys.setdefault(id(node), key)
+        self._record_container(node, path, ModuleNodeKind.MODULE_TYPE)
+        self._parameter_ids.update(id(parameter) for parameter in node.moduleparameters)
+
+    def _visit_datatype(self, node: DataType, parents: tuple[object, ...]) -> None:
+        if id(node) in self._record_paths:
+            return
+        parent_path, _parent_kind = self._nearest_record(parents)
+        path = (*parent_path, f"TypeDef:{node.name}")
+        key = self._define_key(
+            namespace=DefinitionNamespace.DATATYPE,
+            kind=SymbolKind.DATATYPE,
+            name=node.name,
+            module_path=path,
+            field_path=(),
+        )
+        self._node_keys.setdefault(id(node), key)
+        self._record_container(node, path, ModuleNodeKind.RECORD)
+
+    def _visit_variable(self, node: Variable, event: WalkEvent, parents: tuple[object, ...]) -> None:
+        if id(node) in self._defined_nodes:
+            return
+        self._defined_nodes.add(id(node))
+        parent_path, parent_kind = self._nearest_record(parents)
+        is_field = parent_kind is ModuleNodeKind.RECORD
+        if is_field:
+            namespace = DefinitionNamespace.FIELD
+            kind = SymbolKind.FIELD
+            field_path: tuple[str, ...] = (node.name,)
+        else:
+            is_parameter = id(node) in self._parameter_ids or event.field == "moduleparameters"
+            namespace = DefinitionNamespace.PARAMETER if is_parameter else DefinitionNamespace.VARIABLE
+            kind = SymbolKind.PARAMETER if is_parameter else SymbolKind.VARIABLE
+            field_path = ()
+        key = self._define_key(
+            namespace=namespace,
+            kind=kind,
+            name=node.name,
+            module_path=parent_path,
+            field_path=field_path,
+        )
+        self._node_keys.setdefault(id(node), key)
+        if not is_field:
+            self._location_keys.setdefault((parent_path, fold_identifier(node.name)), key)
+
+    def _visit_modulecode(self, node: ModuleCode, parents: tuple[object, ...]) -> None:
+        owner_path: tuple[str, ...] | None = None
+        for candidate in reversed(parents):
+            if isinstance(candidate, (BasePicture, SingleModule, ModuleTypeDef)):
+                path = self._record_paths.get(id(candidate))
+                if path is not None:
+                    owner_path = path
+                    break
+        if owner_path is None:
+            owner_path, _parent_kind = self._nearest_record(parents)
+        for declaration in collect_sequence_declarations(node):
+            folded = fold_identifier(declaration.name)
+            generated_key = (owner_path, folded)
+            if generated_key in self._generated_seen:
+                continue
+            self._generated_seen.add(generated_key)
+            key = self._define_key(
+                namespace=DefinitionNamespace.VARIABLE,
+                kind=SymbolKind.VARIABLE,
+                name=declaration.name,
+                module_path=owner_path,
+                field_path=(),
+            )
+            self._location_keys.setdefault(generated_key, key)
+
+
 @dataclass(slots=True)
 class _UnitContext:
     unit_key: str
@@ -333,9 +542,35 @@ class _UnitContext:
     key_counts: dict[tuple[str, str, str], int] = field(default_factory=dict[tuple[str, str, str], int])
     raw_references: list[_RawReference] = field(default_factory=list[_RawReference])
     raw_calls: list[_RawCall] = field(default_factory=list[_RawCall])
+    definitions: list[ResolvedDefinition] = field(default_factory=list[ResolvedDefinition])
     graphics_source: str | None = None
     graphics_file: str | None = None
     graphics_library: str | None = None
+
+
+class _LazyDefinitionNodeKeys(Mapping[int, str]):
+    """Node-id declaration keys that resolve lazy owners through callbacks."""
+
+    def __init__(
+        self,
+        *,
+        lookup: Callable[[int], str | None],
+        node_keys: Callable[[], Mapping[int, str]],
+    ) -> None:
+        self._lookup = lookup
+        self._node_keys = node_keys
+
+    def __getitem__(self, key: int) -> str:
+        value = self._lookup(key)
+        if value is None:
+            raise KeyError(key)
+        return value
+
+    def __iter__(self) -> Iterator[int]:
+        return iter(self._node_keys())
+
+    def __len__(self) -> int:
+        return len(self._node_keys())
 
 
 class TargetView:
@@ -521,6 +756,10 @@ class ProjectIndex:
             )
         self._contexts: dict[str, _UnitContext] = {}
         self._init_type_graph_caches()
+        self._ordered_unit_keys: tuple[str, ...] = tuple(
+            self._unit_by_mapping[mapping_key] for mapping_key, _program in ordered
+        )
+        self._init_per_unit_state()
         self._definitions_by_key: dict[str, ResolvedDefinition] = {}
         self._definitions_by_node_id: dict[int, str] = {}
         self._definitions_by_location: dict[tuple[str, tuple[str, ...], str], str] = {}
@@ -564,6 +803,31 @@ class ProjectIndex:
         for source in self._source_aliases.values():
             self._canonical_sources.setdefault(_normalize_file_key(source), source)
 
+    def _init_per_unit_state(self) -> None:
+        self._unit_definitions: dict[str, tuple[ResolvedDefinition, ...]] = {}
+        self._unit_references: dict[str, tuple[ResolvedReference, ...]] = {}
+        self._unit_calls: dict[str, tuple[ResolvedCall, ...]] = {}
+        self._unit_accesses: dict[str, tuple[ResolvedAccess, ...]] = {}
+        self._declaration_owner_by_node_id: dict[int, str] = {}
+        self._definition_node_keys = _LazyDefinitionNodeKeys(
+            lookup=self._lookup_definition_node_key,
+            node_keys=lambda: self._definitions_by_node_id,
+        )
+
+    def _lookup_definition_node_key(self, node_id: int) -> str | None:
+        value = self._definitions_by_node_id.get(node_id)
+        if value is not None:
+            return value
+        owner_mapping = self._declaration_owner_by_node_id.get(node_id)
+        if owner_mapping is None:
+            return None
+        owner_unit = self._unit_by_mapping.get(owner_mapping)
+        if owner_unit is None:
+            return None
+        if owner_unit in self._contexts:
+            return self._definitions_by_node_id.get(node_id)
+        return self._unit_declaration_keys(owner_unit).node_keys.get(node_id)
+
     def _register_program_aliases(self, mapping_key: str, program: SattLineProgram) -> None:
         unit_key = self._unit_by_mapping[mapping_key]
         file, library, source = program_ownership(program)
@@ -590,16 +854,31 @@ class ProjectIndex:
         resolved_family = _parse_index_family(family)
         unit_key = self._optional_unit_key(unit)
         if resolved_family is IndexFamily.DEFINITIONS:
-            self._ensure_definitions()
-            self._ensure_references()
+            if unit_key is None:
+                self._ensure_definitions()
+                self._ensure_references()
+            else:
+                self._ensure_unit_context(unit_key)
         elif resolved_family is IndexFamily.REFERENCES:
-            self._ensure_references()
+            if unit_key is None:
+                self._ensure_references()
+            else:
+                self._ensure_unit_references(unit_key)
         elif resolved_family is IndexFamily.CALLS:
-            self._ensure_calls()
+            if unit_key is None:
+                self._ensure_calls()
+            else:
+                self._ensure_unit_calls(unit_key)
         elif resolved_family is IndexFamily.MODULE_TREES:
-            self._ensure_module_trees()
+            if unit_key is None:
+                self._ensure_module_trees()
+            else:
+                self._ensure_unit_module_tree(unit_key)
         elif resolved_family is IndexFamily.ACCESSES:
-            self._ensure_accesses()
+            if unit_key is None:
+                self._ensure_accesses()
+            else:
+                self._ensure_unit_accesses(unit_key)
         elif resolved_family is IndexFamily.STORAGE:
             if unit_key is None:
                 self._ensure_storage()
@@ -616,93 +895,147 @@ class ProjectIndex:
             else:
                 self._ensure_scoped_storage(unit_key)
 
+    def _register_datatype_declaration_owner(self, datatype: DataType, owner_mapping: str) -> None:
+        self._declaration_owner_by_node_id.setdefault(id(datatype), owner_mapping)
+        for field_variable in datatype.var_list:
+            self._declaration_owner_by_node_id.setdefault(id(field_variable), owner_mapping)
+
+    def _register_moduletype_declaration_owner(self, moduletype: ModuleTypeDef, owner_mapping: str) -> None:
+        self._declaration_owner_by_node_id.setdefault(id(moduletype), owner_mapping)
+        for variable in (*moduletype.moduleparameters, *moduletype.localvariables):
+            self._declaration_owner_by_node_id.setdefault(id(variable), owner_mapping)
+
+    def _ensure_unit_type_graph(self, unit_key: str) -> TypeGraph:
+        existing = self._type_graphs.get(unit_key)
+        if existing is not None:
+            return existing
+        mapping_key = self._mapping_by_unit[unit_key]
+        program = self._program_by_unit[unit_key]
+        selected_datatypes = tuple(
+            (owner, definition)
+            for owner, definition in self._datatype_resolver.selected_definitions(mapping_key)
+            if owner is not None and owner != mapping_key
+        )
+        local_datatypes, local_moduletypes = unit_declarations(program.code)
+        for datatype in local_datatypes:
+            self._register_datatype_declaration_owner(datatype, mapping_key)
+        for moduletype in local_moduletypes:
+            self._register_moduletype_declaration_owner(moduletype, mapping_key)
+        owner_by_id: dict[int, OwnerKey] = {
+            id(datatype): _project_owner_key(mapping_key) for datatype in local_datatypes
+        }
+        fallback_datatypes: list[DataType] = []
+        for selected_owner, definition in selected_datatypes:
+            owner_by_id[id(definition)] = _project_owner_key(selected_owner)
+            self._register_datatype_declaration_owner(definition, selected_owner)
+            fallback_datatypes.append(definition)
+        type_graph = TypeGraph.from_datatypes(
+            local_datatypes,
+            fallback=fallback_datatypes,
+            owner_of=_datatype_owner_lookup(owner_by_id),
+            record_resolver=self._project_record_resolver,
+            extra_owners=(_project_owner_key(mapping_key),),
+            public_owners=self._public_owners_by_key,
+        )
+        self._type_graphs[unit_key] = type_graph
+        return type_graph
+
+    def _unit_declaration_keys(self, unit_key: str) -> _UnitDeclarationKeys:
+        cached = self._declaration_keys_cache.get(unit_key)
+        if cached is not None:
+            return cached
+        mapping_key = self._mapping_by_unit[unit_key]
+        result = _DeclarationKeyCollector(unit_key, self._program_by_unit[unit_key]).collect()
+        self._declaration_keys_cache[unit_key] = result
+        for node_id, key in result.node_keys.items():
+            self._declaration_owner_by_node_id.setdefault(node_id, mapping_key)
+            self._definitions_by_node_id.setdefault(node_id, key)
+        return result
+
+    def _ensure_unit_context(self, unit_key: str) -> _UnitContext:
+        existing = self._contexts.get(unit_key)
+        if existing is not None:
+            return existing
+        mapping_key = self._mapping_by_unit[unit_key]
+        program = self._program_by_unit[unit_key]
+        file, library, source = program_ownership(program)
+        view = self._target_views[unit_key]
+        builder = ScopeBuilder(program.code, target_view=view, owner=unit_key)
+        root_scope = builder.build()
+        type_graph = self._ensure_unit_type_graph(unit_key)
+        root = _TreeRecord(
+            kind=ModuleNodeKind.ROOT,
+            name=program.name,
+            path=(program.name,),
+            owner=unit_key,
+            origin=source,
+            node_id=id(program.code),
+            parent=None,
+        )
+        ctx = _UnitContext(
+            unit_key=unit_key,
+            mapping_key=mapping_key,
+            program=program,
+            file=file,
+            library=library,
+            source=source,
+            builder=builder,
+            type_graph=type_graph,
+            root=root,
+        )
+        self._semantic_units[unit_key] = SemanticUnitContext(
+            owner=unit_key,
+            program=program.name,
+            file=file,
+            library=library,
+            source=source,
+            type_graph=type_graph,
+            program_code=program.code,
+        )
+        ctx.records_by_id[id(program.code)] = root
+        ctx.tree_records.append(root)
+        ctx.scope_paths[id(root_scope)] = root.path
+        self._contexts[unit_key] = ctx
+        program_definition = self._define(
+            ctx,
+            namespace=DefinitionNamespace.PROGRAM,
+            kind=SymbolKind.PROGRAM,
+            name=program.name,
+            module_path=root.path,
+            field_path=(),
+            display_path=program.name,
+            span=program.code.header.declaration_span,
+            datatype=None,
+            initializer=None,
+            modifiers=(),
+            node_id=id(program.code),
+        )
+        root.definition_key = program_definition.key
+        self._walk_program(ctx)
+        self._collect_graphics(ctx)
+        self._unit_definitions[unit_key] = tuple(
+            sorted(ctx.definitions, key=lambda definition: (definition.owner, definition.offset, definition.key))
+        )
+        return ctx
+
     def _ensure_definitions(self) -> None:
         if self._definitions_built:
             return
+        for unit_key in self._ordered_unit_keys:
+            self._ensure_unit_context(unit_key)
         self._definitions_built = True
-        for mapping_key, program in sorted(
-            self._programs.items(),
-            key=lambda item: (UnitIdentity.of(item[1].name).key, item[0], item[1].name),
-        ):
-            unit_key = self._unit_by_mapping[mapping_key]
-            file, library, source = program_ownership(program)
-            view = self._target_views[unit_key]
-            builder = ScopeBuilder(program.code, target_view=view, owner=unit_key)
-            root_scope = builder.build()
-            selected_datatypes = tuple(
-                (owner, definition)
-                for owner, definition in self._datatype_resolver.selected_definitions(mapping_key)
-                if owner is not None and owner != mapping_key
-            )
-            local_datatypes, _local_moduletypes = unit_declarations(program.code)
-            owner_by_id: dict[int, OwnerKey] = {
-                id(datatype): _project_owner_key(mapping_key) for datatype in local_datatypes
-            }
-            fallback_datatypes: list[DataType] = []
-            for selected_owner, definition in selected_datatypes:
-                owner_by_id[id(definition)] = _project_owner_key(selected_owner)
-                fallback_datatypes.append(definition)
-
-            type_graph = TypeGraph.from_datatypes(
-                local_datatypes,
-                fallback=fallback_datatypes,
-                owner_of=_datatype_owner_lookup(owner_by_id),
-                record_resolver=self._project_record_resolver,
-                extra_owners=(_project_owner_key(mapping_key),),
-                public_owners=self._public_owners_by_key,
-            )
-            self._type_graphs[unit_key] = type_graph
-            root = _TreeRecord(
-                kind=ModuleNodeKind.ROOT,
-                name=program.name,
-                path=(program.name,),
-                owner=unit_key,
-                origin=source,
-                node_id=id(program.code),
-                parent=None,
-            )
-            ctx = _UnitContext(
-                unit_key=unit_key,
-                mapping_key=mapping_key,
-                program=program,
-                file=file,
-                library=library,
-                source=source,
-                builder=builder,
-                type_graph=type_graph,
-                root=root,
-            )
-            self._semantic_units[unit_key] = SemanticUnitContext(
-                owner=unit_key,
-                program=program.name,
-                file=file,
-                library=library,
-                source=source,
-                type_graph=type_graph,
-                program_code=program.code,
-            )
-            ctx.records_by_id[id(program.code)] = root
-            ctx.tree_records.append(root)
-            ctx.scope_paths[id(root_scope)] = root.path
-            self._contexts[unit_key] = ctx
-            program_definition = self._define(
-                ctx,
-                namespace=DefinitionNamespace.PROGRAM,
-                kind=SymbolKind.PROGRAM,
-                name=program.name,
-                module_path=root.path,
-                field_path=(),
-                display_path=program.name,
-                span=program.code.header.declaration_span,
-                datatype=None,
-                initializer=None,
-                modifiers=(),
-                node_id=id(program.code),
-            )
-            root.definition_key = program_definition.key
-            self._walk_program(ctx)
-            self._collect_graphics(ctx)
         self._finalize_definitions()
+
+    def _unit_definitions_for(self, unit_key: str) -> tuple[ResolvedDefinition, ...]:
+        cached = self._unit_definitions.get(unit_key)
+        if cached is not None:
+            return cached
+        ctx = self._ensure_unit_context(unit_key)
+        result = tuple(
+            sorted(ctx.definitions, key=lambda definition: (definition.owner, definition.offset, definition.key))
+        )
+        self._unit_definitions[unit_key] = result
+        return result
 
     def _finalize_definitions(self) -> None:
         self._definitions = self._sorted_definitions()
@@ -718,25 +1051,57 @@ class ProjectIndex:
         if self._definitions_finalized:
             self._finalize_definitions()
 
+    def _ensure_unit_references(self, unit_key: str) -> tuple[ResolvedReference, ...]:
+        cached = self._unit_references.get(unit_key)
+        if cached is not None:
+            return cached
+        ctx = self._ensure_unit_context(unit_key)
+        resolved: list[ResolvedReference] = []
+        for raw in ctx.raw_references:
+            resolved.append(self._resolve_reference(ctx, raw))
+        finalized = self._finalize_unit_references(resolved)
+        self._unit_references[unit_key] = finalized
+        return finalized
+
     def _ensure_references(self) -> None:
         if self._references_built:
             return
         self._ensure_definitions()
+        for unit_key in self._ordered_unit_keys:
+            self._ensure_unit_references(unit_key)
         self._references_built = True
-        for ctx in self._contexts.values():
-            for raw in ctx.raw_references:
-                self._resolve_reference(ctx, raw)
         self._finalize_references()
+
+    def _ensure_unit_calls(self, unit_key: str) -> tuple[ResolvedCall, ...]:
+        cached = self._unit_calls.get(unit_key)
+        if cached is not None:
+            return cached
+        ctx = self._ensure_unit_context(unit_key)
+        resolved: list[ResolvedCall] = []
+        for raw_call in ctx.raw_calls:
+            resolved.append(self._resolve_call(ctx, raw_call))
+        finalized = self._finalize_unit_calls(resolved)
+        self._unit_calls[unit_key] = finalized
+        return finalized
 
     def _ensure_calls(self) -> None:
         if self._calls_built:
             return
         self._ensure_definitions()
+        for unit_key in self._ordered_unit_keys:
+            self._ensure_unit_calls(unit_key)
         self._calls_built = True
-        for ctx in self._contexts.values():
-            for raw_call in ctx.raw_calls:
-                self._resolve_call(ctx, raw_call)
         self._finalize_calls()
+
+    def _ensure_unit_module_tree(self, unit_key: str) -> ModuleTree:
+        cached = self._module_trees.get(unit_key)
+        if cached is not None:
+            return cached
+        self._ensure_unit_references(unit_key)
+        ctx = self._contexts[unit_key]
+        tree = self._finalize_tree(ctx)
+        self._module_trees[unit_key] = tree
+        return tree
 
     def _ensure_module_trees(self) -> None:
         if self._module_trees_built:
@@ -744,31 +1109,34 @@ class ProjectIndex:
         self._ensure_definitions()
         self._ensure_references()
         self._module_trees_built = True
-        for ctx in self._contexts.values():
-            self._module_trees[ctx.unit_key] = self._finalize_tree(ctx)
+        for unit_key in self._ordered_unit_keys:
+            self._ensure_unit_module_tree(unit_key)
 
-    def _ensure_accesses(self) -> None:
-        if self._accesses_built:
-            return
-        self._ensure_references()
-        self._accesses_built = True
+    @staticmethod
+    def _access_key(ref: ResolvedReference) -> tuple[object, ...]:
+        return (
+            ref.owner,
+            ref.source,
+            ref.kind,
+            ref.text,
+            ref.span.start if ref.span is not None else -1,
+            ref.span.end if ref.span is not None else -1,
+            ref.state,
+            ref.module_path,
+            ref.target_key,
+            ref.unresolved_reason,
+            ref.access_role,
+            ref.mode,
+        )
+
+    @classmethod
+    def _accesses_from_references(
+        cls,
+        references: Sequence[ResolvedReference],
+    ) -> tuple[ResolvedAccess, ...]:
         unique_accesses: dict[tuple[object, ...], ResolvedAccess] = {}
-        for ref in self._references:
-            key: tuple[object, ...] = (
-                ref.owner,
-                ref.source,
-                ref.kind,
-                ref.text,
-                ref.span.start if ref.span is not None else -1,
-                ref.span.end if ref.span is not None else -1,
-                ref.state,
-                ref.module_path,
-                ref.target_key,
-                ref.unresolved_reason,
-                ref.access_role,
-                ref.mode,
-            )
-            unique_accesses[key] = ResolvedAccess(
+        for ref in references:
+            unique_accesses[cls._access_key(ref)] = ResolvedAccess(
                 owner=ref.owner,
                 program=ref.program,
                 source=ref.source,
@@ -788,6 +1156,50 @@ class ProjectIndex:
                 unresolved_reason=ref.unresolved_reason,
                 origin=ref.origin,
             )
+        return tuple(
+            sorted(
+                unique_accesses.values(),
+                key=lambda access: (
+                    access.owner,
+                    access.offset,
+                    access.target_key or "",
+                    access.text,
+                    access.source,
+                    access.role.value,
+                    access.mode.value,
+                ),
+            )
+        )
+
+    def _ensure_unit_accesses(self, unit_key: str) -> tuple[ResolvedAccess, ...]:
+        cached = self._unit_accesses.get(unit_key)
+        if cached is not None:
+            return cached
+        references = self._ensure_unit_references(unit_key)
+        accesses = self._accesses_from_references(references)
+        self._unit_accesses[unit_key] = accesses
+        return accesses
+
+    def _finalize_accesses(self) -> None:
+        unique_accesses: dict[tuple[object, ...], ResolvedAccess] = {}
+        for unit_key in self._ordered_unit_keys:
+            for access in self._unit_accesses.get(unit_key, ()):
+                unique_accesses[
+                    (
+                        access.owner,
+                        access.source,
+                        access.kind,
+                        access.text,
+                        access.span.start if access.span is not None else -1,
+                        access.span.end if access.span is not None else -1,
+                        access.state,
+                        access.module_path,
+                        access.target_key,
+                        access.unresolved_reason,
+                        access.role,
+                        access.mode,
+                    )
+                ] = access
         self._accesses = tuple(
             sorted(
                 unique_accesses.values(),
@@ -814,9 +1226,17 @@ class ProjectIndex:
         self._accesses_by_source = {key: tuple(value) for key, value in by_source.items()}
         self._accesses_by_role = {key: tuple(value) for key, value in by_role.items()}
 
+    def _ensure_accesses(self) -> None:
+        if self._accesses_built:
+            return
+        self._ensure_references()
+        for unit_key in self._ordered_unit_keys:
+            self._ensure_unit_accesses(unit_key)
+        self._accesses_built = True
+        self._finalize_accesses()
+
     def _ensure_storage(self) -> StorageExpansion:
         if self._full_storage_expansion is None:
-            self._ensure_definitions()
             expansion = self._build_storage_expansion(targets=None, budget=None)
             self._full_storage_expansion = expansion
             self._storage_inventory = expansion.inventory
@@ -826,7 +1246,6 @@ class ProjectIndex:
         cached = self._storage_expansion_cache.get(unit_key)
         if cached is not None:
             return cached
-        self._ensure_definitions()
         expansion = self._build_storage_expansion(targets=(unit_key,), budget=None)
         self._storage_expansion_cache[unit_key] = expansion
         return expansion
@@ -840,17 +1259,30 @@ class ProjectIndex:
         self._semantic_facts_built = True
         self._semantic_facts = self._compose_semantic_facts(expansion, scope_units=None)
 
+    def _definitions_for_scope(self, scope_units: frozenset[str]) -> tuple[ResolvedDefinition, ...]:
+        definitions: list[ResolvedDefinition] = []
+        for unit_key in self._ordered_unit_keys:
+            if unit_key not in scope_units:
+                continue
+            context = self._ensure_unit_context(unit_key)
+            definitions.extend(context.definitions)
+        definitions.extend(self._builtin_field_definitions.values())
+        return tuple(sorted(definitions, key=lambda definition: (definition.owner, definition.offset, definition.key)))
+
     def _compose_semantic_facts(
         self,
         expansion: StorageExpansion,
         *,
         scope_units: frozenset[str] | None,
+        definitions: Sequence[ResolvedDefinition] | None = None,
     ) -> SemanticFacts:
-        self._ensure_definitions()
+        if definitions is None:
+            self._ensure_definitions()
+            definitions = self._definitions
         instance_sites = build_instance_call_sites(
             expansion,
             definition_key_for_location=self._storage_definition_key,
-            definition_key_for_node=self._definitions_by_node_id,
+            definition_key_for_node=self._definition_node_keys,
             definition_lookup=lambda key: self._definitions_by_key.get(key),
         )
         generic_sites = tuple(
@@ -866,7 +1298,7 @@ class ProjectIndex:
         return build_semantic_facts(
             units=units,
             call_sites=(*generic_sites, *instance_sites),
-            definitions=tuple(self._definitions_list),
+            definitions=tuple(definitions),
             instance_calls=tuple(site.call for site in instance_sites),
             expanded_code_blocks=tuple(
                 (block.owner, block.module_path, block.modulecode) for block in expansion.code_blocks
@@ -878,15 +1310,25 @@ class ProjectIndex:
             cached = self._semantic_facts_by_unit.get(unit_key)
             if cached is not None:
                 return cached
-        self._ensure_references()
-        self._ensure_calls()
+        scope_units = self.loading_closure(unit_key)
+        scoped_unit_keys = tuple(unit for unit in self._ordered_unit_keys if unit in scope_units)
+        for scoped_unit in scoped_unit_keys:
+            self._ensure_unit_context(scoped_unit)
+        for scoped_unit in scoped_unit_keys:
+            self._ensure_unit_references(scoped_unit)
+            self._ensure_unit_calls(scoped_unit)
         expansion = self.storage_expansion(unit_key, budget=budget)
-        facts = self._compose_semantic_facts(expansion, scope_units=self.loading_closure(unit_key))
+        facts = self._compose_semantic_facts(
+            expansion,
+            scope_units=scope_units,
+            definitions=self._definitions_for_scope(scope_units),
+        )
         if budget is None:
             self._semantic_facts_by_unit[unit_key] = facts
         return facts
 
-    def _finalize_references(self) -> None:
+    @staticmethod
+    def _finalize_unit_references(references: Sequence[ResolvedReference]) -> tuple[ResolvedReference, ...]:
         unique_references = {
             (
                 ref.owner,
@@ -902,9 +1344,9 @@ class ProjectIndex:
                 ref.access_role,
                 ref.access_mode,
             ): ref
-            for ref in self._references_list
+            for ref in references
         }
-        self._references = tuple(
+        return tuple(
             sorted(
                 unique_references.values(),
                 key=lambda ref: (
@@ -916,6 +1358,12 @@ class ProjectIndex:
                 ),
             )
         )
+
+    def _finalize_references(self) -> None:
+        combined: list[ResolvedReference] = []
+        for unit_key in self._ordered_unit_keys:
+            combined.extend(self._unit_references.get(unit_key, ()))
+        self._references = self._finalize_unit_references(combined)
         self._references_list = list(self._references)
         refs_by_target: dict[str, list[ResolvedReference]] = {}
         refs_by_source: dict[str, list[ResolvedReference]] = {}
@@ -931,7 +1379,8 @@ class ProjectIndex:
         for reference in self._references:
             self._references_by_text.setdefault(fold_identifier(reference.text), []).append(reference)
 
-    def _finalize_calls(self) -> None:
+    @staticmethod
+    def _finalize_unit_calls(calls: Sequence[ResolvedCall]) -> tuple[ResolvedCall, ...]:
         unique_calls = {
             (
                 call.owner,
@@ -942,14 +1391,20 @@ class ProjectIndex:
                 call.module_path,
                 call.target,
             ): call
-            for call in self._calls_list
+            for call in calls
         }
-        self._calls = tuple(
+        return tuple(
             sorted(
                 unique_calls.values(),
                 key=lambda call: (call.owner, call.offset, call.target or "", call.name, call.source),
             )
         )
+
+    def _finalize_calls(self) -> None:
+        combined: list[ResolvedCall] = []
+        for unit_key in self._ordered_unit_keys:
+            combined.extend(self._unit_calls.get(unit_key, ()))
+        self._calls = self._finalize_unit_calls(combined)
         self._calls_list = list(self._calls)
         calls_by_source: dict[str, list[ResolvedCall]] = {}
         calls_by_name: dict[str, list[ResolvedCall]] = {}
@@ -988,6 +1443,8 @@ class ProjectIndex:
         self._record_defs_cache: dict[tuple[OwnerKey, str], RecordDef] = {}
         self._builtin_field_definitions: dict[tuple[str, str], ResolvedDefinition] = {}
         self._storage_inventory = StorageInventory(instances=(), locations=(), unresolved=())
+        self._declaration_keys_cache: dict[str, _UnitDeclarationKeys] = {}
+        self._moduletype_reachable_cache: dict[str, frozenset[str]] = {}
 
     def _resolve_unit(self, unit: str) -> str | None:
         if unit in self._program_by_unit:
@@ -1001,16 +1458,67 @@ class ProjectIndex:
     def _register_alias(self, alias: str, canonical: str) -> None:
         self._source_aliases.setdefault(_normalize_file_key(alias), canonical)
 
-    def _storage_unit_inputs(self) -> tuple[StorageUnitInput, ...]:
-        self._ensure_definitions()
+    def _moduletype_reachable_unit_keys(self, unit_key: str) -> set[str]:
+        """Units whose module-type bodies one expansion of *unit_key* can reach."""
+        cached = self._moduletype_reachable_cache.get(unit_key)
+        if cached is not None:
+            return set(cached)
+        mapping_key = self._mapping_by_unit[unit_key]
+        needed = {unit_key}
+        visited_definitions: set[int] = set()
+        pending: list[tuple[str, BasePicture | ModuleTypeDef]] = [(mapping_key, self._program_by_unit[unit_key].code)]
+        while pending:
+            requester_mapping, container = pending.pop()
+            stack: list[SingleModule | FrameModule | ModuleTypeInstance] = list(reversed(container.submodules))
+            while stack:
+                child = stack.pop()
+                if isinstance(child, (SingleModule, FrameModule)):
+                    stack.extend(reversed(child.submodules))
+                    continue
+                selection = self._moduletype_resolver.select(
+                    requester_mapping,
+                    child.moduletype_name,
+                    namespace=DefinitionNamespace.MODULETYPE,
+                )
+                if not selection.found or selection.definition is None:
+                    continue
+                definition = selection.definition
+                if id(definition) in visited_definitions:
+                    continue
+                visited_definitions.add(id(definition))
+                owner_mapping = selection.owner or requester_mapping
+                owner_unit = self._unit_by_mapping.get(owner_mapping)
+                if owner_unit is not None:
+                    needed.add(owner_unit)
+                pending.append((owner_mapping, definition))
+        self._moduletype_reachable_cache[unit_key] = frozenset(needed)
+        return needed
+
+    def _storage_unit_keys_for_targets(self, targets: Sequence[str]) -> tuple[str, ...]:
+        needed: set[str] = set()
+        for target in targets:
+            unit_key = self._resolve_unit(target)
+            if unit_key is None:
+                raise ValueError(f"unknown storage expansion target {target!r}")
+            needed.update(self._moduletype_reachable_unit_keys(unit_key))
+        return tuple(current for current in self._ordered_unit_keys if current in needed)
+
+    def _storage_unit_inputs(self, unit_keys: Sequence[str] | None = None) -> tuple[StorageUnitInput, ...]:
+        if unit_keys is None:
+            ordered_keys: tuple[str, ...] = self._ordered_unit_keys
+        else:
+            ordered_keys = tuple(sorted(unit_keys, key=lambda unit_key: (unit_key, self._mapping_by_unit[unit_key])))
+        for unit_key in ordered_keys:
+            self._ensure_unit_type_graph(unit_key)
+            self._unit_declaration_keys(unit_key)
         return tuple(
             StorageUnitInput(
-                mapping_key=mapping_key,
+                mapping_key=self._mapping_by_unit[unit_key],
                 unit_key=unit_key,
                 program=self._program_by_unit[unit_key],
                 type_graph=self._type_graphs[unit_key],
             )
-            for unit_key, mapping_key in sorted(self._mapping_by_unit.items(), key=lambda item: (item[0], item[1]))
+            for unit_key in ordered_keys
         )
 
     def _build_storage_expansion(
@@ -1018,15 +1526,20 @@ class ProjectIndex:
         *,
         targets: Sequence[str] | None,
         budget: StorageBudget | None,
+        scope: StorageExpansionScope | None = None,
     ) -> StorageExpansion:
-        self._ensure_definitions()
+        if targets is None:
+            unit_keys: Sequence[str] | None = None
+        else:
+            unit_keys = self._storage_unit_keys_for_targets(targets)
         return build_storage_expansion(
-            self._storage_unit_inputs(),
+            self._storage_unit_inputs(unit_keys),
             moduletype_resolver=self._moduletype_resolver,
             definition_key_for_location=self._storage_definition_key,
-            definition_key_for_node=self._definitions_by_node_id,
+            definition_key_for_node=self._definition_node_keys,
             targets=targets,
             budget=budget,
+            scope=scope,
         )
 
     def _storage_definition_key(
@@ -1035,7 +1548,13 @@ class ProjectIndex:
         module_path: tuple[str, ...],
         name: str,
     ) -> str | None:
-        return self._definitions_by_location.get((owner, module_path, fold_identifier(name)))
+        folded_name = fold_identifier(name)
+        key = self._definitions_by_location.get((owner, module_path, folded_name))
+        if key is not None:
+            return key
+        if owner not in self._program_by_unit:
+            return None
+        return self._unit_declaration_keys(owner).location_keys.get((module_path, folded_name))
 
     def _project_record_resolver(self, type_name: str, owner: OwnerKey) -> RecordDef | None:
         """Resolve a record name in the defining unit's project visibility."""
@@ -1050,6 +1569,7 @@ class ProjectIndex:
         if not selection.found or selection.definition is None:
             return None
         selected_owner = selection.owner if selection.owner is not None else requester
+        self._register_datatype_declaration_owner(selection.definition, selected_owner)
         owner_key = _project_owner_key(selected_owner)
         cache_key = (owner_key, fold_identifier(type_name))
         cached = self._record_defs_cache.get(cache_key)
@@ -1122,21 +1642,14 @@ class ProjectIndex:
         node_id: int | None,
         location_name: str | None = None,
     ) -> ResolvedDefinition:
-        counter_key = (
-            kind.value,
-            fold_identifier(name),
-            "/".join(fold_identifier(segment) for segment in (*module_path, *field_path)),
-        )
-        ordinal = ctx.key_counts.get(counter_key, 0)
-        ctx.key_counts[counter_key] = ordinal + 1
-        key = _definition_key(
-            owner=ctx.unit_key,
+        key = _allocate_definition_key(
+            ctx.unit_key,
+            ctx.key_counts,
             namespace=namespace,
             kind=kind,
             name=name,
             module_path=module_path,
             field_path=field_path,
-            ordinal=ordinal,
         )
         definition = ResolvedDefinition(
             key=key,
@@ -1158,6 +1671,8 @@ class ProjectIndex:
         )
         self._definitions_list.append(definition)
         self._definitions_by_key[key] = definition
+        ctx.definitions.append(definition)
+        self._unit_definitions.pop(ctx.unit_key, None)
         if node_id is not None:
             self._definitions_by_node_id.setdefault(node_id, key)
         if location_name is not None:
@@ -1213,7 +1728,7 @@ class ProjectIndex:
 
     def _handle_event(self, ctx: _UnitContext, event: WalkEvent) -> None:
         node = event.node
-        parents = event.parents
+        parents = tuple(event.parents)
         if isinstance(node, BasePicture):
             ctx.parameter_ids.update(id(parameter) for parameter in node.moduleparameters)
             self._record_scope(ctx, node, ctx.root.path)
@@ -1684,7 +2199,7 @@ class ProjectIndex:
         library = program_library_name(program)
         return program_source_key(file, library), file, library
 
-    def _resolve_reference(self, ctx: _UnitContext, raw: _RawReference) -> None:
+    def _resolve_reference(self, ctx: _UnitContext, raw: _RawReference) -> ResolvedReference:
         if raw.kind is SymbolKind.MODULETYPE:
             target_key, reason = self._resolve_moduletype_reference(ctx, raw.text)
         elif raw.kind is SymbolKind.DATATYPE:
@@ -1701,6 +2216,7 @@ class ProjectIndex:
         self._references_list.append(reference)
         if raw.kind is SymbolKind.MODULETYPE and raw.tree_record is not None:
             raw.tree_record.target_key = target_key
+        return reference
 
     def _make_reference(
         self,
@@ -1748,6 +2264,10 @@ class ProjectIndex:
             namespace=DefinitionNamespace.MODULETYPE,
         )
         if selection.found and selection.definition is not None:
+            owner_mapping = selection.owner or ctx.mapping_key
+            owner_unit = self._unit_by_mapping.get(owner_mapping)
+            if owner_unit is not None and owner_unit != ctx.unit_key:
+                self._ensure_unit_context(owner_unit)
             key = self._definitions_by_node_id.get(id(selection.definition))
             if key is not None:
                 return key, None
@@ -1760,6 +2280,10 @@ class ProjectIndex:
             namespace=DefinitionNamespace.DATATYPE,
         )
         if selection.found and selection.definition is not None:
+            owner_mapping = selection.owner or ctx.mapping_key
+            owner_unit = self._unit_by_mapping.get(owner_mapping)
+            if owner_unit is not None and owner_unit != ctx.unit_key:
+                self._ensure_unit_context(owner_unit)
             key = self._definitions_by_node_id.get(id(selection.definition))
             if key is not None:
                 return key, None
@@ -1858,6 +2382,10 @@ class ProjectIndex:
                 field = self._find_field(record, segment)
                 if field is None:
                     return None, UnresolvedReason.UNKNOWN_FIELD
+                owner_mapping = selection.owner or requester_mapping
+                owner_unit = self._unit_by_mapping.get(owner_mapping)
+                if owner_unit is not None and owner_unit != ctx.unit_key:
+                    self._ensure_unit_context(owner_unit)
                 field_key = self._definitions_by_node_id.get(id(field))
                 if field_key is None:
                     return None, UnresolvedReason.UNKNOWN_FIELD
@@ -1889,7 +2417,7 @@ class ProjectIndex:
                 return candidate
         return None
 
-    def _resolve_call(self, ctx: _UnitContext, raw_call: _RawCall) -> None:
+    def _resolve_call(self, ctx: _UnitContext, raw_call: _RawCall) -> ResolvedCall:
         call = raw_call.call
         signature = get_function_signature(call.name)
         if signature is None:
@@ -1944,6 +2472,7 @@ class ProjectIndex:
                 program_code=ctx.program.code,
             )
         )
+        return resolved_call
 
     def _argument_fact(
         self,
@@ -2051,12 +2580,13 @@ class ProjectIndex:
 
     def definitions_for(self, unit: str | None = None) -> tuple[ResolvedDefinition, ...]:
         """Definitions restricted to one loaded unit, or all when *unit* is ``None``."""
-        self._ensure_definitions()
-        self._ensure_references()
         unit_key = self._optional_unit_key(unit)
         if unit_key is None:
+            self._ensure_definitions()
+            self._ensure_references()
             return self._definitions
-        return self._definitions_by_owner.get(unit_key, ())
+        self._ensure_unit_context(unit_key)
+        return self._unit_definitions_for(unit_key)
 
     @property
     def references(self) -> tuple[ResolvedReference, ...]:
@@ -2066,11 +2596,11 @@ class ProjectIndex:
 
     def references_for(self, unit: str | None = None) -> tuple[ResolvedReference, ...]:
         """References restricted to one loaded unit, or all when *unit* is ``None``."""
-        self._ensure_references()
         unit_key = self._optional_unit_key(unit)
         if unit_key is None:
+            self._ensure_references()
             return self._references
-        return tuple(reference for reference in self._references if reference.owner == unit_key)
+        return self._ensure_unit_references(unit_key)
 
     @property
     def calls(self) -> tuple[ResolvedCall, ...]:
@@ -2080,11 +2610,11 @@ class ProjectIndex:
 
     def calls_for(self, unit: str | None = None) -> tuple[ResolvedCall, ...]:
         """Calls restricted to one loaded unit, or all when *unit* is ``None``."""
-        self._ensure_calls()
         unit_key = self._optional_unit_key(unit)
         if unit_key is None:
+            self._ensure_calls()
             return self._calls
-        return tuple(call for call in self._calls if call.owner == unit_key)
+        return self._ensure_unit_calls(unit_key)
 
     @property
     def accesses(self) -> tuple[ResolvedAccess, ...]:
@@ -2094,11 +2624,11 @@ class ProjectIndex:
 
     def accesses_for(self, unit: str | None = None) -> tuple[ResolvedAccess, ...]:
         """Accesses restricted to one loaded unit, or all when *unit* is ``None``."""
-        self._ensure_accesses()
         unit_key = self._optional_unit_key(unit)
         if unit_key is None:
+            self._ensure_accesses()
             return self._accesses
-        return tuple(access for access in self._accesses if access.owner == unit_key)
+        return self._ensure_unit_accesses(unit_key)
 
     def accesses_to(self, key: str) -> tuple[ResolvedAccess, ...]:
         """Every access whose selected target is declaration *key*."""
@@ -2340,20 +2870,27 @@ class ProjectIndex:
             raise KeyError(f"no loaded program {unit!r} in this project")
         return self._target_views[unit_key]
 
+    def programs_by_unit(self) -> Mapping[str, SattLineProgram]:
+        """Loaded programs keyed by unit identity without building any family.
+
+        The returned mapping is read-only and derived only from the immutable
+        program snapshot, so facts, query, and search consumers can discover
+        units without forcing definitions, references, calls, or graphs.
+        """
+        return MappingProxyType(
+            {unit_key: self._program_by_unit[unit_key] for unit_key in sorted(self._program_by_unit)}
+        )
+
     def _type_graph(self, unit: str) -> TypeGraph:
         """The internal canonical record graph for *unit*."""
-        self._ensure_definitions()
-        unit_key = self._resolve_unit(unit)
-        if unit_key is None:
-            raise KeyError(f"no loaded program {unit!r} in this project")
+        unit_key = self._required_unit_key(unit)
+        self._ensure_unit_context(unit_key)
         return self._type_graphs[unit_key]
 
     def type_graph(self, unit: str) -> RecordGraph:
         """The public owner-aware record graph for *unit*."""
-        self._ensure_definitions()
-        unit_key = self._resolve_unit(unit)
-        if unit_key is None:
-            raise KeyError(f"no loaded program {unit!r} in this project")
+        unit_key = self._required_unit_key(unit)
+        self._ensure_unit_context(unit_key)
         cached = self._record_graphs.get(unit_key)
         if cached is None:
             cached = record_graph_from_core(self._type_graphs[unit_key])
@@ -2362,10 +2899,8 @@ class ProjectIndex:
 
     def scope_graph(self, unit: str) -> ScopeGraph:
         """The public owner-aware lexical scope graph for *unit*."""
-        self._ensure_definitions()
-        unit_key = self._resolve_unit(unit)
-        if unit_key is None:
-            raise KeyError(f"no loaded program {unit!r} in this project")
+        unit_key = self._required_unit_key(unit)
+        self._ensure_unit_context(unit_key)
         cached = self._scope_graphs.get(unit_key)
         if cached is None:
             context = self._contexts[unit_key]
@@ -2388,6 +2923,18 @@ class ProjectIndex:
         """Calls specialized once per concrete module-type invocation."""
         return self.semantic_facts.instance_calls
 
+    def instance_calls_for_expansion(self, expansion: StorageExpansion) -> tuple[ResolvedCall, ...]:
+        """Specialized instance calls from one already-built storage expansion."""
+        for unit_key in sorted({instance.unit for instance in expansion.inventory.instances}):
+            self._ensure_unit_context(unit_key)
+        sites = build_instance_call_sites(
+            expansion,
+            definition_key_for_location=self._storage_definition_key,
+            definition_key_for_node=self._definition_node_keys,
+            definition_lookup=lambda key: self._definitions_by_key.get(key),
+        )
+        return tuple(site.call for site in sites)
+
     def _required_unit_key(self, unit: str) -> str:
         unit_key = self._resolve_unit(unit)
         if unit_key is None:
@@ -2404,14 +2951,23 @@ class ProjectIndex:
         unit: str | None = None,
         *,
         budget: StorageBudget | None = None,
+        scope: StorageExpansionScope | None = None,
     ) -> StorageExpansion:
         """Full storage expansion for all units or one target-scoped unit.
 
         With ``unit=None`` and no explicit budget the project-wide expansion is
         cached. A unit without an explicit budget uses a cached target-scoped
         expansion; an explicit budget always builds a fresh scoped expansion.
+        A ``scope`` restricts recording and budget accounting to one subject
+        subtree and always builds a fresh expansion.
         """
         unit_key = self._optional_unit_key(unit)
+        if scope is not None:
+            return self._build_storage_expansion(
+                targets=None if unit_key is None else (unit_key,),
+                budget=budget,
+                scope=scope,
+            )
         if unit_key is None:
             if budget is None:
                 return self._ensure_storage()
@@ -2505,16 +3061,23 @@ class ProjectIndex:
         With ``unit`` the graph holds that unit's program root and only the
         module-type definitions reachable from its resolved instances.
         """
-        self._ensure_definitions()
         unit_key = self._optional_unit_key(unit)
+        if unit_key is None:
+            self._ensure_definitions()
+            unit_keys = self._ordered_unit_keys
+        else:
+            needed = self._moduletype_reachable_unit_keys(unit_key)
+            unit_keys = tuple(current for current in self._ordered_unit_keys if current in needed)
+            for current in unit_keys:
+                self._ensure_unit_context(current)
         units = tuple(
-            (mapping_key, current_unit, self._program_by_unit[current_unit])
-            for current_unit, mapping_key in sorted(self._mapping_by_unit.items(), key=lambda item: (item[0], item[1]))
+            (self._mapping_by_unit[current_unit], current_unit, self._program_by_unit[current_unit])
+            for current_unit in unit_keys
         )
         return build_moduletype_instantiation_graph(
             units,
             resolver=self._moduletype_resolver,
-            definition_key_for_node=self._definitions_by_node_id,
+            definition_key_for_node=self._definition_node_keys,
             definition_lookup=lambda key: self._definitions_by_key.get(key),
             unit_key=unit_key,
         )
@@ -2526,11 +3089,14 @@ class ProjectIndex:
         budget: StorageBudget | None = None,
     ) -> ModuleInstantiationGraph:
         """Concrete expanded instantiation graph derived from storage expansion."""
-        self._ensure_definitions()
-        expansion = self.storage_expansion(unit, budget=budget)
+        unit_key = self._optional_unit_key(unit)
+        expansion = self.storage_expansion(unit_key, budget=budget)
+        instance_units = {instance.unit for instance in expansion.inventory.instances}
+        for current in instance_units:
+            self._ensure_unit_context(current)
         program_keys = {
             current_unit: self._definitions_by_node_id[id(self._program_by_unit[current_unit].code)]
-            for current_unit in self._mapping_by_unit
+            for current_unit in instance_units
         }
         return build_instantiation_graph(expansion, program_definition_keys=program_keys)
 
@@ -2556,10 +3122,7 @@ class ProjectIndex:
         Loading closure is separate and available through
         :meth:`loading_closure`.
         """
-        self._ensure_definitions()
-        unit_key = self._resolve_unit(unit)
-        if unit_key is None:
-            raise KeyError(f"no loaded program {unit!r} in this project")
+        unit_key = self._required_unit_key(unit)
         cached = self._merge_view_cache.get(unit_key)
         if cached is not None:
             return cached
@@ -2576,10 +3139,11 @@ class ProjectIndex:
             owner_unit = self._unit_by_mapping.get(owner_mapping)
             if owner_unit is None:
                 continue
+            self._ensure_unit_context(owner_unit)
             owners.append(owner_unit)
             owner_definitions = tuple(
                 definition
-                for definition in self._definitions_by_owner.get(owner_unit, ())
+                for definition in self._unit_definitions_for(owner_unit)
                 if owner_mapping == mapping_key
                 or definition.namespace in {DefinitionNamespace.DATATYPE, DefinitionNamespace.MODULETYPE}
             )
@@ -2634,11 +3198,8 @@ class ProjectIndex:
 
     def module_tree(self, unit: str) -> ModuleTree:
         """The module tree for *unit*."""
-        self._ensure_module_trees()
-        unit_key = self._resolve_unit(unit)
-        if unit_key is None:
-            raise KeyError(f"no loaded program {unit!r} in this project")
-        return self._module_trees[unit_key]
+        unit_key = self._required_unit_key(unit)
+        return self._ensure_unit_module_tree(unit_key)
 
     def module_trees(self) -> dict[str, ModuleTree]:
         """Every loaded unit's module tree keyed by its unit identity key."""

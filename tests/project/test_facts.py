@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import pytest
@@ -23,6 +23,7 @@ from sattline_parser.project import (
     SattLineProgram,
     SattLineProject,
     StorageBudget,
+    StorageExpansion,
     query_facts,
 )
 from sattline_parser.project import facts as facts_module
@@ -366,7 +367,8 @@ def test_storage_inventory_selectors_and_empty_filters() -> None:
     limited = query_facts(project, "storage-inventory", limit=2)
     assert len(limited.rows) == 2
     assert query_facts(project, "storage-inventory", name="NoSuchName").rows == ()
-    assert query_facts(project, "storage-inventory", module="Main/NoSuchModule").rows == ()
+    with pytest.raises(FactQueryError, match="not in the loaded graph"):
+        query_facts(project, "storage-inventory", module="Main/NoSuchModule")
 
 
 def test_parameter_bindings_formal_unresolved_only_and_shared_outcomes() -> None:
@@ -747,8 +749,10 @@ def test_filters_return_empty_success_and_invalid_selectors_raise() -> None:
     index = project.index
     for family in FACT_FAMILIES:
         assert query_facts(project, family, name="NoSuchNameAtAll").rows == ()
-        assert query_facts(project, family, module="Main/NoSuchModule").rows == ()
-    assert query_facts(project, "semantic-facts", module="Main/NoSuchModule").rows == ()
+        with pytest.raises(FactQueryError, match="not in the loaded graph"):
+            query_facts(project, family, module="Main/NoSuchModule")
+    with pytest.raises(FactQueryError, match="not in the loaded graph"):
+        query_facts(project, "semantic-facts", module="Main/NoSuchModule")
     with pytest.raises(FactQueryError, match="unknown fact family"):
         query_facts(project, "nope")
     with pytest.raises(FactQueryError, match="program 'Missing' is not in the loaded graph"):
@@ -855,3 +859,223 @@ def test_unknown_unit_with_project_lookup_outside_catalog_raises(
     monkeypatch.setattr(SattLineProject, "get", foreign_get)
     with pytest.raises(FactQueryError, match="program 'Main' is not in the loaded graph"):
         query_facts(project, "storage-inventory", unit="Main")
+
+
+def test_unit_catalog_uses_programs_without_building_definitions() -> None:
+    project = _project()
+    index = project.index
+    catalog = facts_module._unit_catalog(index)
+    assert {record.owner for record in catalog} == {"MAIN", "OTHER"}
+    assert index._contexts == {}
+    assert index._definitions_built is False
+    assert index._references_built is False
+
+    scoped = query_facts(index, "storage-inventory", unit="Main")
+    assert scoped.rows
+    assert index._definitions_built is False
+    assert "OTHER" not in index._contexts
+
+
+def test_storage_inventory_limit_does_not_build_unit_contexts_before_row_projection() -> None:
+    index = _project().index
+    limited = query_facts(index, "storage-inventory", limit=2)
+    assert limited.count == 2
+    assert limited.limit_truncated is True
+    assert index._definitions_built is False
+    assert index._contexts == {}
+
+
+def test_module_selectors_match_module_type_names_and_explain_path_shape() -> None:
+    project = _project()
+    for selector in ("Reader", "Main/TypeDef:Reader", "Main/Reader", "Main/First", "First"):
+        rows = query_facts(project, "parameter-bindings", module=selector).rows
+        assert rows, selector
+        assert all(row.to_json()["moduletype_name"] == "Reader" for row in rows), selector
+
+    storage_rows = query_facts(project, "storage-inventory", module="Reader").rows
+    assert storage_rows
+    assert any(row.kind == "instances" and row.to_json()["moduletype_name"] == "Reader" for row in storage_rows)
+
+    with pytest.raises(FactQueryError, match="not in the loaded graph"):
+        query_facts(project, "parameter-bindings", module="Main/First/Reader")
+    with pytest.raises(FactQueryError, match="known module or module type") as excinfo:
+        query_facts(project, "call-arguments", module="Main/TypeDef:RecA")
+    assert "matching module or instance path" in str(excinfo.value)
+    assert query_facts(project, "call-arguments", module="Main/TypeDef:RecA", name="NoSuchCall").rows == ()
+    with pytest.raises(FactQueryError, match="not in the loaded graph"):
+        query_facts(project, "call-arguments", unit="Main", module="UnknownModule")
+
+
+def test_limit_is_applied_during_row_generation(monkeypatch: pytest.MonkeyPatch) -> None:
+    project = _project()
+    index = project.index
+    full_storage = query_facts(index, "storage-inventory")
+    assert full_storage.count > 3
+
+    storage_seen = 0
+    original_storage = facts_module._storage_rows
+
+    def counting_storage(
+        seen_index: ProjectIndex,
+        expansion: StorageExpansion,
+        seen_catalog: Sequence[facts_module._UnitRecord],
+    ) -> Iterator[FactRow]:
+        nonlocal storage_seen
+        for row in original_storage(seen_index, expansion, seen_catalog):
+            storage_seen += 1
+            yield row
+
+    monkeypatch.setattr(facts_module, "_storage_rows", counting_storage)
+    limited_storage = query_facts(index, "storage-inventory", limit=2)
+    assert limited_storage.count == 2
+    assert limited_storage.limit_truncated is True
+    assert storage_seen == 3
+    monkeypatch.setattr(facts_module, "_storage_rows", original_storage)
+
+    full_bindings = query_facts(index, "parameter-bindings")
+    assert full_bindings.count > 2
+    binding_seen = 0
+    original_bindings = facts_module._binding_rows
+
+    def counting_bindings(
+        expansion: StorageExpansion,
+        seen_catalog: Sequence[facts_module._UnitRecord],
+        moduletype_names: dict[tuple[str, ...], tuple[str, ...]],
+    ) -> Iterator[FactRow]:
+        nonlocal binding_seen
+        for row in original_bindings(expansion, seen_catalog, moduletype_names):
+            binding_seen += 1
+            yield row
+
+    monkeypatch.setattr(facts_module, "_binding_rows", counting_bindings)
+    limited_bindings = query_facts(index, "parameter-bindings", limit=1)
+    assert limited_bindings.count == 1
+    assert limited_bindings.limit_truncated is True
+    assert binding_seen == 2
+    monkeypatch.setattr(facts_module, "_binding_rows", original_bindings)
+
+    full_calls = query_facts(index, "call-arguments")
+    assert full_calls.count > 2
+    call_seen = 0
+    original_calls = facts_module._call_argument_rows
+
+    def counting_calls(
+        seen_index: ProjectIndex,
+        facts: facts_module.SemanticFacts,
+        unit_key: str | None,
+    ) -> Iterator[FactRow]:
+        nonlocal call_seen
+        for row in original_calls(seen_index, facts, unit_key):
+            call_seen += 1
+            yield row
+
+    monkeypatch.setattr(facts_module, "_call_argument_rows", counting_calls)
+    limited_calls = query_facts(index, "call-arguments", limit=1)
+    assert limited_calls.count == 1
+    assert limited_calls.limit_truncated is True
+    assert call_seen == 2
+
+
+def test_result_distinguishes_filter_empty_budget_and_limit_truncation() -> None:
+    project = _project()
+    full = query_facts(project, "storage-inventory")
+    assert full.limit is None
+    assert full.limit_truncated is False
+    assert full.truncated is False
+    assert full.filter_matched is True
+    assert full.empty_reason is None
+    assert full.expansion_required is True
+
+    limited = query_facts(project, "storage-inventory", limit=2)
+    assert limited.limit == 2
+    assert limited.limit_truncated is True
+    assert limited.truncated is True
+    assert limited.filter_matched is True
+    assert limited.empty_reason is None
+    metadata = limited.metadata_fields()
+    assert metadata["limit"] == 2
+    assert metadata["limit_truncated"] is True
+    assert metadata["truncated"] is True
+    assert metadata["filter_matched"] is True
+    assert metadata["empty_reason"] is None
+    assert metadata["expansion_required"] is True
+
+    exact = query_facts(project, "storage-inventory", limit=full.count)
+    assert exact.limit_truncated is False
+    assert exact.truncated is False
+
+    filtered = query_facts(project, "storage-inventory", name="NoSuchName")
+    assert filtered.filter_matched is False
+    assert filtered.empty_reason == "filter"
+    assert filtered.truncated is False
+    assert filtered.limit_truncated is False
+
+    budgeted = query_facts(project, "storage-inventory", budget=StorageBudget(max_instances=1))
+    assert budgeted.budget_exhausted is True
+    assert budgeted.truncated is True
+    assert budgeted.filter_matched is True
+    assert budgeted.empty_reason is None
+
+    empty_budget = FactQueryResult(FactFamily.STORAGE_INVENTORY, (), budget_exhausted=True)
+    assert empty_budget.filter_matched is False
+    assert empty_budget.empty_reason == "budget"
+    assert empty_budget.truncated is True
+    assert empty_budget.metadata_fields()["empty_reason"] == "budget"
+
+
+def test_result_summary_counts_by_kind_and_outcome() -> None:
+    full = query_facts(_project(), "storage-inventory")
+    summary = full.summary()
+    assert summary == {
+        "family": "storage-inventory",
+        "total": full.count,
+        "by_kind": full.kind_counts(),
+        "by_outcome": full.outcome_counts(),
+    }
+    assert sum(full.kind_counts().values()) == full.count
+    assert sum(full.outcome_counts().values()) == full.count
+
+
+def test_projection_fields_and_summary_on_rows() -> None:
+    project = _project()
+    result = query_facts(project, "storage-inventory", name="Value")
+    row = next(to_row for to_row in result.rows if to_row.kind == "locations")
+    payload = _obj(row.to_json())
+    projected = _obj(row.to_json(fields=("name", "datatype")))
+    assert set(projected) == (set(_COMMON_KEYS) | {"name", "datatype"})
+    assert set(payload) >= set(projected)
+    assert "storage" in payload
+    assert "storage" not in projected
+    text = row.to_text(fields=("name", "datatype"))
+    assert "name=Value" in text
+    assert "datatype=real" in text
+    assert "aliases=" not in text
+    assert "filter" not in row.to_text()
+
+    assert FactQueryResult(FactFamily.STORAGE_INVENTORY, (row,)).summary() == {
+        "family": "storage-inventory",
+        "total": 1,
+        "by_kind": {"locations": 1},
+        "by_outcome": {"resolved": 1},
+    }
+
+
+def test_rows_without_match_names_or_moduletype_owner_still_filter() -> None:
+    row = FactRow(FactFamily.STORAGE_INVENTORY, "instances", fields={"moduletype_name": ""})
+    assert facts_module._row_module_paths(row) == ()
+    bare = FactRow(FactFamily.STORAGE_INVENTORY, "sample", program="Main", match_names=("",))
+    assert facts_module._row_module_paths(bare) == ()
+    inferred = FactRow(
+        FactFamily.STORAGE_INVENTORY,
+        "instances",
+        program="Main",
+        fields={"moduletype_name": "Reader", "moduletype_owner": None},
+    )
+    paths = facts_module._row_module_paths(inferred)
+    assert ("Main", "TypeDef:Reader") in paths
+    ownerless = FactRow(
+        FactFamily.STORAGE_INVENTORY,
+        "instances",
+        fields={"moduletype_name": "Reader", "moduletype_owner": None},
+    )
+    assert facts_module._row_module_paths(ownerless) == (("Reader",),)
