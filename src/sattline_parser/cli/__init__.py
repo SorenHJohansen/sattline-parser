@@ -12,6 +12,7 @@ so an agent needs neither Python glue nor a lookup table:
 * ``sattline review``: compact source-preserving structural rows with exact
   original source slices.
 * ``sattline project`` — load a tree: programs, artifacts and dependency edges.
+* ``sattline facts``: query one policy-free project fact family.
 * ``sattline graphics`` — a graphics companion's bindings and scan messages.
 * ``sattline decode`` — a compact/coded source as plain text.
 * ``sattline diff`` — the findings and structural counts that moved between two
@@ -47,7 +48,7 @@ from sattline_parser.__version__ import __version__
 from ._errors import CliError
 from ._exit import ExitCode
 from ._text import sanitize_text
-from .cmds import check, corpus, decode, diff, graphics, parse, project, query, review, rules, version
+from .cmds import check, corpus, decode, diff, facts, graphics, parse, project, query, review, rules, version
 
 __all__ = ["build_parser", "main"]
 
@@ -92,7 +93,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="print loader progress, the parser failure log, and a traceback for internal errors",
     )
     subparsers = parser.add_subparsers(dest="command", metavar="<command>", required=True)
-    for module in (check, parse, query, review, project, graphics, decode, diff, corpus, rules, version):
+    for module in (check, parse, query, review, project, facts, graphics, decode, diff, corpus, rules, version):
         module.register(subparsers)
     return parser
 

@@ -18,7 +18,7 @@ import pytest
 from lark.exceptions import UnexpectedCharacters, UnexpectedEOF, UnexpectedInput, VisitError
 
 from sattline_parser.api import parse_source_bytes, parse_source_file
-from sattline_parser.cli.cmds.project import _discover_targets
+from sattline_parser.cli._project_load import _discover_targets
 from sattline_parser.errors import SourceTooDeepError
 from sattline_parser.models.ast_model import (
     BasePicture,

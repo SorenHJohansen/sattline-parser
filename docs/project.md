@@ -1192,9 +1192,27 @@ reports an unresolved `expansion-limit` fact instead of expanding without
 bound. A module-type expansion that cannot resolve a definition or would
 recurse reports an unresolved fact instead of inventing storage.
 
-`ProjectIndex.type_graph(unit)` exposes the owner-aware record graph used for a
-unit. The same resolved declaration and owning unit answer ordinary references,
-expression datatype inference, and journal layouts.
+`ProjectIndex.type_graph(unit)` returns the public owner-aware `RecordGraph` for
+a loaded unit. The graph resolves record and field lookups with explicit unit
+and library ownership, distinguishes declared, builtin, fieldless, opaque, and
+untranscribed shapes, derives modifiers through one shared helper, and reports
+ambiguous duplicates through explicit candidates. Missing fields on known shapes
+are unresolved, while field access on unknown or opaque shapes is unproven. The
+same resolved declaration and owning unit answer ordinary references, expression
+datatype inference, and journal layouts; `ProjectIndex._type_graph(unit)` keeps
+the canonical internal graph for internal consumers.
+
+Leaf expansion is shared through `sattline_parser.semantics.expand_leaf_paths`.
+Storage expansion and the legacy `TypeGraph` leaf helpers route through that
+core, and storage maps expansion issues onto its existing
+`StorageUnresolvedReason` values and budget limits. Storage expansion keeps
+terminal locations for fieldless, empty, opaque, unknown, and cyclic shapes.
+Two adapters remain outside the core: `validation/mapping_storage.py` walks
+mapping segments and `project/semantic_facts.py` builds journal layout
+components. Both share the canonical graph. Journal layout conformance and the
+mapping field walker boundary over nested, fieldless, opaque, ambiguous, cyclic,
+unknown-record, and unknown-field shapes are pinned by tests against public
+leaf expansion.
 
 ### Journal identity, event storage, and assignment control flow
 
@@ -1219,6 +1237,41 @@ Conditional `IF` branches start from the same incoming state, branch-local
 assignments expire at the branch boundary, and a merged value stays known only
 when every reachable path agrees on the same literal. Slot and containment
 facts still read the same selected storage aliases and offsets.
+
+### Fact query projection
+
+`query_facts(project, family, *, unit=None, module=None, name=None,
+instance=None, formal=None, unresolved_only=False, limit=None, budget=None)`
+projects one policy-free fact family from a loaded project or `ProjectIndex`.
+`FactFamily` names six families: `storage-inventory`, `semantic-facts`,
+`journal-facts`, `event-facts`, `call-arguments`, and `parameter-bindings`.
+`FactRow` carries common ownership and source fields (`owner`, `program`,
+`library`, `source`, `file`, `span`, `line`, `column`), a family-specific payload,
+and a shared `ResolutionOutcome` when the fact has a resolution status. The
+projection reuses the existing index, storage, semantic fact, call, and binding
+APIs; it does not recompute facts or walk the AST.
+
+`storage-inventory` includes expanded instances, unique storage locations,
+unresolved facts, aliases, modifiers, paths, and expansion limits. The query
+accepts an optional `StorageBudget` and reports `budget_exhausted` and explicit
+`expansion-limit` rows. Raw resolution status fields are not duplicated beside
+the shared `outcome`; unresolved storage rows use `gap_kind` for the structural
+gap kind. `semantic-facts`, `journal-facts`, and `event-facts` project their
+existing groups; event constraints keep their raw state under
+`constraint_outcome`. Journal and event rows include explicit no-location facts
+such as `pending_time_filter_status` and `queue_layout` with null ownership and
+source fields. `call-arguments` includes instance-aware calls and their
+argument facts. `parameter-bindings` supports formal-level and unresolved-only
+queries. Every family propagates `budget_exhausted` when a supplied budget
+truncated its underlying storage expansion.
+
+Unit selection uses the loaded unit key or name and rejects an unknown unit.
+Module and instance selectors parse slash or dot separated paths with quoted
+segments and match path prefixes. Name matching uses the language fold.
+`unresolved_only` keeps rows whose outcome is unresolved, ambiguous, or
+unproven. Unknown units, instances, formals, families, or invalid selector
+combinations raise `FactQueryError`; valid filters that match no rows return an
+empty successful result.
 
 ## Caches
 
@@ -1713,6 +1766,8 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | `tests/project/test_graphics_records.py` | Composite and picture display records |
 | `tests/project/test_companion_fixtures.py` | Committed `.l`/`.z`/`.g`/`.y`/`.p`/`.q` fixtures written from synthetic examples, and CP1252 sidecars |
 | `tests/project/test_release_audit_index.py` | Owner-aware nested records, privacy-aware visible definitions, and builtin sequence field resolution |
+| `tests/project/test_public_type_graph.py` | Public record graph ownership, modifiers, shapes, ambiguity, and shared leaf expansion |
 | `tests/project/test_release_audit_semantics.py` | Journal and event identities, conditional assignment invalidation, and cross-unit journal comparison |
 | `tests/project/test_release_audit_storage.py` | Expanded module instances, recursive OpSave storage, effective identities and aliases, unresolved coverage, and instance-specialized calls |
+| `tests/project/test_facts.py` | Policy-free fact query projections, selectors, outcomes, storage limits, and journal and event rows |
 | `tests/project/test_release_audit_graphics.py` | Authoritative cursor bindings, uncertain inspection candidates, and no graphics reference from display text or lost positioning |

@@ -18,6 +18,7 @@ flowchart TB
         API["api.py"]
         ASTSURF["ast.py"]
         TYPEFACTS["types.py"]
+        SEMANTICS["semantics.py"]
         REVIEW["review.py"]
         FORMATTING["formatting/"]
         SERIAL["serialization.py"]
@@ -39,6 +40,7 @@ flowchart TB
         DIFF["diff.py"]
         ERRORS["errors.py"]
         OUTCOMES["outcomes.py"]
+        JSON_DATA["_json_data.py"]
     end
 
     subgraph L1["Language facts"]
@@ -89,6 +91,10 @@ flowchart TB
     FORMATTING --> MODELS
     FORMATTING --> GRAMMAR
     OUTCOMES --> MODELS
+    JSON_DATA --> MODELS
+    SEMANTICS --> OUTCOMES
+    SEMANTICS --> VALIDATION
+    SERIAL --> JSON_DATA
     SERIAL --> MODELS
     PROJECT --> SOURCE_IO
     PROJECT --> VALIDATION
@@ -102,6 +108,7 @@ flowchart TB
     PROJECT --> JSON_TYPES
     PROJECT --> LARK_ERRORS
     PROJECT --> OUTCOMES
+    PROJECT --> JSON_DATA
     VALIDATION --> MODELS
     VALIDATION --> OUTCOMES
     VALIDATION --> BUILTINS
@@ -170,6 +177,13 @@ The important import-direction rules:
   standard library and `models.ast_model.SourceSpan`, never validation or
   project. Validation and project adapt their internal status families to it
   through exhaustive adapters in their own layers.
+- `_json_data.py` is the lower-layer model-to-JSON conversion core. It depends
+  only on models; the public layer-5 `serialization.py` re-exports it, and
+  project fact projections use it without importing the public façade.
+- `semantics.py` is the public semantic façade over outcomes, the owner-aware
+  record graph, and leaf expansion. It imports outcomes and validation, never
+  project. `ProjectIndex.type_graph(unit)` returns the public `RecordGraph`
+  backed by the same canonical internal graph.
 - `formatting/` renders AST values. It imports `models/`, and the model
   `__str__` renderers call it at display time, so `models/` has no module-level
   import edge into `formatting/`. The downward-only rule therefore holds, and
@@ -198,6 +212,8 @@ The important import-direction rules:
 | `src/sattline_parser/ast.py` | Supported AST surface: every node, clause, tail, and the walker | You import or document the model |
 | `src/sattline_parser/types.py` | Public scalar type facts and literal inference | You import a type fact in a consumer |
 | `src/sattline_parser/outcomes.py` | Policy-free shared resolution outcomes, origins, candidates, links, and storage snapshots | You consume or adapt resolution results |
+| `src/sattline_parser/_json_data.py` | Lower-layer model-to-JSON conversion core shared by serialization and project projections | You change JSON conversion rules |
+| `src/sattline_parser/semantics.py` | Public façade over shared outcomes, record graph, and leaf expansion | You import shared semantic APIs |
 | `src/sattline_parser/review.py` | Source-preserving compact review rows and exact source slices | You add review rows or slice source spans |
 | `src/sattline_parser/serialization.py` | JSON-friendly data for the model | You export AST data |
 | `src/sattline_parser/source_io.py` | Parser cache, decoding, the source-to-`BasePicture` pipeline | You change parse orchestration |
@@ -217,6 +233,8 @@ The important import-direction rules:
 | `src/sattline_parser/validation/` | Strict single-source rules, immutable scopes, generated SFC declarations, mapping storage and aliases, typing | You add a rule |
 | `src/sattline_parser/validation/scope_builder.py` | Immutable scope construction over a picture and visible definitions or target view | You change scope ownership or module paths |
 | `src/sattline_parser/validation/outcome_adapters.py` | Exhaustive validation-side adapters into shared resolution outcomes | You map a validation status or binding fact |
+| `src/sattline_parser/validation/type_graph.py` | Canonical owner-aware record graph, public `RecordGraph` facade, and shared modifier derivation | You change record, field, shape, or owner semantics |
+| `src/sattline_parser/validation/leaf_expansion.py` | Shared leaf expansion core, issue callback, and per-graph bounded cache | You change leaf ordering, issues, or caching |
 | `src/sattline_parser/validation/sequence_declarations.py` | Generated SFC variables and capability-gated field availability | You change SFC status fields |
 | `src/sattline_parser/validation/mapping_storage.py` | Parameter mapping storage, effective bindings, field offsets, `GLOBAL` lookup | You change mapping or alias semantics |
 | `src/sattline_parser/validation/type_rules.py` | Operation-specific assignment, comparison, and conditional type rules | You change expression type policy |
@@ -248,6 +266,7 @@ The important import-direction rules:
 | `src/sattline_parser/project/outcome_adapters.py` | Exhaustive project-side adapters from selection, storage, instantiation, journal, and event states into shared outcomes | You map a project fact or status |
 | `src/sattline_parser/project/ownership.py` | Shared program file, library, and source ownership convention for rows and facts | You change how project rows name source ownership |
 | `src/sattline_parser/project/validation_rows.py` | Validation row ownership projection matching inspection row file, library, and source conventions | You change validation row output |
+| `src/sattline_parser/project/facts.py` | Policy-free fact family query projection with shared outcomes and selectors | You add or change a fact query family |
 | `src/sattline_parser/project/planner.py` | Resolve names into post-order plans; artifact-keyed cycle detection | You change dependency discovery |
 | `src/sattline_parser/project/executor.py` | Parse planned bodies, worker pool, AST cache, failure records | You change parsing or parallelism |
 | `src/sattline_parser/project/assembler.py` | Registry entries, origins, companions | You change what a loaded unit carries |
@@ -259,6 +278,7 @@ The important import-direction rules:
 | `src/sattline_parser/project/storage.py` | Expanded module instances, recursive record storage, effective storage identities and modifiers, aliases, and unresolved coverage | You change storage expansion or OpSave inventory facts |
 | `src/sattline_parser/project/instance_semantics.py` | Instance-aware specialization of calls through module-type parameter mappings | You change instance call facts or module-type specialization |
 | `src/sattline_parser/cli/` | The `sattline` command | You change the interface |
+| `src/sattline_parser/cli/_project_load.py` | Shared project roots and project-load flag helper | You change project loading options for commands |
 | `fuzzing/fuzz_harness.py` | Hard-timeout fuzzing and corpus regression | You change fuzzing |
 | `tests/` | Parser, project, CLI, builtins, packaging suites | You verify a change |
 | `docs/` | This documentation | You need the design intent |

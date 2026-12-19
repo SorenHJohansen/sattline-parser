@@ -55,7 +55,17 @@ from sattline_parser.names import fold_identifier
 from sattline_parser.validation.scope_builder import ScopeBuilder
 from sattline_parser.validation.sequence_declarations import collect_sequence_declarations
 from sattline_parser.validation.symbols import Scope, ScopeKind
-from sattline_parser.validation.type_graph import OwnerKey, RecordDef, TypeGraph, make_record_def
+from sattline_parser.validation.type_graph import (
+    OwnerKey,
+    RecordDef,
+    RecordGraph,
+    RecordOwner,
+    RecordOwnerKind,
+    TypeGraph,
+    make_record_def,
+    record_graph_from_core,
+    variable_modifiers,
+)
 from sattline_parser.validation.typing import format_datatype, infer_expression_datatype
 
 from .identity import UnitIdentity
@@ -207,22 +217,7 @@ def _definition_key(
 
 
 def _modifiers(variable: Variable) -> tuple[str, ...]:
-    active: list[str] = []
-    if variable.global_var:
-        active.append("global")
-    for attribute in variable.attribute_order:
-        if attribute not in active:
-            active.append(attribute)
-    flags = (
-        ("const", variable.const),
-        ("state", variable.state),
-        ("opsave", variable.opsave),
-        ("secure", variable.secure),
-    )
-    for name, enabled in flags:
-        if enabled and name not in active:
-            active.append(name)
-    return tuple(active)
+    return variable_modifiers(variable)
 
 
 def _variable_segments(name: str, segments: Sequence[IdentifierSegment]) -> tuple[IdentifierSegment, ...]:
@@ -455,6 +450,7 @@ class ProjectIndex:
         self._mapping_by_unit: dict[str, str] = {}
         self._program_by_unit: dict[str, SattLineProgram] = {}
         self._unit_by_folded: dict[str, str] = {}
+        self._public_owners_by_key: dict[OwnerKey, RecordOwner] = {}
         for mapping_key, program in ordered:
             unit_key = UnitIdentity.of(program.name).key
             if unit_key in self._program_by_unit:
@@ -464,6 +460,11 @@ class ProjectIndex:
             self._program_by_unit[unit_key] = program
             self._unit_by_folded.setdefault(fold_identifier(unit_key), unit_key)
             self._unit_by_folded.setdefault(fold_identifier(program.name), unit_key)
+            self._public_owners_by_key[_project_owner_key(mapping_key)] = RecordOwner(
+                unit=unit_key,
+                library=program_library_name(program),
+                kind=RecordOwnerKind.UNIT,
+            )
 
     def _initialize_resolvers(self, resolve_spelling: Callable[[str], str | None] | None) -> None:
         self._merge_view_cache: dict[str, OrderedMergeView] = {}
@@ -626,6 +627,8 @@ class ProjectIndex:
                 fallback=fallback_datatypes,
                 owner_of=_datatype_owner_lookup(owner_by_id),
                 record_resolver=self._project_record_resolver,
+                extra_owners=(_project_owner_key(mapping_key),),
+                public_owners=self._public_owners_by_key,
             )
             self._type_graphs[unit_key] = type_graph
             root = _TreeRecord(
@@ -959,6 +962,7 @@ class ProjectIndex:
 
     def _init_type_graph_caches(self) -> None:
         self._type_graphs: dict[str, TypeGraph] = {}
+        self._record_graphs: dict[str, RecordGraph] = {}
         self._record_defs_cache: dict[tuple[OwnerKey, str], RecordDef] = {}
         self._builtin_field_definitions: dict[tuple[str, str], ResolvedDefinition] = {}
         self._storage_inventory = StorageInventory(instances=(), locations=(), unresolved=())
@@ -2317,13 +2321,25 @@ class ProjectIndex:
             raise KeyError(f"no loaded program {unit!r} in this project")
         return self._target_views[unit_key]
 
-    def type_graph(self, unit: str) -> TypeGraph:
-        """The resolved record field graph for *unit*."""
+    def _type_graph(self, unit: str) -> TypeGraph:
+        """The internal canonical record graph for *unit*."""
         self._ensure_definitions()
         unit_key = self._resolve_unit(unit)
         if unit_key is None:
             raise KeyError(f"no loaded program {unit!r} in this project")
         return self._type_graphs[unit_key]
+
+    def type_graph(self, unit: str) -> RecordGraph:
+        """The public owner-aware record graph for *unit*."""
+        self._ensure_definitions()
+        unit_key = self._resolve_unit(unit)
+        if unit_key is None:
+            raise KeyError(f"no loaded program {unit!r} in this project")
+        cached = self._record_graphs.get(unit_key)
+        if cached is None:
+            cached = record_graph_from_core(self._type_graphs[unit_key])
+            self._record_graphs[unit_key] = cached
+        return cached
 
     @property
     def storage_inventory(self) -> StorageInventory:

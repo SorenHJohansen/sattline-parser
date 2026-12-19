@@ -12,7 +12,7 @@ from sattline_parser._json_types import load_json_object, require_json_list
 from sattline_parser.cli import main
 from sattline_parser.cli._exit import ExitCode
 from sattline_parser.cli.cmds import project as project_cmd
-from sattline_parser.project import ProjectIndex, SattLineProject, StorageBudget
+from sattline_parser.project import LoadMode, LoadValidation, ProjectIndex, SattLineProject, StorageBudget
 from sattline_parser.project.instantiation import ModuleInstantiationGraph
 
 
@@ -136,9 +136,9 @@ def test_inspection_helper_branches(tmp_path: Path, capsys: pytest.CaptureFixtur
     root = _root(tmp_path)
     index = SattLineProject.load(
         [root],
-        project_cmd.LoadMode.DRAFT,
+        LoadMode.DRAFT,
         ("Main",),
-        validate=project_cmd.LoadValidation.NONE,
+        validate=LoadValidation.NONE,
     ).index
 
     assert project_cmd._collect_inspection(index, "unknown", (), scoped=False, args=_args()) == []
@@ -249,9 +249,9 @@ def test_instantiation_filters_and_duplicate_dedup(
     root = _root(tmp_path)
     project = SattLineProject.load(
         [root],
-        project_cmd.LoadMode.DRAFT,
+        LoadMode.DRAFT,
         ("Main",),
-        validate=project_cmd.LoadValidation.NONE,
+        validate=LoadValidation.NONE,
     )
     graph = project.index.instantiation_graph("Main")
 
@@ -341,9 +341,9 @@ def test_instantiation_duplicate_dedup_branches(
     root = _root(tmp_path)
     project = SattLineProject.load(
         [root],
-        project_cmd.LoadMode.DRAFT,
+        LoadMode.DRAFT,
         ("Main",),
-        validate=project_cmd.LoadValidation.NONE,
+        validate=LoadValidation.NONE,
     )
     graph = project.index.instantiation_graph("Main")
 

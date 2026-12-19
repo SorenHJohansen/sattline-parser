@@ -34,6 +34,12 @@ from sattline_parser.models.ast_model import (
 from sattline_parser.models.expressions import Assignment, FuncCall
 from sattline_parser.models.walk import walk
 from sattline_parser.names import fold_identifier
+from sattline_parser.outcomes import OutcomeReason
+from sattline_parser.validation.leaf_expansion import (
+    LeafExpansionOptions,
+    LeafIssueKind,
+    expand_leaf_paths_for_key,
+)
 from sattline_parser.validation.mapping_storage import (
     BindingReason,
     BindingStatus,
@@ -52,11 +58,12 @@ from sattline_parser.validation.sequence_declarations import (
 )
 from sattline_parser.validation.symbols import Scope, ScopeKind
 from sattline_parser.validation.type_graph import (
-    FieldDef,
     OwnerKey,
-    RecordDef,
     TypeGraph,
 )
+from sattline_parser.validation.type_graph import field_modifiers as derive_field_modifiers
+from sattline_parser.validation.type_graph import merge_modifiers as merge_modifier_tuples
+from sattline_parser.validation.type_graph import variable_modifiers as derive_variable_modifiers
 from sattline_parser.validation.typing import format_datatype, is_anytype_datatype, normalize_builtin_datatype
 
 from .models import SattLineProgram
@@ -387,23 +394,6 @@ class _ModuleTask:
     child: SingleModule | FrameModule | ModuleTypeInstance
     path: tuple[str, ...]
     active_moduletypes: frozenset[int]
-    depth: int
-
-
-@dataclass(frozen=True, slots=True)
-class _StorageWork:
-    identity: StorageIdentity
-    current_type: ScalarDatatype | str
-    qualified_path: tuple[str, ...]
-    module_path: tuple[str, ...]
-    variable_path: tuple[str, ...]
-    field_path: tuple[str, ...]
-    modifiers: tuple[str, ...]
-    const: bool
-    state: bool | None
-    definition_key: str | None
-    ancestors: frozenset[tuple[OwnerKey, str]]
-    owner: OwnerKey | None
     depth: int
 
 
@@ -1180,7 +1170,6 @@ class _InventoryBuilder:
             const=resolved.const or bool(variable.const),
             state=_merge_optional_state(resolved.state, variable.state),
             definition_key=definition_key,
-            ancestors=frozenset(),
             owner=root_owner,
         )
 
@@ -1198,106 +1187,65 @@ class _InventoryBuilder:
         const: bool,
         state: bool | None,
         definition_key: str | None,
-        ancestors: frozenset[tuple[OwnerKey, str]],
         owner: OwnerKey | None,
     ) -> None:
-        stack: list[_StorageWork] = [
-            _StorageWork(
-                identity=identity,
-                current_type=current_type,
-                qualified_path=qualified_path,
+        expansion = expand_leaf_paths_for_key(
+            runtime.graph,
+            current_type,
+            owner_key=owner,
+            options=LeafExpansionOptions(max_depth=self._budget.max_depth, emit_terminal_paths=True),
+        )
+        limit_paths = {issue.path for issue in expansion.issues if issue.cause is OutcomeReason.BUDGET_LIMIT}
+        for leaf in expansion.leaves:
+            if leaf.path in limit_paths:
+                continue
+            datatype = leaf.datatype.value if isinstance(leaf.datatype, ScalarDatatype) else str(leaf.datatype)
+            if leaf.path:
+                leaf_modifiers = _merge_modifiers(modifiers, leaf.modifiers)
+                leaf_const = const or leaf.const
+                leaf_state = leaf.state
+                if leaf.declaration is not None and self._definition_key_for_node is not None:
+                    leaf_definition_key = self._definition_key_for_node.get(id(leaf.declaration))
+                else:
+                    leaf_definition_key = None
+            else:
+                leaf_modifiers = modifiers
+                leaf_const = const
+                leaf_state = state
+                leaf_definition_key = definition_key
+            if not self._record_location(
+                runtime,
+                identity=identity.append_fields(tuple(fold_identifier(segment) for segment in leaf.path)),
+                qualified_path=(*qualified_path, *leaf.path),
                 module_path=module_path,
-                variable_path=variable_path,
-                field_path=field_path,
-                modifiers=modifiers,
-                const=const,
-                state=state,
-                definition_key=definition_key,
-                ancestors=ancestors,
-                owner=owner,
-                depth=0,
-            )
-        ]
-        while stack:
-            work = stack.pop()
-            if work.depth > self._budget.max_depth:
+                variable_path=(*variable_path, *leaf.path),
+                field_path=(*field_path, *leaf.path),
+                datatype=datatype,
+                modifiers=leaf_modifiers,
+                const=leaf_const,
+                state=leaf_state,
+                definition_key=leaf_definition_key,
+            ):
+                break
+        for issue in expansion.issues:
+            issue_path = (*qualified_path, *issue.path)
+            if issue.cause is OutcomeReason.BUDGET_LIMIT:
                 self._add_limit(
                     runtime,
-                    path=work.qualified_path,
+                    path=issue_path,
                     kind="depth",
                     detail=f"storage expansion depth exceeds {self._budget.max_depth}",
                 )
                 continue
-            scalar = _scalar_type(work.current_type)
-            if scalar is not None:
-                if not self._record_location(
-                    runtime,
-                    identity=work.identity,
-                    qualified_path=work.qualified_path,
-                    module_path=work.module_path,
-                    variable_path=work.variable_path,
-                    field_path=work.field_path,
-                    datatype=scalar.value,
-                    modifiers=work.modifiers,
-                    const=work.const,
-                    state=work.state,
-                    definition_key=work.definition_key,
-                ):
-                    break
-                continue
-            record = runtime.graph.record_in_context(str(work.current_type), work.owner)
-            if record is None:
-                self._add_unresolved(
-                    runtime,
-                    path=work.qualified_path,
-                    kind="field",
-                    reason=StorageUnresolvedReason.UNKNOWN_DATATYPE,
-                    detail=f"unknown record datatype {work.current_type!s}",
-                    span=None,
-                )
-                continue
-            if not record.shape_known:
-                self._add_unresolved(
-                    runtime,
-                    path=work.qualified_path,
-                    kind="field",
-                    reason=StorageUnresolvedReason.UNMODELED_RECORD,
-                    detail=f"record shape for {record.name!r} is not modelled",
-                    span=None,
-                )
-                continue
-            record_key = (record.owner, fold_identifier(record.name))
-            if record_key in work.ancestors:
-                self._add_unresolved(
-                    runtime,
-                    path=work.qualified_path,
-                    kind="field",
-                    reason=StorageUnresolvedReason.RECORD_CYCLE,
-                    detail=f"record cycle through {record.name!r}",
-                    span=None,
-                )
-                continue
-            next_ancestors = work.ancestors | {record_key}
-            for field_def in reversed(tuple(record.fields_by_key.values())):
-                field_modifiers = _field_modifiers(field_def)
-                field_key = self._field_definition_key(runtime, record, field_def)
-                stack.append(
-                    _StorageWork(
-                        identity=work.identity.append_fields((fold_identifier(field_def.name),)),
-                        current_type=field_def.datatype,
-                        qualified_path=(*work.qualified_path, field_def.name),
-                        module_path=work.module_path,
-                        variable_path=(*work.variable_path, field_def.name),
-                        field_path=(*work.field_path, field_def.name),
-                        modifiers=_merge_modifiers(work.modifiers, field_modifiers),
-                        const=work.const or bool(field_def.const),
-                        state=field_def.state,
-                        definition_key=field_key,
-                        ancestors=next_ancestors,
-                        owner=record.owner,
-                        depth=work.depth + 1,
-                    )
-                )
+            reason, detail = _storage_issue_detail(issue.kind, issue.record, issue.detail)
+            self._add_unresolved(
+                runtime,
+                path=issue_path,
+                kind="field",
+                reason=reason,
+                detail=detail,
+                span=None,
+            )
 
     def _record_location(
         self,
@@ -1416,20 +1364,23 @@ class _InventoryBuilder:
             variable.name,
         )
 
-    def _field_definition_key(
-        self,
-        runtime: _RuntimeScope,
-        record: RecordDef,
-        field_def: FieldDef,
-    ) -> str | None:
-        del runtime, record
-        if field_def.variable is None or self._definition_key_for_node is None:
-            return None
-        return self._definition_key_for_node.get(id(field_def.variable))
-
 
 def _runtime_owner_key(mapping_key: str) -> OwnerKey:
     return ("unit", mapping_key, None)
+
+
+def _storage_issue_detail(
+    kind: LeafIssueKind,
+    record: str | None,
+    detail: str | None,
+) -> tuple[StorageUnresolvedReason, str | None]:
+    if kind is LeafIssueKind.CYCLE:
+        return StorageUnresolvedReason.RECORD_CYCLE, f"record cycle through {record!r}"
+    if kind in {LeafIssueKind.UNKNOWN_RECORD, LeafIssueKind.AMBIGUOUS_RECORD}:
+        return StorageUnresolvedReason.UNKNOWN_DATATYPE, f"unknown record datatype {record}"
+    if kind is LeafIssueKind.UNKNOWN_FIELD:
+        return StorageUnresolvedReason.UNKNOWN_FIELD, detail
+    return StorageUnresolvedReason.UNMODELED_RECORD, f"record shape for {record!r} is not modelled"
 
 
 def _merge_optional_state(left: bool | None, right: bool | None) -> bool | None:
@@ -1450,13 +1401,6 @@ def _merge_storage_datatype(left: str, right: str) -> str:
     return left
 
 
-def _scalar_type(datatype: ScalarDatatype | str) -> ScalarDatatype | None:
-    if isinstance(datatype, ScalarDatatype):
-        return datatype
-    normalized = normalize_builtin_datatype(str(datatype))
-    return normalized if isinstance(normalized, ScalarDatatype) else None
-
-
 def _unresolved_reason(reason: BindingReason) -> StorageUnresolvedReason:
     if reason is BindingReason.UNKNOWN_DATATYPE:
         return StorageUnresolvedReason.UNKNOWN_DATATYPE
@@ -1465,42 +1409,12 @@ def _unresolved_reason(reason: BindingReason) -> StorageUnresolvedReason:
     return StorageUnresolvedReason.SOURCE_UNRESOLVED
 
 
-def _variable_modifiers(variable: Variable) -> tuple[str, ...]:
-    active: list[str] = []
-    if variable.global_var:
-        active.append("global")
-    for attribute in variable.attribute_order:
-        if attribute not in active:
-            active.append(attribute)
-    flags = (
-        ("const", variable.const),
-        ("state", variable.state),
-        ("opsave", variable.opsave),
-        ("secure", variable.secure),
-    )
-    for name, enabled in flags:
-        if enabled and name not in active:
-            active.append(name)
-    return tuple(active)
-
-
-def _field_modifiers(field_def: FieldDef) -> tuple[str, ...]:
-    if field_def.variable is not None:
-        return _variable_modifiers(field_def.variable)
-    active: list[str] = []
-    if field_def.const:
-        active.append("const")
-    if field_def.state:
-        active.append("state")
-    return tuple(active)
+_variable_modifiers = derive_variable_modifiers
+_field_modifiers = derive_field_modifiers
 
 
 def _merge_modifiers(base: tuple[str, ...], extra: tuple[str, ...]) -> tuple[str, ...]:
-    merged = list(base)
-    for modifier in extra:
-        if modifier not in merged:
-            merged.append(modifier)
-    return tuple(merged)
+    return merge_modifier_tuples(base, extra)
 
 
 def _build_mappings(
