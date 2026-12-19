@@ -29,7 +29,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
-import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
@@ -51,19 +50,21 @@ from sattline_parser.ast import (
     walk,
 )
 from sattline_parser.models._reflection import dataclass_field_value
+from sattline_parser.module_selectors import ModuleSelector, parse_module_selector
 from sattline_parser.names import fold_identifier
 from sattline_parser.outcomes import ResolutionOutcome
 from sattline_parser.serialization import to_jsonable
 
+from .identity import UnitIdentity
 from .index import ProjectIndex
 from .introspection import (
     ReferenceOrigin,
     ResolvedCall,
     ResolvedReference,
-    SymbolKind,
 )
 from .models import SattLineProgram
 from .outcome_adapters import adapt_resolved_call, adapt_resolved_reference
+from .ownership import program_ownership
 from .project import SattLineProject
 
 __all__ = [
@@ -76,10 +77,10 @@ __all__ = [
     "StructuralSearchResult",
     "parse_structural_pattern",
     "search_structural",
+    "structural_node_catalog",
 ]
 
 _MAX_PATTERN_DEPTH = 32
-_PATH_SEGMENT_RE = re.compile(r"\s*((?:TypeDef:)?'[^'\r\n]+'(?:#\d+)?|[^./\\]+)", re.IGNORECASE)
 
 #: Node class names the public AST walker can emit.
 _NODE_NAMES: tuple[str, ...] = (
@@ -173,6 +174,15 @@ def _node_fields() -> dict[str, frozenset[str]]:
 
 
 _NODE_FIELDS: dict[str, frozenset[str]] = _node_fields()
+
+_REFERENCE_NODE_KINDS: frozenset[str] = frozenset({"VarRef", "ModuleTypeInstance"})
+_CALL_NODE_KINDS: frozenset[str] = frozenset({"FuncCall"})
+_RESOLVING_NODE_KINDS: frozenset[str] = _REFERENCE_NODE_KINDS | _CALL_NODE_KINDS
+
+
+def structural_node_catalog() -> dict[str, tuple[str, ...]]:
+    """Supported AST node kinds mapped to their sorted field names."""
+    return {name: tuple(sorted(_NODE_FIELDS[name])) for name in sorted(_NODE_CLASSES)}
 
 
 class PatternSyntaxError(ValueError):
@@ -474,6 +484,15 @@ class _UnitRecord:
     library: str | None
     source: str
     file: str | None
+    program_model: SattLineProgram
+
+
+@dataclass(frozen=True, slots=True)
+class _MatchCandidate:
+    record: _UnitRecord
+    event: WalkEvent
+    path: tuple[str, ...]
+    module_path: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -482,17 +501,26 @@ class _UnitResolution:
     calls: Mapping[tuple[int, int, str], ResolvedCall]
 
 
-def _unit_records(index: ProjectIndex) -> dict[str, _UnitRecord]:
+def _unit_records(project: SattLineProject) -> dict[str, _UnitRecord]:
+    ordered = sorted(
+        project.programs().items(),
+        key=lambda item: (UnitIdentity.of(item[1].name).key, item[0], item[1].name),
+    )
     records: dict[str, _UnitRecord] = {}
-    for definition in index.definitions_for():
-        if definition.kind is not SymbolKind.PROGRAM or definition.owner in records:
-            continue
-        records[definition.owner] = _UnitRecord(
-            owner=definition.owner,
-            program=definition.program,
-            library=definition.library,
-            source=definition.source,
-            file=definition.file,
+    used_owners: set[str] = set()
+    for mapping_key, program in ordered:
+        owner = UnitIdentity.of(program.name).key
+        if owner in used_owners:
+            owner = f"{owner}\x00{mapping_key}"
+        used_owners.add(owner)
+        file, library, source = program_ownership(program)
+        records[owner] = _UnitRecord(
+            owner=owner,
+            program=program.name,
+            library=library,
+            source=source,
+            file=file,
+            program_model=program,
         )
     return records
 
@@ -505,34 +533,28 @@ def _record_for_program(records: Mapping[str, _UnitRecord], program_name: str) -
     raise StructuralSearchError(f"program {program_name!r} is not in the loaded graph")
 
 
-def _resolution_index(index: ProjectIndex, owner: str) -> _UnitResolution:
-    references: dict[tuple[int, int, str], ResolvedReference] = {}
-    for reference in index.references_for(owner):
-        span = reference.span
-        if span is None or reference.origin is not ReferenceOrigin.SOURCE:
-            continue
-        references.setdefault((span.start, span.end, fold_identifier(reference.text)), reference)
-    calls: dict[tuple[int, int, str], ResolvedCall] = {}
-    for call in index.calls_for(owner):
-        span = call.span
-        if span is None or call.origin is not ReferenceOrigin.SOURCE:
-            continue
-        calls.setdefault((span.start, span.end, fold_identifier(call.name)), call)
-    return _UnitResolution(references=references, calls=calls)
-
-
-def _parse_module_selector(value: str | Sequence[str] | None) -> tuple[str, ...] | None:
-    if value is None:
-        return None
-    if isinstance(value, str):
-        parts = tuple(part.strip() for part in _PATH_SEGMENT_RE.findall(value) if part.strip())
-        display = value
-    else:
-        parts = tuple(part for part in value if part)
-        display = ".".join(value)
-    if not parts:
-        raise StructuralSearchError(f"module selector {display!r} requires a path")
-    return tuple(fold_identifier(part) for part in parts)
+def _resolution_index(
+    index: ProjectIndex,
+    owner: str,
+    *,
+    references: bool = True,
+    calls: bool = True,
+) -> _UnitResolution:
+    reference_map: dict[tuple[int, int, str], ResolvedReference] = {}
+    if references:
+        for reference in index.references_for(owner):
+            span = reference.span
+            if span is None or reference.origin is not ReferenceOrigin.SOURCE:
+                continue
+            reference_map.setdefault((span.start, span.end, fold_identifier(reference.text)), reference)
+    call_map: dict[tuple[int, int, str], ResolvedCall] = {}
+    if calls:
+        for call in index.calls_for(owner):
+            span = call.span
+            if span is None or call.origin is not ReferenceOrigin.SOURCE:
+                continue
+            call_map.setdefault((span.start, span.end, fold_identifier(call.name)), call)
+    return _UnitResolution(references=reference_map, calls=call_map)
 
 
 def _parse_limit(value: int | None) -> int | None:
@@ -552,12 +574,6 @@ def _select_owner(project: SattLineProject, records: Mapping[str, _UnitRecord], 
         raise StructuralSearchError(f"program {unit!r} is not in the loaded graph") from None
     record = _record_for_program(records, program.name)
     return record.owner
-
-
-def _path_has_prefix(path: Sequence[str], wanted: Sequence[str]) -> bool:
-    if len(path) < len(wanted):
-        return False
-    return tuple(fold_identifier(part) for part in path[: len(wanted)]) == tuple(wanted)
 
 
 def _node_field_names(node: object) -> frozenset[str]:
@@ -664,16 +680,16 @@ def _resolution_evidence(
     return None
 
 
-def _match_program(
-    program: SattLineProgram,
+def _collect_candidates(
     record: _UnitRecord,
     pattern: StructuralPattern,
     *,
-    resolution: _UnitResolution,
-    wanted_module: tuple[str, ...] | None,
+    wanted_module: ModuleSelector | None,
     wanted_name: str | None,
-) -> list[StructuralMatch]:
-    matches: list[StructuralMatch] = []
+) -> tuple[list[_MatchCandidate], bool]:
+    program = record.program_model
+    candidates: list[_MatchCandidate] = []
+    selector_matched = False
     paths_by_id: dict[int, tuple[str, ...]] = {}
     modules_by_id: dict[int, tuple[str, ...]] = {}
     for event in walk(program.code):
@@ -683,40 +699,59 @@ def _match_program(
         module_path = _node_module_path(node, parent_module, program.name)
         paths_by_id[id(node)] = path
         modules_by_id[id(node)] = module_path
+        if wanted_module is not None and wanted_module.matches_path(module_path):
+            selector_matched = True
         if not pattern.matches(node):
             continue
         if wanted_name is not None:
             node_name = _node_name(node)
             if node_name is None or fold_identifier(node_name) != wanted_name:
                 continue
-        reference, call, reference_outcome, call_outcome = _fact_lookup(node, resolution)
-        outcome = reference_outcome or call_outcome
-        if reference is not None:
-            module_path = reference.module_path
-        if call is not None:
-            module_path = call.module_path
-        if wanted_module is not None and not _path_has_prefix(module_path, wanted_module):
-            continue
-        evidence = _match_evidence(pattern, event, path, reference, call)
-        matches.append(
-            StructuralMatch(
-                owner=record.owner,
-                program=record.program,
-                library=record.library,
-                source=record.source,
-                file=record.file,
-                module_path=module_path,
+        candidates.append(
+            _MatchCandidate(
+                record=record,
+                event=event,
                 path=path,
-                relation=event.relation,
-                node_kind=type(node).__name__,
-                span=_node_span(node),
-                target=None if outcome is None else outcome.target,
-                outcome=outcome,
-                instance_path=() if call is None else call.instance_path,
-                evidence=evidence,
+                module_path=module_path,
             )
         )
-    return matches
+    return candidates, selector_matched
+
+
+def _build_match(
+    candidate: _MatchCandidate,
+    pattern: StructuralPattern,
+    *,
+    reference: ResolvedReference | None,
+    call: ResolvedCall | None,
+    reference_outcome: ResolutionOutcome | None,
+    call_outcome: ResolutionOutcome | None,
+) -> tuple[tuple[str, ...], StructuralMatch]:
+    node = candidate.event.node
+    record = candidate.record
+    module_path = candidate.module_path
+    if reference is not None:
+        module_path = reference.module_path
+    if call is not None:
+        module_path = call.module_path
+    outcome = reference_outcome if reference_outcome is not None else call_outcome
+    evidence = _match_evidence(pattern, candidate.event, candidate.path, reference, call)
+    return module_path, StructuralMatch(
+        owner=record.owner,
+        program=record.program,
+        library=record.library,
+        source=record.source,
+        file=record.file,
+        module_path=module_path,
+        path=candidate.path,
+        relation=candidate.event.relation,
+        node_kind=type(node).__name__,
+        span=_node_span(node),
+        target=None if outcome is None else outcome.target,
+        outcome=outcome,
+        instance_path=() if call is None else call.instance_path,
+        evidence=evidence,
+    )
 
 
 def _event_path(event: WalkEvent, paths_by_id: Mapping[int, tuple[str, ...]]) -> tuple[str, ...]:
@@ -774,45 +809,80 @@ def search_structural(
     module: str | Sequence[str] | None = None,
     name: str | None = None,
     limit: int | None = None,
+    resolve: bool = True,
 ) -> StructuralSearchResult:
     """Search a loaded project's ASTs for exact structural pattern matches.
 
     ``pattern`` may be a compiled :class:`StructuralPattern` or JSON pattern
     text. ``unit`` restricts the search to one loaded unit; unknown units raise
-    :class:`StructuralSearchError`. ``module`` filters a module path prefix,
-    ``name`` filters a node's written name with the language fold, and
-    ``limit`` bounds the deterministic result count. A valid pattern with no
-    matches returns an empty successful result.
+    :class:`StructuralSearchError`. ``module`` selects a module path prefix or
+    a module-type name; an unmatched selector raises
+    :class:`StructuralSearchError`. ``name`` filters a node's written name with
+    the language fold, and ``limit`` bounds the deterministic result count. A
+    valid pattern with no matches returns an empty successful result. With
+    ``resolve=False`` no project index is built and resolving node kinds carry
+    no outcome, target, or resolution evidence.
     """
     if type(project) is not SattLineProject:
         raise TypeError(f"expected SattLineProject, got {type(project).__name__}")
     compiled = _coerce_pattern(pattern)
     resolved_limit = _parse_limit(limit)
-    wanted_module = _parse_module_selector(module)
+    try:
+        wanted_module = None if module is None else parse_module_selector(module)
+    except ValueError as exc:
+        raise StructuralSearchError(str(exc)) from None
     wanted_name = None if name is None else fold_identifier(name)
-    index = project.index
-    records = _unit_records(index)
+    records = _unit_records(project)
     selected_owner = _select_owner(project, records, unit)
-    programs = {fold_identifier(item.name): item for item in project.programs().values()}
-    collected: list[StructuralMatch] = []
+    pending: list[_MatchCandidate] = []
+    selector_matched = False
     for owner in sorted(records):
         if selected_owner is not None and owner != selected_owner:
             continue
-        record = records[owner]
-        program = programs.get(fold_identifier(record.program))
-        if program is None:
-            raise StructuralSearchError(f"program {record.program!r} is not in the loaded graph")
-        resolution = _resolution_index(index, owner)
-        collected.extend(
-            _match_program(
-                program,
-                record,
-                compiled,
-                resolution=resolution,
-                wanted_module=wanted_module,
-                wanted_name=wanted_name,
-            )
+        candidates, matched_selector = _collect_candidates(
+            records[owner],
+            compiled,
+            wanted_module=wanted_module,
+            wanted_name=wanted_name,
         )
+        pending.extend(candidates)
+        selector_matched = selector_matched or matched_selector
+    if wanted_module is not None and not selector_matched:
+        raise StructuralSearchError(f"module selector {wanted_module.display!r} is not in the loaded graph")
+    needs_resolution = resolve and compiled.node in _RESOLVING_NODE_KINDS
+    index: ProjectIndex | None = None
+    resolutions: dict[str, _UnitResolution] = {}
+    collected: list[StructuralMatch] = []
+    for candidate in pending:
+        if wanted_module is not None and not wanted_module.matches_path(candidate.module_path):
+            continue
+        reference: ResolvedReference | None = None
+        call: ResolvedCall | None = None
+        reference_outcome: ResolutionOutcome | None = None
+        call_outcome: ResolutionOutcome | None = None
+        if needs_resolution:
+            if index is None:
+                index = project.index
+            owner = candidate.record.owner
+            resolution = resolutions.get(owner)
+            if resolution is None:
+                resolution = _resolution_index(
+                    index,
+                    owner,
+                    references=compiled.node in _REFERENCE_NODE_KINDS,
+                    calls=compiled.node in _CALL_NODE_KINDS,
+                )
+                resolutions[owner] = resolution
+            reference, call, reference_outcome, call_outcome = _fact_lookup(candidate.event.node, resolution)
+        _, match = _build_match(
+            candidate,
+            compiled,
+            reference=reference,
+            call=call,
+            reference_outcome=reference_outcome,
+            call_outcome=call_outcome,
+        )
+        collected.append(match)
     collected.sort(
         key=lambda match: (
             match.owner,

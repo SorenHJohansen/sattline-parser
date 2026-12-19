@@ -350,10 +350,14 @@ def test_project_filters_name_module_limit_and_empty_result(tmp_path: Path, caps
     assert payload["findings"] == []
 
     for what in query_cmd.PROJECT_KINDS:
-        assert main([*_args(root, what, "--module", "Main/NoSuchModule", "--json")]) == ExitCode.OK
+        assert main([*_args(root, what, "--module", "Main/NoSuchModule", "--json")]) == ExitCode.FINDINGS
         payload = _payload(capsys)
-        assert payload["ok"] is True
+        assert payload["ok"] is False
         assert payload["rows"] == []
+        [finding] = _findings(payload)
+        assert finding["rule"] == "PROJECT_QUERY_ERROR"
+        assert "Main/NoSuchModule" in _text(finding["message"])
+        assert "not in the loaded graph" in _text(finding["message"])
 
     assert main([*_args(root, "mappings", "--name", "Data", "--json")]) == ExitCode.OK
     rows = _rows(_payload(capsys))
@@ -608,6 +612,15 @@ def test_single_file_query_behaviour_is_unchanged(tmp_path: Path, capsys: pytest
     assert payload["file"] == str(source)
     assert payload["rows"]
 
+    broken = tmp_path / "BrokenDecode.s"
+    broken.write_bytes(b"\x81")
+    assert main(["query", str(broken), "--json"]) == ExitCode.FINDINGS
+    payload = _payload(capsys)
+    [finding] = _findings(payload)
+    assert finding["rule"] == "DECODE_ERROR"
+    assert payload["file"] == str(broken)
+    assert payload["rows"] == []
+
     assert main(["query", str(source), "--what", "definitions"]) == ExitCode.USAGE
     assert "invalid choice" in capsys.readouterr().err
 
@@ -661,3 +674,54 @@ def test_project_row_text_helper_branches() -> None:
     row["module_path"] = ["Main", "Child"]
     assert query_cmd._project_row_text(row).startswith("Lib/Main.s: definition A path=Main.Child")
     assert query_cmd._project_row_text({"source": None}) == "-: -"
+
+
+def test_project_mappings_and_instances_module_name_and_path_selectors(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = _root(tmp_path)
+    for selector in ("Reader", "Main/TypeDef:Reader", "Main/Reader", "main/typedef:reader"):
+        assert main([*_args(root, "mappings", "--module", selector, "--limit", "1", "--json")]) == ExitCode.OK
+        payload = _payload(capsys)
+        rows = _rows(payload)
+        assert len(rows) == 1, selector
+        assert rows[0]["kind"] == "mapping"
+        assert rows[0]["moduletype_name"] == "Reader"
+
+    for selector in ("Main/First", "First"):
+        assert main([*_args(root, "mappings", "--module", selector, "--limit", "5", "--json")]) == ExitCode.OK
+        rows = _rows(_payload(capsys))
+        assert rows, selector
+        assert all(row["instance_path"] == ["Main", "First"] for row in rows)
+
+    assert main([*_args(root, "instances", "--module", "Reader", "--json")]) == ExitCode.OK
+    rows = _rows(_payload(capsys))
+    assert rows
+    assert all(row["kind"] == "instance" and row["moduletype_name"] == "Reader" for row in rows)
+
+    assert main([*_args(root, "instances", "--module", "Main/First", "--limit", "1", "--json")]) == ExitCode.OK
+    rows = _rows(_payload(capsys))
+    assert len(rows) == 1
+    assert rows[0]["path"] == ["Main", "First"]
+
+
+def test_project_module_selector_path_shape_explanation(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = _root(tmp_path)
+    assert main([*_args(root, "calls", "--module", "Main/TypeDef:RecA", "--json")]) == ExitCode.FINDINGS
+    payload = _payload(capsys)
+    assert payload["ok"] is False
+    assert payload["rows"] == []
+    [finding] = _findings(payload)
+    assert finding["rule"] == "PROJECT_QUERY_ERROR"
+    message = _text(finding["message"])
+    assert "known module or module type" in message
+    assert "matching module or instance path" in message
+
+    assert (
+        main([*_args(root, "calls", "--module", "Main/TypeDef:RecA", "--name", "NoSuchName", "--json")]) == ExitCode.OK
+    )
+    assert _rows(_payload(capsys)) == []

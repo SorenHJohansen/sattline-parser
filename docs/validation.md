@@ -48,6 +48,7 @@ validate_basepicture(
     record_resolver=None,
     validation_context=None,
     unit_key=None,
+    partial_unit_keys=(),
 ) -> tuple[Diagnostic, ...]
 ```
 
@@ -58,9 +59,21 @@ shares one context across assembly, every unit, and all `load_many` targets and
 exposes it on `SattLineProject.validation_context`. The context caches builtin
 record definitions, unit declarations, owner-keyed record definitions, unit
 visibility contexts, and origin-to-owner mappings, with no process-global
-mutable cache. Every unit cache key includes the owning unit and the exact
-visible definition ids, so a definition cannot leak between units or libraries.
-Ambiguous same-origin owners resolve to no owner instead of choosing one.
+mutable cache. Every unit cache key includes the owning unit, the exact visible
+definition ids, and whether visibility is incomplete, so a definition cannot
+leak between units or libraries. Ambiguous same-origin owners resolve to no
+owner instead of choosing one.
+
+`partial_unit_keys` names units whose loaded dependency closure is incomplete,
+as in `SattLineProject.load_shallow` and `validate_moduletype_definitions`. A
+record type in a partial unit whose declaration cannot be proven from that unit,
+including a lookup that could be satisfied or shadowed by an unloaded provider,
+resolves to an unproven untranscribed shape rather than a known builtin or
+missing shape. Field checks through that shape stay unproven, so a skipped
+provider cannot produce a false `UNDEFINED_VARIABLE`. Definite missing fields on
+known record shapes, including records declared in the partial unit itself,
+still report. The flag is included in the shared validation context cache key so
+partial and complete contexts never share cached record definitions.
 
 The validator builds one `_ValidationContext` from the shared unit inputs:
 

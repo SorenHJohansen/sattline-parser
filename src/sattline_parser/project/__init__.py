@@ -24,6 +24,7 @@ from sattline_parser.models.ast_model import GraphicsPayloadPosition, GraphicsPa
 
 from .ast_cache import FILE_AST_CACHE_VERSION, FileASTCache
 from .contracts import (
+    DEFAULT_UNRESOLVED_LIMIT,
     ContractAccessStatus,
     ContractBinding,
     ContractCall,
@@ -33,8 +34,11 @@ from .contracts import (
     ContractFormal,
     ContractMapping,
     ContractOptionError,
+    ContractOutcomeCount,
     ContractQueryError,
+    ContractSummary,
     ContractUnresolved,
+    ContractUnresolvedGroup,
     ContractVariable,
     ModuleContract,
     module_contract,
@@ -206,6 +210,14 @@ from .models import (
     TargetLoadResult,
 )
 from .project import SattLineProject
+from .query_session import (
+    ProjectQueryError,
+    ProjectQueryOutcome,
+    ProjectQueryRequest,
+    ProjectQueryRequestError,
+    ProjectQuerySession,
+    parse_query_requests,
+)
 from .reachability import invoked_moduletypes
 from .resolution import (
     DefinitionNamespace,
@@ -229,6 +241,7 @@ from .search import (
     StructuralSearchResult,
     parse_structural_pattern,
     search_structural,
+    structural_node_catalog,
 )
 from .semantic_facts import (
     EVENT_CONDITION_NAME_LIMIT_BYTES,
@@ -311,6 +324,7 @@ from .storage import (
     ResolvedParameterBinding,
     StorageBudget,
     StorageExpansion,
+    StorageExpansionScope,
     StorageInstanceKind,
     StorageInstanceStatus,
     StorageInventory,
@@ -322,6 +336,7 @@ from .storage import (
 __all__ = [
     "DEFAULT_LOOKUP_CACHE_FLUSH_INTERVAL",
     "DEFAULT_STORAGE_BUDGET",
+    "DEFAULT_UNRESOLVED_LIMIT",
     "EVENT_CONDITION_NAME_LIMIT_BYTES",
     "EVENT_PENDING_TIME_FILTER_STATUS",
     "EVENT_QUEUE_OUTPUT_LAYOUT",
@@ -358,8 +373,11 @@ __all__ = [
     "ContractFormal",
     "ContractMapping",
     "ContractOptionError",
+    "ContractOutcomeCount",
     "ContractQueryError",
+    "ContractSummary",
     "ContractUnresolved",
+    "ContractUnresolvedGroup",
     "ContractVariable",
     "CursorMark",
     "DefinitionNamespace",
@@ -514,6 +532,11 @@ __all__ = [
     "ProjectLoadError",
     "ProjectLoader",
     "ProjectLookup",
+    "ProjectQueryError",
+    "ProjectQueryOutcome",
+    "ProjectQueryRequest",
+    "ProjectQueryRequestError",
+    "ProjectQuerySession",
     "ProjectResolution",
     "ProjectUnresolvedFact",
     "ReferenceOrigin",
@@ -537,6 +560,7 @@ __all__ = [
     "SourceIndex",
     "StorageBudget",
     "StorageExpansion",
+    "StorageExpansionScope",
     "StorageInstanceKind",
     "StorageInstanceStatus",
     "StorageInventory",
@@ -590,6 +614,7 @@ __all__ = [
     "parse_graphics_literal_payload",
     "parse_graphics_module_path",
     "parse_graphics_text",
+    "parse_query_requests",
     "parse_search_path",
     "parse_structural_pattern",
     "preferred_extension",
@@ -600,4 +625,5 @@ __all__ = [
     "resolve_graphics_companion_path",
     "resolve_program_key",
     "search_structural",
+    "structural_node_catalog",
 ]

@@ -4,32 +4,24 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from pathlib import Path
 from typing import TypeGuard
 
 from sattline_parser.api import parse_source_text, split_source_lines
-from sattline_parser.ast import BasePicture, SourceSpan
+from sattline_parser.ast import BasePicture
 from sattline_parser.errors import PARSE_FAILURES
-from sattline_parser.names import fold_identifier
-from sattline_parser.outcomes import ResolutionOutcome
-from sattline_parser.project import (
-    ExpandedModuleInstance,
-    ProjectIndex,
-    ProjectLoadError,
-    ResolvedAccess,
-    ResolvedCall,
-    ResolvedDefinition,
-    ResolvedParameterBinding,
-    ResolvedReference,
-    SattLineProject,
-    SymbolKind,
-)
-from sattline_parser.project.outcome_adapters import (
-    adapt_expanded_module_instance,
-    adapt_resolved_access,
-    adapt_resolved_call,
-    adapt_resolved_parameter_binding,
-    adapt_resolved_reference,
+from sattline_parser.project import ProjectLoadError, SattLineProject
+from sattline_parser.project.query_session import (
+    PROJECT_QUERY_KINDS,
+    ProjectQueryError,
+    ProjectQueryOutcome,
+    ProjectQueryRequest,
+    ProjectQueryRequestError,
+    ProjectQuerySession,
+    parse_query_requests,
+    project_unit_records,
+    record_for_program,
+    resolve_project_unit,
 )
 
 from .._ast_walk import QUERY_KINDS, QueryRow, iter_rows
@@ -37,7 +29,7 @@ from .._errors import CliError
 from .._exit import ExitCode
 from .._findings import DECODE_RULE, PROJECT_QUERY_RULE, Finding, bounded_message, finding_from_parse_error
 from .._io import SourceDecodeError, display_path, read_source
-from .._json import SCHEMA_PREFIX, to_jsonable, write_document
+from .._json import SCHEMA_PREFIX, write_document
 from .._project_load import add_project_load_flags, load_project
 from .._text import sanitize_text
 from ._common import (
@@ -49,7 +41,6 @@ from ._common import (
     positive_int,
     project_load_failure_finding,
     reject_companion,
-    split_module_path,
 )
 
 __all__ = ["KINDS", "PROJECT_KINDS", "register", "run"]
@@ -58,18 +49,11 @@ __all__ = ["KINDS", "PROJECT_KINDS", "register", "run"]
 KINDS: tuple[str, ...] = QUERY_KINDS
 
 #: The project-mode questions ``--project-what`` accepts.
-PROJECT_KINDS: tuple[str, ...] = (
-    "definitions",
-    "references",
-    "calls",
-    "accesses",
-    "instances",
-    "mappings",
-)
+PROJECT_KINDS: tuple[str, ...] = PROJECT_QUERY_KINDS
 
-
-class ProjectQueryError(ValueError):
-    """A project query selected an unknown unit or an invalid selector."""
+_project_unit_records = project_unit_records
+_resolve_project_unit = resolve_project_unit
+_record_for_program = record_for_program
 
 
 def _is_object_list(value: object) -> TypeGuard[list[object]]:
@@ -78,15 +62,6 @@ def _is_object_list(value: object) -> TypeGuard[list[object]]:
 
 def _is_object_mapping(value: object) -> TypeGuard[Mapping[str, object]]:
     return isinstance(value, Mapping)
-
-
-@dataclass(frozen=True, slots=True)
-class _ProjectUnit:
-    owner: str
-    program: str
-    library: str | None
-    source: str
-    file: str | None
 
 
 def register(subparsers: SubparserRegistry) -> None:
@@ -108,6 +83,11 @@ def register(subparsers: SubparserRegistry) -> None:
         help="what to query in an explicitly loaded project (definitions, references, calls, accesses, instances, mappings)",
     )
     parser.add_argument(
+        "--queries-file",
+        metavar="FILE",
+        help="read newline-delimited JSON query requests ({what,target,module,name,limit}) and run them on one loaded project",
+    )
+    parser.add_argument(
         "--project-root",
         "--project-dir",
         dest="project_roots",
@@ -124,14 +104,19 @@ def register(subparsers: SubparserRegistry) -> None:
     parser.add_argument(
         "--module",
         metavar="PATH",
-        help="only rows in this module path prefix, e.g. 'StartMaster/Changelog'",
+        help="only rows matching this module path prefix or module-type name",
     )
     parser.add_argument("--limit", type=positive_int, metavar="N", help="stop after N rows")
     parser.set_defaults(handler=run)
 
 
 def run(args: argparse.Namespace) -> int:
-    project_mode = bool(args.project_roots) or args.project_target is not None or args.project_what is not None
+    project_mode = (
+        bool(args.project_roots)
+        or args.project_target is not None
+        or args.project_what is not None
+        or args.queries_file is not None
+    )
     if project_mode:
         return _run_project_query(args)
     return _run_single_file_query(args)
@@ -217,11 +202,28 @@ def _emit(rows: Sequence[QueryRow], *, args: argparse.Namespace, file: str) -> N
         print(f"{location}{sanitize_text(label)} {sanitize_text(row.name)}{detail}{module}")
 
 
+def _request_from_args(args: argparse.Namespace) -> ProjectQueryRequest:
+    return ProjectQueryRequest(
+        what=args.project_what,
+        target=args.project_target,
+        module=args.module,
+        name=args.subject,
+        limit=args.limit,
+    )
+
+
+def _collect_project(project: SattLineProject, args: argparse.Namespace) -> list[dict[str, object]]:
+    session = ProjectQuerySession(project)
+    return list(session.query(_request_from_args(args)))
+
+
 def _run_project_query(args: argparse.Namespace) -> int:
     if args.path is not None:
         raise CliError("project mode does not accept a source path; use --project-root")
     if args.what is not None:
         raise CliError("--what applies to single-file query; use --project-what")
+    if args.queries_file is not None:
+        return _run_batch_project_query(args)
     if args.project_what is None:
         raise CliError("project mode requires --project-what")
     if args.project_roots:
@@ -234,445 +236,47 @@ def _run_project_query(args: argparse.Namespace) -> int:
     try:
         rows = _collect_project(project, args)
     except ProjectQueryError as exc:
-        finding = Finding(
-            severity="error",
-            message=bounded_message(str(exc)),
-            rule=PROJECT_QUERY_RULE,
-        )
-        _emit_project_failure([finding], args=args)
+        _emit_project_failure([_query_error_finding(exc)], args=args)
         return int(ExitCode.FINDINGS)
     _emit_project(rows, args=args)
     return int(ExitCode.OK)
 
 
-def _project_unit_records(index: ProjectIndex) -> dict[str, _ProjectUnit]:
-    records: dict[str, _ProjectUnit] = {}
-    for definition in index.definitions_for():
-        if definition.kind is not SymbolKind.PROGRAM or definition.owner in records:
-            continue
-        records[definition.owner] = _ProjectUnit(
-            owner=definition.owner,
-            program=definition.program,
-            library=definition.library,
-            source=definition.source,
-            file=definition.file,
+def _run_batch_project_query(args: argparse.Namespace) -> int:
+    if args.project_what is not None:
+        raise CliError("--queries-file cannot be combined with --project-what")
+    if args.project_target is not None or args.subject is not None or args.module is not None or args.limit is not None:
+        raise CliError(
+            "--queries-file carries per-query selectors; do not combine with "
+            "--project-target, --name, --module, or --limit"
         )
-    return records
-
-
-def _resolve_project_unit(
-    project: SattLineProject,
-    records: Mapping[str, _ProjectUnit],
-    selector: str | None,
-) -> _ProjectUnit | None:
-    if selector is None:
-        return None
+    if args.project_roots:
+        args.root = list(args.project_roots)
     try:
-        program = project.get(selector)
-    except KeyError:
-        raise ProjectQueryError(f"program {selector!r} is not in the loaded graph") from None
-    folded = fold_identifier(program.name)
-    for record in records.values():
-        if fold_identifier(record.program) == folded:
-            return record
-    raise ProjectQueryError(f"program {selector!r} is not in the loaded graph")
+        text = Path(args.queries_file).read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        detail = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+        raise CliError(f"cannot read queries file {args.queries_file}: {detail}") from exc
+    try:
+        requests = parse_query_requests(text)
+    except ProjectQueryRequestError as exc:
+        raise CliError(str(exc)) from exc
+    try:
+        project = load_project(args)
+    except ProjectLoadError as exc:
+        _emit_project_failure([project_load_failure_finding(exc)], args=args, batch=True)
+        return int(ExitCode.FINDINGS)
+    session = ProjectQuerySession(project)
+    outcomes = session.execute_many(requests)
+    return _emit_batch(outcomes, args=args)
 
 
-def _record_for_program(records: Mapping[str, _ProjectUnit], program: str | None) -> _ProjectUnit | None:
-    if program is None:
-        return None
-    folded = fold_identifier(program)
-    for record in records.values():
-        if fold_identifier(record.program) == folded:
-            return record
-    return None
-
-
-def _parse_project_module_selector(value: str) -> tuple[str, ...]:
-    parts = split_module_path(value)
-    if not parts:
-        raise ProjectQueryError("module selector requires a path")
-    return tuple(fold_identifier(part) for part in parts)
-
-
-def _path_has_prefix(path: Sequence[str], wanted: Sequence[str]) -> bool:
-    if len(path) < len(wanted):
-        return False
-    return tuple(fold_identifier(part) for part in path[: len(wanted)]) == tuple(wanted)
-
-
-def _project_row(
-    *,
-    owner: str | None,
-    program: str | None,
-    library: str | None,
-    source: str | None,
-    file: str | None,
-    span: SourceSpan | None,
-    outcome: ResolutionOutcome | None = None,
-    fields: Mapping[str, object],
-) -> dict[str, object]:
-    row: dict[str, object] = {
-        "owner": owner,
-        "program": program,
-        "library": library,
-        "source": source,
-        "file": file,
-        "span": None if span is None else to_jsonable(span),
-        "line": None if span is None else span.line,
-        "column": None if span is None else span.column,
-        "outcome": None if outcome is None else to_jsonable(outcome),
-    }
-    row.update(fields)
-    return row
-
-
-def _collect_project(project: SattLineProject, args: argparse.Namespace) -> list[dict[str, object]]:
-    index = project.index
-    records = _project_unit_records(index)
-    unit = _resolve_project_unit(project, records, args.project_target)
-    wanted_name = None if args.subject is None else fold_identifier(args.subject)
-    wanted_module = None if args.module is None else _parse_project_module_selector(args.module)
-    what = args.project_what
-    if what == "definitions":
-        return _project_definitions(index, unit=unit, name=wanted_name, module=wanted_module, limit=args.limit)
-    if what == "references":
-        return _project_references(index, unit=unit, name=wanted_name, module=wanted_module, limit=args.limit)
-    if what == "calls":
-        return _project_calls(index, unit=unit, name=wanted_name, module=wanted_module, limit=args.limit)
-    if what == "accesses":
-        return _project_accesses(index, unit=unit, name=wanted_name, module=wanted_module, limit=args.limit)
-    if what == "instances":
-        return _project_instances(
-            index,
-            records,
-            unit=unit,
-            name=wanted_name,
-            module=wanted_module,
-            limit=args.limit,
-        )
-    return _project_mappings(
-        index,
-        records,
-        unit=unit,
-        name=wanted_name,
-        module=wanted_module,
-        limit=args.limit,
+def _query_error_finding(error: ProjectQueryError) -> Finding:
+    return Finding(
+        severity="error",
+        message=bounded_message(str(error)),
+        rule=PROJECT_QUERY_RULE,
     )
-
-
-def _unit_owner(unit: _ProjectUnit | None) -> str | None:
-    return None if unit is None else unit.owner
-
-
-def _limit_reached(rows: Sequence[object], limit: int | None) -> bool:
-    return limit is not None and len(rows) >= limit
-
-
-def _project_definition_row(definition: ResolvedDefinition) -> dict[str, object]:
-    return _project_row(
-        owner=definition.owner,
-        program=definition.program,
-        library=definition.library,
-        source=definition.source,
-        file=definition.file,
-        span=definition.span,
-        fields={
-            "kind": "definition",
-            "definition_kind": definition.kind.value,
-            "namespace": definition.namespace.value,
-            "name": definition.name,
-            "key": definition.key,
-            "target": definition.key,
-            "target_key": definition.key,
-            "datatype": definition.datatype,
-            "module_path": list(definition.module_path),
-            "display_path": definition.display_path,
-            "field_path": list(definition.field_path),
-            "initializer": to_jsonable(definition.initializer),
-            "modifiers": list(definition.modifiers),
-        },
-    )
-
-
-def _project_reference_row(reference: ResolvedReference) -> dict[str, object]:
-    return _project_row(
-        owner=reference.owner,
-        program=reference.program,
-        library=reference.library,
-        source=reference.source,
-        file=reference.file,
-        span=reference.span,
-        outcome=adapt_resolved_reference(reference),
-        fields={
-            "kind": "reference",
-            "symbol_kind": reference.kind.value,
-            "name": reference.text,
-            "text": reference.text,
-            "state": reference.state,
-            "access_role": reference.role.value,
-            "access_mode": reference.mode.value,
-            "length": reference.length,
-            "module_path": list(reference.module_path),
-            "module_context": reference.module_context,
-            "target": reference.target_key,
-            "target_key": reference.target_key,
-            "origin": reference.origin.value,
-        },
-    )
-
-
-def _project_call_row(call: ResolvedCall) -> dict[str, object]:
-    return _project_row(
-        owner=call.owner,
-        program=call.program,
-        library=call.library,
-        source=call.source,
-        file=call.file,
-        span=call.span,
-        outcome=adapt_resolved_call(call),
-        fields={
-            "kind": "call",
-            "name": call.name,
-            "target": call.target,
-            "target_key": call.target,
-            "signature": None if call.signature is None else to_jsonable(call.signature),
-            "call_kind": call.call_kind.value,
-            "length": call.length,
-            "module_path": list(call.module_path),
-            "module_context": call.module_context,
-            "instance_path": list(call.instance_path),
-            "instance_display_path": call.instance_display_path,
-            "origin": call.origin.value,
-            "argument_facts": to_jsonable(call.argument_facts),
-        },
-    )
-
-
-def _project_access_row(access: ResolvedAccess) -> dict[str, object]:
-    return _project_row(
-        owner=access.owner,
-        program=access.program,
-        library=access.library,
-        source=access.source,
-        file=access.file,
-        span=access.span,
-        outcome=adapt_resolved_access(access),
-        fields={
-            "kind": "access",
-            "symbol_kind": access.kind.value,
-            "name": access.text,
-            "text": access.text,
-            "state": access.state,
-            "role": access.role.value,
-            "mode": access.mode.value,
-            "length": access.length,
-            "module_path": list(access.module_path),
-            "module_context": access.module_context,
-            "target": access.target_key,
-            "target_key": access.target_key,
-            "origin": access.origin.value,
-        },
-    )
-
-
-def _project_instance_row(
-    instance: ExpandedModuleInstance,
-    record: _ProjectUnit | None,
-) -> dict[str, object]:
-    return _project_row(
-        owner=instance.unit,
-        program=instance.program,
-        library=record.library if record is not None else instance.library,
-        source=record.source if record is not None else instance.source,
-        file=record.file if record is not None else instance.file,
-        span=instance.span,
-        outcome=adapt_expanded_module_instance(instance),
-        fields={
-            "kind": "instance",
-            "instance_kind": instance.kind.value,
-            "name": instance.name,
-            "path": list(instance.path),
-            "display_path": instance.display_path,
-            "parent_path": None if instance.parent_path is None else list(instance.parent_path),
-            "moduletype_name": instance.moduletype_name,
-            "moduletype_key": instance.moduletype_key,
-            "moduletype_owner": instance.moduletype_owner,
-            "target": instance.moduletype_key,
-            "target_key": instance.moduletype_key,
-        },
-    )
-
-
-def _project_mapping_row(
-    binding: ResolvedParameterBinding,
-    record: _ProjectUnit | None,
-) -> dict[str, object]:
-    program = binding.instance_path[0] if binding.instance_path else None
-    owner = None if record is None else record.owner
-    library = None if record is None else record.library
-    source = None if record is None else record.source
-    file = None if record is None else record.file
-    outcome = adapt_resolved_parameter_binding(
-        binding,
-        owner=owner,
-        library=library,
-        path=binding.instance_path,
-        span=None,
-        scope="parameter-binding",
-    )
-    return _project_row(
-        owner=owner,
-        program=program,
-        library=library,
-        source=source,
-        file=file,
-        span=None,
-        outcome=outcome,
-        fields={
-            "kind": "mapping",
-            "name": binding.formal_name,
-            "formal_name": binding.formal_name,
-            "formal_datatype": binding.formal_datatype,
-            "position": binding.position,
-            "instance_path": list(binding.instance_path),
-            "display_path": ".".join(binding.instance_path),
-            "source_kind": binding.source_kind.value,
-            "source_text": binding.source_text,
-            "source_storage": None if binding.source_storage is None else to_jsonable(binding.source_storage),
-            "source_datatype": binding.source_datatype,
-            "literal_value": to_jsonable(binding.literal_value),
-            "alias_depth": binding.alias_depth,
-            "target": binding.formal_name,
-            "target_key": binding.formal_name,
-        },
-    )
-
-
-def _project_definitions(
-    index: ProjectIndex,
-    *,
-    unit: _ProjectUnit | None,
-    name: str | None,
-    module: tuple[str, ...] | None,
-    limit: int | None,
-) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    for definition in index.definitions_for(_unit_owner(unit)):
-        if name is not None and fold_identifier(definition.name) != name:
-            continue
-        if module is not None and not (
-            _path_has_prefix(definition.module_path, module)
-            or _path_has_prefix(split_module_path(definition.display_path), module)
-        ):
-            continue
-        rows.append(_project_definition_row(definition))
-        if _limit_reached(rows, limit):
-            break
-    return rows
-
-
-def _project_references(
-    index: ProjectIndex,
-    *,
-    unit: _ProjectUnit | None,
-    name: str | None,
-    module: tuple[str, ...] | None,
-    limit: int | None,
-) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    for reference in index.references_for(_unit_owner(unit)):
-        if name is not None and fold_identifier(reference.text) != name:
-            continue
-        if module is not None and not _path_has_prefix(reference.module_path, module):
-            continue
-        rows.append(_project_reference_row(reference))
-        if _limit_reached(rows, limit):
-            break
-    return rows
-
-
-def _project_calls(
-    index: ProjectIndex,
-    *,
-    unit: _ProjectUnit | None,
-    name: str | None,
-    module: tuple[str, ...] | None,
-    limit: int | None,
-) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    for call in index.calls_for(_unit_owner(unit)):
-        if name is not None and fold_identifier(call.name) != name:
-            continue
-        if module is not None and not _path_has_prefix(call.module_path, module):
-            continue
-        rows.append(_project_call_row(call))
-        if _limit_reached(rows, limit):
-            break
-    return rows
-
-
-def _project_accesses(
-    index: ProjectIndex,
-    *,
-    unit: _ProjectUnit | None,
-    name: str | None,
-    module: tuple[str, ...] | None,
-    limit: int | None,
-) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    for access in index.accesses_for(_unit_owner(unit)):
-        if name is not None and fold_identifier(access.text) != name:
-            continue
-        if module is not None and not _path_has_prefix(access.module_path, module):
-            continue
-        rows.append(_project_access_row(access))
-        if _limit_reached(rows, limit):
-            break
-    return rows
-
-
-def _project_instances(
-    index: ProjectIndex,
-    records: Mapping[str, _ProjectUnit],
-    *,
-    unit: _ProjectUnit | None,
-    name: str | None,
-    module: tuple[str, ...] | None,
-    limit: int | None,
-) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    for instance in index.expanded_module_instances(_unit_owner(unit)):
-        if name is not None and fold_identifier(instance.name) != name:
-            continue
-        if module is not None and not _path_has_prefix(instance.path, module):
-            continue
-        rows.append(_project_instance_row(instance, records.get(instance.unit)))
-        if _limit_reached(rows, limit):
-            break
-    return rows
-
-
-def _project_mappings(
-    index: ProjectIndex,
-    records: Mapping[str, _ProjectUnit],
-    *,
-    unit: _ProjectUnit | None,
-    name: str | None,
-    module: tuple[str, ...] | None,
-    limit: int | None,
-) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    for binding in index.parameter_bindings(_unit_owner(unit)):
-        if name is not None and fold_identifier(binding.formal_name) != name:
-            continue
-        if module is not None and not _path_has_prefix(binding.instance_path, module):
-            continue
-        program = binding.instance_path[0] if binding.instance_path else None
-        rows.append(_project_mapping_row(binding, _record_for_program(records, program)))
-        if _limit_reached(rows, limit):
-            break
-    return rows
 
 
 def _emit_project(rows: Sequence[Mapping[str, object]], *, args: argparse.Namespace) -> None:
@@ -702,12 +306,72 @@ def _emit_project(rows: Sequence[Mapping[str, object]], *, args: argparse.Namesp
         print(sanitize_text(_project_row_text(row)))
 
 
-def _emit_project_failure(findings: Sequence[Finding], *, args: argparse.Namespace) -> None:
+def _batch_result_payload(outcome: ProjectQueryOutcome, *, args: argparse.Namespace) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "schema": f"{SCHEMA_PREFIX}.query",
+        "mode": args.mode,
+        "what": outcome.request.what,
+    }
+    if outcome.error is None:
+        payload.update(finding_fields((), args=args))
+        payload["rows"] = [dict(row) for row in outcome.rows]
+    else:
+        payload.update(finding_fields([_query_error_finding(outcome.error)], args=args))
+        payload["rows"] = []
+    return payload
+
+
+def _emit_batch(outcomes: Sequence[ProjectQueryOutcome], *, args: argparse.Namespace) -> int:
+    payloads = [_batch_result_payload(outcome, args=args) for outcome in outcomes]
+    all_ok = all(outcome.ok for outcome in outcomes)
+    if args.jsonl:
+        for payload in payloads:
+            write_document(payload, compact=True)
+        return int(ExitCode.OK if all_ok else ExitCode.FINDINGS)
+    if args.json:
+        findings: list[object] = []
+        errors = 0
+        for outcome in outcomes:
+            if outcome.error is not None:
+                findings.append(_query_error_finding(outcome.error).to_json())
+                errors += 1
+        document = {
+            "schema": f"{SCHEMA_PREFIX}.query",
+            "mode": args.mode,
+            "batch": True,
+            "ok": all_ok,
+            "counts": {"error": errors},
+            "findings": findings,
+            "count": len(payloads),
+            "results": payloads,
+        }
+        write_document(document)
+        return int(ExitCode.OK if all_ok else ExitCode.FINDINGS)
+    for outcome in outcomes:
+        if outcome.error is not None:
+            print(sanitize_text(bounded_message(str(outcome.error))))
+        else:
+            for row in outcome.rows:
+                print(sanitize_text(_project_row_text(row)))
+    return int(ExitCode.OK if all_ok else ExitCode.FINDINGS)
+
+
+def _emit_project_failure(
+    findings: Sequence[Finding],
+    *,
+    args: argparse.Namespace,
+    batch: bool = False,
+) -> None:
+    extra: dict[str, object] = {"mode": args.mode, "what": None if batch else args.project_what, "rows": []}
+    if batch:
+        extra["batch"] = True
+        extra["results"] = []
     emit_findings(
         findings,
         args=args,
         schema="query",
-        extra={"mode": args.mode, "what": args.project_what, "rows": []},
+        extra=extra,
+        jsonl_as_document=batch,
     )
 
 

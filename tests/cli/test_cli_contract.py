@@ -15,9 +15,14 @@ from sattline_parser.cli._errors import CliError
 from sattline_parser.cli._exit import ExitCode
 from sattline_parser.cli.cmds import contract as contract_cmd
 from sattline_parser.project import LoadMode, LoadValidation, SattLineProject
-from sattline_parser.project.contracts import module_contract
+from sattline_parser.project.contracts import DEFAULT_UNRESOLVED_LIMIT, ModuleContract, module_contract
 
-from ..project.test_contracts import _MAIN_SOURCE, _NESTED_SOURCE
+from ..project.test_contracts import (
+    _MAIN_SOURCE,
+    _NESTED_MODULE_TYPE_SOURCE,
+    _NESTED_SOURCE,
+    _many_unresolved_source,
+)
 from ._cli_support import PARSE_ERROR_SOURCE, write_source
 
 _FORBIDDEN_KEYS = {"severity", "rule", "finding", "verdict"}
@@ -204,6 +209,37 @@ def test_contract_cli_instance_definition_filter_and_nested(
     assert binding["reason"] == "parameter_unresolved"
 
 
+def test_contract_cli_nested_moduletype_definition(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = tmp_path / "nested_type"
+    root.mkdir()
+    write_source(root, "Main.s", _NESTED_MODULE_TYPE_SOURCE)
+    assert (
+        _run_cli(
+            _base(
+                root,
+                "--of",
+                "Main",
+                "--module",
+                "Main/TypeDef:Outer/TypeDef:Nested/InnerFrame",
+                "--unresolved-all",
+                "--json",
+            )
+        )
+        == ExitCode.OK
+    )
+    inner_frame = _payload(capsys)
+    assert inner_frame["subject_kind"] == "definition"
+    assert inner_frame["module_path"] == ["Main", "TypeDef:Outer", "TypeDef:Nested", "InnerFrame"]
+    assert inner_frame["scope_path"] == ["Nested", "InnerFrame"]
+    assert [_obj(item)["name"] for item in _list(inner_frame["variables"])] == ["FL", "FrameGhost"]
+    assert [_list(_obj(item)["path"]) for item in _list(inner_frame["unresolved"])] == [
+        ["Main", "OuterInst", "NestInst", "InnerFrame", "FrameGhost"]
+    ]
+
+
 def test_contract_cli_budget_flags_unresolved_exit_zero(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -345,3 +381,148 @@ def test_contract_cli_shared_project_load_flags_and_search_path(
     assert payload["file"] == "Main.s"
     assert payload["source"] == "UnitLib/Main.s"
     assert payload["ok"] is True
+
+
+def _loaded_project(root: Path) -> SattLineProject:
+    return SattLineProject.load(
+        roots=[root],
+        mode=LoadMode.DRAFT,
+        targets=["Main"],
+        cache_dir=None,
+        validate=LoadValidation.NONE,
+        workers=1,
+    )
+
+
+def test_contract_cli_unresolved_python_agreement(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = _root(tmp_path, _many_unresolved_source(120))
+    project = _loaded_project(root)
+    cases: tuple[tuple[list[str], ModuleContract], ...] = (
+        ([], module_contract(project, unit="Main")),
+        (
+            ["--unresolved-limit", "3"],
+            module_contract(project, unit="Main", unresolved_limit=3),
+        ),
+        (
+            ["--unresolved-limit", "0"],
+            module_contract(project, unit="Main", unresolved_limit=0),
+        ),
+        (["--unresolved-all"], module_contract(project, unit="Main", unresolved_all=True)),
+        (
+            ["--unresolved-group-by", "reason"],
+            module_contract(project, unit="Main", unresolved_group_by="reason"),
+        ),
+        (["--summary"], module_contract(project, unit="Main", summary=True)),
+        (
+            ["--summary", "--show-unresolved"],
+            module_contract(project, unit="Main", summary=True, show_unresolved=True),
+        ),
+        (
+            ["--summary", "--unresolved-all"],
+            module_contract(project, unit="Main", summary=True, unresolved_all=True),
+        ),
+    )
+    for extra, expected_contract in cases:
+        assert _run_cli([*_base(root, "--of", "Main", *extra, "--json")]) == ExitCode.OK
+        payload = _payload(capsys)
+        body = {key: value for key, value in payload.items() if key not in _METADATA_KEYS}
+        assert body == expected_contract.to_json()
+
+
+def test_contract_cli_unresolved_summary_limits_and_text(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = _root(tmp_path, _many_unresolved_source(120))
+    payloads: dict[str, JsonObject] = {}
+    for extra in (
+        [],
+        ["--unresolved-limit", "3"],
+        ["--unresolved-limit", "0"],
+        ["--unresolved-all"],
+        ["--summary"],
+        ["--summary", "--show-unresolved"],
+    ):
+        assert _run_cli([*_base(root, "--of", "Main", *extra, "--json")]) == ExitCode.OK
+        payloads[" ".join(extra) or "default"] = _payload(capsys)
+
+    default_payload = payloads["default"]
+    assert len(_list(default_payload["unresolved"])) == DEFAULT_UNRESOLVED_LIMIT
+    assert int(str(default_payload["unresolved_total"])) > 100
+    assert default_payload["unresolved_truncated"] is True
+    default_summary = _obj(default_payload["summary"])
+    assert default_summary["unresolved_total"] == default_payload["unresolved_total"]
+    assert default_summary["unresolved_shown"] == DEFAULT_UNRESOLVED_LIMIT
+    assert default_summary["unresolved_truncated"] is True
+    assert default_summary["budget_exhausted"] is False
+    groups = {
+        str(_obj(item)["reason"]): int(str(_obj(item)["count"]))
+        for item in _list(default_payload["unresolved_summary"])
+    }
+    assert groups["unknown_datatype"] >= 120
+    assert sum(groups.values()) == default_payload["unresolved_total"]
+
+    summary_payload = payloads["--summary"]
+    assert summary_payload["formals"] == []
+    assert summary_payload["variables"] == []
+    assert summary_payload["mappings"] == []
+    assert summary_payload["children"] == []
+    assert summary_payload["unresolved"] == []
+    assert summary_payload["unresolved_summary"] == default_payload["unresolved_summary"]
+    summary_body = _obj(summary_payload["summary"])
+    assert summary_body["outcomes"] == default_summary["outcomes"]
+    assert summary_body["unresolved_by_reason"] == default_summary["unresolved_by_reason"]
+    assert summary_body["unresolved_shown"] == 0
+    assert summary_body["budget_exhausted"] is False
+    assert len(json.dumps(summary_payload)) < len(json.dumps(default_payload))
+
+    summary_shown = payloads["--summary --show-unresolved"]
+    assert summary_shown["formals"] == []
+    assert len(_list(summary_shown["unresolved"])) == DEFAULT_UNRESOLVED_LIMIT
+
+    all_payload = payloads["--unresolved-all"]
+    assert len(_list(all_payload["unresolved"])) == int(str(all_payload["unresolved_total"]))
+    assert all_payload["unresolved_truncated"] is False
+
+    limited = payloads["--unresolved-limit 3"]
+    assert len(_list(limited["unresolved"])) == 3
+    assert _obj(limited["summary"])["unresolved_shown"] == 3
+
+    zero = payloads["--unresolved-limit 0"]
+    assert zero["unresolved"] == []
+    assert _obj(zero["summary"])["unresolved_shown"] == 0
+
+
+def test_contract_cli_unresolved_text_and_errors(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = _root(tmp_path, _many_unresolved_source(120))
+
+    assert _run_cli([*_base(root, "--of", "Main")]) == ExitCode.OK
+    text = capsys.readouterr().out
+    assert "summary unresolved reason=unknown_datatype" in text
+    assert "unresolved shown 10 of" in text
+    assert "budget_exhausted=False" in text
+
+    assert _run_cli([*_base(root, "--of", "Main", "--summary")]) == ExitCode.OK
+    summary_text = capsys.readouterr().out
+    assert "summary unresolved reason=unknown_datatype" in summary_text
+    assert "formal " not in summary_text
+    assert "variable " not in summary_text
+
+    assert (
+        _run_cli([*_base(root, "--of", "Main", "--unresolved-all", "--unresolved-limit", "1", "--json")])
+        == ExitCode.USAGE
+    )
+    assert "cannot be combined" in capsys.readouterr().err
+
+    assert _run_cli([*_base(root, "--of", "Main", "--formal", "Missing", "--json")]) == ExitCode.FINDINGS
+    failure = _payload(capsys)
+    assert failure["unresolved_summary"] == []
+    assert failure["unresolved_total"] == 0
+    assert failure["unresolved_truncated"] is False
+    assert _obj(failure["summary"])["budget_exhausted"] is False

@@ -334,6 +334,7 @@ def _validation_context(
     record_resolver: RecordResolver | None = None,
     load_context: ValidationLoadContext,
     unit_key: str | None,
+    partial_unit_keys: Collection[str] = (),
 ) -> _ValidationContext:
     # A transcription cannot state a State, Const, or OpSave modifier, so a
     # declared record of the same name replaces it. The local file wins over a
@@ -347,6 +348,7 @@ def _validation_context(
         external_moduletype_defs=external_moduletype_defs,
         owner_of=owner_of,
         record_resolver=record_resolver,
+        partial_unit_keys=partial_unit_keys,
     )
     return _ValidationContext(
         records=unit_context.records,
@@ -371,6 +373,7 @@ def validate_basepicture(
     record_resolver: RecordResolver | None = None,
     validation_context: ValidationLoadContext | None = None,
     unit_key: str | None = None,
+    partial_unit_keys: Collection[str] = (),
 ) -> tuple[Diagnostic, ...]:
     """Validate a transformed BasePicture; returns all findings (empty when valid).
 
@@ -417,6 +420,7 @@ def validate_basepicture(
         record_resolver=record_resolver,
         load_context=load_context,
         unit_key=unit_key,
+        partial_unit_keys=partial_unit_keys,
     )
 
     check_identifiers(bp, errors)
@@ -467,6 +471,7 @@ def validate_moduletype_definitions(
     record_resolver: RecordResolver | None = None,
     validation_context: ValidationLoadContext | None = None,
     unit_key: str | None = None,
+    partial_unit_keys: Collection[str] = (),
 ) -> tuple[Diagnostic, ...]:
     """Validate selected module types using the containing picture's type shapes."""
     load_context = ValidationLoadContext() if validation_context is None else validation_context
@@ -482,6 +487,7 @@ def validate_moduletype_definitions(
         record_resolver=record_resolver,
         load_context=load_context,
         unit_key=unit_key,
+        partial_unit_keys=partial_unit_keys,
     )
     errors: list[Diagnostic] = []
     for moduletype in selected.moduletype_defs:

@@ -7,6 +7,19 @@ expressions, statements, literals, and comments. Every span slice is taken
 from the exact text whose coordinates the parser used: the marker-compressed
 original text for a compressed source, or the decoded text for a coded stream.
 It never renders source through the formatter.
+Each row is ordered by its original source start offset, line, and column,
+with stable tie-breaking for rows that share a start. A module row's slice is
+scoped to the declaration it names (``detail["span_scope"]``): header scoped
+rows cover the header line, while a module type definition row covers its full
+definition and therefore overlaps its nested rows and comment slices. Every
+slice remains an exact ``source_text[start:end]`` slice.
+
+Filters select rows without changing the default row schema or source slices:
+``module`` accepts a full module path prefix or a module-type name appearing
+anywhere in the module path, ``kinds`` and ``outline`` select row kinds,
+``start_line``/``end_line`` select rows by one-based start line, and
+``include_comments``/``include_literals`` hide those row groups. An unmatched
+module selector raises :class:`ReviewFilterError`.
 """
 
 from __future__ import annotations
@@ -33,19 +46,48 @@ from sattline_parser.models.expressions import (
 )
 from sattline_parser.models.semantics import expression_kind, statement_kind
 from sattline_parser.models.walk import WalkEvent, iter_literal_leaves, walk
-from sattline_parser.names import fold_identifier
+from sattline_parser.module_selectors import (
+    ModuleSelector,
+    module_selector_matches_paths,
+    parse_module_selector,
+    split_module_path_segments,
+)
 from sattline_parser.preprocessing import is_coded, is_compressed
 from sattline_parser.source_io import decode_source_bytes, parse_source_text
 
 __all__ = [
     "ReviewDocument",
+    "ReviewFilterError",
     "ReviewRow",
     "ReviewText",
     "review_source_file",
     "review_source_text",
 ]
 
+
+class ReviewFilterError(ValueError):
+    """A review filter is malformed or its module selector matched no rows."""
+
+
 _UTF8_BOM = b"\xef\xbb\xbf"
+_ROW_KINDS = frozenset(
+    {
+        "module",
+        "module_instance",
+        "equation",
+        "sequence",
+        "step",
+        "transition",
+        "subsequence",
+        "substep",
+        "statement",
+        "expression",
+        "comment",
+        "literal",
+    }
+)
+_KIND_ALIASES: Mapping[str, str] = {"instance": "module_instance"}
+_OUTLINE_KINDS = frozenset({"module", "equation", "sequence", "step", "transition"})
 
 type _ExpressionNode = VarRef | BoolOp | NotOp | Compare | BinOp | UnaryOp | FuncCall | TernaryOp
 type _ModuleNode = m.BasePicture | m.SingleModule | m.FrameModule | m.ModuleTypeDef
@@ -194,20 +236,41 @@ def review_source_text(
     name: str | None = None,
     coded: bool = False,
     module: str | None = None,
+    kinds: str | Sequence[str] | None = None,
+    start_line: int | None = None,
+    end_line: int | None = None,
+    outline: bool = False,
+    include_comments: bool = True,
+    include_literals: bool = True,
     limit: int | None = None,
     log_failures: bool = True,
 ) -> ReviewDocument:
     """Parse *src* and return its source-preserving review document.
 
     *coded* marks a decoded byte-coded stream so the document reports the
-    ``coded`` flavor, as the CLI does. *module* restricts rows to one module
-    path or its subtree, and *limit* stops after that many rows.
+    ``coded`` flavor, as the CLI does. *module* selects one module path prefix
+    or module-type name, *kinds* keeps the named row kinds (singular or plural
+    aliases, comma-separated or a sequence), *start_line* and *end_line* bound
+    the inclusive one-based start line, *outline* keeps structural rows only,
+    *include_comments* and *include_literals* hide those groups, and *limit*
+    stops after that many rows. An unmatched module selector or invalid filter
+    raises :class:`ReviewFilterError`.
     """
     text = _strip_text_bom(src)
     encoding = _encoding_name(text, coded=coded)
     picture = parse_source_text(text, log_failures=log_failures)
     rows = _build_rows(picture, text)
-    rows = _select_rows(rows, module=module, limit=limit)
+    rows = _select_rows(
+        rows,
+        module=module,
+        kinds=kinds,
+        start_line=start_line,
+        end_line=end_line,
+        outline=outline,
+        include_comments=include_comments,
+        include_literals=include_literals,
+        limit=limit,
+    )
     return ReviewDocument(encoding=encoding, program=picture.program_name, rows=rows, name=name)
 
 
@@ -215,6 +278,12 @@ def review_source_file(
     path: Path | str,
     *,
     module: str | None = None,
+    kinds: str | Sequence[str] | None = None,
+    start_line: int | None = None,
+    end_line: int | None = None,
+    outline: bool = False,
+    include_comments: bool = True,
+    include_literals: bool = True,
     limit: int | None = None,
     log_failures: bool = True,
 ) -> ReviewDocument:
@@ -227,33 +296,135 @@ def review_source_file(
         name=source.name,
         coded=source.coded,
         module=module,
+        kinds=kinds,
+        start_line=start_line,
+        end_line=end_line,
+        outline=outline,
+        include_comments=include_comments,
+        include_literals=include_literals,
         limit=limit,
         log_failures=log_failures,
     )
-    return ReviewDocument(encoding=source.encoding, program=document.program, rows=document.rows, name=source.name)
+    return ReviewDocument(
+        encoding=source.encoding,
+        program=document.program,
+        rows=document.rows,
+        name=source.name,
+    )
 
 
-def _select_rows(rows: Sequence[ReviewRow], *, module: str | None, limit: int | None) -> tuple[ReviewRow, ...]:
+def _select_rows(
+    rows: Sequence[ReviewRow],
+    *,
+    module: str | None,
+    kinds: str | Sequence[str] | None,
+    start_line: int | None,
+    end_line: int | None,
+    outline: bool,
+    include_comments: bool,
+    include_literals: bool,
+    limit: int | None,
+) -> tuple[ReviewRow, ...]:
+    wanted_kinds = _resolve_kinds(kinds)
+    if outline:
+        wanted_kinds = _OUTLINE_KINDS if wanted_kinds is None else wanted_kinds & _OUTLINE_KINDS
+    _validate_line_range(start_line=start_line, end_line=end_line)
+    if limit is not None and limit < 1:
+        raise ValueError("limit must be 1 or greater")
     selected = list(rows)
     if module is not None:
-        wanted = _module_key(module)
-        selected = [row for row in selected if row.module_path is not None and _path_matches(row.module_path, wanted)]
+        selected = _filter_module(selected, module)
+    if wanted_kinds is not None:
+        selected = [row for row in selected if _kind_matches(row, wanted_kinds)]
+    if start_line is not None or end_line is not None:
+        selected = [row for row in selected if _in_line_range(row, start_line=start_line, end_line=end_line)]
+    if not include_comments:
+        selected = [row for row in selected if row.kind != "comment"]
+    if not include_literals:
+        selected = [row for row in selected if not _is_literal_row(row)]
     if limit is not None:
-        if limit < 1:
-            raise ValueError("limit must be 1 or greater")
         selected = selected[:limit]
     return tuple(selected)
 
 
-def _module_key(value: str) -> tuple[str, ...]:
-    return tuple(fold_identifier(part) for part in value.strip().strip("/").split("/") if part)
+def _resolve_kinds(kinds: str | Sequence[str] | None) -> frozenset[str] | None:
+    if kinds is None:
+        return None
+    values = (kinds,) if isinstance(kinds, str) else kinds
+    resolved: set[str] = set()
+    for value in values:
+        for part in value.split(","):
+            token = part.strip().lower().replace("-", "_")
+            if not token:
+                raise ReviewFilterError("kind filter requires a non-empty kind")
+            canonical = _canonical_kind(token)
+            if canonical is None:
+                allowed = ", ".join(sorted(_ROW_KINDS))
+                raise ReviewFilterError(f"unknown review kind {part.strip()!r}; expected one of {allowed}")
+            resolved.add(canonical)
+    if not resolved:
+        raise ReviewFilterError("kind filter requires at least one kind")
+    return frozenset(resolved)
 
 
-def _path_matches(path: str, wanted: tuple[str, ...]) -> bool:
-    if not wanted:
+def _canonical_kind(token: str) -> str | None:
+    candidates = (token, token[:-1]) if token.endswith("s") else (token,)
+    for candidate in candidates:
+        canonical = _KIND_ALIASES.get(candidate, candidate)
+        if canonical in _ROW_KINDS:
+            return canonical
+    return None
+
+
+def _kind_matches(row: ReviewRow, wanted: frozenset[str]) -> bool:
+    if row.kind in wanted:
+        return True
+    return "literal" in wanted and _is_literal_row(row)
+
+
+def _is_literal_row(row: ReviewRow) -> bool:
+    detail = row.detail
+    return detail is not None and "literal_type" in detail
+
+
+def _validate_line_range(*, start_line: int | None, end_line: int | None) -> None:
+    if start_line is not None and start_line < 1:
+        raise ReviewFilterError("start line must be 1 or greater")
+    if end_line is not None and end_line < 1:
+        raise ReviewFilterError("end line must be 1 or greater")
+    if start_line is not None and end_line is not None and start_line > end_line:
+        raise ReviewFilterError(f"line range start {start_line} exceeds end {end_line}")
+
+
+def _in_line_range(row: ReviewRow, *, start_line: int | None, end_line: int | None) -> bool:
+    if row.line is None:
         return False
-    parts = tuple(fold_identifier(part) for part in path.split("/"))
-    return parts[: len(wanted)] == wanted
+    if start_line is not None and row.line < start_line:
+        return False
+    return not (end_line is not None and row.line > end_line)
+
+
+def _filter_module(rows: Sequence[ReviewRow], module: str) -> list[ReviewRow]:
+    try:
+        wanted = parse_module_selector(module)
+    except ValueError as exc:
+        raise ReviewFilterError("module selector requires a path") from exc
+    selected = [row for row in rows if _row_matches_module(row, wanted)]
+    if not selected:
+        raise ReviewFilterError(f"module selector {module!r} matched no rows")
+    return selected
+
+
+def _row_matches_module(row: ReviewRow, wanted: ModuleSelector) -> bool:
+    paths: list[tuple[str, ...]] = []
+    if row.module_path is not None:
+        paths.append(split_module_path_segments(row.module_path))
+    if row.kind == "module_instance":
+        detail = row.detail or {}
+        moduletype_name = detail.get("moduletype_name")
+        if isinstance(moduletype_name, str):
+            paths.append((moduletype_name,))
+    return module_selector_matches_paths(wanted, paths)
 
 
 def _build_rows(picture: m.BasePicture, source_text: str) -> tuple[ReviewRow, ...]:
@@ -296,7 +467,18 @@ def _build_rows(picture: m.BasePicture, source_text: str) -> tuple[ReviewRow, ..
             rows.append(_comment_row(node, event=event, module_path=module_path, source_text=source_text))
 
         rows.extend(_literal_rows(node, module_path=module_path, source_text=source_text))
-    return tuple(rows)
+    return tuple(sorted(rows, key=_row_order_key))
+
+
+def _row_order_key(row: ReviewRow) -> tuple[bool, int, bool, int, bool, int]:
+    return (
+        row.start is None,
+        row.start or 0,
+        row.line is None,
+        row.line or 0,
+        row.column is None,
+        row.column or 0,
+    )
 
 
 def _module_name(node: _NamedModule) -> str:

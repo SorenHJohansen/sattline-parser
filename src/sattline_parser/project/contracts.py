@@ -14,9 +14,8 @@ severity, rule, finding, or policy verdict.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 from sattline_parser._json_data import to_jsonable
@@ -24,6 +23,7 @@ from sattline_parser._json_types import JsonObject, require_json_object
 from sattline_parser.models._ast_model_support import InitValue
 from sattline_parser.models.ast_model import ScalarDatatype, SourceSpan, Variable
 from sattline_parser.models.identifiers import parse_identifier_segments
+from sattline_parser.module_selectors import ModuleSelector, canonical_module_segment, parse_module_selector
 from sattline_parser.names import fold_identifier
 from sattline_parser.outcomes import (
     OutcomeKind,
@@ -40,7 +40,6 @@ from sattline_parser.semantics import (
 )
 
 from .index import ProjectIndex
-from .instantiation import ModuleInstantiationNode
 from .introspection import (
     AccessMode,
     AccessRole,
@@ -65,12 +64,14 @@ from .storage import (
     ResolvedParameterBinding,
     StorageBudget,
     StorageExpansion,
+    StorageExpansionScope,
     StorageInstanceKind,
     StorageLocation,
     StorageUnresolvedReason,
 )
 
 __all__ = [
+    "DEFAULT_UNRESOLVED_LIMIT",
     "ContractAccessStatus",
     "ContractBinding",
     "ContractCall",
@@ -80,14 +81,17 @@ __all__ = [
     "ContractFormal",
     "ContractMapping",
     "ContractOptionError",
+    "ContractOutcomeCount",
     "ContractQueryError",
+    "ContractSummary",
     "ContractUnresolved",
+    "ContractUnresolvedGroup",
     "ContractVariable",
     "ModuleContract",
     "module_contract",
 ]
+DEFAULT_UNRESOLVED_LIMIT = 10
 
-_PATH_SEGMENT_RE = re.compile(r"\s*((?:TypeDef:)?'[^'\r\n]+'(?:#\d+)?|[^./\\]+)", re.IGNORECASE)
 _DEFINITION_NODE_KINDS = frozenset(
     {
         ModuleNodeKind.ROOT,
@@ -292,6 +296,35 @@ class ContractUnresolved:
 
 
 @dataclass(frozen=True, slots=True)
+class ContractUnresolvedGroup:
+    """Unresolved facts counted by shared outcome reason."""
+
+    reason: str
+    count: int
+
+
+@dataclass(frozen=True, slots=True)
+class ContractOutcomeCount:
+    """Resolution outcomes counted by kind and reason."""
+
+    kind: str
+    reason: str
+    count: int
+
+
+@dataclass(frozen=True, slots=True)
+class ContractSummary:
+    """Counts by outcome, unresolved reason, and budget state."""
+
+    outcomes: tuple[ContractOutcomeCount, ...]
+    unresolved_by_reason: tuple[ContractUnresolvedGroup, ...]
+    unresolved_total: int
+    unresolved_shown: int
+    unresolved_truncated: bool
+    budget_exhausted: bool
+
+
+@dataclass(frozen=True, slots=True)
 class ModuleContract:
     """The policy-free contract of one module definition or instance."""
 
@@ -317,6 +350,10 @@ class ModuleContract:
     children: tuple[ContractChildInstance, ...]
     unresolved: tuple[ContractUnresolved, ...]
     budget_exhausted: bool
+    unresolved_summary: tuple[ContractUnresolvedGroup, ...] = ()
+    unresolved_total: int = 0
+    unresolved_truncated: bool = False
+    summary: ContractSummary = field(default_factory=lambda: _EMPTY_CONTRACT_SUMMARY)
 
     def to_json(self) -> JsonObject:
         """Return a JSON-friendly mapping of the contract."""
@@ -333,6 +370,14 @@ class ModuleContract:
             f"{title} [owner={self.unit}, source={self.source}, file={self.file}]",
             f"subject outcome={_outcome_text(self.outcome)}",
         ]
+        for count in self.summary.outcomes:
+            lines.append(f"summary outcome {count.kind}/{count.reason}: count={count.count}")
+        for group in self.unresolved_summary:
+            lines.append(f"summary unresolved reason={group.reason}: count={group.count}")
+        lines.append(
+            f"summary unresolved_total={self.unresolved_total} shown={len(self.unresolved)} "
+            f"truncated={_bool_text(self.unresolved_truncated)} budget_exhausted={_bool_text(self.budget_exhausted)}"
+        )
         for formal in self.formals:
             initializer = "none" if formal.initializer is None else repr(formal.initializer)
             lines.append(
@@ -377,8 +422,20 @@ class ModuleContract:
                 f"unresolved {unresolved.kind} {'.'.join(unresolved.path) or '-'} "
                 f"outcome={_outcome_text(unresolved.outcome)} detail={unresolved.detail or '-'}"
             )
+        if self.unresolved_truncated:
+            lines.append(f"unresolved shown {len(self.unresolved)} of {self.unresolved_total}")
         lines.append(f"budget_exhausted={self.budget_exhausted}")
         return "\n".join(lines)
+
+
+_EMPTY_CONTRACT_SUMMARY = ContractSummary(
+    outcomes=(),
+    unresolved_by_reason=(),
+    unresolved_total=0,
+    unresolved_shown=0,
+    unresolved_truncated=False,
+    budget_exhausted=False,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -410,6 +467,11 @@ def module_contract(
     instance_path: str | Sequence[str] | None = None,
     formal: str | None = None,
     budget: StorageBudget | None = None,
+    unresolved_limit: int | None = None,
+    unresolved_all: bool = False,
+    show_unresolved: bool = False,
+    unresolved_group_by: str = "reason",
+    summary: bool = False,
 ) -> ModuleContract:
     """Summarize one module definition or concrete module instance.
 
@@ -419,21 +481,71 @@ def module_contract(
     formal name. Unknown units, subjects, or formals raise
     :class:`ContractQueryError`; an invalid option combination raises
     :class:`ContractOptionError`.
+
+    Unresolved detail rows default to at most ``DEFAULT_UNRESOLVED_LIMIT``;
+    ``unresolved_limit``, ``unresolved_all``, and ``unresolved_group_by``
+    control that projection while ``unresolved_summary`` and ``summary``
+    always cover the full selected subject. ``summary=True`` drops detailed
+    rows unless ``show_unresolved=True`` keeps the unresolved rows.
     """
     index = _split_project(project)
+    _validate_output_options(
+        unresolved_limit=unresolved_limit,
+        unresolved_all=unresolved_all,
+        unresolved_group_by=unresolved_group_by,
+    )
     if module_path is not None and instance_path is not None:
         raise ContractOptionError("module_path and instance_path cannot be combined")
     parsed_module = _parse_selector(module_path, label="module")
     parsed_instance = _parse_selector(instance_path, label="instance")
     info = _resolve_unit(index, unit)
-    expansion = index.storage_expansion(info.unit_key, budget=budget)
     if parsed_instance is not None:
-        contract = _instance_contract(index, info, expansion, parsed_instance, budget=budget)
+        subject = _resolve_instance_subject(index, info, parsed_instance)
+        if formal is not None:
+            _validate_formal_subject(index, subject, formal)
+        expansion = index.storage_expansion(
+            info.unit_key,
+            budget=budget,
+            scope=StorageExpansionScope(paths=(parsed_instance.parts,)),
+        )
+        contract = _instance_contract(index, info, expansion, parsed_instance)
     else:
-        contract = _definition_contract(index, info, expansion, parsed_module)
+        node = _resolve_definition_node(info, parsed_module)
+        scope_path = _scope_path_for_tree_path(node.path)
+        if formal is not None:
+            scope = index.scope_graph(info.unit_key).scope_at(scope_path).scope
+            if scope is not None:
+                _require_declared_formal(scope, formal)
+        expansion = index.storage_expansion(
+            info.unit_key,
+            budget=budget,
+            scope=_definition_expansion_scope(info, node),
+        )
+        contract = _definition_contract(index, info, expansion, node, parsed_module)
     if formal is not None:
         contract = _filter_formal(contract, formal)
-    return contract
+    return _finalize_contract(
+        contract,
+        unresolved_limit=unresolved_limit,
+        unresolved_all=unresolved_all,
+        show_unresolved=show_unresolved,
+        unresolved_group_by=unresolved_group_by,
+        summary=summary,
+    )
+
+
+def _validate_output_options(
+    *,
+    unresolved_limit: int | None,
+    unresolved_all: bool,
+    unresolved_group_by: str,
+) -> None:
+    if unresolved_limit is not None and unresolved_limit < 0:
+        raise ContractOptionError("unresolved_limit must be 0 or greater")
+    if unresolved_all and unresolved_limit is not None:
+        raise ContractOptionError("unresolved_limit and unresolved_all cannot be combined")
+    if unresolved_group_by != "reason":
+        raise ContractOptionError(f"unresolved_group_by must be 'reason', got {unresolved_group_by!r}")
 
 
 def _split_project(project: object) -> ProjectIndex:
@@ -444,16 +556,13 @@ def _split_project(project: object) -> ProjectIndex:
     raise TypeError(f"expected SattLineProject or ProjectIndex, got {type(project).__name__}")
 
 
-def _parse_selector(value: str | Sequence[str] | None, *, label: str) -> tuple[str, ...] | None:
+def _parse_selector(value: str | Sequence[str] | None, *, label: str) -> ModuleSelector | None:
     if value is None:
         return None
-    if isinstance(value, str):
-        parts = tuple(part.strip() for part in _PATH_SEGMENT_RE.findall(value) if part.strip())
-    else:
-        parts = tuple(part.strip() for part in value if part.strip())
-    if not parts:
-        raise ContractOptionError(f"{label} selector requires a path")
-    return parts
+    try:
+        return parse_module_selector(value)
+    except ValueError as exc:
+        raise ContractOptionError(f"{label} selector requires a path") from exc
 
 
 def _folded_path(path: Sequence[str]) -> tuple[str, ...]:
@@ -467,10 +576,30 @@ def _path_has_prefix(path: Sequence[str], prefix: Sequence[str]) -> bool:
 
 
 def _scope_path_for_tree_path(path: Sequence[str]) -> tuple[str, ...]:
+    typedef_position = -1
     for index, segment in enumerate(path):
         if segment.lower().startswith("typedef:"):
-            return (segment.split(":", 1)[1], *path[index + 1 :])
-    return tuple(path)
+            typedef_position = index
+    if typedef_position < 0:
+        return tuple(path)
+    segment = path[typedef_position]
+    return (segment.split(":", 1)[1], *path[typedef_position + 1 :])
+
+
+@dataclass(frozen=True, slots=True)
+class _InstanceSubject:
+    node: ModuleNode
+    scope_owner: str | None
+    scope_path: tuple[str, ...] | None
+
+
+_RUNTIME_CHILD_KINDS = frozenset(
+    {
+        ModuleNodeKind.MODULE,
+        ModuleNodeKind.FRAME,
+        ModuleNodeKind.INSTANCE,
+    }
+)
 
 
 def _resolve_unit(index: ProjectIndex, unit: str) -> _UnitInfo:
@@ -492,33 +621,172 @@ def _resolve_unit(index: ProjectIndex, unit: str) -> _UnitInfo:
     )
 
 
-def _find_module_node(tree: ModuleTree, selector: tuple[str, ...]) -> ModuleNode | None:
-    wanted = _folded_path(selector)
+def _canonical_path(path: Sequence[str]) -> tuple[str, ...]:
+    return tuple(canonical_module_segment(segment) for segment in path)
+
+
+def _find_module_node(tree: ModuleTree, selector: ModuleSelector) -> ModuleNode | None:
+    wanted = selector.parts
     for node in tree.nodes:
         if node.kind not in _DEFINITION_NODE_KINDS:
             continue
-        if _folded_path(node.path) == wanted or _folded_path(_scope_path_for_tree_path(node.path)) == wanted:
+        scope_path = _scope_path_for_tree_path(node.path)
+        candidates = {_canonical_path(node.path), _canonical_path(scope_path)}
+        if wanted in candidates:
+            return node
+    if len(wanted) != 1:
+        return None
+    for node in tree.nodes:
+        if node.kind not in _DEFINITION_NODE_KINDS:
+            continue
+        if canonical_module_segment(node.name) == wanted[0]:
             return node
     return None
+
+
+def _resolve_definition_node(info: _UnitInfo, selector: ModuleSelector | None) -> ModuleNode:
+    if selector is None:
+        return info.tree.root
+    node = _find_module_node(info.tree, selector)
+    if node is None:
+        raise ContractQueryError(f"module {selector.display!r} is not in the loaded project")
+    return node
+
+
+def _enclosing_moduletype_node(
+    info: _UnitInfo,
+    node: ModuleNode,
+) -> tuple[ModuleNode, tuple[str, ...]] | None:
+    enclosing: ModuleNode | None = None
+    for candidate in info.tree.nodes:
+        if candidate.kind is not ModuleNodeKind.MODULE_TYPE:
+            continue
+        if not _path_has_prefix(node.path, candidate.path):
+            continue
+        if enclosing is None or len(candidate.path) > len(enclosing.path):
+            enclosing = candidate
+    if enclosing is None or enclosing.definition_key is None:
+        return None
+    return enclosing, node.path[len(enclosing.path) :]
+
+
+def _definition_expansion_scope(info: _UnitInfo, node: ModuleNode) -> StorageExpansionScope:
+    enclosing = _enclosing_moduletype_node(info, node)
+    if enclosing is None:
+        return StorageExpansionScope(paths=(node.path,))
+    moduletype_node, relative_path = enclosing
+    return StorageExpansionScope(
+        moduletype_key=moduletype_node.definition_key,
+        relative_path=relative_path,
+    )
+
+
+def _runtime_children(container: ModuleNode) -> tuple[tuple[str, ModuleNode], ...]:
+    children = [child for child in container.children if child.kind in _RUNTIME_CHILD_KINDS]
+    reserved = {fold_identifier(child.name) for child in children}
+    counts: dict[str, int] = {}
+    labelled: list[tuple[str, ModuleNode]] = []
+    for child in children:
+        key = fold_identifier(child.name)
+        ordinal = counts.get(key, 0) + 1
+        label = child.name
+        if ordinal > 1:
+            while fold_identifier(f"{child.name}#{ordinal}") in reserved:
+                ordinal += 1
+            label = f"{child.name}#{ordinal}"
+        counts[key] = ordinal
+        labelled.append((fold_identifier(label), child))
+    return tuple(labelled)
+
+
+def _moduletype_target_node(index: ProjectIndex, node: ModuleNode) -> ModuleNode | None:
+    if node.target_key is None:
+        return None
+    definition = index.definition(node.target_key)
+    if definition is None:
+        return None
+    tree = index.module_tree(definition.owner)
+    return next(
+        (
+            candidate
+            for candidate in tree.nodes
+            if candidate.kind is ModuleNodeKind.MODULE_TYPE and candidate.definition_key == definition.key
+        ),
+        None,
+    )
+
+
+def _resolve_instance_subject(
+    index: ProjectIndex,
+    info: _UnitInfo,
+    selector: ModuleSelector,
+) -> _InstanceSubject:
+    wanted = selector.parts
+    root = info.tree.root
+    if not wanted or wanted[0] != canonical_module_segment(root.path[0]):
+        raise ContractQueryError(f"instance {selector.display!r} is not in the loaded project")
+    node = root
+    container = root
+    for segment in wanted[1:]:
+        child = next((candidate for label, candidate in _runtime_children(container) if label == segment), None)
+        if child is None:
+            raise ContractQueryError(f"instance {selector.display!r} is not in the loaded project")
+        node = child
+        if child.kind is ModuleNodeKind.INSTANCE:
+            target = _moduletype_target_node(index, child)
+            container = target if target is not None else child
+        else:
+            container = child
+    return _instance_subject_for_node(index, node)
+
+
+def _instance_subject_for_node(index: ProjectIndex, node: ModuleNode) -> _InstanceSubject:
+    if node.kind is ModuleNodeKind.INSTANCE:
+        target = _moduletype_target_node(index, node)
+        if target is None:
+            return _InstanceSubject(node=node, scope_owner=None, scope_path=None)
+        return _InstanceSubject(
+            node=node,
+            scope_owner=target.owner,
+            scope_path=_scope_path_for_tree_path(target.path),
+        )
+    if node.kind in {ModuleNodeKind.ROOT, ModuleNodeKind.MODULE, ModuleNodeKind.FRAME}:
+        return _InstanceSubject(
+            node=node,
+            scope_owner=node.owner,
+            scope_path=_scope_path_for_tree_path(node.path),
+        )
+    return _InstanceSubject(node=node, scope_owner=None, scope_path=None)
+
+
+def _require_declared_formal(scope: LexicalScope, formal: str) -> None:
+    wanted = fold_identifier(formal)
+    if not any(fold_identifier(parameter.name) == wanted for parameter in scope.parameters):
+        raise ContractQueryError(f"formal {formal!r} is not declared in the selected module")
+
+
+def _validate_formal_subject(index: ProjectIndex, subject: _InstanceSubject, formal: str) -> None:
+    if subject.scope_owner is None or subject.scope_path is None:
+        raise ContractQueryError(f"formal {formal!r} is not declared in the selected module")
+    scope = index.scope_graph(subject.scope_owner).scope_at(subject.scope_path).scope
+    if scope is None:
+        raise ContractQueryError(f"formal {formal!r} is not declared in the selected module")
+    _require_declared_formal(scope, formal)
 
 
 def _definition_contract(
     index: ProjectIndex,
     info: _UnitInfo,
     expansion: StorageExpansion,
-    selector: tuple[str, ...] | None,
+    node: ModuleNode,
+    selector: ModuleSelector | None,
 ) -> ModuleContract:
-    if selector is None:
-        node = info.tree.root
-    else:
-        node = _find_module_node(info.tree, selector)
-        if node is None:
-            raise ContractQueryError(f"module {'.'.join(selector)!r} is not in the loaded project")
     scope_path = _scope_path_for_tree_path(node.path)
     scope_resolution = index.scope_graph(info.unit_key).scope_at(scope_path)
     scope = scope_resolution.scope
     if scope is None:
-        raise ContractQueryError(f"module {'.'.join(selector or node.path)!r} has no lexical scope")
+        label = selector.display if selector is not None else ".".join(node.path)
+        raise ContractQueryError(f"module {label!r} has no lexical scope")
     span = _definition_span(index, node, expansion, info.unit_key)
     outcome = ResolutionOutcome(
         kind=OutcomeKind.RESOLVED,
@@ -610,21 +878,19 @@ def _instance_contract(
     index: ProjectIndex,
     info: _UnitInfo,
     expansion: StorageExpansion,
-    selector: tuple[str, ...],
-    *,
-    budget: StorageBudget | None,
+    selector: ModuleSelector,
 ) -> ModuleContract:
-    wanted = _folded_path(selector)
+    wanted = selector.parts
     instance = next(
         (
             item
             for item in expansion.inventory.instances
-            if item.unit == info.unit_key and _folded_path(item.path) == wanted
+            if item.unit == info.unit_key and _canonical_path(item.path) == wanted
         ),
         None,
     )
     if instance is None:
-        raise ContractQueryError(f"instance {'.'.join(selector)!r} is not in the loaded project")
+        raise ContractQueryError(f"instance {selector.display!r} is not in the loaded project")
     context = _instance_context(index, info, expansion, instance)
     formals, variables, mappings = _declarations_and_mappings(
         index,
@@ -635,7 +901,7 @@ def _instance_contract(
         instance_path=instance.path,
         scope_kind=context.mapping_scope.kind.value,
     )
-    children = _instance_children(index, info, expansion, instance, budget=budget)
+    children = _instance_children(info, expansion, instance, index.instance_calls_for_expansion(expansion))
     unresolved = _unresolved_rows(expansion, (instance.path,))
     outcome = adapt_expanded_module_instance(instance, scope=context.mapping_scope.kind.value)
     return ModuleContract(
@@ -1225,50 +1491,34 @@ def _definition_children(
     return tuple(children)
 
 
+def _instance_kind_text(kind: StorageInstanceKind) -> str:
+    if kind is StorageInstanceKind.MODULE_TYPE:
+        return "instance"
+    return kind.value
+
+
 def _instance_children(
-    index: ProjectIndex,
     info: _UnitInfo,
     expansion: StorageExpansion,
     instance: ExpandedModuleInstance,
-    *,
-    budget: StorageBudget | None,
+    calls: tuple[ResolvedCall, ...],
 ) -> tuple[ContractChildInstance, ...]:
-    graph = index.instantiation_graph(info.unit_key, budget=budget)
     wanted = _folded_path(instance.path)
-    subject_node = next(
-        node for node in graph.nodes if node.owner == info.unit_key and _folded_path(node.module_path) == wanted
-    )
-    child_nodes = graph.children(subject_node.key)
-    calls = index.instance_calls
-    instances_by_path = {
-        _folded_path(item.path): item for item in expansion.inventory.instances if item.unit == info.unit_key
-    }
-    rows: list[ContractChildInstance] = []
-    for child in child_nodes:
-        child_instance = instances_by_path[_folded_path(child.module_path)]
-        rows.append(
-            _instance_child_row(
-                index,
-                info,
-                expansion,
-                child,
-                child_instance,
-                calls,
-            )
-        )
+    rows = [
+        _instance_child_row(info, expansion, child, calls)
+        for child in expansion.inventory.instances
+        if child.unit == info.unit_key and child.parent_path is not None and _folded_path(child.parent_path) == wanted
+    ]
     return tuple(rows)
 
 
 def _instance_child_row(
-    index: ProjectIndex,
     info: _UnitInfo,
     expansion: StorageExpansion,
-    child: ModuleInstantiationNode,
-    child_instance: ExpandedModuleInstance,
+    child: ExpandedModuleInstance,
     calls: tuple[ResolvedCall, ...],
 ) -> ContractChildInstance:
-    del index
-    outcome = adapt_expanded_module_instance(child_instance, scope="instantiation")
+    outcome = adapt_expanded_module_instance(child, scope="instantiation")
     bindings = tuple(
         _child_binding(
             binding,
@@ -1280,15 +1530,13 @@ def _instance_child_row(
     child_calls = tuple(
         _contract_call(call)
         for call in calls
-        if call.owner == info.unit_key
-        and bool(call.instance_path)
-        and _path_has_prefix(call.instance_path, child.module_path)
+        if call.owner == info.unit_key and bool(call.instance_path) and _path_has_prefix(call.instance_path, child.path)
     )
     return ContractChildInstance(
-        owner=child.owner,
-        path=child.module_path,
+        owner=child.unit,
+        path=child.path,
         name=child.name,
-        kind=child.kind.value,
+        kind=_instance_kind_text(child.kind),
         moduletype_name=child.moduletype_name,
         moduletype_owner=child.moduletype_owner,
         span=child.span,
@@ -1300,14 +1548,14 @@ def _instance_child_row(
 
 def _child_binding(
     binding: ResolvedParameterBinding,
-    child: ModuleInstantiationNode,
+    child: ExpandedModuleInstance,
     locations: tuple[StorageLocation, ...],
 ) -> ContractBinding:
     outcome = adapt_resolved_parameter_binding(
         binding,
-        owner=child.owner,
+        owner=child.unit,
         library=child.library,
-        path=child.module_path,
+        path=child.path,
         span=child.span,
         scope="parameter-binding",
     )
@@ -1365,25 +1613,13 @@ def _definition_unresolved_prefixes(
     expansion: StorageExpansion,
     node: ModuleNode,
 ) -> tuple[tuple[str, ...], ...]:
-    if not any(segment.lower().startswith("typedef:") for segment in node.path):
+    enclosing = _enclosing_moduletype_node(info, node)
+    if enclosing is None:
         return (node.path,)
-    if node.kind is ModuleNodeKind.MODULE_TYPE:
-        moduletype_key = node.definition_key
-        relative: tuple[str, ...] = ()
-    else:
-        typedef_position = next(
-            position for position, segment in enumerate(node.path) if segment.lower().startswith("typedef:")
-        )
-        prefix = _folded_path(node.path[: typedef_position + 1])
-        moduletype_keys = {
-            _folded_path(candidate.path): candidate.definition_key
-            for candidate in info.tree.nodes
-            if candidate.kind is ModuleNodeKind.MODULE_TYPE
-        }
-        moduletype_key = moduletype_keys[prefix]
-        relative = node.path[typedef_position + 1 :]
+    moduletype_node, relative_path = enclosing
+    moduletype_key = moduletype_node.definition_key
     return tuple(
-        (*instance.path, *relative)
+        (*instance.path, *relative_path)
         for instance in expansion.inventory.instances
         if instance.unit == info.unit_key and instance.moduletype_key == moduletype_key
     )
@@ -1413,11 +1649,83 @@ def _unresolved_rows(
     return tuple(rows)
 
 
+def _finalize_contract(
+    contract: ModuleContract,
+    *,
+    unresolved_limit: int | None,
+    unresolved_all: bool,
+    show_unresolved: bool,
+    unresolved_group_by: str,
+    summary: bool,
+) -> ModuleContract:
+    del unresolved_group_by
+    total = len(contract.unresolved)
+    groups = _unresolved_groups(contract.unresolved)
+    outcomes = _outcome_counts(contract)
+    if summary and not (show_unresolved or unresolved_all or unresolved_limit is not None):
+        shown: tuple[ContractUnresolved, ...] = ()
+    elif unresolved_all:
+        shown = contract.unresolved
+    else:
+        limit = DEFAULT_UNRESOLVED_LIMIT if unresolved_limit is None else unresolved_limit
+        shown = contract.unresolved[:limit]
+    truncated = len(shown) < total
+    summary_value = ContractSummary(
+        outcomes=outcomes,
+        unresolved_by_reason=groups,
+        unresolved_total=total,
+        unresolved_shown=len(shown),
+        unresolved_truncated=truncated,
+        budget_exhausted=contract.budget_exhausted,
+    )
+    if summary:
+        contract = replace(contract, formals=(), variables=(), mappings=(), children=())
+    return replace(
+        contract,
+        unresolved=shown,
+        unresolved_summary=groups,
+        unresolved_total=total,
+        unresolved_truncated=truncated,
+        summary=summary_value,
+    )
+
+
+def _unresolved_groups(unresolved: tuple[ContractUnresolved, ...]) -> tuple[ContractUnresolvedGroup, ...]:
+    counts: dict[str, int] = {}
+    for item in unresolved:
+        reason = item.outcome.reason.value
+        counts[reason] = counts.get(reason, 0) + 1
+    return tuple(ContractUnresolvedGroup(reason=reason, count=counts[reason]) for reason in sorted(counts))
+
+
+def _outcome_counts(contract: ModuleContract) -> tuple[ContractOutcomeCount, ...]:
+    counts: dict[tuple[str, str], int] = {}
+
+    def add(outcome: ResolutionOutcome) -> None:
+        key = (outcome.kind.value, outcome.reason.value)
+        counts[key] = counts.get(key, 0) + 1
+
+    add(contract.outcome)
+    for formal in contract.formals:
+        add(formal.binding)
+    for mapping in contract.mappings:
+        add(mapping.outcome)
+    for child in contract.children:
+        add(child.outcome)
+        for binding in child.bindings:
+            add(binding.outcome)
+        for call in child.calls:
+            add(call.outcome)
+    for unresolved in contract.unresolved:
+        add(unresolved.outcome)
+    return tuple(
+        ContractOutcomeCount(kind=kind, reason=reason, count=counts[(kind, reason)]) for kind, reason in sorted(counts)
+    )
+
+
 def _filter_formal(contract: ModuleContract, formal: str) -> ModuleContract:
     wanted = fold_identifier(formal)
     formals = tuple(item for item in contract.formals if fold_identifier(item.name) == wanted)
-    if not formals:
-        raise ContractQueryError(f"formal {formal!r} is not declared in the selected module")
     mappings = tuple(
         item
         for item in contract.mappings

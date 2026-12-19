@@ -69,12 +69,23 @@ def register(subparsers: SubparserRegistry) -> None:
         help="keep rows whose shared outcome is unresolved, ambiguous, or unproven",
     )
     parser.add_argument("--limit", type=positive_int, metavar="N", help="stop after N rows")
+    parser.add_argument(
+        "--fields",
+        metavar="FIELDS",
+        help="comma-separated family fields to keep in row output; common row identity fields are always kept",
+    )
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="emit counts by family, kind, and outcome instead of per-row payloads",
+    )
     parser.set_defaults(handler=run)
 
 
 def run(args: argparse.Namespace) -> int:
     if args.formal is not None and args.family != FactFamily.PARAMETER_BINDINGS.value:
         raise CliError("--formal applies only to --family parameter-bindings")
+    fields = _parse_fields(args.fields)
     try:
         project = load_project(args)
     except ProjectLoadError as exc:
@@ -100,8 +111,17 @@ def run(args: argparse.Namespace) -> int:
         )
         _emit_failure([finding], args=args)
         return int(ExitCode.FINDINGS)
-    _emit_result(result, args=args)
+    _emit_result(result, args=args, fields=fields)
     return int(ExitCode.OK)
+
+
+def _parse_fields(value: str | None) -> tuple[str, ...] | None:
+    if value is None:
+        return None
+    fields = tuple(dict.fromkeys(part.strip() for part in value.split(",") if part.strip()))
+    if not fields:
+        raise CliError("--fields requires at least one field name")
+    return fields
 
 
 def _emit_failure(findings: Sequence[Finding], *, args: argparse.Namespace) -> None:
@@ -120,25 +140,41 @@ def _emit_failure(findings: Sequence[Finding], *, args: argparse.Namespace) -> N
     )
 
 
-def _emit_result(result: FactQueryResult, *, args: argparse.Namespace) -> None:
+def _emit_result(
+    result: FactQueryResult,
+    *,
+    args: argparse.Namespace,
+    fields: tuple[str, ...] | None,
+) -> None:
     rows = result.rows
     family = result.family
     count = result.count
     budget_exhausted = result.budget_exhausted
+    summary_mode = bool(args.summary)
     if args.json or args.jsonl:
-        payload = {
+        payload: dict[str, object] = {
             "schema": f"{SCHEMA_PREFIX}.facts",
             "mode": args.mode,
             "family": family.value,
             "ok": True,
             "counts": {"error": 0},
             "findings": [],
-            "rows": [row.to_json() for row in rows],
+            "rows": [] if summary_mode else [row.to_json(fields=fields) for row in rows],
             "count": count,
             "budget_exhausted": budget_exhausted,
+            **result.metadata_fields(),
         }
+        if summary_mode:
+            payload["summary"] = result.summary()
+            payload["rows_omitted"] = True
         write_document(payload, compact=bool(args.jsonl))
         return
     print(f"{sanitize_text(family.value)}: {count}")
+    if summary_mode:
+        for kind, kind_count in result.kind_counts().items():
+            print(f"  kind {sanitize_text(kind)}: {kind_count}")
+        for outcome, outcome_count in result.outcome_counts().items():
+            print(f"  outcome {sanitize_text(outcome)}: {outcome_count}")
+        return
     for row in rows:
-        print(sanitize_text(row.to_text()))
+        print(sanitize_text(row.to_text(fields=fields)))

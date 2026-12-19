@@ -331,6 +331,18 @@ coverage rather than a false unknown-type diagnostic. `LoadedShallowTarget`
 carries the per-target shallow result, and the subset snapshot exposes its
 programs, diagnostics, and cache counters.
 
+Validation for a partial unit marks visibility incomplete in its shared
+validation context (`partial_unit_keys`). A record type whose declaration
+cannot be selected because the closure is incomplete, or whose selected owner
+is outside the partial unit, resolves to an unproven untranscribed shape instead
+of a missing or builtin-only shape. Field checks through such a shape stay
+unproven, so a shallow load does not report a false `UNDEFINED_VARIABLE` when a
+skipped provider or a shadowing dependency could supply the field. Known local
+record shapes, including records declared in a partial unit itself, still report
+definite missing fields. The same distinction reaches the standalone
+`validate_basepicture` and `validate_moduletype_definitions` entry points
+through their `partial_unit_keys` parameter.
+
 ## Dependencies and direct visibility
 
 A dependency sidecar is parsed into a `DependencyDeclarations` model on
@@ -937,16 +949,28 @@ catalogue is immutable and read-only.
 `SattLineProject.index` is a resolved `ProjectIndex` over the immutable snapshot.
 It builds definition, reference, call, module tree, access, storage, semantic,
 and instantiation families lazily on first access and caches each family for the
-lifetime of the project. `IndexFamily` names the families and
-`ProjectIndex.ensure_family(family, unit=...)` selects one; scoped accessors
+lifetime of the project. Unit-scoped accessors
 `definitions_for(unit)`, `references_for(unit)`, `calls_for(unit)`,
-`accesses_for(unit)`, and `module_trees()` restrict a query to one unit or
-return every unit's tree. Accessing the index or definitions never expands
-storage or computes semantic facts. Rebuilding an index from the same snapshot
-yields the same declaration keys and ordered fact tuples, and reading
-`project.index` again returns the same object. The index shares the ordered
-`DefinitionResolver` pair and `ScopeBuilder`; it has no second resolver and no
-process-global cache.
+`accesses_for(unit)`, `module_tree(unit)`, `type_graph(unit)`,
+`scope_graph(unit)`, and the scoped storage, semantic, instantiation, and
+parameter-binding queries build only the unit contexts they need, including the
+dependency closure those facts resolve through. `ensure_family(family, unit=...)`
+uses the same unit scoping. The all-unit aggregates and `module_trees()` merge
+the same cached unit results when read, and a unit-scoped result equals the
+filtered all-unit projection. `ProjectIndex.programs_by_unit()` returns a
+read-only mapping from unit key to loaded program without building definitions,
+references, or any resolved family; fact and query commands use it as a
+lightweight unit catalog. Storage expansion resolves dependency type graphs
+through a cached per-unit type-graph builder and computes declaration keys
+through a pruned declaration-only walk instead of forcing full unit contexts,
+so units that only supply module-type declarations or datatype fields are not
+given scope graphs, references, or calls. Module-type reachability traverses
+submodule containers directly and caches each unit's result. Accessing the
+index or definitions never expands storage or computes semantic facts.
+Rebuilding an index from the same snapshot yields the same declaration keys and
+ordered fact tuples, and reading `project.index` again returns the same object.
+The index shares the ordered `DefinitionResolver` pair and `ScopeBuilder`; it
+has no second resolver and no process-global cache.
 
 ```mermaid
 flowchart LR
@@ -1187,14 +1211,24 @@ snapshot. `StorageBudget` carries validated `max_depth`, `max_instances`,
 `max_locations`, `max_calls`, `max_assignments`, and `max_code_blocks` limits,
 with `DEFAULT_STORAGE_BUDGET` as the default. `build_storage_expansion` and
 `build_storage_inventory` accept `targets` (unit keys or mapping keys) so only
-those roots expand, plus a `budget`, and `StorageExpansion.budget_exhausted`
-reports whether any limit fired. `ProjectIndex.storage_expansion(unit=None,
-budget=None)` returns the full expansion, scoped to one unit or all units;
-`storage_inventory_for`, `expanded_module_instances`, `storage_locations`, and
-`unresolved_storage` accept the same optional budget and scope. A target-scoped
-expansion spends its own budget instead of sharing one global budget with every
-loaded unit, and each exhausted limit emits an explicit `expansion-limit`
-unresolved fact.
+those roots expand, plus a `budget` and an optional `StorageExpansionScope`, and
+`StorageExpansion.budget_exhausted` reports whether a subject limit fired.
+`ProjectIndex.storage_expansion(unit=None, budget=None, scope=None)` returns the
+full expansion, scoped to one unit or all units; `storage_inventory_for`,
+`expanded_module_instances`, `storage_locations`, and `unresolved_storage`
+accept the same optional budget and scope. A target-scoped expansion spends its
+own budget instead of sharing one global budget with every loaded unit, and each
+exhausted limit emits an explicit `expansion-limit` unresolved fact.
+
+`StorageExpansionScope` narrows one expansion to a selected subject without
+turning sibling or ancestor expansion into budget failures. `paths` names
+absolute runtime paths whose subtrees are the subject. Ancestor paths expand as
+non-budgeted support context so alias canonical paths stay stable, depth is
+measured relative to the subject root, and only subject expansion spends the
+budget. `moduletype_key` with an optional `relative_path` scopes a module-type
+definition by expanding every matching concrete instance and selecting the
+relative subtree under each instance path. Paths outside the subject are pruned
+rather than reported as unrelated budget exhaustion.
 
 | Type or query | Meaning |
 | --- | --- |
@@ -1296,9 +1330,13 @@ projects one policy-free fact family from a loaded project or `ProjectIndex`.
 `journal-facts`, `event-facts`, `call-arguments`, and `parameter-bindings`.
 `FactRow` carries common ownership and source fields (`owner`, `program`,
 `library`, `source`, `file`, `span`, `line`, `column`), a family-specific payload,
-and a shared `ResolutionOutcome` when the fact has a resolution status. The
-projection reuses the existing index, storage, semantic fact, call, and binding
-APIs; it does not recompute facts or walk the AST.
+and a shared `ResolutionOutcome` when the fact has a resolution status.
+`FactRow.to_json(fields=...)` projects optional family fields while always
+keeping common identity fields. The projection reuses the existing index,
+storage, semantic fact, call, and binding APIs; it does not recompute facts or
+walk the AST. It resolves the unit catalog from `programs_by_unit()` without
+constructing definitions, and unit-scoped queries keep index work confined to
+the selected unit and its dependency closure.
 
 `storage-inventory` includes expanded instances, unique storage locations,
 unresolved facts, aliases, modifiers, paths, and expansion limits. The query
@@ -1315,21 +1353,45 @@ queries. Every family propagates `budget_exhausted` when a supplied budget
 truncated its underlying storage expansion.
 
 Unit selection uses the loaded unit key or name and rejects an unknown unit.
-Module and instance selectors parse slash or dot separated paths with quoted
-segments and match path prefixes. Name matching uses the language fold.
-`unresolved_only` keeps rows whose outcome is unresolved, ambiguous, or
-unproven. Unknown units, instances, formals, families, or invalid selector
-combinations raise `FactQueryError`; valid filters that match no rows return an
-empty successful result.
+Module selectors use the shared canonical rules: slash and dot separators,
+quoted segments, normalized `TypeDef:` prefixes, full module path prefixes, and
+single module-type names. A selector matches declared module paths, instance
+paths, and enclosing module-type names where those paths belong to the row.
+Name matching uses the language fold. `unresolved_only` keeps rows whose
+outcome is unresolved, ambiguous, or unproven. Unknown units, instances,
+formals, families, or module selectors raise `FactQueryError`. A known module or
+module type whose exact path does not match any row of the requested family
+raises an explicit path-shape explanation when other rows were filtered, while
+a valid filter with no matching rows returns an empty successful result.
+
+`FactQueryResult` reports its projection state: `limit`, `limit_truncated`,
+`truncated`, `filter_matched`, `empty_reason` (`filter`, `budget`, or `None`),
+and `expansion_required`, along with `kind_counts()`, `outcome_counts()`, and
+`summary()`. Row limits stop generation as soon as enough rows are collected
+instead of materializing the full family first.
 
 ### Module contract summary
 
 `module_contract(project, *, unit, module_path=None, instance_path=None,
-formal=None, budget=None)` returns a `ModuleContract` for a module definition or
-concrete instance. Definition selection uses `ModuleTree` paths, including
-`TypeDef:<name>` segments and scope paths; instance selection uses the expanded
-instance path. Unknown subjects raise `ContractQueryError`; invalid selector
-combinations raise `ContractOptionError`.
+formal=None, budget=None, unresolved_limit=None, unresolved_all=False,
+show_unresolved=False, unresolved_group_by="reason", summary=False)` returns a
+`ModuleContract` for a module definition or concrete instance. Definition
+selection uses canonical module paths, including slash or dot separators,
+quoted segments, normalized `TypeDef:<name>` segments, scope paths, and
+module-type or definition names; instance selection uses the concrete expanded
+instance path. Selectors and formals are validated before storage expansion
+runs. Unknown subjects raise `ContractQueryError`; invalid selector combinations
+raise `ContractOptionError`.
+
+Storage expansion is scoped to the selected subject through
+`StorageExpansionScope`. A module-type definition expands from its matching
+instances with a relative path free of synthetic `TypeDef:` segments, and a
+definition nested in a module type scopes through its nearest enclosing module
+type; a concrete instance expands its own subtree. An empty
+`StorageExpansionScope()` behaves like no scope and treats the whole target unit
+as the subject. Ancestor paths expand as non-budgeted support context, depth is
+measured from the subject, and `budget_exhausted` reports only subject-scoped
+exhaustion.
 
 Formal rows carry datatype, direction derived from body access evidence,
 initializer/default presence, const/state/modifiers, declaration span, record
@@ -1343,24 +1405,48 @@ point back to caller declarations. Unresolved storage facts scoped to the
 subject and every expansion-limit fact are included, with `budget_exhausted`
 always reported.
 
+Unresolved detail rows default to `DEFAULT_UNRESOLVED_LIMIT` (10). The result
+always carries `unresolved_total`, `unresolved_truncated`, `unresolved_summary`
+grouped by reason, and a `ContractSummary` with `outcomes` counted by kind and
+reason, `unresolved_by_reason`, `unresolved_total`, `unresolved_shown`,
+`unresolved_truncated`, and `budget_exhausted`. `unresolved_limit` and
+`unresolved_all` control the shown detail rows, and `summary=True` drops
+detailed formals, variables, mappings, children, and unresolved rows unless
+`show_unresolved=True` or the unresolved limit options keep them.
+
 ### Project-aware query and structural search
 
 `ProjectIndex` also backs explicit project queries in the CLI for definitions,
 references, calls, accesses, instances, and mappings. Rows preserve ownership,
 source location, module and instance paths, and shared outcomes instead of raw
-unresolved status fields.
+unresolved status fields. `ProjectQueryRequest` validates one request,
+`parse_query_requests` parses newline-delimited JSON batch requests, and
+`ProjectQuerySession` holds one loaded project and its resolved index across
+queries. `ProjectQuerySession.query(request)` returns projected rows,
+`execute(request)` returns a `ProjectQueryOutcome` with rows or a captured
+`ProjectQueryError`, and `execute_many(requests)` runs a batch in order on the
+same loaded project and index. The CLI `query --queries-file` batch mode uses
+the session so one project load serves every request. Unknown units, malformed
+requests, and unmatched module selectors are explicit query errors.
 
 `parse_structural_pattern(text)` accepts a deterministic JSON pattern with a
 public `node` name and optional `fields` constraints. Exact JSON scalars, nested
 node patterns, `{"length": N}`, and `{"items": [...]}` are supported. Duplicate
 keys, unknown nodes or fields, bare arrays, wildcard, regex, or approximate
 constructs, non-finite numbers, and nesting deeper than 32 levels raise
-`PatternSyntaxError`. `search_structural(project, pattern, *, unit=None,
-module=None, name=None, limit=None)` walks loaded ASTs through the public walker
+`PatternSyntaxError`. `structural_node_catalog()` lists every supported node kind
+and field name. `search_structural(project, pattern, *, unit=None, module=None,
+name=None, limit=None, resolve=True)` walks loaded ASTs through the public walker
 and returns `StructuralMatch` values with ownership, source location, module and
 structural paths, span, node and pattern evidence, and shared resolution
-outcomes for reference, call, and instance facts. Search never matches
-formatted text; a valid pattern with no matches returns an empty success.
+outcomes for reference, call, and instance facts. Search builds the resolved
+project index only when a matched pattern kind needs resolution evidence, and
+`resolve=False` skips resolution facts entirely, so non-resolving structural
+searches do not expand the index. Module selectors use the shared canonical
+rules, filter on the walked candidate module path even when resolved output
+reports a resolved module path, and reject unmatched selectors explicitly.
+Search never matches formatted text; a valid pattern with no matches returns an
+empty success.
 
 ## Caches
 
@@ -1794,10 +1880,17 @@ re-parsing the body.
 - The lookup cache skips repeated ordered scans for a stable layout.
 - The AST cache skips re-parsing an unchanged file, and a source is hashed only
   when an enabled cache can store the result.
+- Declaration type-reference binding is deferred per unit during assembly. A
+  load that never reads a unit's `diagnostics` skips that binding work, and the
+  first read computes and caches the same ordered diagnostics tuple.
 - Dependency closures are computed once per distinct dependency set, and an
   acyclic module-type graph is cleared by one global search instead of one
   search per unit.
-- The symbol index collects definitions and usages in one AST walk.
+- The symbol index collects definitions and usages in one AST walk, and
+  unit-scoped index queries build only the selected unit and its dependency
+  contexts. Lightweight unit catalogs and declaration-only key collection avoid
+  building resolved families or full scopes for storage-expansion dependencies
+  that only supply datatypes or module-type declarations.
 - `INVOKED` scope skips additional validation of a library's unused module
   types, while still checking their type bindings.
 - Companion resolution lists each directory once per load and indexes it by
@@ -1877,6 +1970,11 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | `tests/project/test_load_many.py` | Partial-success multi-target loading and shared closures |
 | `tests/project/test_shallow_load.py` | Shallow single-target resolution, frontier unresolved facts, and partial invariants |
 | `tests/project/test_index.py` | Definitions and usages across a loaded project |
+| `tests/project/test_index_unit_laziness.py` | Unit-scoped lazy index families and lightweight unit catalog |
+| `tests/project/test_module_selectors.py` | Canonical module path and module-type selector rules |
+| `tests/project/test_query_session.py` | Reusable project query session, batch requests, and selector errors |
+| `tests/project/test_deferred_binding.py` | Deferred per-unit type-reference binding and diagnostics order |
+| `tests/project/test_shallow_type_binding.py` | Partial-visibility record shape handling in shallow loads |
 | `tests/project/test_project_layer_branches.py` | Defensive project-layer branch paths |
 | `tests/project/test_project_layer.py` | `SattLineProject` views and graph |
 | `tests/project/test_cache_info.py` | Cache configuration and hit/miss diagnostics |

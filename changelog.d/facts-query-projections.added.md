@@ -1,0 +1,1 @@
+- **Fact query projections and batch project queries.** Add `--fields` and `--summary` to `facts`, additive truncation and empty-reason metadata on fact query results, early row limits, a lightweight unit catalog, and `ProjectQuerySession` with `query --queries-file` JSONL batch execution on one loaded project.

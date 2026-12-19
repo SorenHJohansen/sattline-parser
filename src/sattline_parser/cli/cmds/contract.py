@@ -23,6 +23,7 @@ from ._common import (
     SubparserRegistry,
     add_output_flags,
     emit_findings,
+    non_negative_int,
     positive_int,
     project_load_failure_finding,
 )
@@ -89,12 +90,42 @@ def register(subparsers: SubparserRegistry) -> None:
         metavar="N",
         help="override the storage expansion code block limit",
     )
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="emit only counts by outcome, unresolved reason, and budget state",
+    )
+    parser.add_argument(
+        "--show-unresolved",
+        action="store_true",
+        help="include unresolved detail rows, also when --summary is given",
+    )
+    parser.add_argument(
+        "--unresolved-limit",
+        type=non_negative_int,
+        metavar="N",
+        help="show at most N unresolved detail rows (default: 10; 0 shows none)",
+    )
+    parser.add_argument(
+        "--unresolved-all",
+        action="store_true",
+        help="show every unresolved detail row",
+    )
+    parser.add_argument(
+        "--unresolved-group-by",
+        choices=("reason",),
+        default="reason",
+        metavar="DIM",
+        help="group unresolved summary counts by reason (default: reason)",
+    )
     parser.set_defaults(handler=run)
 
 
 def run(args: argparse.Namespace) -> int:
     if args.module is not None and args.instance is not None:
         raise CliError("--module and --instance cannot be combined")
+    if args.unresolved_all and args.unresolved_limit is not None:
+        raise CliError("--unresolved-all and --unresolved-limit cannot be combined")
     budget = _budget(args)
     try:
         project = load_project(args)
@@ -109,6 +140,11 @@ def run(args: argparse.Namespace) -> int:
             instance_path=args.instance,
             formal=args.formal,
             budget=budget,
+            unresolved_limit=args.unresolved_limit,
+            unresolved_all=args.unresolved_all,
+            show_unresolved=args.show_unresolved,
+            unresolved_group_by=args.unresolved_group_by,
+            summary=args.summary,
         )
     except ContractOptionError as exc:
         raise CliError(str(exc)) from exc
@@ -165,6 +201,17 @@ def _emit_failure(findings: Sequence[Finding], *, args: argparse.Namespace) -> N
         "children": [],
         "unresolved": [],
         "budget_exhausted": False,
+        "unresolved_summary": [],
+        "unresolved_total": 0,
+        "unresolved_truncated": False,
+        "summary": {
+            "outcomes": [],
+            "unresolved_by_reason": [],
+            "unresolved_total": 0,
+            "unresolved_shown": 0,
+            "unresolved_truncated": False,
+            "budget_exhausted": False,
+        },
     }
     if args.json or args.jsonl:
         write_document(payload, compact=bool(args.jsonl))

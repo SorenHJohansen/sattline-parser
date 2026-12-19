@@ -16,7 +16,7 @@ a definition from one unit or library cannot leak into another.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Collection, Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -47,7 +47,7 @@ __all__ = [
 type UnitDeclarations = tuple[tuple[DataType, ...], tuple[ModuleTypeDef, ...]]
 type VisibilityKey = tuple[tuple[int, ...], tuple[int, ...]]
 type CallbackKey = object
-type UnitContextKey = tuple[str | None, int, VisibilityKey, CallbackKey, CallbackKey]
+type UnitContextKey = tuple[str | None, int, VisibilityKey, CallbackKey, CallbackKey, bool]
 
 
 def _callback_key(callback: object) -> object:
@@ -168,6 +168,7 @@ class ValidationLoadContext:
         external_moduletype_defs: Sequence[ModuleTypeDef],
         owner_of: Callable[[DataType, bool], OwnerKey] | None,
         record_resolver: RecordResolver | None,
+        partial_unit_keys: Collection[str] = (),
     ) -> UnitValidationContext:
         """Construction data for one unit and its exact visible definitions."""
         local_datatypes, local_moduletypes = self.declarations_for(picture)
@@ -175,12 +176,14 @@ class ValidationLoadContext:
             tuple(id(datatype) for datatype in external_datatypes),
             tuple(id(moduletype) for moduletype in external_moduletype_defs),
         )
+        visibility_incomplete = unit_key is not None and unit_key in partial_unit_keys
         cache_key: UnitContextKey = (
             unit_key,
             id(picture),
             visibility_key,
             _callback_key(owner_of),
             _callback_key(record_resolver),
+            visibility_incomplete,
         )
         cached = self._unit_contexts.get(cache_key)
         if cached is not None:
@@ -193,6 +196,7 @@ class ValidationLoadContext:
             external_moduletype_defs=external_moduletype_defs,
             owner_of=owner_of,
             record_resolver=record_resolver,
+            visibility_incomplete=visibility_incomplete,
         )
         self._unit_contexts[cache_key] = built
         return built
@@ -207,6 +211,7 @@ class ValidationLoadContext:
         external_moduletype_defs: Sequence[ModuleTypeDef],
         owner_of: Callable[[DataType, bool], OwnerKey] | None,
         record_resolver: RecordResolver | None,
+        visibility_incomplete: bool = False,
     ) -> UnitValidationContext:
         records: dict[str, DataType] = dict(self._builtin_records)
         for datatype in external_datatypes:
@@ -247,6 +252,7 @@ class ValidationLoadContext:
                 owner_of=owner_of,
                 record_resolver=record_resolver,
                 record_def_builder=self.record_def_for,
+                visibility_incomplete=visibility_incomplete,
             ),
             scopes=ScopeBuilder(
                 picture,

@@ -52,6 +52,11 @@ def _text(value: object) -> str:
     return value
 
 
+def _int(value: object) -> int:
+    assert isinstance(value, int)
+    return value
+
+
 def _payload_rows(payload: JsonObject) -> list[JsonObject]:
     return [_obj(item) for item in _list(payload["rows"])]
 
@@ -558,3 +563,296 @@ def test_version_lists_facts_command_and_schema(capsys: pytest.CaptureFixture[st
     payload = _json_payload(capsys)
     assert "facts" in _list(payload["commands"])
     assert _obj(payload["schemas"])["facts"] == "sattline.v1.facts"
+
+
+def test_facts_fields_projection_keeps_common_identity_fields(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = _root(tmp_path)
+    assert (
+        main(
+            [
+                *_base_args(root),
+                "--family",
+                "storage-inventory",
+                "--name",
+                "Value",
+                "--fields",
+                "name, datatype, name",
+                "--json",
+            ]
+        )
+        == ExitCode.OK
+    )
+    payload = _json_payload(capsys)
+    assert payload["schema"] == "sattline.v1.facts"
+    row = _payload_rows(payload)[0]
+    assert set(row) == {
+        "family",
+        "kind",
+        "owner",
+        "program",
+        "library",
+        "source",
+        "file",
+        "span",
+        "line",
+        "column",
+        "outcome",
+        "name",
+        "datatype",
+    }
+    assert row["name"] == "Value"
+    assert "storage" not in row
+    assert "aliases" not in row
+
+    assert (
+        main(
+            [
+                *_base_args(root),
+                "--family",
+                "storage-inventory",
+                "--of",
+                "Main",
+                "--name",
+                "Value",
+                "--fields",
+                "name,datatype",
+                "--limit",
+                "1",
+            ]
+        )
+        == ExitCode.OK
+    )
+    out = capsys.readouterr().out
+    assert "name=Value" in out
+    assert "datatype=real" in out
+    assert "aliases=" not in out
+
+    assert main([*_base_args(root), "--family", "storage-inventory", "--fields", " , "]) == ExitCode.USAGE
+    assert "--fields requires at least one field name" in capsys.readouterr().err
+
+
+def test_facts_summary_counts_by_kind_and_outcome(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = _root(tmp_path)
+    assert main([*_base_args(root), "--family", "storage-inventory", "--of", "Main", "--json"]) == ExitCode.OK
+    full = _json_payload(capsys)
+    total = _int(full["count"])
+
+    assert (
+        main(
+            [
+                *_base_args(root),
+                "--family",
+                "storage-inventory",
+                "--of",
+                "Main",
+                "--summary",
+                "--json",
+            ]
+        )
+        == ExitCode.OK
+    )
+    payload = _json_payload(capsys)
+    assert payload["schema"] == "sattline.v1.facts"
+    assert payload["rows"] == []
+    assert payload["rows_omitted"] is True
+    assert payload["count"] == total
+    summary = _obj(payload["summary"])
+    assert summary["family"] == "storage-inventory"
+    assert summary["total"] == total
+    by_kind = _obj(summary["by_kind"])
+    by_outcome = _obj(summary["by_outcome"])
+    assert sum(_int(value) for value in by_kind.values()) == total
+    assert sum(_int(value) for value in by_outcome.values()) == total
+    assert "resolved" in by_outcome
+
+    assert (
+        main(
+            [
+                *_base_args(root),
+                "--family",
+                "storage-inventory",
+                "--of",
+                "Main",
+                "--summary",
+                "--jsonl",
+            ]
+        )
+        == ExitCode.OK
+    )
+    line = json.loads(capsys.readouterr().out)
+    assert line["rows"] == []
+    assert _int(_obj(line["summary"])["total"]) == total
+
+    assert (
+        main(
+            [
+                *_base_args(root),
+                "--family",
+                "storage-inventory",
+                "--of",
+                "Main",
+                "--summary",
+            ]
+        )
+        == ExitCode.OK
+    )
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == f"storage-inventory: {total}"
+    assert any(line.startswith("  kind ") for line in out)
+    assert any(line.startswith("  outcome ") for line in out)
+
+    assert (
+        main(
+            [
+                *_base_args(root),
+                "--family",
+                "storage-inventory",
+                "--name",
+                "NoSuchName",
+                "--summary",
+                "--json",
+            ]
+        )
+        == ExitCode.OK
+    )
+    empty = _json_payload(capsys)
+    assert _int(empty["count"]) == 0
+    assert _int(_obj(empty["summary"])["total"]) == 0
+
+
+def test_facts_limit_filter_and_budget_metadata_clarity(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = _root(tmp_path)
+    assert main([*_base_args(root), "--family", "storage-inventory", "--of", "Main", "--json"]) == ExitCode.OK
+    full = _json_payload(capsys)
+    total = _int(full["count"])
+
+    assert (
+        main(
+            [
+                *_base_args(root),
+                "--family",
+                "storage-inventory",
+                "--of",
+                "Main",
+                "--limit",
+                "1",
+                "--json",
+            ]
+        )
+        == ExitCode.OK
+    )
+    limited = _json_payload(capsys)
+    assert limited["count"] == 1
+    assert limited["limit"] == 1
+    assert limited["limit_truncated"] is True
+    assert limited["truncated"] is True
+    assert limited["filter_matched"] is True
+    assert limited["empty_reason"] is None
+    assert limited["expansion_required"] is True
+
+    assert (
+        main(
+            [
+                *_base_args(root),
+                "--family",
+                "storage-inventory",
+                "--of",
+                "Main",
+                "--limit",
+                str(total),
+                "--json",
+            ]
+        )
+        == ExitCode.OK
+    )
+    exact = _json_payload(capsys)
+    assert exact["count"] == total
+    assert exact["limit_truncated"] is False
+    assert exact["truncated"] is False
+
+    assert (
+        main(
+            [
+                *_base_args(root),
+                "--family",
+                "storage-inventory",
+                "--name",
+                "NoSuchName",
+                "--json",
+            ]
+        )
+        == ExitCode.OK
+    )
+    filtered = _json_payload(capsys)
+    assert filtered["count"] == 0
+    assert filtered["filter_matched"] is False
+    assert filtered["empty_reason"] == "filter"
+    assert filtered["truncated"] is False
+    assert filtered["limit_truncated"] is False
+
+
+def test_facts_module_type_selectors_and_unmatched_errors(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = _root(tmp_path)
+    for selector in ("Reader", "Main/TypeDef:Reader", "Main/First"):
+        assert (
+            main(
+                [
+                    *_base_args(root),
+                    "--family",
+                    "parameter-bindings",
+                    "--module",
+                    selector,
+                    "--json",
+                ]
+            )
+            == ExitCode.OK
+        )
+        payload = _json_payload(capsys)
+        rows = _payload_rows(payload)
+        assert rows, selector
+        assert all(row["moduletype_name"] == "Reader" for row in rows)
+
+    assert (
+        main(
+            [
+                *_base_args(root),
+                "--family",
+                "parameter-bindings",
+                "--module",
+                "Missing",
+                "--json",
+            ]
+        )
+        == ExitCode.FINDINGS
+    )
+    payload = _json_payload(capsys)
+    assert payload["ok"] is False
+    [finding] = _payload_findings(payload)
+    assert finding["rule"] == "PROJECT_QUERY_ERROR"
+    assert "not in the loaded graph" in _text(finding["message"])
+
+    assert (
+        main(
+            [
+                *_base_args(root),
+                "--family",
+                "call-arguments",
+                "--module",
+                "Main/TypeDef:RecA",
+                "--json",
+            ]
+        )
+        == ExitCode.FINDINGS
+    )
+    payload = _json_payload(capsys)
+    [finding] = _payload_findings(payload)
+    assert "matching module or instance path" in _text(finding["message"])

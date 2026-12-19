@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from sattline_parser import parse_source_text
 from sattline_parser._json_types import JsonValue, validate_json
+from sattline_parser.models.walk import unit_declarations
+from sattline_parser.module_selectors import ModuleSelector, parse_module_selector
 from sattline_parser.outcomes import (
     OutcomeKind,
     OutcomeReason,
@@ -21,6 +24,7 @@ from sattline_parser.project import (
     StorageBudget,
 )
 from sattline_parser.project.contracts import (
+    DEFAULT_UNRESOLVED_LIMIT,
     ContractAccessStatus,
     ContractChildInstance,
     ContractDirection,
@@ -32,12 +36,39 @@ from sattline_parser.project.contracts import (
     ModuleContract,
     _alias_paths,
     _bool_text,
+    _definition_expansion_scope,
+    _definition_unresolved_prefixes,
+    _enclosing_moduletype_node,
+    _find_module_node,
+    _instance_contract,
+    _instance_subject_for_node,
     _mapping_source_text,
+    _moduletype_target_node,
+    _path_has_prefix,
     _require_definition,
     _require_variable,
+    _resolve_instance_subject,
+    _resolve_unit,
+    _runtime_children,
+    _UnitInfo,
+    _unresolved_rows,
     module_contract,
 )
-from sattline_parser.project.storage import StorageIdentity, StorageLocation
+from sattline_parser.project.identity import UnitIdentity
+from sattline_parser.project.index import ProjectIndex
+from sattline_parser.project.introspection import ModuleNode, ModuleNodeKind, ModuleTree
+from sattline_parser.project.resolution import dependency_entries_from_programs, moduletype_resolver
+from sattline_parser.project.storage import (
+    StorageExpansion,
+    StorageExpansionScope,
+    StorageIdentity,
+    StorageInventory,
+    StorageLocation,
+    StorageUnitInput,
+    StorageUnresolvedFact,
+    StorageUnresolvedReason,
+    build_storage_expansion,
+)
 from sattline_parser.semantics import (
     MappingSourceKind,
     ScopeDeclaration,
@@ -46,6 +77,7 @@ from sattline_parser.semantics import (
     ScopePathResolution,
 )
 from sattline_parser.validation.mapping_storage import FieldPath
+from sattline_parser.validation.type_graph import TypeGraph
 
 from .._typing_support import invalid_value
 
@@ -206,6 +238,65 @@ ModuleCode
 ENDDEF (*BasePicture*);
 """
 
+_NESTED_MODULE_TYPE_SOURCE = """\
+"Syntax version 2.23, date: 2026-06-19-12:00:00.000 N"
+"Original file date: ---"
+"Program date: 2026-06-19-12:00:00.000, name: Main"
+
+BasePicture Invocation
+   ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0
+    ) : MODULEDEFINITION DateCode_ 1
+TYPEDEFINITIONS
+   Outer = MODULEDEFINITION DateCode_ 1
+   MODULEPARAMETERS
+      P: integer := 3;
+   LOCALVARIABLES
+      OL: integer := 0;
+   TYPEDEFINITIONS
+      Nested = MODULEDEFINITION DateCode_ 2
+      MODULEPARAMETERS
+         NP: integer;
+      LOCALVARIABLES
+         NV: integer := 0;
+         NestedGhost: NoSuchRecord;
+      SUBMODULES
+         InnerFrame Invocation ( 0.1 , 0.1 , 0.0 , 0.3 , 0.3 ) : MODULEDEFINITION DateCode_ 3 (Frame_Module)
+         LOCALVARIABLES
+            FL: integer := 0;
+            FrameGhost: NoSuchRecord;
+         ModuleDef
+         ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
+         ModuleCode
+         EQUATIONBLOCK InnerFrame COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :
+            FL = FL;
+         ENDDEF (*InnerFrame*);
+      ModuleDef
+      ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
+      ModuleCode
+      EQUATIONBLOCK Nested COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :
+         NV = NP;
+      ENDDEF (*Nested*);
+   SUBMODULES
+      NestInst Invocation ( 0.1 , 0.1 , 0.0 , 0.3 , 0.3 ) : Nested ( NP => P );
+   ModuleDef
+   ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
+   ModuleCode
+   EQUATIONBLOCK Outer COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :
+      OL = P;
+   ENDDEF (*Outer*);
+LOCALVARIABLES
+   Shared: integer State := 0;
+   Ghost: NoSuchRecord;
+SUBMODULES
+   OuterInst Invocation ( 0.0 , 0.0 , 0.0 , 0.5 , 0.5 ) : Outer ( P => Shared );
+ModuleDef
+ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
+ModuleCode
+   EQUATIONBLOCK Main COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :
+      Shared = Abs(Shared);
+ENDDEF (*BasePicture*);
+"""
+
 _DUPLICATE_SOURCE = """\
 "Syntax version 2.23, date: 2026-06-19-12:00:00.000 N"
 "Original file date: ---"
@@ -233,6 +324,68 @@ ENDDEF (*BasePicture*);
 """
 
 _FORBIDDEN_KEYS = {"severity", "rule", "finding", "verdict"}
+
+
+def _many_unresolved_source(count: int) -> str:
+    ghosts = "".join(f"   Ghost{i}: Missing{i} := 0;\n" for i in range(count))
+    return _MAIN_SOURCE.replace("SUBMODULES\n", ghosts + "SUBMODULES\n", 1)
+
+
+def _scoped_source(frames: int = 12) -> str:
+    huge = "".join(
+        (
+            f"   Huge{i} Invocation ( 0.0 , 0.0 , 0.0 , 0.5 , 0.5 ) : "
+            f"MODULEDEFINITION DateCode_ {i + 2} (Frame_Module)\n"
+            "   LOCALVARIABLES\n"
+            f"      HV{i}: integer := 0;\n"
+            "   ModuleDef\n"
+            "   ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+            f"   ENDDEF (*Huge{i}*);\n"
+        )
+        for i in range(frames)
+    )
+    return (
+        '"Syntax version 2.23, date: 2026-06-19-12:00:00.000 N"\n'
+        '"Original file date: ---"\n'
+        '"Program date: 2026-06-19-12:00:00.000, name: Main"\n\n'
+        "BasePicture Invocation\n"
+        "   ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0\n"
+        "    ) : MODULEDEFINITION DateCode_ 1\n"
+        "TYPEDEFINITIONS\n"
+        "   Child = MODULEDEFINITION DateCode_ 1\n"
+        "   MODULEPARAMETERS\n"
+        "      Param: integer;\n"
+        "   ModuleDef\n"
+        "   ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        "   ModuleCode\n"
+        "   EQUATIONBLOCK Child COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :\n"
+        "      Param = Param;\n"
+        "   ENDDEF (*Child*);\n"
+        "LOCALVARIABLES\n"
+        "   Shared: integer := 0;\n"
+        "SUBMODULES\n"
+        "   Single Invocation ( 0.0 , 0.0 , 0.0 , 0.5 , 0.5 ) : MODULEDEFINITION DateCode_ 30\n"
+        "   LOCALVARIABLES\n"
+        "      SingleValue: integer := 0;\n"
+        "   ModuleDef\n"
+        "   ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        "   ENDDEF (*Single*);\n"
+        f"{huge}"
+        "   Small Invocation ( 0.0 , 0.0 , 0.0 , 0.5 , 0.5 ) : "
+        "MODULEDEFINITION DateCode_ 20 (Frame_Module)\n"
+        "   LOCALVARIABLES\n"
+        "      SV: integer := 0;\n"
+        "   ModuleDef\n"
+        "   ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        "   ENDDEF (*Small*);\n"
+        "   First Invocation ( 0.0 , 0.0 , 0.0 , 0.5 , 0.5 ) : Child ( Param => Shared );\n"
+        "ModuleDef\n"
+        "ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        "ModuleCode\n"
+        "   EQUATIONBLOCK Main COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :\n"
+        "      Shared = Shared;\n"
+        "ENDDEF (*BasePicture*);\n"
+    )
 
 
 def _project(source: str = _MAIN_SOURCE) -> SattLineProject:
@@ -700,6 +853,50 @@ def test_nested_moduletype_fallback_filter_and_definition() -> None:
     assert _formal(local_type, "LP").direction is ContractDirection.UNPROVEN
 
 
+def test_definition_inside_nested_module_type_scopes_to_runtime_paths() -> None:
+    project = _project(_NESTED_MODULE_TYPE_SOURCE)
+    nested = module_contract(
+        project,
+        unit="Main",
+        module_path="Main/TypeDef:Outer/TypeDef:Nested",
+        unresolved_all=True,
+    )
+    assert nested.module_path == ("Main", "TypeDef:Outer", "TypeDef:Nested")
+    assert nested.scope_path == ("Nested",)
+    assert [item.name for item in nested.formals] == ["NP"]
+    assert [item.name for item in nested.variables] == ["NV", "NestedGhost"]
+    assert [child.name for child in nested.children] == ["InnerFrame"]
+    nested_unresolved = {(item.kind, item.path) for item in nested.unresolved}
+    assert ("field", ("Main", "OuterInst", "NestInst", "NestedGhost")) in nested_unresolved
+    assert ("field", ("Main", "OuterInst", "NestInst", "InnerFrame", "FrameGhost")) in nested_unresolved
+    assert all(item.path != ("Main", "Ghost") for item in nested.unresolved)
+
+    frame = module_contract(
+        project,
+        unit="Main",
+        module_path="Main/TypeDef:Outer/TypeDef:Nested/InnerFrame",
+        unresolved_all=True,
+    )
+    assert frame.scope_path == ("Nested", "InnerFrame")
+    assert [item.name for item in frame.variables] == ["FL", "FrameGhost"]
+    assert [(item.kind, item.path) for item in frame.unresolved] == [
+        ("field", ("Main", "OuterInst", "NestInst", "InnerFrame", "FrameGhost"))
+    ]
+    assert frame.budget_exhausted is False
+
+    info = _resolve_unit(project.index, "Main")
+    frame_node = next(
+        node for node in info.tree.nodes if node.kind is ModuleNodeKind.FRAME and node.name == "InnerFrame"
+    )
+    nested_node = next(
+        node for node in info.tree.nodes if node.kind is ModuleNodeKind.MODULE_TYPE and node.name == "Nested"
+    )
+    assert _definition_expansion_scope(info, frame_node) == StorageExpansionScope(
+        moduletype_key=nested_node.definition_key,
+        relative_path=("InnerFrame",),
+    )
+
+
 def test_duplicate_sibling_instance_without_scope_is_a_query_error() -> None:
     project = _project(_DUPLICATE_SOURCE)
     assert module_contract(project, unit="Main", instance_path="Main/FrameA").subject_name == "FrameA"
@@ -833,3 +1030,483 @@ def test_contract_module_source_is_lightweight_and_reuses_public_surfaces() -> N
     assert index.references_for("Main")
     assert any(access.role is AccessRole.MAPPING_TARGET for access in index.accesses_for("Main"))
     assert Path(__file__).exists()
+
+
+def test_definition_and_instance_scopes_isolate_budget_and_unresolved_rows() -> None:
+    project = _project(_scoped_source())
+    index = project.index
+    budget = StorageBudget(max_instances=1)
+
+    full = index.storage_expansion("Main", budget=budget)
+    assert full.budget_exhausted is True
+    pruned = index.storage_expansion("Main", scope=StorageExpansionScope(paths=(("Other",),)))
+    assert pruned.inventory.instances == ()
+    assert pruned.budget_exhausted is False
+
+    small_definition = module_contract(project, unit="Main", module_path="Main/Small", budget=budget)
+    assert small_definition.budget_exhausted is False
+    assert small_definition.unresolved == ()
+    assert "summary unresolved reason" not in small_definition.to_text()
+
+    small_instance = module_contract(project, unit="Main", instance_path="Main/Small", budget=budget)
+    assert small_instance.budget_exhausted is False
+    assert small_instance.unresolved == ()
+
+    single_definition = module_contract(project, unit="Main", module_path="Main/Single", budget=budget)
+    assert single_definition.budget_exhausted is False
+    assert single_definition.module_kind == "single_module"
+    single_instance = module_contract(project, unit="Main", instance_path="Main/Single", budget=budget)
+    assert single_instance.budget_exhausted is False
+    assert _variable(single_instance, "SingleValue").initializer == 0
+
+    first = module_contract(project, unit="Main", instance_path="Main/First", budget=budget)
+    assert first.budget_exhausted is False
+    assert first.to_json()["budget_exhausted"] is False
+
+    child_type_definition = module_contract(project, unit="Main", module_path="Child", budget=budget)
+    assert child_type_definition.budget_exhausted is False
+    assert child_type_definition.moduletype_name == "Child"
+
+    root_definition = module_contract(project, unit="Main", budget=budget)
+    assert root_definition.budget_exhausted is True
+    assert any(item.outcome.reason is OutcomeReason.BUDGET_LIMIT for item in root_definition.unresolved)
+    root_instance = module_contract(project, unit="Main", instance_path="Main", budget=budget)
+    assert root_instance.budget_exhausted is True
+    assert root_instance.children == ()
+
+    depth_contract = module_contract(project, unit="Main", budget=StorageBudget(max_depth=1))
+    assert depth_contract.budget_exhausted is True
+    assert any(item.kind == "depth" for item in depth_contract.unresolved)
+
+
+def test_selectors_and_formal_validated_before_storage_expansion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = _project()
+    calls: list[str] = []
+
+    def fail(*args: object, **kwargs: object) -> object:
+        calls.append("expanded")
+        raise AssertionError("storage expansion must not run")
+
+    monkeypatch.setattr(ProjectIndex, "storage_expansion", fail)
+    cases: tuple[tuple[Callable[[], ModuleContract], str], ...] = (
+        (
+            lambda: module_contract(project, unit="Main", module_path="Main/TypeDef:ChildType", formal="Missing"),
+            "not declared",
+        ),
+        (
+            lambda: module_contract(project, unit="Main", instance_path="Main/First", formal="Missing"),
+            "not declared",
+        ),
+        (
+            lambda: module_contract(project, unit="Main", instance_path="Main/Broken", formal="Param"),
+            "not declared",
+        ),
+        (lambda: module_contract(project, unit="Main", module_path="Main/Missing"), "not in the loaded project"),
+        (lambda: module_contract(project, unit="Main", instance_path="Main/Missing"), "not in the loaded project"),
+        (lambda: module_contract(project, unit="Main", instance_path="Wrong/First"), "not in the loaded project"),
+        (lambda: module_contract(project, unit="Main", module_path=""), "requires a path"),
+    )
+    for call, message in cases:
+        with pytest.raises((ContractQueryError, ContractOptionError), match=message):
+            call()
+    assert calls == []
+
+
+def test_module_type_name_selectors_and_unmatched_errors() -> None:
+    project = _project()
+    for selector in ("ChildType", "TypeDef:ChildType", "Main/ChildType", "Main/TypeDef:ChildType"):
+        contract = module_contract(project, unit="Main", module_path=selector)
+        assert contract.module_path == ("Main", "TypeDef:ChildType")
+        assert contract.moduletype_name == "ChildType"
+    with pytest.raises(ContractQueryError, match="not in the loaded project"):
+        module_contract(project, unit="Main", module_path="MissingType")
+
+
+def test_summary_outcomes_and_moduletype_nested_selectors() -> None:
+    project = _project(_NESTED_SOURCE)
+    instance = module_contract(project, unit="Main", instance_path="Main/OuterInst")
+    counts = {(item.kind, item.reason): item.count for item in instance.summary.outcomes}
+    assert counts[("resolved", "none")] >= 1
+    assert any(item.count > 0 for item in instance.summary.outcomes)
+    nested_definition = module_contract(project, unit="Main", module_path="Main/TypeDef:Outer/InnerFrame")
+    assert nested_definition.subject_kind is ContractSubjectKind.DEFINITION
+    assert nested_definition.module_path == ("Main", "TypeDef:Outer", "InnerFrame")
+
+
+def test_unresolved_summary_limits_and_full_detail() -> None:
+    project = _project(_many_unresolved_source(120))
+    contract = module_contract(project, unit="Main")
+    assert contract.unresolved_total > 100
+    assert len(contract.unresolved) == DEFAULT_UNRESOLVED_LIMIT
+    assert contract.unresolved_truncated is True
+    groups = {group.reason: group.count for group in contract.unresolved_summary}
+    assert groups["unknown_datatype"] >= 120
+    assert sum(groups.values()) == contract.unresolved_total
+    assert contract.summary.unresolved_total == contract.unresolved_total
+    assert contract.summary.unresolved_shown == len(contract.unresolved)
+    assert contract.summary.unresolved_truncated is True
+    assert contract.summary.budget_exhausted is False
+    assert contract.summary.unresolved_by_reason == contract.unresolved_summary
+    assert any(
+        item.kind == "unresolved" and item.reason == "unknown_datatype" and item.count >= 120
+        for item in contract.summary.outcomes
+    )
+    all_rows = module_contract(project, unit="Main", unresolved_all=True)
+    assert len(all_rows.unresolved) == all_rows.unresolved_total
+    assert all_rows.unresolved_truncated is False
+    assert all_rows.summary.unresolved_shown == all_rows.unresolved_total
+    assert len(str(contract.to_json())) < len(str(all_rows.to_json()))
+    assert "unresolved shown 10 of" in contract.to_text()
+
+    limited = module_contract(project, unit="Main", unresolved_limit=5)
+    assert len(limited.unresolved) == 5
+    assert limited.unresolved_total == contract.unresolved_total
+    assert limited.unresolved_summary == contract.unresolved_summary
+    assert limited.summary.unresolved_shown == 5
+    assert limited.summary.unresolved_truncated is True
+
+    only_summary_rows = module_contract(project, unit="Main", unresolved_limit=0)
+    assert only_summary_rows.unresolved == ()
+    assert only_summary_rows.summary.unresolved_shown == 0
+    assert only_summary_rows.to_text().count("unresolved shown 0 of") == 1
+
+
+def test_unresolved_summary_mode_and_option_errors() -> None:
+    project = _project(_many_unresolved_source(120))
+    contract = module_contract(project, unit="Main")
+    summary_only = module_contract(project, unit="Main", summary=True)
+    assert summary_only.formals == ()
+    assert summary_only.variables == ()
+    assert summary_only.mappings == ()
+    assert summary_only.children == ()
+    assert summary_only.unresolved == ()
+    assert summary_only.unresolved_summary == contract.unresolved_summary
+    assert summary_only.summary.outcomes == contract.summary.outcomes
+    assert summary_only.summary.unresolved_shown == 0
+    assert len(str(summary_only.to_json())) < 10_000
+
+    summary_shown = module_contract(project, unit="Main", summary=True, show_unresolved=True)
+    assert summary_shown.formals == ()
+    assert len(summary_shown.unresolved) == DEFAULT_UNRESOLVED_LIMIT
+    assert summary_shown.summary.unresolved_shown == DEFAULT_UNRESOLVED_LIMIT
+
+    summary_all = module_contract(project, unit="Main", summary=True, unresolved_all=True)
+    assert len(summary_all.unresolved) == summary_all.unresolved_total
+    assert summary_all.unresolved_truncated is False
+
+    with pytest.raises(ContractOptionError, match="0 or greater"):
+        module_contract(project, unit="Main", unresolved_limit=-1)
+    with pytest.raises(ContractOptionError, match="cannot be combined"):
+        module_contract(project, unit="Main", unresolved_all=True, unresolved_limit=1)
+    with pytest.raises(ContractOptionError, match="must be 'reason'"):
+        module_contract(project, unit="Main", unresolved_group_by="kind")
+
+
+def test_contract_selector_helper_branches(monkeypatch: pytest.MonkeyPatch) -> None:
+    project = _project()
+    inner = ModuleNode(
+        kind=ModuleNodeKind.MODULE_TYPE,
+        name="InnerType",
+        path=("Main", "TypeDef:Outer", "TypeDef:InnerType"),
+        owner="MAIN",
+        origin="Main.s",
+    )
+    root = ModuleNode(
+        kind=ModuleNodeKind.ROOT,
+        name="Main",
+        path=("Main",),
+        owner="MAIN",
+        origin="Main.s",
+    )
+    tree = ModuleTree(root=root, nodes=(root, inner))
+    assert _find_module_node(tree, parse_module_selector("InnerType")) is inner
+    assert _find_module_node(tree, parse_module_selector("Missing")) is None
+
+    dup_nodes = (
+        ModuleNode(kind=ModuleNodeKind.MODULE, name="FrameA", path=("Main", "FrameA"), owner="MAIN", origin="Main.s"),
+        ModuleNode(kind=ModuleNodeKind.MODULE, name="FrameA", path=("Main", "FrameA"), owner="MAIN", origin="Main.s"),
+        ModuleNode(
+            kind=ModuleNodeKind.MODULE, name="FrameA#2", path=("Main", "FrameA#2"), owner="MAIN", origin="Main.s"
+        ),
+    )
+    container = ModuleNode(
+        kind=ModuleNodeKind.ROOT,
+        name="Main",
+        path=("Main",),
+        owner="MAIN",
+        origin="Main.s",
+        children=dup_nodes,
+    )
+    labels = [label for label, _child in _runtime_children(container)]
+    assert labels == ["FRAMEA", "FRAMEA#3", "FRAMEA#2"]
+
+    index = project.index
+    assert _runtime_children(root) == ()
+    unit_info = _resolve_unit(index, "Main")
+    with pytest.raises(ContractQueryError, match="not in the loaded project"):
+        _resolve_instance_subject(index, unit_info, ModuleSelector(display="", parts=()))
+    subject = _resolve_instance_subject(index, unit_info, parse_module_selector("Main/Broken"))
+    assert subject.scope_owner is None
+
+    synthetic_moduletype = ModuleNode(
+        kind=ModuleNodeKind.MODULE_TYPE,
+        name="NoKey",
+        path=("Main", "TypeDef:NoKey"),
+        owner="MAIN",
+        origin="Main.s",
+    )
+    assert _definition_expansion_scope(unit_info, synthetic_moduletype) == StorageExpansionScope(
+        paths=(("Main", "TypeDef:NoKey"),)
+    )
+    synthetic_frame = ModuleNode(
+        kind=ModuleNodeKind.FRAME,
+        name="Inner",
+        path=("Main", "TypeDef:Missing", "Inner"),
+        owner="MAIN",
+        origin="Main.s",
+    )
+    assert _definition_expansion_scope(unit_info, synthetic_frame) == StorageExpansionScope(
+        paths=(("Main", "TypeDef:Missing", "Inner"),)
+    )
+    assert _path_has_prefix(("Main",), ("Main", "First")) is False
+
+    empty_expansion = StorageExpansion(
+        inventory=StorageInventory(instances=(), locations=(), unresolved=()),
+        calls=(),
+        assignments=(),
+    )
+    with pytest.raises(ContractQueryError, match="not in the loaded project"):
+        _instance_contract(index, unit_info, empty_expansion, parse_module_selector("Main/First"))
+
+    odd_node = ModuleNode(
+        kind=ModuleNodeKind.RECORD,
+        name="Rec",
+        path=("Main", "TypeDef:Rec"),
+        owner="MAIN",
+        origin="Main.s",
+    )
+    assert _instance_subject_for_node(index, odd_node).scope_owner is None
+    absent_target = ModuleNode(
+        kind=ModuleNodeKind.INSTANCE,
+        name="Broken",
+        path=("Main", "Broken"),
+        owner="MAIN",
+        origin="Main.s",
+        target_key="missing-key",
+    )
+    assert _moduletype_target_node(index, absent_target) is None
+
+    first_node = next(
+        node for node in unit_info.tree.nodes if node.name == "First" and node.kind is ModuleNodeKind.INSTANCE
+    )
+    assert first_node.target_key is not None
+    monkeypatch_target = ModuleNode(
+        kind=ModuleNodeKind.INSTANCE,
+        name="Orphan",
+        path=("Main", "Orphan"),
+        owner="MAIN",
+        origin="Main.s",
+        target_key=first_node.target_key,
+    )
+    synthetic_root = ModuleNode(
+        kind=ModuleNodeKind.ROOT,
+        name="Main",
+        path=("Main",),
+        owner="MAIN",
+        origin="Main.s",
+        children=(),
+    )
+    empty_tree = ModuleTree(root=synthetic_root, nodes=(synthetic_root,))
+
+    def empty_module_tree(_unit: str) -> ModuleTree:
+        return empty_tree
+
+    monkeypatch.setattr(index, "module_tree", empty_module_tree)
+    assert _moduletype_target_node(index, monkeypatch_target) is None
+
+    skipped_fact = StorageUnresolvedFact(
+        unit="MAIN",
+        program="Main",
+        path=("Other",),
+        kind="field",
+        reason=StorageUnresolvedReason.UNKNOWN_DATATYPE,
+        detail=None,
+    )
+    skipped_expansion = StorageExpansion(
+        inventory=StorageInventory(instances=(), locations=(), unresolved=(skipped_fact,)),
+        calls=(),
+        assignments=(),
+    )
+    assert _unresolved_rows(skipped_expansion, (("Main", "First"),)) == ()
+    assert _definition_unresolved_prefixes(unit_info, skipped_expansion, synthetic_frame) == (synthetic_frame.path,)
+    assert _definition_unresolved_prefixes(unit_info, skipped_expansion, synthetic_moduletype) == (
+        synthetic_moduletype.path,
+    )
+
+
+def test_module_selector_helpers_cover_frames_and_nested_enclosing_types() -> None:
+    root = ModuleNode(
+        kind=ModuleNodeKind.ROOT,
+        name="Main",
+        path=("Main",),
+        owner="MAIN",
+        origin="Main.s",
+    )
+    frame = ModuleNode(
+        kind=ModuleNodeKind.FRAME,
+        name="FrameOnly",
+        path=("Main", "Outer", "FrameOnly"),
+        owner="MAIN",
+        origin="Main.s",
+    )
+    frame_tree = ModuleTree(root=root, nodes=(root, frame))
+    assert _find_module_node(frame_tree, parse_module_selector("FrameOnly")) is frame
+    outer_type = ModuleNode(
+        kind=ModuleNodeKind.MODULE_TYPE,
+        name="Outer",
+        path=("Main", "TypeDef:Outer"),
+        owner="MAIN",
+        origin="Main.s",
+        definition_key="outer-key",
+    )
+    nested_type = ModuleNode(
+        kind=ModuleNodeKind.MODULE_TYPE,
+        name="Nested",
+        path=("Main", "TypeDef:Outer", "TypeDef:Nested"),
+        owner="MAIN",
+        origin="Main.s",
+        definition_key="nested-key",
+    )
+    sibling_type = ModuleNode(
+        kind=ModuleNodeKind.MODULE_TYPE,
+        name="Sibling",
+        path=("Main", "TypeDef:Sibling"),
+        owner="MAIN",
+        origin="Main.s",
+        definition_key="sibling-key",
+    )
+    nested_frame = ModuleNode(
+        kind=ModuleNodeKind.FRAME,
+        name="InnerFrame",
+        path=("Main", "TypeDef:Outer", "TypeDef:Nested", "InnerFrame"),
+        owner="MAIN",
+        origin="Main.s",
+    )
+    nested_info = _UnitInfo(
+        unit_key="MAIN",
+        program="Main",
+        library=None,
+        source="main.s",
+        file="Main.s",
+        tree=ModuleTree(root=root, nodes=(root, outer_type, nested_type, nested_type, sibling_type, nested_frame)),
+    )
+    enclosing = _enclosing_moduletype_node(nested_info, nested_frame)
+    assert enclosing == (nested_type, ("InnerFrame",))
+
+
+def test_formal_prevalidation_handles_missing_lexical_scopes(monkeypatch: pytest.MonkeyPatch) -> None:
+    project = _project()
+    original = ScopeGraph.scope_at
+
+    def missing(target: tuple[str, ...]) -> None:
+        def patched(self: ScopeGraph, path: tuple[str, ...] | str) -> ScopePathResolution:
+            segments = (path,) if isinstance(path, str) else tuple(path)
+            if segments == target:
+                outcome = ResolutionOutcome(kind=OutcomeKind.UNRESOLVED, reason=OutcomeReason.SCOPE_MISSING)
+                return ScopePathResolution(outcome=outcome)
+            return original(self, path)
+
+        monkeypatch.setattr(ScopeGraph, "scope_at", patched)
+
+    missing(("ChildType",))
+    with pytest.raises(ContractQueryError, match="has no lexical scope"):
+        module_contract(project, unit="Main", module_path="Main/TypeDef:ChildType", formal="Param")
+    with pytest.raises(ContractQueryError, match="not declared"):
+        module_contract(project, unit="Main", instance_path="Main/First", formal="Param")
+
+
+def test_subject_depth_is_relative_and_support_budget_is_ignored() -> None:
+    source = _MAIN_SOURCE.replace(
+        "   RecA = RECORD DateCode_ 1\n      Value: real OpSave;\n   ENDDEF (*RecA*);",
+        "   Leaf = RECORD DateCode_ 1\n      F: integer;\n   ENDDEF (*Leaf*);\n"
+        "   Mid = RECORD DateCode_ 2\n      Inner: Leaf;\n   ENDDEF (*Mid*);",
+    )
+    source = source.replace("   Holder: RecA;", "   Deep: Mid;").replace("   Ghost: NoSuchRecord;\n", "")
+    project = _project(source)
+    budget = StorageBudget(max_depth=1)
+    contract = module_contract(project, unit="Main", instance_path="Main/First", budget=budget)
+    assert contract.budget_exhausted is False
+    assert contract.unresolved == ()
+    root_contract = module_contract(project, unit="Main", budget=budget)
+    assert root_contract.budget_exhausted is True
+    assert any(item.kind == "depth" for item in root_contract.unresolved)
+
+
+def test_scoped_storage_expansion_without_definition_key_map() -> None:
+    project = _project()
+    program = project.get("Main")
+    records, _moduletypes = unit_declarations(program.code)
+    unit = StorageUnitInput(
+        mapping_key="main",
+        unit_key=UnitIdentity.of("Main").key,
+        program=program,
+        type_graph=TypeGraph.from_datatypes(records),
+    )
+    programs = {"main": program}
+    entries = dependency_entries_from_programs(programs)
+    resolver = moduletype_resolver(
+        programs,
+        {key: tuple(owners) for key, owners in entries.items()},
+        dependency_entries=entries,
+    )
+    expansion = build_storage_expansion(
+        [unit],
+        moduletype_resolver=resolver,
+        definition_key_for_location=None,
+        definition_key_for_node=None,
+        targets=("main",),
+        scope=StorageExpansionScope(paths=(("Main", "First"),)),
+    )
+    assert any(instance.path == ("Main", "First") for instance in expansion.inventory.instances)
+    assert expansion.inventory.unresolved == ()
+
+
+def test_recursive_moduletype_is_skipped_in_unrelated_discovery_scope() -> None:
+    source = (
+        '"Syntax version 2.23, date: 2026-06-19-12:00:00.000 N"\n'
+        '"Original file date: ---"\n'
+        '"Program date: 2026-06-19-12:00:00.000, name: Main"\n\n'
+        "BasePicture Invocation\n"
+        "   ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0\n"
+        "    ) : MODULEDEFINITION DateCode_ 1\n"
+        "TYPEDEFINITIONS\n"
+        "   Loop = MODULEDEFINITION DateCode_ 1\n"
+        "   SUBMODULES\n"
+        "      Inner Invocation ( 0.0 , 0.0 , 0.0 , 0.5 , 0.5 ) : Loop;\n"
+        "   ModuleDef\n"
+        "   ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        "   ENDDEF (*Loop*);\n"
+        "   Target = MODULEDEFINITION DateCode_ 2\n"
+        "   LOCALVARIABLES\n"
+        "      TV: integer := 0;\n"
+        "   ModuleDef\n"
+        "   ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        "   ENDDEF (*Target*);\n"
+        "LOCALVARIABLES\n"
+        "   RootVar: integer := 0;\n"
+        "SUBMODULES\n"
+        "   A Invocation ( 0.0 , 0.0 , 0.0 , 0.5 , 0.5 ) : Loop;\n"
+        "   T Invocation ( 0.0 , 0.0 , 0.0 , 0.5 , 0.5 ) : Target;\n"
+        "ModuleDef\n"
+        "ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+        "ENDDEF (*BasePicture*);\n"
+    )
+    project = _project(source)
+    target_contract = module_contract(project, unit="Main", module_path="Target")
+    assert target_contract.moduletype_name == "Target"
+    assert target_contract.budget_exhausted is False
+    assert target_contract.unresolved == ()
+    loop_contract = module_contract(project, unit="Main", module_path="Loop")
+    assert any(item.outcome.reason is OutcomeReason.MODULE_TYPE_CYCLE for item in loop_contract.unresolved)

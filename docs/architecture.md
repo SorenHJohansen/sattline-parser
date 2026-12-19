@@ -48,6 +48,7 @@ flowchart TB
         PREPROCESS["preprocessing/"]
         SOURCE_DOC["source_document.py"]
         NAMES["names.py"]
+        MODULE_SELECTORS["module_selectors.py"]
         JSON_TYPES["_json_types.py"]
         LARK_ERRORS["_lark_errors.py"]
         CACHE_SECURITY["_cache_security.py"]
@@ -84,6 +85,7 @@ flowchart TB
     REVIEW --> MODELS
     REVIEW --> PREPROCESS
     REVIEW --> NAMES
+    REVIEW --> MODULE_SELECTORS
     DIFF --> MODELS
     ASTSURF --> MODELS
     TYPEFACTS --> MODELS
@@ -105,6 +107,7 @@ flowchart TB
     PROJECT --> PREPROCESS
     PROJECT --> ERRORS
     PROJECT --> NAMES
+    PROJECT --> MODULE_SELECTORS
     PROJECT --> JSON_TYPES
     PROJECT --> LARK_ERRORS
     PROJECT --> OUTCOMES
@@ -172,8 +175,13 @@ The important import-direction rules:
   Expression typing that needs a validation scope stays in the validation
   layer, not in the public module.
 - `review.py` builds compact source-preserving review rows over `source_io`,
-  `models`, and `preprocessing`. It imports neither `project` nor the
-  formatter, and slices the exact text whose coordinates the parser used.
+  `models`, `preprocessing`, and `module_selectors`. It imports neither
+  `project` nor the formatter, and slices the exact text whose coordinates the
+  parser used. `module_selectors.py` is the pure shared selector value type and
+  matching rule used by review, project contracts, facts, search, and queries;
+  it imports only `names.py` and the standard library. The project-layer wrapper
+  `project/module_selectors.py` adds known-path helpers that need
+  `ProjectIndex` without placing that dependency under review.
 - `outcomes.py` is the pure layer-2 shared result model. It imports only the
   standard library and `models.ast_model.SourceSpan`, never validation or
   project. Validation and project adapt their internal status families to it
@@ -224,6 +232,7 @@ The important import-direction rules:
 | `src/sattline_parser/_json_types.py` | Recursive JSON value types and runtime validation helpers | You decode catalogue, cache, or CLI JSON |
 | `src/sattline_parser/errors.py` | Parse-error sentences, structured details, logging | You change diagnostics |
 | `src/sattline_parser/names.py` | CP1252 identifier folding | You compare identifiers |
+| `src/sattline_parser/module_selectors.py` | Canonical slash/dot module path and module-type selector value type, parsing, known-path classification, and instance type-name tracking | You change module selector matching |
 | `src/sattline_parser/grammar/` | Lark grammar, constants, keyword casing, custom lexer | You change the language |
 | `src/sattline_parser/preprocessing/` | Coded stream decoding, compressed markers, IDE layout | You change source decoding |
 | `src/sattline_parser/models/` | AST dataclasses and expression nodes | You change the tree |
@@ -272,7 +281,9 @@ The important import-direction rules:
 | `src/sattline_parser/project/outcome_adapters.py` | Exhaustive project-side adapters from selection, storage, instantiation, journal, and event states into shared outcomes | You map a project fact or status |
 | `src/sattline_parser/project/ownership.py` | Shared program file, library, and source ownership convention for rows and facts | You change how project rows name source ownership |
 | `src/sattline_parser/project/validation_rows.py` | Validation row ownership projection matching inspection row file, library, and source conventions | You change validation row output |
+| `src/sattline_parser/project/module_selectors.py` | Project known-path helpers and instance candidate paths over the shared selector core | You change selector validation or project selector paths |
 | `src/sattline_parser/project/facts.py` | Policy-free fact family query projection with shared outcomes and selectors | You add or change a fact query family |
+| `src/sattline_parser/project/query_session.py` | Reusable project query session, request validation, batch request parsing, and row projections | You change project query or batch request behavior |
 | `src/sattline_parser/project/contracts.py` | Per-module definition and instance contract summary over resolved project facts | You change contract summary fields or access evidence |
 | `src/sattline_parser/project/search.py` | Conservative structural pattern parser and AST search over loaded projects | You change structural pattern matching or refusals |
 | `src/sattline_parser/project/shallow.py` | Partial single-target project resolution value types and frontier facts | You change shallow result semantics |

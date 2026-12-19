@@ -318,7 +318,10 @@ def test_review_stdin_path_display_and_absolute_paths(
         encoding="plain",
         program="ReviewCli",
     )
-    assert rows[0]["kind"] == "module"
+    assert rows[0]["kind"] == "comment"
+    assert rows[0]["line"] == 4
+    assert rows[1]["kind"] == "module"
+    assert rows[1]["line"] == 5
 
     monkeypatch.setattr("sys.stdin", FakeStdin(_CLI_SOURCE.encode("cp1252")))
     assert main(["review", "-", "--stdin-name", "Piped.s", "--json", "--paths", "absolute"]) == ExitCode.OK
@@ -383,25 +386,205 @@ def test_review_module_and_limit_filters(tmp_path: Path, capsys: pytest.CaptureF
         program="ReviewCli",
     )
     assert rows
-    assert all(str(row["module_path"]).startswith("Child") for row in rows)
+    for row in rows:
+        if row["module_path"] is not None:
+            assert str(row["module_path"]).startswith("Child")
+        else:
+            assert row["kind"] == "module_instance"
+            detail = require_json_object(row["detail"])
+            assert detail["moduletype_name"] == "Child"
+    assert any(row["kind"] == "module_instance" and row["name"] == "Inst" for row in rows)
 
     assert main(["review", str(source), "--limit", "1", "--json"]) == ExitCode.OK
     payload = json.loads(capsys.readouterr().out)
     assert len(payload["rows"]) == 1
 
-    assert main(["review", str(source), "--module", "Absent", "--json"]) == ExitCode.OK
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["ok"] is True
-    assert payload["rows"] == []
+    assert main(["review", str(source), "--module", "Absent", "--json"]) == ExitCode.USAGE
+    unmatched = capsys.readouterr()
+    assert unmatched.out == ""
+    assert "module selector 'Absent' matched no rows" in unmatched.err
 
-    assert main(["review", str(source), "--module", "Absent"]) == ExitCode.OK
-    assert capsys.readouterr().out == ""
+    assert main(["review", str(source), "--module", ""]) == ExitCode.USAGE
+    assert "module selector requires a path" in capsys.readouterr().err
 
     assert main(["review", str(source), "--limit", "0"]) == ExitCode.USAGE
     assert "must be 1 or greater" in capsys.readouterr().err
 
     assert main(["review", str(source), "--limit", "many"]) == ExitCode.USAGE
     assert "expected an integer" in capsys.readouterr().err
+
+
+def test_review_module_type_name_and_prefix_selectors_agree(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    source = write_source(tmp_path, "Review.s", _CLI_SOURCE)
+
+    assert main(["review", str(source), "--module", "Deep", "--json"]) == ExitCode.OK
+    by_name = json.loads(capsys.readouterr().out)
+    rows = _assert_document(
+        by_name,
+        text=_CLI_SOURCE,
+        file=str(source),
+        encoding="plain",
+        program="ReviewCli",
+    )
+    assert rows
+    assert all(row["module_path"] == "Child/Deep" for row in rows)
+
+    assert main(["review", str(source), "--module", "Child/Deep", "--json"]) == ExitCode.OK
+    by_prefix = json.loads(capsys.readouterr().out)
+    assert by_prefix["rows"] == by_name["rows"]
+
+    assert main(["review", str(source), "--module", "child/deep", "--json"]) == ExitCode.OK
+    folded = json.loads(capsys.readouterr().out)
+    assert folded["rows"] == by_name["rows"]
+
+
+def test_review_cli_module_selector_keeps_quoted_module_name_with_slash(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source_text = _CLI_SOURCE.replace("   Child = MODULEDEFINITION", "   'Child/One' = MODULEDEFINITION")
+    source = write_source(tmp_path, "Review.s", source_text)
+
+    assert main(["review", str(source), "--module", "'Child/One'", "--json"]) == ExitCode.OK
+    payload = json.loads(capsys.readouterr().out)
+    rows = _assert_document(
+        payload,
+        text=source_text,
+        file=str(source),
+        encoding="plain",
+        program="ReviewCli",
+    )
+    assert rows
+    assert {str(row["module_path"]) for row in rows} == {"'Child/One'", "'Child/One'/Deep"}
+
+    assert main(["review", str(source), "--module", "'Child/One'/Deep", "--json"]) == ExitCode.OK
+    nested = json.loads(capsys.readouterr().out)
+    assert nested["rows"]
+    assert all(row["module_path"] == "'Child/One'/Deep" for row in nested["rows"])
+
+
+def test_review_cli_kind_no_comments_no_literals_and_outline_filters(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = write_source(tmp_path, "Review.s", _CLI_SOURCE)
+
+    assert main(["review", str(source), "--kind", "modules,equations", "--json"]) == ExitCode.OK
+    combined = json.loads(capsys.readouterr().out)
+    combined_rows = _assert_document(
+        combined,
+        text=_CLI_SOURCE,
+        file=str(source),
+        encoding="plain",
+        program="ReviewCli",
+    )
+    assert {require_json_string(row["kind"]) for row in combined_rows} == {"module", "equation"}
+
+    assert main(["review", str(source), "--kind", "equation", "--kind", "module", "--json"]) == ExitCode.OK
+    repeated = json.loads(capsys.readouterr().out)
+    assert repeated["rows"] == combined["rows"]
+
+    assert main(["review", str(source), "--kind", "literal", "--json"]) == ExitCode.OK
+    literal_rows = json.loads(capsys.readouterr().out)["rows"]
+    assert literal_rows
+    assert all(
+        row["kind"] == "expression" and row["detail"]["literal_type"] in {"IntLiteral", "FloatLiteral"}
+        for row in literal_rows
+    )
+
+    assert main(["review", str(source), "--no-comments", "--json"]) == ExitCode.OK
+    no_comments = json.loads(capsys.readouterr().out)["rows"]
+    assert no_comments
+    assert all(row["kind"] != "comment" for row in no_comments)
+
+    assert main(["review", str(source), "--no-literals", "--json"]) == ExitCode.OK
+    no_literals = json.loads(capsys.readouterr().out)["rows"]
+    assert no_literals
+    assert all(not (row["kind"] == "expression" and "literal_type" in (row["detail"] or {})) for row in no_literals)
+
+    assert main(["review", str(source), "--outline", "--json"]) == ExitCode.OK
+    outline = json.loads(capsys.readouterr().out)["rows"]
+    assert {row["kind"] for row in outline} == {"module", "equation", "sequence", "step", "transition"}
+
+    assert main(["review", str(source), "--outline", "--kind", "equations", "--json"]) == ExitCode.OK
+    outline_equations = json.loads(capsys.readouterr().out)["rows"]
+    assert {row["kind"] for row in outline_equations} == {"equation"}
+
+    assert main(["review", str(source), "--kind", "bogus"]) == ExitCode.USAGE
+    assert "unknown review kind 'bogus'" in capsys.readouterr().err
+
+    assert main(["review", str(source), "--kind", ""]) == ExitCode.USAGE
+    assert "kind filter requires a non-empty kind" in capsys.readouterr().err
+
+
+def test_review_cli_line_range_filters_and_validation(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    source = write_source(tmp_path, "Review.s", _CLI_SOURCE)
+
+    assert main(["review", str(source), "--lines", "4:4", "--json"]) == ExitCode.OK
+    payload = json.loads(capsys.readouterr().out)
+    rows = _assert_document(
+        payload,
+        text=_CLI_SOURCE,
+        file=str(source),
+        encoding="plain",
+        program="ReviewCli",
+    )
+    assert [(row["kind"], row["line"]) for row in rows] == [("comment", 4)]
+
+    assert main(["review", str(source), "--lines", "4:5", "--json"]) == ExitCode.OK
+    lines = [row["line"] for row in json.loads(capsys.readouterr().out)["rows"]]
+    assert lines == [4, 5]
+
+    for value, message in (
+        ("4", "expected START:END"),
+        ("1:2:3", "expected START:END"),
+        ("a:2", "expected integer START:END"),
+        ("0:2", "line numbers must be 1 or greater"),
+        ("1:0", "line numbers must be 1 or greater"),
+        ("5:2", "line range start 5 exceeds end 2"),
+    ):
+        assert main(["review", str(source), "--lines", value, "--json"]) == ExitCode.USAGE
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert message in captured.err
+
+
+def test_review_cli_json_jsonl_and_text_agree_with_filters(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    source = write_source(tmp_path, "Review.s", _CLI_SOURCE)
+    options = [
+        "--kind",
+        "modules,equations,steps,comments",
+        "--lines",
+        "1:100",
+        "--no-literals",
+    ]
+
+    assert main(["review", str(source), *options, "--json"]) == ExitCode.OK
+    document = json.loads(capsys.readouterr().out)
+    json_rows = _assert_document(
+        document,
+        text=_CLI_SOURCE,
+        file=str(source),
+        encoding="plain",
+        program="ReviewCli",
+    )
+
+    assert main(["review", str(source), *options, "--jsonl"]) == ExitCode.OK
+    streamed = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert streamed[-1] == {
+        "schema": "sattline.v1.review",
+        "summary": True,
+        "counts": {"error": 0},
+    }
+    assert streamed[:-1] == json_rows
+
+    assert main(["review", str(source), *options]) == ExitCode.OK
+    text_lines = capsys.readouterr().out.splitlines()
+    assert len(text_lines) == len(json_rows)
+    for text_line, row in zip(text_lines, json_rows, strict=True):
+        assert require_json_string(row["kind"]) in text_line
+        name = row["name"]
+        if name is not None:
+            assert require_json_string(name) in text_line
+        assert f"{row['line']}:{row['column']}" in text_line
 
 
 def test_review_is_registered_in_version(capsys: pytest.CaptureFixture[str]) -> None:

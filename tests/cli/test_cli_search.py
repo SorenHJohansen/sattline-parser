@@ -95,7 +95,7 @@ def test_search_json_document_schema_and_match_fields(
     assert payload["findings"] == []
     rows = _rows(payload)
     assert rows
-    assert payload["matches"] == payload["rows"]
+    assert "matches" not in payload
     assert payload["count"] == len(rows)
     for row in rows:
         assert row["owner"] == "MAIN"
@@ -162,7 +162,7 @@ def test_search_selectors_and_valid_empty_result(
     payload = _payload(capsys)
     assert payload["ok"] is True
     assert payload["rows"] == []
-    assert payload["matches"] == []
+    assert "matches" not in payload
     assert payload["count"] == 0
 
     assert search_main([*_base(root), "--module", "Main/TypeDef:Reader", "--json"]) == ExitCode.OK
@@ -195,7 +195,7 @@ def test_search_query_errors_are_project_query_findings(
     assert payload["schema"] == "sattline.v1.search"
     assert payload["ok"] is False
     assert payload["rows"] == []
-    assert payload["matches"] == []
+    assert "matches" not in payload
     assert payload["count"] == 0
     assert payload["pattern"] == {"node": "FuncCall", "fields": {"name": "Abs"}}
     [finding] = _findings(payload)
@@ -374,3 +374,191 @@ def test_search_cli_is_a_thin_wrapper() -> None:
         "SattLineProject.load",
     ):
         assert forbidden not in source
+
+
+def test_search_node_field_shorthand_matches_json_pattern(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], search_main: Callable[[list[str]], int]
+) -> None:
+    root = _root(tmp_path)
+    shorthand = [
+        str(root),
+        "--node",
+        "FuncCall",
+        "--field",
+        "name=Abs",
+        "--of",
+        "Main",
+        "--json",
+        "--no-cache",
+        "--workers",
+        "1",
+    ]
+    assert search_main(shorthand) == ExitCode.OK
+    handy = _payload(capsys)
+    assert handy["pattern"] == {"node": "FuncCall", "fields": {"name": "Abs"}}
+    assert _rows(handy)
+
+    assert search_main([*_base(root), "--of", "Main", "--json"]) == ExitCode.OK
+    explicit = _payload(capsys)
+    assert handy["pattern"] == explicit["pattern"]
+    assert handy["rows"] == explicit["rows"]
+
+    assert (
+        search_main(
+            [
+                str(root),
+                "--node",
+                "Variable",
+                "--field",
+                "name=Status",
+                "--field",
+                "init_value=0",
+                "--field",
+                "description=null",
+                "--json",
+                "--no-cache",
+                "--workers",
+                "1",
+            ]
+        )
+        == ExitCode.OK
+    )
+    assert _payload(capsys)["pattern"] == {
+        "node": "Variable",
+        "fields": {"name": "Status", "init_value": 0, "description": None},
+    }
+
+    assert (
+        search_main(
+            [
+                str(root),
+                "--node",
+                "Variable",
+                "--field",
+                "name=Monitored",
+                "--field",
+                "init_value=false",
+                "--json",
+                "--no-cache",
+                "--workers",
+                "1",
+            ]
+        )
+        == ExitCode.OK
+    )
+    assert _rows(_payload(capsys))
+
+    assert (
+        search_main(
+            [
+                str(root),
+                "--node",
+                "VarRef",
+                "--field",
+                "name=",
+                "--json",
+                "--no-cache",
+                "--workers",
+                "1",
+            ]
+        )
+        == ExitCode.OK
+    )
+    payload = _payload(capsys)
+    assert payload["pattern"] == {"node": "VarRef", "fields": {"name": ""}}
+    assert payload["rows"] == []
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (["--node", "NoSuchNode"], "unknown or unsupported node kind"),
+        (["--node", "VarRef", "--field", "bogus=1"], "unsupported field"),
+        (["--node", "VarRef", "--field", "name"], "expects NAME=VALUE"),
+        (["--node", "VarRef", "--field", "=X"], "expects NAME=VALUE"),
+        (["--node", "VarRef", "--field", "name=X", "--field", "name=Y"], "duplicate --field"),
+        (["--field", "name=X"], "--field requires --node"),
+        (["--node", "VarRef", "--field", "name=[1]"], "scalar value"),
+        (["--node", "VarRef", "--field", "name={bad"], "not valid JSON"),
+        (["--node", "Variable", "--field", "init_value=NaN"], "non-finite"),
+        (["--node", "VarRef", "--pattern", _PATTERN_ABS], "not allowed with argument"),
+    ],
+)
+def test_search_shorthand_usage_errors_precede_load(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    search_main: Callable[[list[str]], int],
+    extra: list[str],
+    message: str,
+) -> None:
+    missing_root = str(tmp_path / "Absent")
+    assert search_main([missing_root, *extra]) == ExitCode.USAGE
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert message in captured.err
+
+
+def test_search_list_nodes_prints_catalog_without_roots(
+    capsys: pytest.CaptureFixture[str], search_main: Callable[[list[str]], int]
+) -> None:
+    assert search_main(["--list-nodes"]) == ExitCode.OK
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines == sorted(lines)
+    assert any(line.startswith("FuncCall:") for line in lines)
+    func_call = next(line for line in lines if line.startswith("FuncCall:"))
+    assert "name" in func_call
+    assert "args" in func_call
+    assert any(line.startswith("VarRef:") for line in lines)
+
+
+def test_search_no_resolve_and_module_type_selector(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], search_main: Callable[[list[str]], int]
+) -> None:
+    root = _root(tmp_path)
+    assert search_main([*_base(root), "--no-resolve", "--of", "Main", "--json"]) == ExitCode.OK
+    payload = _payload(capsys)
+    rows = _rows(payload)
+    assert rows
+    for row in rows:
+        assert row["outcome"] is None
+        assert row["target"] is None
+        assert row["instance_path"] == []
+        assert _obj(row["evidence"])["resolution"] is None
+
+    assert search_main([*_base(root), "--module", "Reader", "--json"]) == ExitCode.OK
+    rows = _rows(_payload(capsys))
+    assert rows
+    assert all(row["module_path"] == ["Main", "TypeDef:Reader"] for row in rows)
+
+    assert search_main([*_base(root), "--module", "Missing", "--json"]) == ExitCode.FINDINGS
+    payload = _payload(capsys)
+    assert payload["ok"] is False
+    assert payload["rows"] == []
+    assert _findings(payload)[0]["rule"] == "PROJECT_QUERY_ERROR"
+    assert "not in the loaded graph" in _text(_findings(payload)[0]["message"])
+
+
+def test_search_instance_and_mapping_source_module_selector_with_and_without_resolve(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], search_main: Callable[[list[str]], int]
+) -> None:
+    root = _root(tmp_path)
+    instance_pattern = '{"node": "ModuleTypeInstance", "fields": {"moduletype_name": "Reader"}}'
+    source_pattern = '{"node": "VarRef", "fields": {"name": "A"}}'
+    for pattern in (instance_pattern, source_pattern):
+        assert search_main([*_base(root, pattern), "--module", "Main/First", "--of", "Main", "--json"]) == ExitCode.OK
+        payload = _payload(capsys)
+        rows = _rows(payload)
+        assert _int(payload["count"]) == 1
+        assert len(rows) == 1
+        assert rows[0]["module_path"] == ["Main"]
+
+        assert (
+            search_main([*_base(root, pattern), "--module", "Main/First", "--of", "Main", "--no-resolve", "--json"])
+            == ExitCode.OK
+        )
+        payload = _payload(capsys)
+        rows = _rows(payload)
+        assert _int(payload["count"]) == 1
+        assert len(rows) == 1
+        assert rows[0]["module_path"] == ["Main", "First"]
+        assert rows[0]["outcome"] is None
