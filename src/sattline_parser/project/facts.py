@@ -28,6 +28,11 @@ from sattline_parser.models.freeze import FrozenMapping
 from sattline_parser.names import fold_identifier
 from sattline_parser.outcomes import OutcomeKind, OutcomeReason, ResolutionOutcome
 
+from .graphics_connections import (
+    GraphicsConnectionEndpoint,
+    GraphicsConnectionFact,
+    build_graphics_connections,
+)
 from .index import ProjectIndex
 from .introspection import CallArgumentFact, ResolvedCall, SymbolKind
 from .outcome_adapters import (
@@ -92,6 +97,7 @@ FACT_FAMILIES: tuple[str, ...] = (
     "event-facts",
     "call-arguments",
     "parameter-bindings",
+    "graphics-connections",
 )
 
 _PATH_SEGMENT_RE = re.compile(r"\s*((?:TypeDef:)?'[^'\r\n]+'(?:#\d+)?|[^./\\]+)", re.IGNORECASE)
@@ -108,6 +114,7 @@ class FactFamily(StrEnum):
     EVENT_FACTS = "event-facts"
     CALL_ARGUMENTS = "call-arguments"
     PARAMETER_BINDINGS = "parameter-bindings"
+    GRAPHICS_CONNECTIONS = "graphics-connections"
 
 
 class FactQueryError(ValueError):
@@ -969,6 +976,86 @@ def _binding_rows(
     return rows
 
 
+def _endpoint_fields(endpoint: GraphicsConnectionEndpoint) -> dict[str, object]:
+    return {
+        "role": endpoint.role.value,
+        "point": None if endpoint.point is None else list(endpoint.point),
+        "node_name": endpoint.node_name,
+        "module_path": None if endpoint.module_path is None else list(endpoint.module_path),
+        "instance_path": None if endpoint.instance_path is None else list(endpoint.instance_path),
+        "target_kind": None if endpoint.target_kind is None else endpoint.target_kind.value,
+        "target_name": endpoint.target_name,
+        "definition_key": endpoint.definition_key,
+        "datatype": endpoint.datatype,
+        "textual_mapping_present": endpoint.textual_mapping_present,
+        "binding_supply": None if endpoint.binding_supply is None else endpoint.binding_supply.value,
+        "node_span": endpoint.node_span,
+    }
+
+
+def _graphics_connection_rows(
+    connections: Sequence[GraphicsConnectionFact],
+) -> list[FactRow]:
+    family = FactFamily.GRAPHICS_CONNECTIONS
+    rows: list[FactRow] = []
+    for connection in connections:
+        endpoints = connection.endpoints
+        target_names = [endpoint.target_name for endpoint in endpoints if endpoint.target_name is not None]
+        node_names = [endpoint.node_name for endpoint in endpoints if endpoint.node_name is not None]
+        endpoint_instance_paths = [
+            list(endpoint.instance_path) for endpoint in endpoints if endpoint.instance_path is not None
+        ]
+        endpoint_module_paths = [
+            list(endpoint.module_path) for endpoint in endpoints if endpoint.module_path is not None
+        ]
+        endpoint_names = target_names if target_names else node_names
+        graphical_only = any(
+            endpoint.binding_supply is not None and endpoint.binding_supply.value == "graphical-only"
+            for endpoint in endpoints
+        )
+        textual_mapping_present = any(endpoint.textual_mapping_present for endpoint in endpoints)
+        common = _Common(
+            owner=connection.owner,
+            program=connection.program,
+            library=connection.library,
+            source=connection.source,
+            file=connection.file,
+            span=connection.span,
+        )
+        fields: dict[str, object] = {
+            "name": endpoint_names[0] if endpoint_names else None,
+            "module_path": list(connection.module_path),
+            "instance_path": None if connection.instance_path is None else list(connection.instance_path),
+            "display_path": connection.display_path,
+            "wire_kind": "connection",
+            "connection_source": "source-graphics",
+            "polygon_type": list(connection.polygon_type),
+            "points": [list(point) for point in connection.points],
+            "endpoint_names": endpoint_names,
+            "endpoint_instance_paths": endpoint_instance_paths,
+            "endpoint_module_paths": endpoint_module_paths,
+            "endpoints": [_endpoint_fields(endpoint) for endpoint in endpoints],
+            "shape_status": connection.shape_status.value,
+            "shape_outcome": connection.shape_outcome,
+            "companion_source": connection.companion_source,
+            "companion_file": connection.companion_file,
+            "companion_record_shape": connection.companion_record_shape.value,
+            "graphical_only": graphical_only,
+            "textual_mapping_present": textual_mapping_present,
+            "supplied_by": "graphics",
+        }
+        rows.append(
+            _make_row(
+                family,
+                "connections",
+                common,
+                fields,
+                outcome=connection.outcome,
+            )
+        )
+    return rows
+
+
 def _row_module_paths(row: FactRow) -> tuple[tuple[str, ...], ...]:
     return _row_paths(row, include_module=True)
 
@@ -1006,10 +1093,14 @@ def _row_paths(row: FactRow, *, include_module: bool) -> tuple[tuple[str, ...], 
 
     if include_module:
         add(fields.get("module_path"))
+        items = _sequence_items(fields.get("endpoint_module_paths"))
+        if items is not None:
+            for item in items:
+                add(item)
     add(fields.get("instance_path"))
     add(fields.get("path"))
     add(fields.get("qualified_path"))
-    for key in ("alias_paths", "all_paths"):
+    for key in ("alias_paths", "all_paths", "endpoint_instance_paths"):
         items = _sequence_items(fields.get(key))
         if items is not None:
             for item in items:
@@ -1035,6 +1126,9 @@ def _row_name_candidates(row: FactRow) -> tuple[str, ...]:
         value = fields.get(key)
         if isinstance(value, str) and value:
             names.append(value)
+    endpoint_names = _string_items(fields.get("endpoint_names"))
+    if endpoint_names is not None:
+        names.extend(name for name in endpoint_names if name)
     return tuple(names)
 
 
@@ -1138,6 +1232,11 @@ def _rows_for_family(
         if instance_selector is not None:
             _validated_instance_filter(index, unit_key, budget, instance_selector, instance_display)
         return _binding_rows(bindings, catalog), _budget_exhausted(index, unit_key, budget), formal_folded
+    if family is FactFamily.GRAPHICS_CONNECTIONS:
+        if instance_selector is not None:
+            _validated_instance_filter(index, unit_key, budget, instance_selector, instance_display)
+        connections = build_graphics_connections(index, unit=unit_key, budget=budget)
+        return _graphics_connection_rows(connections), _budget_exhausted(index, unit_key, budget), None
     if instance_selector is not None:
         _validated_instance_filter(index, unit_key, budget, instance_selector, instance_display)
     facts = _semantic_facts(index, unit_key, budget)
@@ -1167,7 +1266,7 @@ def query_facts(
 ) -> FactQueryResult:
     """Query one policy-free project fact family.
 
-    ``family`` selects one of the six fact families. ``unit`` scopes the query
+    ``family`` selects one of the seven fact families. ``unit`` scopes the query
     to one loaded unit; an unknown unit raises :class:`FactQueryError`.
     ``module``, ``name``, ``instance``, ``formal`` and ``unresolved_only`` are
     optional filters. Unknown instance paths and formal names raise

@@ -1,0 +1,1 @@
+- **Graphical connection facts.** Add the `graphics-connections` project fact family, `query_graphics_connections`, and `build_graphics_connections` to project authoritative parsed source graphics wires with resolved, unresolved, ambiguous, or unproven endpoints and graphical-only binding supply. The graphics companion wire record shape stays explicitly unproven.
