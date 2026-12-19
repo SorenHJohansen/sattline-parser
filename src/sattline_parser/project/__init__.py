@@ -49,6 +49,7 @@ from .errors import (
     ProjectLoadError,
     StructuralProjectError,
 )
+from .facts import FACT_FAMILIES, FactFamily, FactQueryError, FactQueryResult, FactRow, query_facts
 from .formats import (
     ArtifactKind,
     body_mode,
@@ -293,6 +294,7 @@ __all__ = [
     "EVENT_TIME_FILTER_LIMIT_SECONDS",
     "EVENT_TIME_FILTER_PENDING_STATUS",
     "EVENT_TIME_FILTER_PENDING_STATUS_MEANING",
+    "FACT_FAMILIES",
     "FILE_AST_CACHE_VERSION",
     "GRAPHICS_SELECTOR_EDITOR_LIMIT",
     "JOURNAL_DICTIONARY_TAG",
@@ -365,6 +367,10 @@ __all__ = [
     "EventVariableRegistration",
     "EventVariableRole",
     "ExpandedModuleInstance",
+    "FactFamily",
+    "FactQueryError",
+    "FactQueryResult",
+    "FactRow",
     "FallbackPolicy",
     "FileASTCache",
     "FileLookupCache",
@@ -527,6 +533,7 @@ __all__ = [
     "parse_graphics_text",
     "parse_search_path",
     "preferred_extension",
+    "query_facts",
     "read_dependency_declarations",
     "read_dependency_names",
     "resolve_distribution_companion_path",

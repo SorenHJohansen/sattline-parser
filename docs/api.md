@@ -3,7 +3,8 @@
 The supported public surface is the names listed in
 `sattline_parser.__all__`, `sattline_parser.api.__all__`,
 `sattline_parser.ast.__all__`, `sattline_parser.outcomes.__all__`,
-`sattline_parser.review.__all__`, `sattline_parser.types.__all__`,
+`sattline_parser.semantics.__all__`, `sattline_parser.review.__all__`,
+`sattline_parser.types.__all__`,
 `sattline_parser.formatting.__all__`, `sattline_parser.serialization.__all__`,
 `sattline_parser.preprocessing.__all__`, `sattline_parser.validation.__all__`,
 `sattline_parser.project.__all__`, and `sattline_parser.builtins.__all__`, plus
@@ -26,6 +27,8 @@ flowchart LR
     FAÇADE --> VALID["validate_basepicture"]
     FACTS["sattline_parser.types<br/>scalar type facts"] --> VALIDATION["validation type facts"]
     OUTCOMES["sattline_parser.outcomes<br/>shared resolution outcomes"] --> ASTTYPES
+    SEMANTICS["sattline_parser.semantics<br/>record graph and leaf expansion"] --> OUTCOMES
+    SEMANTICS --> VALIDATION
     REVIEW["sattline_parser.review<br/>source-preserving review rows"] --> CORE
     REVIEW --> MODELS
     FORMAT["sattline_parser.formatting<br/>AST rendering and source"] --> MODELS
@@ -37,10 +40,11 @@ you want the parser pipeline in one import; the graphics and distribution entry
 points on the top-level package are lazy, so this import does not load
 `sattline_parser.project`. Use `sattline_parser.ast` when you
 need the model itself. Use `sattline_parser.types` for scalar type facts and
-literal inference, `sattline_parser.review` for the compact source-preserving
-review rows, `sattline_parser.outcomes` for shared policy-free resolution
-outcomes, `sattline_parser.formatting` to render expressions, statements,
-and whole files, and `sattline_parser.serialization` to turn the model into
+literal inference, `sattline_parser.semantics` for the shared outcome model,
+owner-aware record graph, and leaf expansion, `sattline_parser.review` for the
+compact source-preserving review rows, `sattline_parser.outcomes` for shared
+policy-free resolution outcomes, `sattline_parser.formatting` to render expressions, statements, and
+whole files, and `sattline_parser.serialization` to turn the model into
 JSON-friendly data.
 
 ## Parse and preprocess
@@ -177,8 +181,48 @@ carry at least two explicit candidates, inherited outcomes carry
 non-`NONE` reason. Compatibility outcomes such as literal conversion, type
 mismatch, stale mapping, and budget limits keep their own reason codes. The
 model carries no severity, rule, finding, or policy verdict. New semantic and
-CLI fact surfaces use these outcomes, and the future `sattline_parser.semantics`
-façade re-exports the model.
+CLI fact surfaces use these outcomes, and `sattline_parser.semantics` re-exports
+the model with the record graph and leaf expansion APIs.
+
+## Shared record graph and leaf expansion
+
+`sattline_parser.semantics` is the public façade over the shared outcome model,
+the owner-aware record graph, and reusable leaf expansion. It imports validation
+and outcomes, never project. `ProjectIndex.type_graph(unit)` returns the public
+`RecordGraph` for a loaded unit.
+
+| Name | Meaning |
+| --- | --- |
+| `RecordGraph` | Immutable public graph facade over the canonical internal graph; build with `from_datatypes` or `from_basepicture` |
+| `RecordOwner`, `RecordOwnerKind` | Public owner identity and kind (`local`, `dependency`, `unit`, `builtin`) |
+| `RecordShape`, `RecordShapeKind` | Shape facts for `declared`, `builtin`, `fieldless`, `opaque`, and `untranscribed` records |
+| `RecordType`, `RecordField` | Public record type with owner, shape, span, and ordered fields; fields carry datatype, state, const, modifiers, and declaration |
+| `RecordResolution`, `FieldResolution`, `FieldPathResolution` | Results carrying the shared `ResolutionOutcome` plus the resolved record, field, or field sequence |
+| `expand_leaf_paths` | Expands one record type into `LeafPath` values and `LeafExpansionIssue` evidence |
+| `LeafExpansion`, `LeafPath`, `LeafExpansionIssue` | Expanded leaves and structured issue evidence |
+| `LeafOrder`, `LeafIssueKind` | Order (`source` or `legacy`) and closed issue kinds |
+| `variable_modifiers` | Shared modifier derivation used by the graph, index, and storage projections |
+
+`RecordGraph.lookup_record`, `lookup_field`, and `lookup_field_path` accept an
+explicit `RecordOwner`, or `unit` and `library` ownership. Lookup switches owner
+at each nested record. Local declarations win over selected dependencies, which
+win over builtins. Duplicate local records produce an `AMBIGUOUS` outcome with
+explicit candidates. Missing fields on a known shape are unresolved; access on
+an opaque or untranscribed shape is unproven. `RecordShapeKind.FIELDLESS` is
+distinct from `RecordShapeKind.OPAQUE` and `RecordShapeKind.UNTRANSCRIBED`.
+
+`expand_leaf_paths(graph, root_type, *, owner=None, unit=None, library=None,
+field_path=(), max_depth=None, order=LeafOrder.SOURCE, on_issue=None)` reports
+cycles, unknown records, ambiguous records, opaque types, unknown fields, and
+unproven shapes through policy-free `LeafExpansionIssue` values. Issue order is
+deterministic for `LeafOrder.SOURCE` and the historical helper order for
+`LeafOrder.LEGACY`. The callback receives the same issues on every call,
+including cached calls. The structural result and issue tuple are cached per
+graph in a bounded LRU keyed by graph identity, owner, root type, and options;
+there is no process-global mutable cache. The public expansion does not emit a
+terminal record path for a fieldless, opaque, unknown, or cyclic shape; the
+historical legacy helper uses an internal option to emit those terminal paths,
+and `LeafOrder.LEGACY` preserves its leaf order.
 
 ## Type facts
 
@@ -441,6 +485,9 @@ wheel, and the top-level package does not re-export them. Import
 | Semantic facts | `SemanticFacts`, `build_semantic_facts`, `SemanticCallRelationship`, `SemanticCallSite`, `SemanticRelationshipKind`, `SemanticUnitContext`, `InteractorEventPropertiesFact`, `InteractorEventPropertyFact`, `JournalFacts`, `JournalAction`, `JournalActionFact`, `JournalAssociation`, `JournalAssociationStatus`, `JournalCallLayoutFact`, `JournalChannelEffectFact`, `JournalChannelOperation`, `JournalDictionaryTagReason`, `JournalEffectFact`, `JournalEffectKind`, `JournalFilteredReadFact`, `JournalIdentity`, `JournalLayoutComparisonFact`, `JournalLayoutCompatibility`, `JournalLayoutComponent`, `JournalLayoutMismatch`, `JournalLayoutRole`, `JournalLayoutStatus`, `JournalRecordLayout`, `JournalTag`, `JournalTagFact`, `JournalTagIndexClassification`, `JournalTagIndexFact`, `JournalTagIndexState`, `EventFacts`, `EventConditionNameFact`, `EventConstraintKind`, `EventConstraintOutcome`, `EventDefinitionFact`, `EventFailureFact`, `EventFailureKind`, `EventGroupPresence`, `EventHiddenVariableAccess`, `EventMissingBehavior`, `EventNameIssue`, `EventObjectCallFact`, `EventObjectOperation`, `EventPendingTimeFilterMeaning`, `EventPendingTimeFilterStatusFact`, `EventPropertyRole`, `EventQueueLayoutComponent`, `EventQueueOutputLayoutFact`, `EventRegistrationFact`, `EventTimeFilterStatusEffectFact`, `EventTriggerAction`, `EventTriggerFact`, `EventValueConstraintFact`, `EventVariableAccessKind`, `EventVariableRegistration`, `EventVariableRole`, `EVENT_CONDITION_NAME_LIMIT_BYTES`, `EVENT_PENDING_TIME_FILTER_STATUS`, `EVENT_QUEUE_OUTPUT_LAYOUT`, `EVENT_TIME_FILTER_LIMIT_SECONDS`, `EVENT_TIME_FILTER_PENDING_STATUS`, `EVENT_TIME_FILTER_PENDING_STATUS_MEANING`, `JOURNAL_DICTIONARY_TAG`, `JOURNAL_TAG_KEY_BYTES`, `classify_event_condition_name`, `classify_journal_tag_index`, `compare_journal_layouts`, `event_condition_name_fact`, `journal_tag_identity` |
 | Distribution | `DistributionData`, `DistributionTarget`, `DistributionTargetRole`, `DistributionVersionFamily`, `DistributionDownloadSetting`, `DistributionSystemKind`, `DistributionSection`, `DistributionSectionKind`, `DistributionGroup`, `DistributionScalar`, `DistributionFact`, `DistributionFactKind`, `DistributionMessage`, `DistributionParseError`, `MAX_DISTRIBUTION_COMPANION_BYTES`, `MAX_SYSTEM_NAME_BYTES`, `parse_distribution_file`, `parse_distribution_syntax`, `parse_distribution_text`, `resolve_distribution_companion_path` |
 | Caches | `FileLookupCache`, `FileASTCache`, `CacheInfo`, `CacheDisabledReason`, `LOOKUP_CACHE_VERSION`, `FILE_AST_CACHE_VERSION`, `DEFAULT_LOOKUP_CACHE_FLUSH_INTERVAL` |
+| Fact query | `FACT_FAMILIES`, `FactFamily`, `FactRow`, `FactQueryResult`, `FactQueryError`, `query_facts` |
+
+`query_facts(project, family, *, unit=None, module=None, name=None, instance=None, formal=None, unresolved_only=False, limit=None, budget=None)` projects one policy-free fact family from a loaded `SattLineProject` or `ProjectIndex`. `FactFamily` names `storage-inventory`, `semantic-facts`, `journal-facts`, `event-facts`, `call-arguments`, and `parameter-bindings`. Each `FactRow` carries common ownership and source fields, family-specific values, and a shared `ResolutionOutcome` when the fact has a resolution status. Unknown families, units, instances, or formals raise `FactQueryError`; valid no-match filters return an empty `FactQueryResult`.
 
 `DistributionData` keeps every section, repeated section, unknown section,
 version declaration, and owner declaration. It exposes `version`, `versions`,
@@ -523,7 +570,9 @@ with an empty set when it reaches no module types.
 references by target key or position, and calls by name or file. Position
 queries accept a library-qualified file key and return original-source spans.
 Results sort by unit key and source offset, then the stable declaration key.
-`type_graph(unit)` exposes the owner-aware record graph. `target_view(unit)`
+`type_graph(unit)` returns the public owner-aware `RecordGraph` described in
+[Shared record graph and leaf expansion](#shared-record-graph-and-leaf-expansion).
+`target_view(unit)`
 returns a `TargetView` implementing the target-view protocol and
 exposing `visible_definitions`; `ordered_merge_view(unit)` returns an
 `OrderedMergeView` over the target and its effective direct dependencies while

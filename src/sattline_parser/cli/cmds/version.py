@@ -12,7 +12,20 @@ from ._common import SubparserRegistry, emit_payload
 
 __all__ = ["COMMANDS", "register", "run"]
 
-COMMANDS = ("check", "parse", "query", "review", "project", "graphics", "decode", "diff", "corpus", "rules", "version")
+COMMANDS = (
+    "check",
+    "parse",
+    "query",
+    "review",
+    "project",
+    "facts",
+    "graphics",
+    "decode",
+    "diff",
+    "corpus",
+    "rules",
+    "version",
+)
 
 SCHEMAS = {
     "version": f"{SCHEMA_PREFIX}.version",
@@ -21,6 +34,7 @@ SCHEMAS = {
     "query": f"{SCHEMA_PREFIX}.query",
     "review": f"{SCHEMA_PREFIX}.review",
     "project": f"{SCHEMA_PREFIX}.project",
+    "facts": f"{SCHEMA_PREFIX}.facts",
     "graphics": f"{SCHEMA_PREFIX}.graphics",
     "decode": f"{SCHEMA_PREFIX}.decode",
     "diff": f"{SCHEMA_PREFIX}.diff",

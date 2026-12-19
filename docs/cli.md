@@ -67,6 +67,7 @@ failure and exit `120`.
 | `review` | `sattline_parser.review` | What are the compact structural rows, spans, and exact source slices for this unit? |
 | `rules` | validation rule registry | Which rules exist, what they mean, and whether they are active? |
 | `project` | `SattLineProject.load` | What does this tree contain, and how does it depend? |
+| `facts` | `query_facts` | What storage, semantic, journal, event, call, or binding facts does a loaded project contain? |
 | `graphics` | `parse_graphics_text` | What bindings and scan messages does this companion have? |
 | `decode` | `preprocess_source` | What is this compact/coded source as plain text? |
 | `diff` | `analyse` on two units | Which findings and counts moved? |
@@ -314,6 +315,49 @@ recursive dependency chain or a self-instantiating module type is a structural
 load error, so the command reports `cannot load project` and exits `1` instead
 of listing cycles.
 
+### `facts`
+
+```bash
+sattline facts programs/ libs/ --family semantic-facts --json
+sattline facts programs/ libs/ --family storage-inventory --of Main --unresolved-only
+sattline facts programs/ libs/ --family parameter-bindings --formal Speed --instance Main.Pump
+```
+
+`facts` loads the project with the same root and load flags as `project`, then
+projects one policy-free fact family. `--family` is required and accepts
+`storage-inventory`, `semantic-facts`, `journal-facts`, `event-facts`,
+`call-arguments`, and `parameter-bindings`.
+
+`--of NAME` restricts the query to one loaded unit. `--module PATH` filters a
+module path prefix, `--name NAME` matches under the language fold, and
+`--limit N` stops after `N` rows. `--instance PATH` restricts to an instance path
+prefix, and `--formal NAME` restricts `parameter-bindings` to one formal;
+`--formal` with another family is a usage error. `--unresolved-only` keeps rows
+whose shared outcome is unresolved, ambiguous, or unproven. An unknown family is
+a usage error; an unknown unit, instance, or formal is a `PROJECT_QUERY_ERROR`
+finding, never an empty success. A valid filter with no matches is an empty
+success.
+
+Each row carries `family`, `kind`, common ownership and source fields (`owner`,
+`program`, `library`, `source`, `file`, `span`, `line`, `column`), a shared
+`outcome` when the fact has a resolution status, and family-specific fields.
+Raw resolution status fields are not duplicated beside `outcome`;
+`storage-inventory` uses `gap_kind` for structural gap kind, and event
+constraints keep their raw state under `constraint_outcome`. Journal and event
+families include explicit no-location rows such as
+`pending_time_filter_status` and `queue_layout` with null ownership and source
+fields. `storage-inventory` includes instances, locations, unresolved facts,
+modifiers, aliases, and `expansion-limit` rows; `parameter-bindings` exposes
+formal-level and unresolved-only binding facts; `call-arguments` includes
+instance-aware call and argument facts. `budget_exhausted` is reported for every
+family whenever a supplied `StorageBudget` truncated the underlying expansion,
+including on failure documents.
+
+`--json` and `--jsonl` emit one document with `schema`, `mode`, `family`, `ok`,
+`counts`, `findings`, `rows`, `count`, and `budget_exhausted`. `--jsonl` emits
+the compact form of that document, matching `project`. Text output prints the
+family and row count followed by one compact line per row.
+
 ### `graphics`
 
 ```bash
@@ -461,6 +505,7 @@ reports one unit has nothing to stream:
 | `review` | One compact row object per line then a summary object on success; the finding then a summary object on failure |
 | `parse` | One compact summary document on success; the finding then a summary object on failure |
 | `project` | One compact document |
+| `facts` | One compact schema-tagged document |
 | `graphics` | One compact document |
 | `diff` | One compact document |
 | `corpus` | One compact document |
@@ -567,10 +612,10 @@ apply to it, and the exit code is the same as for text output.
 | `--project-root DIR`, `--project-dir DIR` | `check` | Validate exactly one regular source file through project loading with the supplied roots in lookup order; repeatable |
 | `--project-target NAME` | `check --project-root` | Override the project unit name; defaults to the input file stem |
 | `--max-findings N` | `check` | Limit printed findings; `0` prints none, a negative value is a usage error, the exit code still reflects all of them, and the withheld count is noted once on stderr |
-| `--limit N` | `query`, `review` | Stop after `N` rows |
-| `--fail-on none\|error` | `check`, `project`, `corpus` | Which findings make the exit code `1` |
+| `--limit N` | `query`, `review`, `facts` | Stop after `N` rows |
+| `--fail-on none\|error` | `check`, `project`, `facts`, `corpus` | Which findings make the exit code `1`; facts accepts it for project flag parity and does not emit validation rows |
 | `--semantic`, `--by-module` | `diff` | Also compare modules by semantic fingerprint |
-| `--module PATH` | `diff --semantic`, `review` | On `diff`, limit the semantic diff to a module path, repeatable, requires `--semantic`; on `review`, keep rows in that module path or its subtree |
+| `--module PATH` | `diff --semantic`, `review`, `facts` | On `diff`, limit the semantic diff to a module path, repeatable, requires `--semantic`; on `review` and `facts`, filter rows by module path or subtree |
 | `--compact` | `parse` | Emit JSON on one line |
 | `--sarif` | `check`, `project` | Emit a SARIF 2.1.0 log instead of text or JSON |
 | `--depth N` | `parse --tree`, `project --of` | Bound output or traversal |
@@ -596,6 +641,7 @@ summary object.
 | `query` | `sattline.v1.query` |
 | `review` | `sattline.v1.review` |
 | `project` | `sattline.v1.project` |
+| `facts` | `sattline.v1.facts` |
 | `graphics` | `sattline.v1.graphics` |
 | `decode` | `sattline.v1.decode` |
 | `diff` | `sattline.v1.diff` |
@@ -632,6 +678,7 @@ public change and must be called out in the changelog.
 | `tests/cli/test_cli_project.py` | Project output and graph |
 | `tests/cli/test_cli_project_validation.py` | Validation scope output and `--fail-on` |
 | `tests/cli/test_cli_project_validation_ownership.py` | Validation row source ownership across modes and filters |
+| `tests/cli/test_cli_facts.py` | Fact family selectors, rows, outcomes, and errors |
 | `tests/cli/test_cli_graphics.py` | Companion output and refusal |
 | `tests/cli/test_cli_decode_diff_corpus.py` | Decode, diff, and corpus |
 | `tests/cli/test_cli_coded.py` | Coded input through the CLI |

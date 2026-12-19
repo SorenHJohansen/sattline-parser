@@ -249,6 +249,7 @@ def test_parser_declares_the_three_p0_commands() -> None:
         "corpus",
         "decode",
         "diff",
+        "facts",
         "graphics",
         "parse",
         "project",

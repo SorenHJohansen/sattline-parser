@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 import argparse
-import os
-import sys
 from collections.abc import Mapping, Sequence
 from enum import Enum
-from pathlib import Path
 
 from sattline_parser.__version__ import __version__
 from sattline_parser.ast import SourceSpan
@@ -16,8 +13,6 @@ from sattline_parser.project import (
     DistributionTarget,
     ExpandedModuleInstance,
     LoadDiagnostic,
-    LoadMode,
-    LoadValidation,
     ModuleInstantiationEdge,
     ModuleInstantiationGraph,
     ModuleInstantiationNode,
@@ -30,11 +25,7 @@ from sattline_parser.project import (
     ResolvedReference,
     SattLineProgram,
     SattLineProject,
-    code_ext_candidates,
-    ordered_lookup_bases,
-    parse_search_path,
 )
-from sattline_parser.project.discovery import is_unit_name
 from sattline_parser.project.validation_rows import validation_rows as project_validation_rows
 from sattline_parser.validation.mapping_storage import StorageIdentity
 from sattline_parser.validation.rules import RULES
@@ -43,13 +34,12 @@ from .._errors import CliError
 from .._exit import ExitCode
 from .._findings import PROJECT_QUERY_RULE, Finding
 from .._json import SCHEMA_PREFIX, dumps, to_jsonable
+from .._project_load import add_project_load_flags, load_project
 from .._text import sanitize_text
 from ._common import (
     SubparserRegistry,
-    add_fail_on,
     add_output_flags,
     add_sarif_flag,
-    bounded_positive_int,
     emit_findings,
     emit_sarif,
     fails_on,
@@ -111,107 +101,13 @@ _INSPECT_NAMED_KEYS: dict[str, str] = {
 }
 
 
-#: Upper bound on the default worker count: past a handful of processes the
-#: load is bounded by memory and IPC rather than by cores.
-_MAX_DEFAULT_WORKERS = 8
-
-#: Upper bound a caller may request explicitly. Past this the load is bounded
-#: by memory and IPC, and an unbounded request can exhaust the machine.
-_MAX_WORKERS = 32
-
-
-def _default_cache_dir() -> Path | None:
-    """Where a load caches its per-file ASTs when ``--cache-dir`` is not given.
-
-    The cache is private to one user and is validated against the source before
-    it is trusted, so a default location is what makes a repeated load skip
-    parsing instead of re-reading the tree. ``None`` means the cache is off: no
-    home directory is known, or ``XDG_CACHE_HOME`` is relative and would put the
-    cache inside whatever tree the command happens to run in.
-    """
-    base = os.environ.get("XDG_CACHE_HOME")
-    if base:
-        candidate = Path(base)
-        return candidate / "sattline-parser" / "project" if candidate.is_absolute() else None
-    try:
-        return Path.home() / ".cache" / "sattline-parser" / "project"
-    except RuntimeError:
-        # No home directory can be determined (an unusual service context), so
-        # run uncached instead of failing the command.
-        return None
-
-
 def register(subparsers: SubparserRegistry) -> None:
     parser: argparse.ArgumentParser = subparsers.add_parser(
         "project", help="load a project tree: programs, artifacts, dependencies"
     )
-    parser.add_argument(
-        "root",
-        metavar="ROOT",
-        nargs="*",
-        help="project root(s), in lookup order; earlier roots win",
-    )
+    add_project_load_flags(parser)
     add_output_flags(parser)
     add_sarif_flag(parser)
-    parser.add_argument(
-        "--mode",
-        choices=("draft", "official"),
-        default="draft",
-        help="which artifacts to resolve (default: draft)",
-    )
-    parser.add_argument(
-        "--strict",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help=(
-            "keep strict source selection: --no-strict lets official mode fall back to a "
-            "draft .s body when no .x exists (default: strict)"
-        ),
-    )
-    parser.add_argument(
-        "--targets",
-        metavar="A,B",
-        help="only load these program names (default: every source under the roots)",
-    )
-    parser.add_argument(
-        "--search-path",
-        metavar="PATH",
-        help=(
-            "comma-separated roots, in lookup order (earlier wins); accepts backslashes, "
-            "an alternative to the positional roots"
-        ),
-    )
-    parser.add_argument(
-        "--search-path-base",
-        metavar="DIR",
-        help="resolve relative --search-path entries under DIR",
-    )
-    parser.add_argument(
-        "--cache-dir",
-        metavar="DIR",
-        help="parser cache directory (default: $XDG_CACHE_HOME/sattline-parser/project)",
-    )
-    parser.add_argument("--no-cache", action="store_true", help="bypass the parser caches")
-    parser.add_argument(
-        "--workers",
-        type=bounded_positive_int(_MAX_WORKERS),
-        metavar="N",
-        default=_default_workers(),
-        help=(
-            "parse program bodies in N processes (default: %(default)s, at most "
-            f"{_MAX_WORKERS}; 1 parses in this process)"
-        ),
-    )
-    parser.add_argument(
-        "--validate",
-        choices=("invoked", "full", "none"),
-        default="invoked",
-        help=(
-            "always bind type references in all loaded files; also validate the selected programs "
-            "and invoked module types (default), all loaded programs, or no additional code"
-        ),
-    )
-    add_fail_on(parser)
     parser.add_argument("--graph", action="store_true", help="print the dependency edges and validation rows")
     parser.add_argument(
         "--inspect",
@@ -279,7 +175,7 @@ def run(args: argparse.Namespace) -> int:
     rule_ids = _resolve_rule_filter(args)
     target_names = _parse_filter_targets(args.target)
     try:
-        project = _load(args)
+        project = load_project(args)
     except CliError:
         raise
     except ProjectLoadError as exc:
@@ -383,127 +279,6 @@ def _validation_rows(programs: Mapping[str, SattLineProgram]) -> list[dict[str, 
 
 def _validation_fails(rows: Sequence[Mapping[str, object]], fail_on: str) -> bool:
     return fails_on(len(rows), fail_on)
-
-
-def _debug_sink(message: str) -> None:
-    """Where ``--debug`` sends the loader's progress and the parser's failures."""
-    print(f"debug: {sanitize_text(message)}", file=sys.stderr)
-
-
-def _roots(args: argparse.Namespace) -> list[Path]:
-    """The lookup roots, from the positional form or the path-list notation."""
-    if args.search_path is not None and args.root:
-        raise CliError("use either ROOT... or --search-path, not both")
-    if args.search_path_base is not None and args.search_path is None:
-        raise CliError("--search-path-base requires --search-path")
-    if args.search_path is not None:
-        base = Path(args.search_path_base) if args.search_path_base else None
-        try:
-            return list(parse_search_path(args.search_path, base=base))
-        except ValueError as exc:
-            raise CliError(str(exc)) from exc
-    if not args.root:
-        raise CliError("expected at least one root, or --search-path")
-    return [Path(root) for root in args.root]
-
-
-def _parse_targets(value: str | None) -> tuple[str, ...] | None:
-    """Parse ``--targets``: ``None`` means discover, an explicit empty list is an error."""
-    if value is None:
-        return None
-    names = tuple(part.strip() for part in value.split(",") if part.strip())
-    if not names:
-        raise CliError("--targets requires at least one program name")
-    return names
-
-
-def _load(args: argparse.Namespace) -> SattLineProject:
-    roots = _roots(args)
-    for root in roots:
-        try:
-            present = root.exists()
-            is_dir = root.is_dir()
-        except OSError as exc:
-            raise CliError(f"cannot read {root}: {exc.strerror or exc}") from exc
-        if not present:
-            raise CliError(f"cannot read {root}: no such file or directory")
-        if not is_dir:
-            raise CliError(f"cannot read {root}: not a directory")
-    mode = LoadMode(args.mode)
-    requested = _parse_targets(args.targets)
-    targets = requested if requested is not None else _discover_targets(roots, mode=mode, strict=args.strict)
-    if not targets:
-        roots_text = " ".join(str(root) for root in roots)
-        expected = ", ".join(code_ext_candidates(mode, strict=args.strict))
-        message = (
-            f"no source files directly under {roots_text} for mode {args.mode} "
-            f"(expected {expected}); pass each library directory as a root"
-        )
-        if mode is LoadMode.OFFICIAL:
-            message += "; use --mode draft to read .s sources"
-        raise CliError(message)
-    return SattLineProject.load(
-        roots,
-        mode=mode,
-        targets=targets,
-        debug=_debug_sink if args.debug else None,
-        cache_dir=_cache_dir(args),
-        validate=LoadValidation(args.validate),
-        workers=args.workers,
-        strict=args.strict,
-    )
-
-
-def _cache_dir(args: argparse.Namespace) -> Path | None:
-    """The cache directory for this load, or ``None`` when caching is off."""
-    if args.no_cache:
-        return None
-    if args.cache_dir:
-        return Path(args.cache_dir)
-    return _default_cache_dir()
-
-
-def _default_workers() -> int:
-    """How many parse processes a load uses when ``--workers`` is not given.
-
-    A project load is parsing: 99% of the time is spent decoding and parsing
-    bodies, which is CPU-bound and independent per file. The cap keeps a very
-    wide machine from paying more in memory than the wall clock it wins.
-    """
-    return max(1, min(_MAX_DEFAULT_WORKERS, os.cpu_count() or 1))
-
-
-def _discover_targets(roots: Sequence[Path], *, mode: LoadMode, strict: bool = True) -> tuple[str, ...]:
-    """Every program name declared *in* the effective roots.
-
-    A root is a library directory: the loader indexes the artifacts directly
-    inside it, so discovery looks at the same level rather than walking nested
-    directories it could never resolve. A root shadowed by an earlier library of
-    the same name contributes no targets, because the load cannot resolve them.
-
-    Only a stem the resolver would accept becomes a target. The resolver refuses
-    a name outside the SattLine identifier charset, so offering one here would
-    turn a whole-tree load into an unresolvable target and a fatal failure. A
-    file that fails the rule is left out and the loader reports it as a skipped
-    file, which keeps the load alive and names it once.
-    """
-    extensions = {extension.lower() for extension in code_ext_candidates(mode, strict=strict)}
-    names: set[str] = set()
-    for root in ordered_lookup_bases(roots):
-        names.update(
-            path.stem
-            for path in _root_entries(root)
-            if path.is_file() and path.suffix.lower() in extensions and is_unit_name(path.stem)
-        )
-    return tuple(sorted(names))
-
-
-def _root_entries(root: Path) -> list[Path]:
-    """The direct entries of one root, reported as a bad input rather than a crash."""
-    try:
-        return list(root.iterdir())
-    except OSError as exc:
-        raise CliError(f"cannot read {root}: {exc.strerror or exc}") from exc
 
 
 def _edges(project: SattLineProject, args: argparse.Namespace) -> list[Edge]:
