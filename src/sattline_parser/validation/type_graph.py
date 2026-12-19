@@ -531,6 +531,7 @@ class TypeGraph:
         record_resolver: RecordResolver | None = None,
         extra_owners: Iterable[OwnerKey] = (),
         public_owners: Mapping[OwnerKey, RecordOwner] | None = None,
+        record_def_builder: Callable[[DataType, OwnerKey], RecordDef] | None = None,
     ) -> TypeGraph:
         """Build a graph with declared records above the builtin transcriptions.
 
@@ -549,10 +550,17 @@ class TypeGraph:
         ``owner_of`` assigns each datatype its defining-owner key, and
         ``record_resolver`` resolves a record name in a defining owner's context
         instead of falling back to a same-named record in the root visible table.
+        ``record_def_builder`` lets one validation load share immutable record
+        definitions across units; it constructs through :func:`make_record_def`.
         """
         records: dict[str, RecordDef] = dict(cls._builtin_records())
         owner_records: dict[tuple[OwnerKey, str], RecordDef] = {}
         local_candidates: dict[str, list[RecordDef]] = {}
+
+        def build_record(datatype: DataType, owner: OwnerKey) -> RecordDef:
+            if record_def_builder is not None:
+                return record_def_builder(datatype, owner)
+            return _record_def(datatype, owner)
 
         def resolve_owner(datatype: DataType, local: bool) -> OwnerKey:
             if owner_of is not None:
@@ -561,7 +569,7 @@ class TypeGraph:
 
         for datatype in fallback:
             owner = resolve_owner(datatype, False)
-            record = _record_def(datatype, owner)
+            record = build_record(datatype, owner)
             key = fold_identifier(datatype.name)
             records[key] = record
             owner_records[(owner, key)] = record
@@ -575,7 +583,7 @@ class TypeGraph:
             seen.add(key)
             owner = resolve_owner(datatype, True)
             local_owners.add(owner)
-            record = _record_def(datatype, owner)
+            record = build_record(datatype, owner)
             records[key] = record
             owner_records[(owner, key)] = record
             local_candidates.setdefault(key, []).append(record)

@@ -16,6 +16,7 @@ from typing import cast
 
 from sattline_parser.models.ast_model import BasePicture
 from sattline_parser.models.freeze import copy_frozen_ast, freeze_ast
+from sattline_parser.validation.context import ValidationLoadContext
 
 from ._cycles import dependency_cycles
 from .errors import ProjectLoadError, clone_load_error
@@ -60,6 +61,7 @@ class SattLineProject:
         self._identity_views: dict[str, str] = {}
         self._diagnostics: tuple[LoadDiagnostic, ...] = ()
         self._index: ProjectIndex | None = None
+        self._validation_context: ValidationLoadContext | None = None
         self._cache_info = CacheInfo(enabled=False, disabled_reason=CacheDisabledReason.NOT_CONFIGURED)
 
     def _attach(
@@ -68,6 +70,7 @@ class SattLineProject:
         *,
         copy_ast: bool,
         identity_views: Mapping[str, str] | None = None,
+        validation_context: ValidationLoadContext | None = None,
     ) -> None:
         """Install the registry as an immutable snapshot.
 
@@ -85,6 +88,7 @@ class SattLineProject:
         self._identity_views = {UnitIdentity.of(program.name).key: key for key, program in registry.items()}
         for identity, view in (identity_views or {}).items():
             self._identity_views.setdefault(identity, view)
+        self._validation_context = validation_context
 
     @classmethod
     def from_programs(cls, programs: Mapping[str, SattLineProgram]) -> SattLineProject:
@@ -181,7 +185,12 @@ class SattLineProject:
         )
         program_registry = loader.resolve(targets)
         project = cls()
-        project._attach(program_registry, copy_ast=False, identity_views=loader.identity_views)
+        project._attach(
+            program_registry,
+            copy_ast=False,
+            identity_views=loader.identity_views,
+            validation_context=loader.validation_context,
+        )
         project._diagnostics = loader.diagnostics
         project._cache_info = loader.cache_info
         return project
@@ -221,7 +230,12 @@ class SattLineProject:
         )
         loaded = loader.resolve_shallow(target)
         project = cls()
-        project._attach(loaded.programs, copy_ast=False, identity_views=loaded.identity_views)
+        project._attach(
+            loaded.programs,
+            copy_ast=False,
+            identity_views=loaded.identity_views,
+            validation_context=loader.validation_context,
+        )
         project._diagnostics = loaded.diagnostics
         project._cache_info = loaded.cache_info
         return ShallowLoadResult(target=target, project=project, unresolved=loaded.unresolved)
@@ -288,7 +302,12 @@ class SattLineProject:
                 continue
             payload = loaded[target]
             project = cls()
-            project._attach(payload.programs, copy_ast=False, identity_views=payload.identity_views)
+            project._attach(
+                payload.programs,
+                copy_ast=False,
+                identity_views=payload.identity_views,
+                validation_context=loader.validation_context,
+            )
             project._diagnostics = payload.diagnostics
             project._cache_info = payload.cache_info
             results[target] = TargetLoadResult(target=target, project=project)
@@ -377,6 +396,13 @@ class SattLineProject:
         cache answered.
         """
         return self._cache_info
+
+    @property
+    def validation_context(self) -> ValidationLoadContext:
+        """The owner-aware validation context attached to this snapshot."""
+        if self._validation_context is None:
+            self._validation_context = ValidationLoadContext()
+        return self._validation_context
 
     def cycles(self) -> tuple[tuple[str, ...], ...]:
         """Every dependency cycle in the declared graph, canonical and sorted.

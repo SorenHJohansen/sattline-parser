@@ -887,8 +887,9 @@ file AST cache is versioned. When the model shape changes,
 `FILE_AST_CACHE_VERSION` is bumped and older entries are discarded rather than
 decoded into the current model. The module section and identifier segment
 models bumped the version to 15, the `ModuleCode` ordered-item model bumped the
-version to 16, and the slotted canonical storage bumped the version to 17;
-older entries are not decoded into the current shape.
+version to 16, the slotted canonical storage bumped the version to 17, and the
+compact typed cache codec bumped the version to 18; older entries, including
+pickle envelopes, are not decoded into the current shape.
 
 `sattline_parser.serialization.to_jsonable` emits enum members as their plain
 value, including `StrEnum` and `IntEnum` members, and never as a placeholder at

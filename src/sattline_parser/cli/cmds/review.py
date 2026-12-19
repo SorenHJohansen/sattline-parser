@@ -11,7 +11,7 @@ from sattline_parser.review import ReviewDocument, review_source_text
 from .._exit import ExitCode
 from .._findings import DECODE_RULE, Finding, finding_from_parse_error
 from .._io import SourceDecodeError, display_path, encoding_name, read_source
-from .._json import SCHEMA_PREFIX, dumps
+from .._json import SCHEMA_PREFIX, write_document
 from .._text import sanitize_text
 from ._common import (
     SubparserRegistry,
@@ -89,33 +89,29 @@ def _emit_failure(finding: Finding, *, args: argparse.Namespace, file: str, enco
 
 def _emit_document(document: ReviewDocument, *, args: argparse.Namespace, file: str) -> None:
     if args.json:
-        print(
-            dumps(
-                {
-                    "schema": f"{SCHEMA_PREFIX}.review",
-                    "file": file,
-                    "encoding": document.encoding,
-                    "program": document.program,
-                    "ok": True,
-                    "counts": {"error": 0},
-                    "findings": [],
-                    "rows": [row.to_json() for row in document.rows],
-                }
-            )
+        write_document(
+            {
+                "schema": f"{SCHEMA_PREFIX}.review",
+                "file": file,
+                "encoding": document.encoding,
+                "program": document.program,
+                "ok": True,
+                "counts": {"error": 0},
+                "findings": [],
+                "rows": [row.to_json() for row in document.rows],
+            }
         )
         return
     if args.jsonl:
         for row in document.rows:
-            print(dumps(row.to_json(), compact=True))
-        print(
-            dumps(
-                {
-                    "schema": f"{SCHEMA_PREFIX}.review",
-                    "summary": True,
-                    "counts": {"error": 0},
-                },
-                compact=True,
-            )
+            write_document(row.to_json(), compact=True)
+        write_document(
+            {
+                "schema": f"{SCHEMA_PREFIX}.review",
+                "summary": True,
+                "counts": {"error": 0},
+            },
+            compact=True,
         )
         return
     for row in document.rows:

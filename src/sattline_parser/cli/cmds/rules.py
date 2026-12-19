@@ -9,7 +9,7 @@ from sattline_parser.validation.rules import RULES, Rule, RuleStatus, UnknownRul
 from .._errors import CliError
 from .._exit import ExitCode
 from .._findings import SYNTHETIC_RULE_SUMMARIES
-from .._json import SCHEMA_PREFIX, dumps
+from .._json import SCHEMA_PREFIX, write_document
 from .._text import sanitize_text
 from ._common import SubparserRegistry, add_output_flags
 
@@ -55,28 +55,24 @@ def _synthetic_rows() -> list[dict[str, str]]:
 
 def _emit(rules: list[Rule], *, args: argparse.Namespace) -> None:
     if args.json:
-        print(
-            dumps(
-                {
-                    "schema": f"{SCHEMA_PREFIX}.rules",
-                    "count": len(rules),
-                    "rules": [rule.to_json() for rule in rules],
-                    "synthetic": _synthetic_rows(),
-                }
-            )
+        write_document(
+            {
+                "schema": f"{SCHEMA_PREFIX}.rules",
+                "count": len(rules),
+                "rules": [rule.to_json() for rule in rules],
+                "synthetic": _synthetic_rows(),
+            }
         )
         return
     if args.jsonl:
         for rule in rules:
-            print(dumps(rule.to_json(), compact=True))
+            write_document(rule.to_json(), compact=True)
         if args.rule is None:
             for row in _synthetic_rows():
-                print(dumps({**row, "synthetic": True}, compact=True))
-        print(
-            dumps(
-                {"schema": f"{SCHEMA_PREFIX}.rules", "summary": True, "count": len(rules)},
-                compact=True,
-            )
+                write_document({**row, "synthetic": True}, compact=True)
+        write_document(
+            {"schema": f"{SCHEMA_PREFIX}.rules", "summary": True, "count": len(rules)},
+            compact=True,
         )
         return
     if len(rules) == 1:

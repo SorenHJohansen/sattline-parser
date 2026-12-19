@@ -37,7 +37,7 @@ from .._errors import CliError
 from .._exit import ExitCode
 from .._findings import DECODE_RULE, PROJECT_QUERY_RULE, Finding, bounded_message, finding_from_parse_error
 from .._io import SourceDecodeError, display_path, read_source
-from .._json import SCHEMA_PREFIX, dumps, to_jsonable
+from .._json import SCHEMA_PREFIX, to_jsonable, write_document
 from .._project_load import add_project_load_flags, load_project
 from .._text import sanitize_text
 from ._common import (
@@ -192,20 +192,18 @@ def _emit(rows: Sequence[QueryRow], *, args: argparse.Namespace, file: str) -> N
             **finding_fields((), args=args),
             "rows": [row.to_json() for row in rows],
         }
-        print(dumps(document))
+        write_document(document)
         return
     if args.jsonl:
         for row in rows:
-            print(dumps(row.to_json(), compact=True))
-        print(
-            dumps(
-                {
-                    "schema": f"{SCHEMA_PREFIX}.query",
-                    "summary": True,
-                    "counts": {"error": 0},
-                },
-                compact=True,
-            )
+            write_document(row.to_json(), compact=True)
+        write_document(
+            {
+                "schema": f"{SCHEMA_PREFIX}.query",
+                "summary": True,
+                "counts": {"error": 0},
+            },
+            compact=True,
         )
         return
     file_text = sanitize_text(file)
@@ -686,20 +684,18 @@ def _emit_project(rows: Sequence[Mapping[str, object]], *, args: argparse.Namesp
             **finding_fields((), args=args),
             "rows": [dict(row) for row in rows],
         }
-        print(dumps(document))
+        write_document(document)
         return
     if args.jsonl:
         for row in rows:
-            print(dumps(dict(row), compact=True))
-        print(
-            dumps(
-                {
-                    "schema": f"{SCHEMA_PREFIX}.query",
-                    "summary": True,
-                    "counts": {"error": 0},
-                },
-                compact=True,
-            )
+            write_document(dict(row), compact=True)
+        write_document(
+            {
+                "schema": f"{SCHEMA_PREFIX}.query",
+                "summary": True,
+                "counts": {"error": 0},
+            },
+            compact=True,
         )
         return
     for row in rows:

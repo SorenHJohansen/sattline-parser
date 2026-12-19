@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from sattline_parser.validation.context import UnitValidationContext, ValidationLoadContext
 from sattline_parser.validation.diagnostics import Diagnostic, DiagnosticCode
 from sattline_parser.validation.rules import (
     RETIRED_CODES,
@@ -31,7 +32,9 @@ __all__ = [
     "Rule",
     "RuleScope",
     "RuleStatus",
+    "UnitValidationContext",
     "UnknownRuleError",
+    "ValidationLoadContext",
     "filter_diagnostics",
     "find_rule",
     "render_markdown_table",

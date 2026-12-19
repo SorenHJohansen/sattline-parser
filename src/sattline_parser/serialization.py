@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 
 from ._json_data import to_jsonable
+from ._json_data import write_json as write_json
 
 __all__ = ["to_json", "to_jsonable"]
 

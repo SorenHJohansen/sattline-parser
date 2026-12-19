@@ -33,7 +33,7 @@ from sattline_parser.validation.rules import RULES
 from .._errors import CliError
 from .._exit import ExitCode
 from .._findings import PROJECT_QUERY_RULE, Finding
-from .._json import SCHEMA_PREFIX, dumps, to_jsonable
+from .._json import SCHEMA_PREFIX, dumps, to_jsonable, write_document
 from .._project_load import add_project_load_flags, load_project
 from .._text import sanitize_text
 from ._common import (
@@ -386,7 +386,7 @@ def _emit_programs(
             "diagnostics": diagnostics_rows,
             "validation": list(validation),
         }
-        print(dumps(payload, compact=bool(args.jsonl)))
+        write_document(payload, compact=bool(args.jsonl))
         return
     print(f"programs: {len(rows)}")
     for program in programs.values():
@@ -426,7 +426,7 @@ def _emit_graph(
             "edges": list(edges),
             "validation": list(validation),
         }
-        print(dumps(payload, compact=bool(args.jsonl)))
+        write_document(payload, compact=bool(args.jsonl))
         return
     for edge in edges:
         print(f"{sanitize_text(edge['from'])} -> {sanitize_text(edge['to'])}")
@@ -1087,7 +1087,7 @@ def _emit_inspection(
             "validation": [dict(row) for row in validation],
         }
         payload[_INSPECT_NAMED_KEYS[kind]] = [dict(row) for row in rows]
-        print(dumps(payload, compact=bool(args.jsonl)))
+        write_document(payload, compact=bool(args.jsonl))
         return
     print(f"{sanitize_text(kind)}: {len(rows)}")
     for row in rows:
@@ -1121,7 +1121,7 @@ def _emit_instantiation(
             "instantiation": graph,
             "validation": [dict(row) for row in validation],
         }
-        print(dumps(payload, compact=bool(args.jsonl)))
+        write_document(payload, compact=bool(args.jsonl))
         return
     print(f"nodes: {len(nodes)}")
     for row in nodes:

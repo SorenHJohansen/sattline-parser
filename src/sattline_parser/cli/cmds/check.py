@@ -19,7 +19,7 @@ from .._errors import CliError
 from .._exit import ExitCode
 from .._findings import CHECK_RULE_IDS, DECODE_RULE, PROJECT_UNRESOLVED_RULE, Finding, finding_from_diagnostic
 from .._io import Source, SourceDecodeError, display_path, read_source
-from .._json import SCHEMA_PREFIX, dumps
+from .._json import SCHEMA_PREFIX, write_document
 from .._text import sanitize_text
 from .._validate import analyse
 from ._common import (
@@ -295,7 +295,7 @@ def _emit_shallow_jsonl(
         print(f"note: {withheld} more finding(s) not shown", file=sys.stderr)
         limited = reported[:max_findings]
     for finding in limited:
-        print(dumps(finding.to_json(), compact=True))
+        write_document(finding.to_json(), compact=True)
     summary = {
         "schema": f"{SCHEMA_PREFIX}.check",
         "summary": True,
@@ -303,7 +303,7 @@ def _emit_shallow_jsonl(
         "files": files,
         **extra,
     }
-    print(dumps(summary, compact=True))
+    write_document(summary, compact=True)
 
 
 def _displayed(source: Source, *, absolute: bool) -> str:

@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sattline_parser.source_io import private_cache_dir
+from sattline_parser.validation.context import ValidationLoadContext
 
 from . import parallel as _parallel
 from .assembler import ProjectAssembler
@@ -176,6 +177,7 @@ class ProjectLoader:
         #: Plan key -> the assembled unit. The public view keeps one unit per
         #: folded name; this registry keeps every resolved body.
         self._registry: dict[str, SattLineProgram] = {}
+        self._validation_context = ValidationLoadContext()
         self._validator = ProjectValidator(
             validate=validate,
             registry=self._registry,
@@ -183,6 +185,7 @@ class ProjectLoader:
             lookup_dependencies=self._planner.lookup_dependencies,
             dependency_entries=self._planner.dependency_entries,
             target_plan_keys=self._planner.target_plan_keys,
+            validation_context=self._validation_context,
         )
         #: A batch load defers target-scoped validation until it has split the
         #: registry into per-target closures, so assembly computes only the
@@ -195,6 +198,7 @@ class ProjectLoader:
                 lookup_dependencies=self._planner.lookup_dependencies,
                 dependency_entries=self._planner.dependency_entries,
                 target_plan_keys=set(),
+                validation_context=self._validation_context,
             )
             if defer_validation
             else self._validator
@@ -248,6 +252,11 @@ class ProjectLoader:
     def diagnostics(self) -> tuple[LoadDiagnostic, ...]:
         """Non-fatal load findings, in discovery then assembly order."""
         return tuple(self._diagnostics)
+
+    @property
+    def validation_context(self) -> ValidationLoadContext:
+        """The per-load validation context shared by every unit and target."""
+        return self._validation_context
 
     @property
     def identity_views(self) -> Mapping[str, str]:
@@ -516,6 +525,7 @@ class ProjectLoader:
             lookup_dependencies=lookup_dependencies,
             dependency_entries=dependency_entries,
             target_plan_keys={target_key},
+            validation_context=self._validation_context,
         )
         try:
             validator.assert_no_moduletype_cycles()

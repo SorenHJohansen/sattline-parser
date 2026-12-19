@@ -916,6 +916,16 @@ The snapshot is what makes the lazy index safe: `project.index` cannot go stale
 because the tree it was built from cannot change. Build a new project if the
 source changed.
 
+`SattLineProject.validation_context` returns the owner-aware
+`ValidationLoadContext` attached to the snapshot. A load shares one context
+across assembly, every target validator, and all `load_many` targets; a
+`from_programs` snapshot creates one lazily when the property is first read.
+The context caches builtin record definitions, unit declarations, owner-keyed
+record definitions, unit visibility contexts, and origin-to-owner mappings, with
+no process-global mutable cache. Ambiguous origins resolve to no owner instead
+of leaking a definition between units or libraries. The shared builtin record
+catalogue is immutable and read-only.
+
 ## Resolved introspection
 
 `SattLineProject.index` is a resolved `ProjectIndex` over the immutable snapshot.
@@ -1446,7 +1456,9 @@ temporary sibling, `fsync`, then `os.replace`.
 ### AST cache
 
 `FileASTCache` stores each parsed `BasePicture` in an HMAC-signed envelope: a
-small signed JSON metadata header followed by the pickled AST. The key includes:
+small signed JSON metadata header followed by a compact typed AST codec
+payload (magic `SATTLINE-PARSER-AST-V2`, codec version, and
+`FILE_AST_CACHE_VERSION` 18). The key includes:
 
 - the code path;
 - the load mode;
@@ -1467,10 +1479,24 @@ granularity, or a restore that puts an old mtime back, is a miss and the body is
 reparsed. A cache hit still reads the source to verify the digest, so a warm
 load avoids parsing but not the source read.
 
+The payload is a small self-describing binary stream, not a pickle. It uses a
+static registry of model class tags, exact type tags, field-order encoding
+without repeated field names, a bounded object reference table that preserves
+shared spans, segments, literals, containers, and nodes, and canonical slots for
+model nodes so derived views and private caches are omitted. Decoding validates
+every tag, length, count, enum member, reference index, and canonical shape
+against fixed byte and object bounds, and reconstructs only registered model
+classes. Malformed, truncated, forged, old pickle envelopes, and older payload
+versions are cache misses, never decoding errors or arbitrary reconstruction.
+The signed JSON header and HMAC layout, private directory trust boundary,
+source digest checks, pruning, parent-only writes, and miss behavior are
+unchanged.
+
 Decoding, span remapping, and identifier folding all change the parsed AST, so
 they are part of the fingerprint: a fix there invalidates a cached body through
 the key rather than through a version bump. `FILE_AST_CACHE_VERSION` tracks the
-envelope shape only.
+envelope and payload codec shape, and the cache format magic belongs to
+`sattline-parser`.
 
 The snapshot is taken from the exact bytes that are parsed, and the entry
 records those bytes' digest, so an entry can never claim a source revision it
@@ -1525,9 +1551,9 @@ Pruning drops an entry whose file name carries another identity, an entry whose
 signed header records a source path that no longer exists (a rename, a branch
 switch, a deleted temporary checkout), and abandoned `*.tmp` siblings older than
 an hour. The vanished-source check reads only the signed header, so it never
-unpickles a payload it cannot verify and never stats a path from an unverified
+decodes a payload it cannot verify and never stats a path from an unverified
 header. Entry-level validity (envelope, version, source revision) is decided by
-the load path, which is the only place that unpickles a payload.
+the load path, which is the only place that decodes a payload.
 
 The least recently used entries past `MAX_AST_CACHE_ENTRIES` (1024 by default;
 the library constructor accepts `max_entries=`) are dropped as well. A
@@ -1847,6 +1873,8 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | `tests/project/test_lookup_cache.py` | Cache trust, invalidation, and a prune that never stats a recorded base |
 | `tests/project/test_ast_cache.py` | Cache key, signature, envelope header, pruning |
 | `tests/project/test_ast_cache_privacy.py` | Directory identity, key and entry links, cap during a run, foreign owner |
+| `tests/project/test_ast_codec.py` | Compact AST codec round-trip, shared identity, exact types, canonical slots, corruption bounds, and old format rejection |
+| `tests/project/test_validation_context_reuse.py` | Per-load validation context reuse, owner and library isolation, ambiguity refusal, and snapshot attachment |
 | `tests/project/test_private_directory.py` | Descriptor and path forms of the private directory handle |
 | `tests/project/test_graphics_parsing.py` | Companion parsing |
 | `tests/project/test_distribution.py` | Distribution companion parsing and pairing |

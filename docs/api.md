@@ -36,8 +36,10 @@ flowchart LR
 ```
 
 Use the top-level package for ordinary parsing. Use `sattline_parser.api` when
-you want the parser pipeline in one import; the graphics and distribution entry
-points on the top-level package are lazy, so this import does not load
+you want the parser pipeline in one import; every documented top-level export is
+resolved lazily from its defining module, including the graphics and
+distribution entry points from the project layer, so importing
+`sattline_parser` or `sattline_parser.api` does not load
 `sattline_parser.project`. Use `sattline_parser.ast` when you
 need the model itself. Use `sattline_parser.types` for scalar type facts and
 literal inference, `sattline_parser.semantics` for the shared outcome model,
@@ -125,7 +127,8 @@ splitter. A trailing terminator produces a final empty line.
 
 | Name | Signature summary | Returns |
 | --- | --- | --- |
-| `validate_basepicture` | `(bp, *, external_datatypes=(), external_moduletype_defs=(), allow_unresolved_external_datatypes=False, check_depth=True, rules=None, owner_of=None, record_resolver=None)` | `tuple[Diagnostic, ...]`; `rules` filters active rule ids or enum names and `None` keeps every rule; `owner_of` and `record_resolver` keep nested record field types owner-aware |
+| `validate_basepicture` | `(bp, *, external_datatypes=(), external_moduletype_defs=(), allow_unresolved_external_datatypes=False, check_depth=True, rules=None, owner_of=None, record_resolver=None, validation_context=None, unit_key=None)` | `tuple[Diagnostic, ...]`; `rules` filters active rule ids or enum names and `None` keeps every rule; `owner_of` and `record_resolver` keep nested record field types owner-aware; `validation_context` and `unit_key` share per-load construction |
+| `ValidationLoadContext`, `UnitValidationContext` | exported from `sattline_parser.validation` | per-load owner-aware validation construction cache and its immutable per-unit input value |
 | `filter_diagnostics` | `(diagnostics, rules)` | `tuple[Diagnostic, ...]` from `sattline_parser.validation.rules`; `None` returns all diagnostics unchanged |
 | `semantic_diff`, `module_snapshots`, `module_fingerprints` | see [ast.md](ast.md#semantic-fingerprint-and-node-kinds) | parser-core semantic module diff API, also exported from `sattline_parser.diff` and the top-level package |
 | `Diagnostic` | dataclass `(code, message, span=None)` | value |
@@ -133,7 +136,10 @@ splitter. A trailing terminator produces a final empty line.
 
 `validate_basepicture` is re-exported by both `sattline_parser` and
 `sattline_parser.api`. The `Diagnostic` type and codes are re-exported by
-`sattline_parser`.
+`sattline_parser`. Standalone validation creates a fresh
+`ValidationLoadContext`; a project load shares one attached to
+`SattLineProject.validation_context`, and every cache is keyed by unit owner and
+visible definitions so no definition leaks across units or libraries.
 
 ### Rule registry
 

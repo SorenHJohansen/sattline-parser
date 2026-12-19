@@ -19,7 +19,7 @@ from sattline_parser.project.search import (
 from .._errors import CliError
 from .._exit import ExitCode
 from .._findings import PROJECT_QUERY_RULE, Finding, bounded_message
-from .._json import SCHEMA_PREFIX, dumps
+from .._json import SCHEMA_PREFIX, write_document
 from .._text import sanitize_text
 from ._common import (
     SubparserRegistry,
@@ -128,7 +128,7 @@ def _emit_result(result: StructuralSearchResult, *, args: argparse.Namespace) ->
             "matches": matches,
             "count": result.count,
         }
-        print(dumps(payload, compact=bool(args.jsonl)))
+        write_document(payload, compact=bool(args.jsonl))
         return
     print(f"matches: {result.count}")
     for match in result.matches:

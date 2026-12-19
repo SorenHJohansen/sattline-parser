@@ -17,7 +17,7 @@ from sattline_parser.project.contracts import (
 from .._errors import CliError
 from .._exit import ExitCode
 from .._findings import PROJECT_QUERY_RULE, Finding, bounded_message
-from .._json import SCHEMA_PREFIX, dumps
+from .._json import SCHEMA_PREFIX, write_document
 from .._text import sanitize_text
 from ._common import (
     SubparserRegistry,
@@ -167,7 +167,7 @@ def _emit_failure(findings: Sequence[Finding], *, args: argparse.Namespace) -> N
         "budget_exhausted": False,
     }
     if args.json or args.jsonl:
-        print(dumps(payload, compact=bool(args.jsonl)))
+        write_document(payload, compact=bool(args.jsonl))
         return
     emit_findings(findings, args=args, schema="contract", extra={}, jsonl_as_document=True)
 
@@ -182,6 +182,6 @@ def _emit_contract(contract: ModuleContract, *, args: argparse.Namespace) -> Non
             "findings": [],
             **contract.to_json(),
         }
-        print(dumps(payload, compact=bool(args.jsonl)))
+        write_document(payload, compact=bool(args.jsonl))
         return
     print(sanitize_text(contract.to_text()))
