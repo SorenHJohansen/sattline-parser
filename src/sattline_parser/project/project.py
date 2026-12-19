@@ -36,6 +36,7 @@ from .models import (
 from .reachability import invoked_moduletypes as _invoked_moduletypes
 from .resolution import dependency_entries_from_programs, lookup_dependencies_from_programs, moduletype_resolver
 from .semantic_facts import SemanticFacts
+from .shallow import ShallowLoadResult
 from .storage import ResolvedParameterBinding, StorageBudget
 
 
@@ -184,6 +185,46 @@ class SattLineProject:
         project._diagnostics = loader.diagnostics
         project._cache_info = loader.cache_info
         return project
+
+    @classmethod
+    def load_shallow(
+        cls,
+        roots: Sequence[Path],
+        mode: LoadMode,
+        target: str,
+        *,
+        debug: Callable[[str], None] | None = None,
+        cache_dir: Path | None = None,
+        validate: LoadValidation = LoadValidation.INVOKED,
+        workers: int = 1,
+        strict: bool = True,
+    ) -> ShallowLoadResult:
+        """Load one target and only the definitions directly needed by it.
+
+        The target and its effective direct dependencies are strict-loaded and
+        validated normally. Declared dependencies beyond that directly needed
+        set are not resolved or opened; each becomes an explicit
+        :class:`~sattline_parser.project.ProjectUnresolvedFact` on the returned
+        partial :class:`~sattline_parser.project.ShallowLoadResult`. The result
+        always reports ``complete=False`` and ``partial=True`` and never
+        masquerades as a complete project. Use :meth:`load` for the ordinary
+        all-or-nothing transitive closure.
+        """
+        loader = ProjectLoader(
+            roots=roots,
+            mode=mode,
+            debug=debug,
+            cache_dir=cache_dir,
+            validate=validate,
+            workers=workers,
+            strict=strict,
+        )
+        loaded = loader.resolve_shallow(target)
+        project = cls()
+        project._attach(loaded.programs, copy_ast=False, identity_views=loaded.identity_views)
+        project._diagnostics = loaded.diagnostics
+        project._cache_info = loaded.cache_info
+        return ShallowLoadResult(target=target, project=project, unresolved=loaded.unresolved)
 
     @classmethod
     def load_many(

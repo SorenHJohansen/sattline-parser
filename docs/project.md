@@ -306,6 +306,25 @@ A plan that never finished because its target failed is rolled back before the
 next target is planned, so a later target can plan the same artifact cleanly. A
 dependency that did finish before the failure stays planned and is reused.
 
+### Shallow single-target resolution
+
+`SattLineProject.load_shallow(roots, mode, target, ...)` is the explicit partial
+entry point for a single file/target. Ordinary `load` and `load_many` remain
+unchanged. `ProjectResolution` names `closure` and `shallow`; shallow returns a
+`ShallowLoadResult` whose `complete` is always false and whose `partial` is
+always true. It never presents the subset as a complete project.
+
+Shallow planning strictly loads the target and its effective direct
+dependencies, resolving cross-edges among that resolved subset. Every declared
+dependency beyond that frontier becomes a `ProjectUnresolvedFact` with the
+owning unit identity, program spelling, dependency name, source ownership,
+sidecar span, and shared `UNRESOLVED`/`CLOSURE_GAP` outcome. Distant bodies and
+sidecars are not opened or read. A failure inside the needed set still raises
+the normal project load error; an out-of-scope provider is explicit unresolved
+coverage rather than a false unknown-type diagnostic. `LoadedShallowTarget`
+carries the per-target shallow result, and the subset snapshot exposes its
+programs, diagnostics, and cache counters.
+
 ## Dependencies and direct visibility
 
 A dependency sidecar is parsed into a `DependencyDeclarations` model on
@@ -608,6 +627,7 @@ classDiagram
         from_programs(programs)
         load(roots, mode, targets)
         load_many(roots, mode, targets)
+        load_shallow(roots, mode, target)
         get(name)
         programs()
         diagnostics()
@@ -1286,6 +1306,46 @@ unproven. Unknown units, instances, formals, families, or invalid selector
 combinations raise `FactQueryError`; valid filters that match no rows return an
 empty successful result.
 
+### Module contract summary
+
+`module_contract(project, *, unit, module_path=None, instance_path=None,
+formal=None, budget=None)` returns a `ModuleContract` for a module definition or
+concrete instance. Definition selection uses `ModuleTree` paths, including
+`TypeDef:<name>` segments and scope paths; instance selection uses the expanded
+instance path. Unknown subjects raise `ContractQueryError`; invalid selector
+combinations raise `ContractOptionError`.
+
+Formal rows carry datatype, direction derived from body access evidence,
+initializer/default presence, const/state/modifiers, declaration span, record
+shape, and binding outcome. Definition queries mark formals without an instance
+as `unproven`/`parameter_unresolved`. Variable rows report access status and
+modifiers. Mapping rows include selected, duplicate/unselected, and extra
+entries from the shared mapping core with explicit outcomes and storage
+snapshots. Instance queries include direct child instances, caller bindings
+with source storage/aliases, and instance-aware calls whose argument references
+point back to caller declarations. Unresolved storage facts scoped to the
+subject and every expansion-limit fact are included, with `budget_exhausted`
+always reported.
+
+### Project-aware query and structural search
+
+`ProjectIndex` also backs explicit project queries in the CLI for definitions,
+references, calls, accesses, instances, and mappings. Rows preserve ownership,
+source location, module and instance paths, and shared outcomes instead of raw
+unresolved status fields.
+
+`parse_structural_pattern(text)` accepts a deterministic JSON pattern with a
+public `node` name and optional `fields` constraints. Exact JSON scalars, nested
+node patterns, `{"length": N}`, and `{"items": [...]}` are supported. Duplicate
+keys, unknown nodes or fields, bare arrays, wildcard, regex, or approximate
+constructs, non-finite numbers, and nesting deeper than 32 levels raise
+`PatternSyntaxError`. `search_structural(project, pattern, *, unit=None,
+module=None, name=None, limit=None)` walks loaded ASTs through the public walker
+and returns `StructuralMatch` values with ownership, source location, module and
+structural paths, span, node and pattern evidence, and shared resolution
+outcomes for reference, call, and instance facts. Search never matches
+formatted text; a valid pattern with no matches returns an empty success.
+
 ## Caches
 
 Both project caches are opt-in through `cache_dir=`. When it is `None`, the
@@ -1766,6 +1826,7 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | `tests/project/test_formats.py` | Extension selection and companion pairing |
 | `tests/project/test_loader.py` | Recursive loading and post-order |
 | `tests/project/test_load_many.py` | Partial-success multi-target loading and shared closures |
+| `tests/project/test_shallow_load.py` | Shallow single-target resolution, frontier unresolved facts, and partial invariants |
 | `tests/project/test_index.py` | Definitions and usages across a loaded project |
 | `tests/project/test_project_layer_branches.py` | Defensive project-layer branch paths |
 | `tests/project/test_project_layer.py` | `SattLineProject` views and graph |
@@ -1786,5 +1847,7 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | `tests/project/test_release_audit_semantics.py` | Journal and event identities, conditional assignment invalidation, and cross-unit journal comparison |
 | `tests/project/test_release_audit_storage.py` | Expanded module instances, recursive OpSave storage, effective identities and aliases, unresolved coverage, and instance-specialized calls |
 | `tests/project/test_facts.py` | Policy-free fact query projections, selectors, outcomes, storage limits, and journal and event rows |
+| `tests/project/test_search.py` | Conservative structural pattern matching, evidence, and refusals |
+| `tests/project/test_contracts.py` | Module contract formals, access, mappings, child effects, limits, and errors |
 | `tests/parser/test_public_scopes.py` | Typed public lexical scopes, mapping results, aliases, and `GLOBAL` resolution |
 | `tests/project/test_release_audit_graphics.py` | Authoritative cursor bindings, uncertain inspection candidates, and no graphics reference from display text or lost positioning |

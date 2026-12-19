@@ -121,7 +121,7 @@ flowchart TB
 
     subgraph Surface["Public surface"]
         API["sattline_parser.api<br/>parse_source_file, parse_source_text"]
-        CLI["sattline command<br/>check, parse, query, review, project, facts, graphics, decode, diff, corpus, rules, version"]
+        CLI["sattline command<br/>check, parse, query, search, review, project, facts, contract, graphics, decode, diff, corpus, rules, version"]
         PROJ["sattline_parser.project<br/>SattLineProject.load"]
     end
 

@@ -45,7 +45,7 @@ from .identity import ArtifactIdentity
 from .models import LoadDiagnosticKind, LoadMode, SidecarState
 from .plan import Plan, ResolvedArtifact
 
-__all__ = ["ProjectPlanner", "read_dependency_declarations", "read_dependency_names"]
+__all__ = ["ProjectPlanner", "UnresolvedPlanDependency", "read_dependency_declarations", "read_dependency_names"]
 
 
 def read_dependency_declarations(deps_path: Path) -> DependencyDeclarations:
@@ -84,6 +84,22 @@ class _Pending:
     resolved: list[str]
     entry: DependencyEntry | None = None
     resolved_by_name: dict[str, str] = field(default_factory=dict[str, str])
+    #: Shallow planning keeps direct dependencies at depth one; only the root
+    #: frame sits at depth zero and records depth-two declarations as unresolved.
+    depth: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class UnresolvedPlanDependency:
+    """One dependency declared beyond the shallow resolution scope.
+
+    The declaration was read from a loaded direct dependency's sidecar and is
+    kept with the plan key that owns it. The skipped provider body and sidecar
+    are never resolved, read, or planned.
+    """
+
+    owner_key: str
+    entry: DependencyEntry
 
 
 def _cycle_display_names(spellings: Sequence[str]) -> tuple[str, ...]:
@@ -150,6 +166,10 @@ class ProjectPlanner:
         #: different sidecar; a second visit under the same prefix read the same
         #: file and has nothing unused to report.
         self._read_sidecars: dict[str, Path | None] = {}
+        #: Declared dependencies outside the shallow target's direct dependency
+        #: set, in deterministic discovery order. Ordinary closure loads leave
+        #: this empty.
+        self.unresolved_dependencies: list[UnresolvedPlanDependency] = []
         #: The active plan stack: artifact identity -> the name that entered it.
         #: Insertion order is the dependency chain.
         self._loading: dict[ArtifactIdentity, str] = {}
@@ -166,6 +186,19 @@ class ProjectPlanner:
         self._report_unusable_names()
         for target in targets:
             self.target_plan_keys.add(self._plan(target, declared_by=None))
+
+    def resolve_shallow(self, target: str) -> str:
+        """Plan *target* plus its direct dependencies only.
+
+        The target's sidecar names its direct dependencies, which are resolved
+        and planned normally. Each loaded direct dependency's sidecar is read,
+        but a declared dependency outside that directly needed set is recorded
+        in :attr:`unresolved_dependencies` instead of being resolved or opened.
+        """
+        self._report_unusable_names()
+        key = self._plan(target, declared_by=None, shallow=True)
+        self.target_plan_keys.add(key)
+        return key
 
     def resolve_many(self, targets: Sequence[str]) -> tuple[dict[str, str], dict[str, ProjectLoadError]]:
         """Plan every target independently, sharing every body already planned.
@@ -213,29 +246,44 @@ class ProjectPlanner:
                 path,
             )
 
-    def _plan(self, name: str, *, declared_by: str | None) -> str:
+    def _plan(self, name: str, *, declared_by: str | None, shallow: bool = False) -> str:
         """Plan one unit and its closure and return its plan key.
 
         The walk is iterative: each unit is a frame on an explicit stack, so a
         dependency chain of any legal length is planned without growing the
         Python call stack. Plans are appended when a frame finishes, which keeps
         :attr:`plans` post-order.
+
+        In shallow mode the root frame is at depth zero and every opened direct
+        dependency is at depth one. A direct dependency's declaration that is
+        not one of the root's effective dependencies is recorded as unresolved
+        and never opened, so its body and sidecar stay untouched.
         """
         previous_log = self._name_log
         name_log: list[str] = []
         self._name_log = name_log
         plan_count = len(self.plans)
+        unresolved_count = len(self.unresolved_dependencies)
         stack: list[_Pending] = []
         try:
             root = self._open(name, declared_by=declared_by)
             if isinstance(root, str):
                 return root
             stack.append(root)
+            in_scope_names: frozenset[str] = self._shallow_scope_names(root) if shallow else frozenset()
             while True:
                 frame = stack[-1]
                 if frame.pending:
                     dependency = frame.pending.popleft()
-                    child = self._open(dependency.delivered_name, declared_by=frame.name, entry=dependency)
+                    if shallow and frame.depth >= 1 and dependency.folded_name not in in_scope_names:
+                        self._note_unresolved(frame, dependency)
+                        continue
+                    child = self._open(
+                        dependency.delivered_name,
+                        declared_by=frame.name,
+                        entry=dependency,
+                        depth=1 if shallow else 0,
+                    )
                     if isinstance(child, str):
                         frame.resolved.append(child)
                         frame.resolved_by_name[dependency.folded_name] = child
@@ -257,6 +305,7 @@ class ProjectPlanner:
                 self._read_sidecars.pop(frame.identity.key, None)
             created = self.plans[plan_count:]
             del self.plans[plan_count:]
+            del self.unresolved_dependencies[unresolved_count:]
             created_keys = {plan.key for plan in created}
             for key in created_keys:
                 self.resolved_dependencies.pop(key, None)
@@ -274,7 +323,23 @@ class ProjectPlanner:
             # a later visit starts from that visit's own root.
             self._loading.clear()
 
-    def _open(self, name: str, *, declared_by: str | None, entry: DependencyEntry | None = None) -> _Pending | str:
+    def _shallow_scope_names(self, root: _Pending) -> frozenset[str]:
+        """Names that stay inside the shallow root's directly needed set."""
+        direct = frozenset(entry.folded_name for entry in root.artifact.dependency_declarations.effective)
+        return direct | {fold_identifier(root.name), fold_identifier(root.artifact.code_path.stem)}
+
+    def _note_unresolved(self, frame: _Pending, dependency: DependencyEntry) -> None:
+        """Record one direct dependency's out-of-scope declaration."""
+        self.unresolved_dependencies.append(UnresolvedPlanDependency(owner_key=frame.identity.key, entry=dependency))
+
+    def _open(
+        self,
+        name: str,
+        *,
+        declared_by: str | None,
+        entry: DependencyEntry | None = None,
+        depth: int = 0,
+    ) -> _Pending | str:
         """Resolve *name* and start its frame, or return an existing plan key.
 
         The body is resolved before the sidecar, so a spelling that reaches a
@@ -340,6 +405,7 @@ class ProjectPlanner:
             pending=deque(artifact.dependency_declarations.lookup_order),
             resolved=[],
             entry=entry,
+            depth=depth,
         )
 
     def _report_unused_alias(self, name: str, plan_key: str, code_path: Path) -> None:

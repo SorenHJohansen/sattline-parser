@@ -12,7 +12,7 @@ The validator never creates or removes entries.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 
 from sattline_parser.models.ast_model import BasePicture, DataType, ModuleTypeDef, SourceSpan
@@ -89,6 +89,11 @@ class ProjectValidator:
         if dependency_entries is None:
             dependency_entries = dependency_entries_from_programs(registry)
         self._target_plan_keys = target_plan_keys
+        #: Plan keys whose shallow dependency closure was not loaded. Their type
+        #: references cannot be proven missing, because a skipped provider may
+        #: declare a name, so unknown-name binding diagnostics are withheld and
+        #: the skipped dependency is reported as an unresolved fact instead.
+        self._partial_plan_keys: frozenset[str] = frozenset()
         #: Loading closures are used only to decide which owners a structural
         #: check covers. Definition selection uses the ordered direct resolver.
         self._closure_cache: dict[frozenset[str], frozenset[str]] = {}
@@ -107,6 +112,10 @@ class ProjectValidator:
             dependency_entries=dependency_entries,
         )
 
+    def set_partial_plan_keys(self, keys: Iterable[str]) -> None:
+        """Mark plan keys whose dependency closure is only partially loaded."""
+        self._partial_plan_keys = frozenset(keys)
+
     def artifact_diagnostics(
         self,
         basepicture: BasePicture,
@@ -122,6 +131,10 @@ class ProjectValidator:
             external_datatypes=datatypes,
             external_moduletype_defs=moduletypes,
         )
+        if key in self._partial_plan_keys:
+            binding_diagnostics = [
+                diagnostic for diagnostic in binding_diagnostics if diagnostic.code not in _TYPE_REFERENCE_CODES
+            ]
         if self._validate is not LoadValidation.INVOKED:
             return (
                 *binding_diagnostics,
