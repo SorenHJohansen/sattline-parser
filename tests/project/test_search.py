@@ -641,5 +641,15 @@ def test_node_span_and_name_handle_absent_or_non_matching_values() -> None:
 
 def test_deeply_nested_json_payload_is_refused_as_pattern_syntax_error() -> None:
     nested_json = "[" * 10000 + "0" + "]" * 10000
-    with pytest.raises(PatternSyntaxError, match="nesting is too deep"):
+    with pytest.raises(PatternSyntaxError):
         parse_structural_pattern(nested_json)
+
+
+def test_json_decoder_recursion_error_is_a_pattern_syntax_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def raise_recursion(*args: object, **kwargs: object) -> object:
+        del args, kwargs
+        raise RecursionError("decoder nesting")
+
+    monkeypatch.setattr(search_module.json, "loads", raise_recursion)
+    with pytest.raises(PatternSyntaxError, match="nesting is too deep"):
+        parse_structural_pattern('{"node": "VarRef"}')
