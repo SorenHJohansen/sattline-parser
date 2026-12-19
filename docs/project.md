@@ -1214,6 +1214,19 @@ mapping field walker boundary over nested, fieldless, opaque, ambiguous, cyclic,
 unknown-record, and unknown-field shapes are pinned by tests against public
 leaf expansion.
 
+`ProjectIndex.scope_graph(unit)` returns the public owner-aware `ScopeGraph` for
+a loaded unit. It wraps the same `ScopeBuilder`, record graph, and mapping
+resolver used by validation; lookups return shared outcomes for missing names,
+boundary blocks, inactive mappings, broken aliases, alias cycles, missing module
+types, and `GLOBAL` top, cycle, capability, source, and field failures.
+`ProjectIndex._lookup_global` routes through the shared `resolve_global`
+resolver, and `VisibleDefinitions` uses later-entry precedence matching ordered
+visibility. Storage expansion reuses the canonical scope helpers, mapping
+builder, and alias and `GLOBAL` resolvers, while its runtime-expanded scopes
+keep manual sibling-path disambiguation and budget accounting; conformance tests
+compare public scope resolution against parameter bindings and expanded storage
+sequences.
+
 ### Journal identity, event storage, and assignment control flow
 
 Journal layout comparisons keep calls associated with a resolved journal
@@ -1672,7 +1685,8 @@ re-parsing the body.
 ## Loading performance
 
 - Each resolved body is parsed once, by resolved code path.
-- The parser is shared across files.
+- The parser is shared across files, and lexer scanners compile lazily per
+  process with effective-terminal-set deduplication.
 - The lookup cache skips repeated ordered scans for a stable layout.
 - The AST cache skips re-parsing an unchanged file, and a source is hashed only
   when an enabled cache can store the result.
@@ -1718,8 +1732,9 @@ on the worker count: discovery fixes the plan order before any parse runs.
   forking a threaded process is deprecated in CPython and can inherit a lock
   another thread held at fork time. Python 3.14 and later keep the platform
   default, which no longer prefers `fork`. Discovery parses nothing,
-  so the parser is not built before the pool starts: every worker builds it
-  from the on-disk Lark cache, about 50 ms and 50 MB each.
+  so the parser is not built before the pool starts. The parent warms only the
+  parser itself, and every worker builds it from the on-disk Lark cache, about
+  50 ms and 50 MB each; scanner patterns stay lazy until a task reaches them.
 - A daemonic process may not start children, a process that is itself a pool
   worker must not start a second pool, and a load constructed while another
   load is resolving is nested. Each of those parses in that process instead of
@@ -1767,7 +1782,9 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | `tests/project/test_companion_fixtures.py` | Committed `.l`/`.z`/`.g`/`.y`/`.p`/`.q` fixtures written from synthetic examples, and CP1252 sidecars |
 | `tests/project/test_release_audit_index.py` | Owner-aware nested records, privacy-aware visible definitions, and builtin sequence field resolution |
 | `tests/project/test_public_type_graph.py` | Public record graph ownership, modifiers, shapes, ambiguity, and shared leaf expansion |
+| `tests/project/test_public_scopes.py` | Public scope graph, owner/library lookup, aliases, and mapping and `GLOBAL` integration |
 | `tests/project/test_release_audit_semantics.py` | Journal and event identities, conditional assignment invalidation, and cross-unit journal comparison |
 | `tests/project/test_release_audit_storage.py` | Expanded module instances, recursive OpSave storage, effective identities and aliases, unresolved coverage, and instance-specialized calls |
 | `tests/project/test_facts.py` | Policy-free fact query projections, selectors, outcomes, storage limits, and journal and event rows |
+| `tests/parser/test_public_scopes.py` | Typed public lexical scopes, mapping results, aliases, and `GLOBAL` resolution |
 | `tests/project/test_release_audit_graphics.py` | Authoritative cursor bindings, uncertain inspection candidates, and no graphics reference from display text or lost positioning |

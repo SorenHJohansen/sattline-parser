@@ -20,7 +20,6 @@ from enum import StrEnum
 
 from sattline_parser.models._ast_model_support import InitValue
 from sattline_parser.models.ast_model import (
-    BasePicture,
     FrameModule,
     ModuleCode,
     ModuleTypeDef,
@@ -48,13 +47,16 @@ from sattline_parser.validation.mapping_storage import (
     MappingStorage,
     ResolvedVariableStorage,
     StorageIdentity,
-    build_mapping_storage,
     resolve_source_binding,
     resolve_variable_storage,
 )
-from sattline_parser.validation.sequence_declarations import (
-    GeneratedSequenceDeclaration,
-    collect_sequence_declarations,
+from sattline_parser.validation.scope_builder import (
+    collect_container_sequence_declarations,
+    scope_declarations,
+    scope_generated_variables,
+    scope_mappings,
+    scope_parameter_names,
+    scope_sequence_map,
 )
 from sattline_parser.validation.symbols import Scope, ScopeKind
 from sattline_parser.validation.type_graph import (
@@ -522,20 +524,20 @@ class _InventoryBuilder:
     def _build_unit(self, unit: StorageUnitInput) -> None:
         picture = unit.program.code
         path = (unit.program.name,)
-        generated = _container_generated(picture)
+        generated = collect_container_sequence_declarations(picture)
         root_scope = Scope(
             parent=None,
             owner=unit.unit_key,
             module_path=path,
             kind=ScopeKind.BASE_PICTURE,
-            declarations=_scope_declarations(
+            declarations=scope_declarations(
                 picture.moduleparameters,
                 picture.localvariables,
-                _generated_variables(generated),
+                scope_generated_variables(generated),
             ),
             mappings=(),
-            parameters=_parameter_names(picture.moduleparameters),
-            sequence_declarations=_sequence_map(generated),
+            parameters=scope_parameter_names(picture.moduleparameters),
+            sequence_declarations=scope_sequence_map(generated),
         )
         root = _RuntimeScope(scope=root_scope, graph=unit.type_graph, ast_unit=unit, runtime_unit=unit)
         self._add_instance(
@@ -725,11 +727,11 @@ class _InventoryBuilder:
                 runtime, path=path, kind="instances", detail=f"instance count exceeds {self._budget.max_instances}"
             )
             return
-        mappings = _build_mappings(
+        mappings = scope_mappings(
             child.parametermappings,
             child.moduleparameters,
-            declaring_path=path,
-            caller_path=runtime.scope.module_path,
+            declaring_module=".".join(path),
+            caller_module=".".join(runtime.scope.module_path),
         )
         bindings = self._parameter_bindings(
             runtime,
@@ -753,9 +755,9 @@ class _InventoryBuilder:
             owner=runtime.scope.owner,
             module_path=path,
             kind=ScopeKind.FRAME,
-            declarations=_scope_declarations(child.moduleparameters, child.localvariables),
+            declarations=scope_declarations(child.moduleparameters, child.localvariables),
             mappings=mappings,
-            parameters=_parameter_names(child.moduleparameters),
+            parameters=scope_parameter_names(child.moduleparameters),
             sequence_declarations=runtime.scope.sequence_declarations,
         )
         frame_runtime = _RuntimeScope(
@@ -789,26 +791,26 @@ class _InventoryBuilder:
                 runtime, path=path, kind="instances", detail=f"instance count exceeds {self._budget.max_instances}"
             )
             return
-        mappings = _build_mappings(
+        mappings = scope_mappings(
             child.parametermappings,
             child.moduleparameters,
-            declaring_path=path,
-            caller_path=runtime.scope.module_path,
+            declaring_module=".".join(path),
+            caller_module=".".join(runtime.scope.module_path),
         )
-        generated = _container_generated(child)
+        generated = collect_container_sequence_declarations(child)
         scope = Scope(
             parent=runtime.scope,
             owner=runtime.scope.owner,
             module_path=path,
             kind=ScopeKind.SINGLE_MODULE,
-            declarations=_scope_declarations(
+            declarations=scope_declarations(
                 child.moduleparameters,
                 child.localvariables,
-                _generated_variables(generated),
+                scope_generated_variables(generated),
             ),
             mappings=mappings,
-            parameters=_parameter_names(child.moduleparameters),
-            sequence_declarations=_sequence_map(generated),
+            parameters=scope_parameter_names(child.moduleparameters),
+            sequence_declarations=scope_sequence_map(generated),
         )
         child_runtime = _RuntimeScope(
             scope=scope,
@@ -918,26 +920,26 @@ class _InventoryBuilder:
             )
             return
         ast_unit = self._units_by_mapping.get(selection.owner or runtime.ast_unit.mapping_key, runtime.ast_unit)
-        mappings = _build_mappings(
+        mappings = scope_mappings(
             child.parametermappings,
             moduletype.moduleparameters,
-            declaring_path=path,
-            caller_path=runtime.scope.module_path,
+            declaring_module=".".join(path),
+            caller_module=".".join(runtime.scope.module_path),
         )
-        generated = _container_generated(moduletype)
+        generated = collect_container_sequence_declarations(moduletype)
         scope = Scope(
             parent=runtime.scope,
             owner=runtime.runtime_unit.unit_key,
             module_path=path,
             kind=ScopeKind.MODULE_TYPE_INSTANCE,
-            declarations=_scope_declarations(
+            declarations=scope_declarations(
                 moduletype.moduleparameters,
                 moduletype.localvariables,
-                _generated_variables(generated),
+                scope_generated_variables(generated),
             ),
             mappings=mappings,
-            parameters=_parameter_names(moduletype.moduleparameters),
-            sequence_declarations=_sequence_map(generated),
+            parameters=scope_parameter_names(moduletype.moduleparameters),
+            sequence_declarations=scope_sequence_map(generated),
         )
         bindings = self._parameter_bindings(
             runtime,
@@ -1415,64 +1417,6 @@ _field_modifiers = derive_field_modifiers
 
 def _merge_modifiers(base: tuple[str, ...], extra: tuple[str, ...]) -> tuple[str, ...]:
     return merge_modifier_tuples(base, extra)
-
-
-def _build_mappings(
-    mappings: Sequence[ParameterMapping],
-    formals: Sequence[Variable],
-    *,
-    declaring_path: tuple[str, ...],
-    caller_path: tuple[str, ...],
-) -> tuple[MappingStorage, ...]:
-    if not mappings:
-        return ()
-    return build_mapping_storage(
-        mappings,
-        formals,
-        declaring_module=".".join(declaring_path),
-        caller_module=".".join(caller_path),
-    )
-
-
-def _scope_declarations(*groups: Sequence[Variable]) -> dict[str, Variable]:
-    table: dict[str, Variable] = {}
-    for group in groups:
-        for variable in group:
-            table.setdefault(fold_identifier(variable.name), variable)
-    return table
-
-
-def _parameter_names(parameters: Sequence[Variable]) -> tuple[str, ...]:
-    return tuple(fold_identifier(parameter.name) for parameter in parameters)
-
-
-def _generated_variables(
-    declarations: Sequence[GeneratedSequenceDeclaration],
-) -> tuple[Variable, ...]:
-    return tuple(declaration.variable for declaration in declarations)
-
-
-def _sequence_map(
-    declarations: Sequence[GeneratedSequenceDeclaration],
-) -> dict[str, GeneratedSequenceDeclaration]:
-    return {fold_identifier(declaration.name): declaration for declaration in declarations}
-
-
-def _container_generated(
-    container: BasePicture | SingleModule | ModuleTypeDef,
-) -> tuple[GeneratedSequenceDeclaration, ...]:
-    collected: list[GeneratedSequenceDeclaration] = []
-
-    def visit(node: BasePicture | SingleModule | ModuleTypeDef | FrameModule) -> None:
-        modulecode: ModuleCode | None = node.modulecode
-        if modulecode is not None:
-            collected.extend(collect_sequence_declarations(modulecode))
-        for child in node.submodules:
-            if isinstance(child, FrameModule):
-                visit(child)
-
-    visit(container)
-    return tuple(collected)
 
 
 def _mapping_source_text(storage: MappingStorage) -> str | None:

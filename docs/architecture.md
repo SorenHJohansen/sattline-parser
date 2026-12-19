@@ -181,9 +181,10 @@ The important import-direction rules:
   only on models; the public layer-5 `serialization.py` re-exports it, and
   project fact projections use it without importing the public façade.
 - `semantics.py` is the public semantic façade over outcomes, the owner-aware
-  record graph, and leaf expansion. It imports outcomes and validation, never
-  project. `ProjectIndex.type_graph(unit)` returns the public `RecordGraph`
-  backed by the same canonical internal graph.
+  record graph, lexical scopes, and leaf expansion. It imports outcomes and
+  validation, never project. `ProjectIndex.type_graph(unit)` and
+  `ProjectIndex.scope_graph(unit)` return the public facade types backed by the
+  same canonical internal graph and scope builder.
 - `formatting/` renders AST values. It imports `models/`, and the model
   `__str__` renderers call it at display time, so `models/` has no module-level
   import edge into `formatting/`. The downward-only rule therefore holds, and
@@ -213,7 +214,7 @@ The important import-direction rules:
 | `src/sattline_parser/types.py` | Public scalar type facts and literal inference | You import a type fact in a consumer |
 | `src/sattline_parser/outcomes.py` | Policy-free shared resolution outcomes, origins, candidates, links, and storage snapshots | You consume or adapt resolution results |
 | `src/sattline_parser/_json_data.py` | Lower-layer model-to-JSON conversion core shared by serialization and project projections | You change JSON conversion rules |
-| `src/sattline_parser/semantics.py` | Public façade over shared outcomes, record graph, and leaf expansion | You import shared semantic APIs |
+| `src/sattline_parser/semantics.py` | Public façade over shared outcomes, record graph, lexical scopes, and leaf expansion | You import shared semantic APIs |
 | `src/sattline_parser/review.py` | Source-preserving compact review rows and exact source slices | You add review rows or slice source spans |
 | `src/sattline_parser/serialization.py` | JSON-friendly data for the model | You export AST data |
 | `src/sattline_parser/source_io.py` | Parser cache, decoding, the source-to-`BasePicture` pipeline | You change parse orchestration |
@@ -234,6 +235,7 @@ The important import-direction rules:
 | `src/sattline_parser/validation/scope_builder.py` | Immutable scope construction over a picture and visible definitions or target view | You change scope ownership or module paths |
 | `src/sattline_parser/validation/outcome_adapters.py` | Exhaustive validation-side adapters into shared resolution outcomes | You map a validation status or binding fact |
 | `src/sattline_parser/validation/type_graph.py` | Canonical owner-aware record graph, public `RecordGraph` facade, and shared modifier derivation | You change record, field, shape, or owner semantics |
+| `src/sattline_parser/validation/public_scope.py` | Public read-only scope graph, mapping, alias, and `GLOBAL` facade over canonical validation scopes | You change public scope results or resolution APIs |
 | `src/sattline_parser/validation/leaf_expansion.py` | Shared leaf expansion core, issue callback, and per-graph bounded cache | You change leaf ordering, issues, or caching |
 | `src/sattline_parser/validation/sequence_declarations.py` | Generated SFC variables and capability-gated field availability | You change SFC status fields |
 | `src/sattline_parser/validation/mapping_storage.py` | Parameter mapping storage, effective bindings, field offsets, `GLOBAL` lookup | You change mapping or alias semantics |

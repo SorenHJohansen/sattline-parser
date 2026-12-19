@@ -48,7 +48,7 @@
 | `src/sattline_parser/names.py` | Identifier identity: the CP1252 fold table used by every layer |
 | `src/sattline_parser/serialization.py` | Public AST serializer (`to_jsonable`, `to_json`) |
 | `src/sattline_parser/outcomes.py` | Policy-free shared resolution outcome model, origins, candidates, and links |
-| `src/sattline_parser/semantics.py` | Public façade over shared outcomes, owner-aware record graph, and leaf expansion |
+| `src/sattline_parser/semantics.py` | Public façade over shared outcomes, owner-aware record graph, lexical scopes, and leaf expansion |
 | `src/sattline_parser/review.py` | Source-preserving compact review rows and exact source slices |
 | `src/sattline_parser/formatting/source.py` | Whole-file formatter (`format_source`, `format_module`) |
 | `src/sattline_parser/grammar/` | Lark grammar (`sattline.lark`), `constants.py`, `sattline_lexer.py` |
@@ -64,7 +64,7 @@
 | `src/sattline_parser/project/instantiation.py` | Static module-type and concrete expanded instantiation graph types and builders |
 | `src/sattline_parser/project/instance_semantics.py` | Instance-aware call specialization through module-type parameter mappings |
 | `src/sattline_parser/builtins/` | Builtin function signatures, record field specs, and native string operation facts |
-| `src/sattline_parser/validation/` | Validator rules, diagnostics, immutable scopes, mapping storage, type graph, leaf expansion, builtin call checks |
+| `src/sattline_parser/validation/` | Validator rules, diagnostics, immutable scopes, public scope facade, mapping storage, type graph, leaf expansion, builtin call checks |
 | `src/sattline_parser/source_document.py` | Source provenance: original/normalized text + source map, span remapping |
 | `tests/` | Full suite: `tests/parser/`, `tests/project/`, `tests/cli/`, `tests/builtins/`, packaging tests |
 | `benchmarks/` | pytest-benchmark matrix, fresh-process probes, deterministic metrics, committed baseline, and advisory comparison script |

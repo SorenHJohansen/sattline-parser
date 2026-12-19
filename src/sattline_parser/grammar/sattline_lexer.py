@@ -25,6 +25,16 @@ so a comment opener in a position the grammar does not allow reaches the parser
 as ``(*`` and the diagnostic names it. The fallback root lexer keeps both
 delimiters, so a rejected ``*)`` is reported as the comment end rather than as
 the ``*`` that MULTIPLY matches on its own.
+
+States are deduplicated by their effective accepted terminal set. Lark keys
+its contextual lexer cache on every accepted grammar symbol, including
+nonterminals it later filters out, so two states with identical terminal sets
+previously got separate ``BasicLexer`` objects. Per-state lexer validation is
+deferred to the root and comment lexer, which validate the same terminals with
+one full-set collision check. Scanner regexes are built from one precompiled
+pattern per accepted terminal at first use and promoted to a single combined
+pattern after enough matches, so a single parse pays only for the terminals it
+touches while a long-lived process still reaches the combined scanner.
 """
 
 from __future__ import annotations
@@ -34,11 +44,24 @@ from collections.abc import Callable, Collection, Generator, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import copy
+from types import ModuleType
 from typing import Protocol, cast
 
 from lark.common import LexerConf
 from lark.exceptions import UnexpectedCharacters, UnexpectedToken
-from lark.lexer import BasicLexer, ContextualLexer, LexerState, Token
+from lark.lexer import (
+    AbstractBasicLexer,
+    BasicLexer,
+    CallChain,
+    ContextualLexer,
+    LexerState,
+    PatternRE,
+    PatternStr,
+    Scanner,
+    TerminalDef,
+    Token,
+    UnlessCallback,
+)
 from lark.parsers.lalr_parser_state import ParserState
 from lark.utils import TextSlice
 
@@ -89,6 +112,192 @@ def compact_provenance(predicate: _Provenance | None) -> Generator[None]:
 
 #: Terminals that must never be lexed by a per-state (code) lexer.
 _COMMENT_BODY_TERMINALS = frozenset({TOKEN_COMMENT_END, TOKEN_COMMENT_TEXT})
+
+#: Matches before an adaptive scanner promotes its per-terminal patterns to a
+#: single combined pattern. A short parse only pays for terminals it touches;
+#: a long-lived parser still reaches the faster combined scanner.
+_SCANNER_PROMOTION_THRESHOLD = 256
+
+
+class _RegexMatch(Protocol):
+    """The matched slice and group name a compiled scanner pattern returns."""
+
+    lastgroup: str
+
+    def group(self, group: int = 0) -> str: ...
+
+
+class _CompiledRegex(Protocol):
+    """The compiled-pattern slice of the configured regex module."""
+
+    def match(self, text: str, pos: int, endpos: int) -> _RegexMatch | None: ...
+
+    def fullmatch(self, text: str) -> _RegexMatch | None: ...
+
+
+class _AdaptiveScanner(Scanner):
+    """Scanner that compiles per-terminal patterns first and combines later.
+
+    Lark's ``Scanner`` compiles one combined alternation per configuration on
+    first use. Many configurations in one parse share most terminals, yet each
+    combined regex string is unique, so the regex module cannot reuse its
+    compiled patterns. Matching the same terminal patterns one at a time hits
+    the regex module's own pattern cache across configurations and skips the
+    combined compilation entirely for short parses.
+
+    The per-terminal patterns stay in Lark's terminal order, so the first mres
+    that matches is the same branch the combined alternation selects. After
+    ``_SCANNER_PROMOTION_THRESHOLD`` match calls the scanner replaces the list
+    with the standard combined form, restoring full-scan throughput for a
+    long-lived process. Promotion only replaces the immutable mres list, so
+    concurrent parses sharing the cached parser observe either complete form.
+    """
+
+    def __init__(
+        self,
+        terminals: list[TerminalDef],
+        g_regex_flags: int,
+        re_: ModuleType,
+        use_bytes: bool,
+    ) -> None:
+        self.terminals = terminals
+        self.g_regex_flags = g_regex_flags
+        self.re_ = re_
+        self.use_bytes = use_bytes
+        self.allowed_types = {terminal.name for terminal in terminals}
+        self._mres: list[_CompiledRegex] = self._individual_mres(terminals)
+        self._matches = 0
+        self._combined = False
+
+    def _compile_pattern(self, pattern: str | bytes) -> _CompiledRegex:
+        compiled: _CompiledRegex = self.re_.compile(pattern, self.g_regex_flags)
+        return compiled
+
+    def _individual_mres(self, terminals: list[TerminalDef]) -> list[_CompiledRegex]:
+        patterns: list[_CompiledRegex] = []
+        for terminal in terminals:
+            source = f"(?P<{terminal.name}>{terminal.pattern.to_regexp()})"
+            pattern: str | bytes = source.encode("latin-1") if self.use_bytes else source
+            patterns.append(self._compile_pattern(pattern))
+        return patterns
+
+    def _combined_mres(self, terminals: list[TerminalDef], max_size: int) -> list[_CompiledRegex]:
+        patterns: list[_CompiledRegex] = []
+        remaining = terminals
+        while remaining:
+            source = "|".join(
+                f"(?P<{terminal.name}>{terminal.pattern.to_regexp()})" for terminal in remaining[:max_size]
+            )
+            pattern: str | bytes = source.encode("latin-1") if self.use_bytes else source
+            try:
+                compiled = self._compile_pattern(pattern)
+            except AssertionError:
+                if max_size <= 1:
+                    raise
+                return self._combined_mres(remaining, max_size // 2)
+            patterns.append(compiled)
+            remaining = remaining[max_size:]
+        return patterns
+
+    def _record_match(self) -> None:
+        if self._combined:
+            return
+        self._matches += 1
+        if self._matches < _SCANNER_PROMOTION_THRESHOLD:
+            return
+        self._combined = True
+        self._mres = self._combined_mres(self.terminals, len(self.terminals))
+
+    def match(self, text: TextSlice[str], pos: int) -> tuple[str, str] | None:
+        self._record_match()
+        for pattern in self._mres:
+            matched = pattern.match(text.text, pos, text.end)
+            if matched is not None:
+                return matched.group(0), matched.lastgroup
+        return None
+
+    def fullmatch(self, text: str) -> str | None:
+        self._record_match()
+        for pattern in self._mres:
+            matched = pattern.fullmatch(text)
+            if matched is not None:
+                return matched.lastgroup
+        return None
+
+
+def _token_type_predicate(expected: str) -> Callable[[Token], bool]:
+    """A callback guard matching a token's terminal type against *expected*."""
+
+    def matches(token: Token) -> bool:
+        return token.type == expected
+
+    return matches
+
+
+def _create_unless_callbacks(
+    terminals: Collection[TerminalDef],
+    g_regex_flags: int,
+    regex_module: ModuleType,
+    use_bytes: bool,
+) -> tuple[list[TerminalDef], dict[str, Callable[[Token], Token]]]:
+    """Build Lark's embedded-string callbacks without compiling combined scanners.
+
+    This mirrors ``lark.lexer._create_unless`` over the public pattern classes,
+    using the adaptive scanner for each unless matcher.
+    """
+    ordered = list(terminals)
+    regex_terminals: list[tuple[TerminalDef, PatternRE]] = []
+    string_terminals: list[tuple[TerminalDef, PatternStr]] = []
+    for terminal in ordered:
+        pattern = terminal.pattern
+        if isinstance(pattern, PatternRE):
+            regex_terminals.append((terminal, pattern))
+        elif isinstance(pattern, PatternStr):
+            string_terminals.append((terminal, pattern))
+    embedded: set[TerminalDef] = set()
+    callbacks: dict[str, Callable[[Token], Token]] = {}
+    for regex_terminal, regex_pattern in regex_terminals:
+        unless: list[TerminalDef] = []
+        for string_terminal, string_pattern in string_terminals:
+            if string_terminal.priority != regex_terminal.priority:
+                continue
+            spelling = string_pattern.value
+            matched = regex_module.match(regex_pattern.to_regexp(), spelling, g_regex_flags)
+            if matched is None or str(matched.group(0)) != spelling:
+                continue
+            unless.append(string_terminal)
+            if set(string_pattern.flags) <= set(regex_pattern.flags):
+                embedded.add(string_terminal)
+        if unless:
+            callbacks[regex_terminal.name] = UnlessCallback(
+                _AdaptiveScanner(unless, g_regex_flags, regex_module, use_bytes)
+            )
+    kept = [terminal for terminal in ordered if terminal not in embedded]
+    return kept, callbacks
+
+
+class _AdaptiveBasicLexer(BasicLexer):
+    """Basic lexer whose scanner defers combined-regex compilation."""
+
+    def _build_scanner(self) -> Scanner:
+        terminals, callbacks = _create_unless_callbacks(
+            self.terminals,
+            self.g_regex_flags,
+            self.re,
+            self.use_bytes,
+        )
+        self.callback = callbacks
+        for token_type, callback in self.user_callbacks.items():
+            existing = self.callback.get(token_type)
+            if existing is None:
+                self.callback[token_type] = callback
+            else:
+                self.callback[token_type] = CallChain(
+                    existing,
+                    callback,
+                    _token_type_predicate(token_type),
+                )
+        return _AdaptiveScanner(terminals, self.g_regex_flags, self.re, self.use_bytes)
 
 
 class _TextLexerState(Protocol):
@@ -146,38 +355,64 @@ def _retype_raw_keyword(token: Token, token_type: str, text: str, position: int)
 class SattLineLexer(ContextualLexer):
     """ContextualLexer that models structural (* ... *) comments."""
 
+    BasicLexer = _AdaptiveBasicLexer
+
     def __init__(
         self,
         conf: LexerConf,
         states: dict[int, Collection[str]],
         always_accept: Collection[str] = (),
     ) -> None:
-        stripped_states = {
-            state: [term for term in accepts if term not in _COMMENT_BODY_TERMINALS]
+        accepted_always = {*always_accept, TOKEN_COMMENT_START}
+        ignored = set(conf.ignore)
+        terminals_by_name = conf.terminals_by_name
+        # Normalise each state to the terminals that actually shape its lexer.
+        # Lark's cache key includes nonterminals and post-filter terminals, so
+        # states differing only there used to duplicate a BasicLexer and its
+        # scanner. Comments are handled by the dedicated comment lexer, ignore
+        # and always-accept terminals are added below for every state.
+        normalised_states = {
+            state: [
+                name
+                for name in accepts
+                if name in terminals_by_name
+                and name not in _COMMENT_BODY_TERMINALS
+                and name not in ignored
+                and name not in accepted_always
+            ]
             for state, accepts in states.items()
         }
+        lexers_by_terminals: dict[frozenset[str], AbstractBasicLexer] = {}
+        self.lexers: dict[int, AbstractBasicLexer] = {}
+        for state, accepts in normalised_states.items():
+            key = frozenset(accepts)
+            lexer = lexers_by_terminals.get(key)
+            if lexer is None:
+                lexer_conf = copy(conf)
+                effective = key | ignored | accepted_always
+                lexer_conf.terminals = [terminals_by_name[name] for name in effective if name in terminals_by_name]
+                # The root and comment lexers validate every terminal once,
+                # including the full-set collision check. Per-state lexers only
+                # need their sorted terminal lists until first use.
+                lexer_conf.skip_validation = True
+                lexer = self.BasicLexer(lexer_conf)
+                lexers_by_terminals[key] = lexer
+            self.lexers[state] = lexer
+
         # The fallback root lexer keeps both delimiters so a rejected ``*)`` is
         # reported as the comment end it spells rather than as the ``*`` that
         # MULTIPLY matches on its own. Comment text stays out: text without an
         # opener is not a token in code context.
         self._root_conf = copy(conf)
         self._root_conf.terminals = [term for term in conf.terminals if term.name != TOKEN_COMMENT_TEXT]
-        # ``COMMENT_START`` is accepted in every code state, so a comment opener
-        # the grammar rejects reaches the parser as ``(*`` and the diagnostic
-        # names it, instead of reporting the ``*`` that MULTIPLY would match.
-        super().__init__(
-            conf,
-            {state: list(accepts) for state, accepts in stripped_states.items()},
-            always_accept=[*always_accept, TOKEN_COMMENT_START],
-        )
-        self.root_lexer = self.BasicLexer(self._root_conf)
+        self.root_lexer: AbstractBasicLexer = self.BasicLexer(self._root_conf)
 
         comment_conf = copy(conf)
-        comment_conf.terminals = [conf.terminals_by_name[name] for name in sorted(COMMENT_TERMINALS)]
+        comment_conf.terminals = [terminals_by_name[name] for name in sorted(COMMENT_TERMINALS)]
         # WS must stay inside COMMENT_TEXT so a whole comment body lexes as a
         # single text run instead of being split by the ignore rule.
         comment_conf.ignore = ()
-        self._comment_lexer = BasicLexer(comment_conf)
+        self._comment_lexer: AbstractBasicLexer = self.BasicLexer(comment_conf)
 
     def lex(self, lexer_state: LexerState, parser_state: ParserState[int]) -> Iterator[Token]:
         # Per-run depth: this generator runs once per parse, and the lexer

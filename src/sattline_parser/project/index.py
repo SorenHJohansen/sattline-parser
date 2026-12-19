@@ -52,7 +52,9 @@ from sattline_parser.models.identifiers import IdentifierSegment, parse_identifi
 from sattline_parser.models.tails import EXPRESSION_NODE_TYPES
 from sattline_parser.models.walk import WalkEvent, unit_declarations, walk
 from sattline_parser.names import fold_identifier
-from sattline_parser.validation.scope_builder import ScopeBuilder
+from sattline_parser.validation.mapping_storage import resolve_global
+from sattline_parser.validation.public_scope import ScopeGraph, scope_graph_from_builder
+from sattline_parser.validation.scope_builder import ModuleTypeLookup, ScopeBuilder
 from sattline_parser.validation.sequence_declarations import collect_sequence_declarations
 from sattline_parser.validation.symbols import Scope, ScopeKind
 from sattline_parser.validation.type_graph import (
@@ -356,6 +358,7 @@ class TargetView:
         datatype_resolver: DefinitionResolver[DataType],
         moduletype_resolver: DefinitionResolver[ModuleTypeDef],
         merge_view: Callable[[str], OrderedMergeView],
+        owner_details: Mapping[str, tuple[str, str | None]],
     ) -> None:
         self._unit_key = unit_key
         self._unit_name = unit_name
@@ -363,6 +366,7 @@ class TargetView:
         self._datatype_resolver = datatype_resolver
         self._moduletype_resolver = moduletype_resolver
         self._merge_view = merge_view
+        self._owner_details = owner_details
 
     @property
     def unit(self) -> str:
@@ -387,6 +391,11 @@ class TargetView:
 
     def lookup_moduletype(self, name: str) -> ModuleTypeDef | None:
         """Selected module type visible to the target, or ``None``."""
+        lookup = self.lookup_moduletype_origin(name)
+        return None if lookup is None else lookup.moduletype
+
+    def lookup_moduletype_origin(self, name: str) -> ModuleTypeLookup | None:
+        """Selected module type with its defining unit and library."""
         selection = self._moduletype_resolver.select(
             self._mapping_key,
             name,
@@ -394,7 +403,15 @@ class TargetView:
         )
         if not selection.found or selection.definition is None:
             return None
-        return selection.definition
+        selected_mapping = self._mapping_key if selection.owner is None else selection.owner
+        owner, library = self._owner_details.get(selected_mapping, (None, None))
+        return ModuleTypeLookup(
+            requested_name=name,
+            moduletype=selection.definition,
+            source="target_view",
+            owner=owner,
+            library=library,
+        )
 
     @property
     def datatypes(self) -> tuple[DataType, ...]:
@@ -451,18 +468,21 @@ class ProjectIndex:
         self._program_by_unit: dict[str, SattLineProgram] = {}
         self._unit_by_folded: dict[str, str] = {}
         self._public_owners_by_key: dict[OwnerKey, RecordOwner] = {}
+        self._owner_details_by_mapping: dict[str, tuple[str, str | None]] = {}
         for mapping_key, program in ordered:
             unit_key = UnitIdentity.of(program.name).key
             if unit_key in self._program_by_unit:
                 unit_key = f"{unit_key}\x00{mapping_key}"
+            library = program_library_name(program)
             self._unit_by_mapping[mapping_key] = unit_key
             self._mapping_by_unit[unit_key] = mapping_key
             self._program_by_unit[unit_key] = program
             self._unit_by_folded.setdefault(fold_identifier(unit_key), unit_key)
             self._unit_by_folded.setdefault(fold_identifier(program.name), unit_key)
+            self._owner_details_by_mapping[mapping_key] = (unit_key, library)
             self._public_owners_by_key[_project_owner_key(mapping_key)] = RecordOwner(
                 unit=unit_key,
-                library=program_library_name(program),
+                library=library,
                 kind=RecordOwnerKind.UNIT,
             )
 
@@ -497,6 +517,7 @@ class ProjectIndex:
                 datatype_resolver=self._datatype_resolver,
                 moduletype_resolver=self._moduletype_resolver,
                 merge_view=self.ordered_merge_view,
+                owner_details=self._owner_details_by_mapping,
             )
         self._contexts: dict[str, _UnitContext] = {}
         self._init_type_graph_caches()
@@ -963,6 +984,7 @@ class ProjectIndex:
     def _init_type_graph_caches(self) -> None:
         self._type_graphs: dict[str, TypeGraph] = {}
         self._record_graphs: dict[str, RecordGraph] = {}
+        self._scope_graphs: dict[str, ScopeGraph] = {}
         self._record_defs_cache: dict[tuple[OwnerKey, str], RecordDef] = {}
         self._builtin_field_definitions: dict[tuple[str, str], ResolvedDefinition] = {}
         self._storage_inventory = StorageInventory(instances=(), locations=(), unresolved=())
@@ -1777,13 +1799,10 @@ class ProjectIndex:
 
     @staticmethod
     def _lookup_global(scope: Scope, root: IdentifierSegment) -> tuple[Scope, Variable] | None:
-        for level in scope.declaration_scopes():
-            if level.kind is ScopeKind.FRAME:
-                continue
-            found = level.declarations.get(root.folded)
-            if found is not None:
-                return level, found
-        return None
+        resolution = resolve_global(scope, (root,))
+        if resolution.root_scope is None or resolution.root_variable is None:
+            return None
+        return resolution.root_scope, resolution.root_variable
 
     def _variable_definition_key(
         self,
@@ -2339,6 +2358,24 @@ class ProjectIndex:
         if cached is None:
             cached = record_graph_from_core(self._type_graphs[unit_key])
             self._record_graphs[unit_key] = cached
+        return cached
+
+    def scope_graph(self, unit: str) -> ScopeGraph:
+        """The public owner-aware lexical scope graph for *unit*."""
+        self._ensure_definitions()
+        unit_key = self._resolve_unit(unit)
+        if unit_key is None:
+            raise KeyError(f"no loaded program {unit!r} in this project")
+        cached = self._scope_graphs.get(unit_key)
+        if cached is None:
+            context = self._contexts[unit_key]
+            cached = scope_graph_from_builder(
+                context.builder,
+                record_graph=self.type_graph(unit_key),
+                owner=unit_key,
+                library=context.library,
+            )
+            self._scope_graphs[unit_key] = cached
         return cached
 
     @property
