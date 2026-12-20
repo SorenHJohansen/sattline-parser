@@ -1,0 +1,1 @@
+- **Build locate review rows from loaded ASTs.** Add `review_source_picture` to build review rows from an already parsed `BasePicture` and its exact decoded source text, and use it so `ProjectSession` locate indexing no longer decodes and reparses each unit through `review_source_file`.

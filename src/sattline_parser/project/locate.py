@@ -14,7 +14,8 @@ from enum import StrEnum
 
 from sattline_parser.models.ast_model import SourceSpan
 from sattline_parser.names import fold_identifier
-from sattline_parser.review import review_source_file
+from sattline_parser.review import review_source_picture
+from sattline_parser.source_io import decode_source_bytes
 
 from .index import ProjectIndex
 from .introspection import ResolvedDefinition, ResolvedReference
@@ -238,10 +239,17 @@ def _reference_entity(reference: ResolvedReference) -> LocatedEntity:
     )
 
 
-def _review_entities(program: SattLineProgram) -> Iterable[LocatedEntity]:
-    if program.source_path is None:
+def _review_entities(program: SattLineProgram, source_text: str | None) -> Iterable[LocatedEntity]:
+    source_path = program.source_path
+    if source_path is None:
         return ()
-    document = review_source_file(program.source_path)
+    if source_text is None:
+        source_text = decode_source_bytes(
+            source_path.read_bytes(),
+            source_path=source_path,
+            log_failures=False,
+        )
+    document = review_source_picture(program.code, source_text, name=str(source_path))
     entities: list[LocatedEntity] = []
     for row in document.rows:
         detail: Mapping[str, object] = row.detail if row.detail is not None else {}
@@ -276,12 +284,20 @@ def _review_entities(program: SattLineProgram) -> Iterable[LocatedEntity]:
     return entities
 
 
-def build_entity_index(project: SattLineProject, index: ProjectIndex) -> EntityIndex:
+def build_entity_index(
+    project: SattLineProject,
+    index: ProjectIndex,
+    *,
+    source_texts: Mapping[str, str] | None = None,
+) -> EntityIndex:
     entities: list[LocatedEntity] = []
-    for unit in sorted(project.programs()):
+    programs = project.programs()
+    for unit in sorted(programs):
+        program = programs[unit]
         entities.extend(_definition_entity(definition) for definition in index.definitions_for(unit))
         entities.extend(_reference_entity(reference) for reference in index.references_for(unit))
-        entities.extend(_review_entities(project.programs()[unit]))
+        text = None if source_texts is None else source_texts.get(unit)
+        entities.extend(_review_entities(program, text))
     unique: dict[str, LocatedEntity] = {}
     for entity in entities:
         unique.setdefault(entity.id, entity)
