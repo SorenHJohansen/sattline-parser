@@ -1,0 +1,130 @@
+"""Reusable in-memory project session primitives.
+
+A session owns its project and derived products. It never reloads behind the
+caller's back: reads check the source snapshot and refuse to answer once a
+source file changes.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+from sattline_parser.source_io import decode_source_bytes
+from sattline_parser.source_slice import SourceSliceResult, source_slice
+
+from .ast_cache import SourceSnapshot, source_snapshot
+from .index import ProjectIndex
+from .locate import EntityIndex, LocatedEntity, LocateRequest, LocateResult, build_entity_index, locate
+from .project import SattLineProject
+
+__all__ = [
+    "Freshness",
+    "ProjectSession",
+    "StaleProjectError",
+]
+
+
+class StaleProjectError(RuntimeError):
+    """The project sources changed after this session was built."""
+
+
+@dataclass(frozen=True, slots=True)
+class Freshness:
+    fresh: bool
+    changed: tuple[str, ...] = ()
+    removed: tuple[str, ...] = ()
+
+    @property
+    def stale(self) -> bool:
+        return not self.fresh
+
+
+def _snapshot(project: SattLineProject) -> dict[str, SourceSnapshot | None]:
+    snapshots: dict[str, SourceSnapshot | None] = {}
+    for name, program in sorted(project.programs().items()):
+        path = program.source_path
+        snapshots[name] = None if path is None else source_snapshot(path)
+    return snapshots
+
+
+class ProjectSession:
+    """One loaded project with lazily built derived indexes and a freshness check."""
+
+    def __init__(self, project: SattLineProject) -> None:
+        if type(project) is not SattLineProject:
+            raise TypeError(f"expected SattLineProject, got {type(project).__name__}")
+        self._project = project
+        self._index: ProjectIndex = project.index
+        self._snapshots = _snapshot(project)
+        self._entity_index: EntityIndex | None = None
+        self._source_texts: dict[str, str] = {}
+
+    @property
+    def project(self) -> SattLineProject:
+        return self._project
+
+    @property
+    def index(self) -> ProjectIndex:
+        return self._index
+
+    def freshness(self) -> Freshness:
+        changed: list[str] = []
+        removed: list[str] = []
+        for name, previous in self._snapshots.items():
+            program = self._project.programs()[name]
+            path = program.source_path
+            current = None if path is None else source_snapshot(path)
+            if previous is not None and current is None:
+                removed.append(name)
+            elif previous != current:
+                changed.append(name)
+        fresh = not changed and not removed
+        return Freshness(fresh, tuple(sorted(changed)), tuple(sorted(removed)))
+
+    def _require_fresh(self) -> None:
+        state = self.freshness()
+        if state.stale:
+            changed = ", ".join((*state.changed, *state.removed))
+            raise StaleProjectError(f"project sources changed since the session was built: {changed}")
+
+    def refresh(self, project: SattLineProject) -> None:
+        """Replace the session contents with a newly loaded project."""
+        if type(project) is not SattLineProject:
+            raise TypeError(f"expected SattLineProject, got {type(project).__name__}")
+        self._project = project
+        self._index = project.index
+        self._snapshots = _snapshot(project)
+        self._entity_index = None
+        self._source_texts = {}
+
+    def _source_text(self, unit: str) -> str:
+        if unit not in self._source_texts:
+            programs = self._project.programs()
+            program = programs.get(unit)
+            if program is None:
+                program = next((item for item in programs.values() if item.name == unit), None)
+            if program is None:
+                raise ValueError(f"unknown unit {unit!r}")
+            path = program.source_path
+            if path is None:
+                raise ValueError(f"unit {unit!r} has no source file")
+            self._source_texts[unit] = decode_source_bytes(path.read_bytes(), source_path=path, log_failures=False)
+        return self._source_texts[unit]
+
+    def source_slice(self, entity: LocatedEntity, *, lines: int | Literal["all"] = 0) -> SourceSliceResult:
+        """Return the exact original-source slice for an indexed entity."""
+        self._require_fresh()
+        if entity.span is None:
+            raise ValueError("entity has no source span")
+        return source_slice(self._source_text(entity.unit), entity.span, lines=lines)
+
+    def entity_index(self) -> EntityIndex:
+        self._require_fresh()
+        if self._entity_index is None:
+            self._entity_index = build_entity_index(self._project, self._index)
+        return self._entity_index
+
+    def locate(self, request: LocateRequest) -> LocateResult:
+        self._require_fresh()
+        return locate(self.entity_index(), request)

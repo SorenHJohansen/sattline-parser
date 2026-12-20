@@ -1,0 +1,2 @@
+- **Parser introspection foundations.** Add `ProjectSession` with source-digest freshness checks, deterministic locate with explicit match evidence and per-unit saturation, related search over AST shape, semantic fingerprints and resolved targets, and exact source slices with optional line context.
+- **File and discovery entry points.** Add `parse_and_validate_file` and public `discover_targets` while keeping the CLI target selection and error behaviour unchanged.
