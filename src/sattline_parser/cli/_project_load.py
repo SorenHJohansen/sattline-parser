@@ -132,8 +132,16 @@ def _load_request(args: argparse.Namespace) -> tuple[Sequence[Path], LoadMode, t
     return roots, mode, targets
 
 
-def load_project(args: argparse.Namespace) -> SattLineProject:
-    """Load the project requested by parsed CLI arguments."""
+def load_project(
+    args: argparse.Namespace,
+    *,
+    validate: LoadValidation | None = None,
+) -> SattLineProject:
+    """Load the project requested by parsed CLI arguments.
+
+    ``validate`` overrides the shared ``--validate`` flag for commands whose
+    output never includes validation findings.
+    """
     roots, mode, targets = _load_request(args)
     return SattLineProject.load(
         roots,
@@ -141,7 +149,7 @@ def load_project(args: argparse.Namespace) -> SattLineProject:
         targets=targets,
         debug=_debug_sink if args.debug else None,
         cache_dir=_cache_dir(args),
-        validate=LoadValidation(args.validate),
+        validate=LoadValidation(args.validate) if validate is None else validate,
         workers=args.workers,
         strict=args.strict,
     )

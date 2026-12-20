@@ -10,7 +10,7 @@ from typing import TypeGuard
 from sattline_parser.api import parse_source_text, split_source_lines
 from sattline_parser.ast import BasePicture
 from sattline_parser.errors import PARSE_FAILURES
-from sattline_parser.project import ProjectLoadError, SattLineProject
+from sattline_parser.project import LoadValidation, ProjectLoadError, SattLineProject
 from sattline_parser.project.query_session import (
     PROJECT_QUERY_KINDS,
     ProjectQueryError,
@@ -229,7 +229,7 @@ def _run_project_query(args: argparse.Namespace) -> int:
     if args.project_roots:
         args.root = list(args.project_roots)
     try:
-        project = load_project(args)
+        project = load_project(args, validate=LoadValidation.NONE)
     except ProjectLoadError as exc:
         _emit_project_failure([project_load_failure_finding(exc)], args=args)
         return int(ExitCode.FINDINGS)
@@ -262,7 +262,7 @@ def _run_batch_project_query(args: argparse.Namespace) -> int:
     except ProjectQueryRequestError as exc:
         raise CliError(str(exc)) from exc
     try:
-        project = load_project(args)
+        project = load_project(args, validate=LoadValidation.NONE)
     except ProjectLoadError as exc:
         _emit_project_failure([project_load_failure_finding(exc)], args=args, batch=True)
         return int(ExitCode.FINDINGS)

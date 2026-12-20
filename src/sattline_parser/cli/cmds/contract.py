@@ -6,7 +6,7 @@ import argparse
 from collections.abc import Sequence
 
 from sattline_parser.cli._project_load import add_project_load_flags, load_project
-from sattline_parser.project import ProjectLoadError, StorageBudget
+from sattline_parser.project import LoadValidation, ProjectLoadError, StorageBudget
 from sattline_parser.project.contracts import (
     ContractOptionError,
     ContractQueryError,
@@ -128,7 +128,7 @@ def run(args: argparse.Namespace) -> int:
         raise CliError("--unresolved-all and --unresolved-limit cannot be combined")
     budget = _budget(args)
     try:
-        project = load_project(args)
+        project = load_project(args, validate=LoadValidation.NONE)
     except ProjectLoadError as exc:
         _emit_failure([project_load_failure_finding(exc)], args=args)
         return int(ExitCode.FINDINGS)

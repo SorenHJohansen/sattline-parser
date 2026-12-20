@@ -8,7 +8,7 @@ import math
 from pathlib import Path
 
 from sattline_parser.cli._project_load import add_project_load_flags, load_project
-from sattline_parser.project import ProjectLoadError
+from sattline_parser.project import LoadValidation, ProjectLoadError
 from sattline_parser.project.search import (
     FieldConstraint,
     PatternSyntaxError,
@@ -101,7 +101,7 @@ def run(args: argparse.Namespace) -> int:
         return int(ExitCode.OK)
     pattern = _pattern_from_args(args)
     try:
-        project = load_project(args)
+        project = load_project(args, validate=LoadValidation.NONE)
     except ProjectLoadError as exc:
         _emit_failure([project_load_failure_finding(exc)], pattern=pattern, args=args)
         return int(ExitCode.FINDINGS)
