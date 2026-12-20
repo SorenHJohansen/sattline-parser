@@ -2,7 +2,8 @@
 
 A session owns its project and derived products. It never reloads behind the
 caller's back: reads check the source snapshot and refuse to answer once a
-source file changes.
+source file changes or a newly selected unit appears under the retained
+source discovery scope.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from .ast_cache import SourceSnapshot, source_snapshot
 from .index import ProjectIndex
 from .locate import EntityIndex, LocatedEntity, LocateRequest, LocateResult, build_entity_index, locate
 from .project import SattLineProject
+from .targets import SourceDiscoveryScope
 
 __all__ = [
     "Freshness",
@@ -34,6 +36,7 @@ class Freshness:
     fresh: bool
     changed: tuple[str, ...] = ()
     removed: tuple[str, ...] = ()
+    added: tuple[str, ...] = ()
 
     @property
     def stale(self) -> bool:
@@ -57,6 +60,7 @@ class ProjectSession:
         self._project = project
         self._index: ProjectIndex = project.index
         self._snapshots = _snapshot(project)
+        self._source_scope: SourceDiscoveryScope | None = project.source_discovery_scope
         self._entity_index: EntityIndex | None = None
         self._source_texts: dict[str, str] = {}
 
@@ -79,13 +83,14 @@ class ProjectSession:
                 removed.append(name)
             elif previous != current:
                 changed.append(name)
-        fresh = not changed and not removed
-        return Freshness(fresh, tuple(sorted(changed)), tuple(sorted(removed)))
+        added = () if self._source_scope is None else self._source_scope.added_units()
+        fresh = not changed and not removed and not added
+        return Freshness(fresh, tuple(sorted(changed)), tuple(sorted(removed)), added)
 
     def _require_fresh(self) -> None:
         state = self.freshness()
         if state.stale:
-            changed = ", ".join((*state.changed, *state.removed))
+            changed = ", ".join((*state.changed, *state.removed, *state.added))
             raise StaleProjectError(f"project sources changed since the session was built: {changed}")
 
     def refresh(self, project: SattLineProject) -> None:
@@ -95,6 +100,7 @@ class ProjectSession:
         self._project = project
         self._index = project.index
         self._snapshots = _snapshot(project)
+        self._source_scope = project.source_discovery_scope
         self._entity_index = None
         self._source_texts = {}
 

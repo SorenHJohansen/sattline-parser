@@ -1484,8 +1484,18 @@ fingerprint API.
 `ProjectSession.freshness()` compares the current source snapshots with those
 held when the session was built. It uses the same content digest as the AST
 cache, so an edit that preserves size and modification time still makes the
-session stale. Queries refuse stale state. `refresh(new_project)` replaces the
-project and discards every derived index.
+session stale. A project loaded from files retains its source discovery scope:
+the ordered roots, load mode, strictness, and the requested target set or the
+default target set discovered under those roots. `freshness()` also discovers
+the direct-root unit names under that same scope and reports newly selected
+names in `Freshness.added`, so adding a selected unit makes the session stale.
+Files outside the retained roots, nested files, ignored extensions or invalid
+unit names, and files outside an explicit target set leave the session fresh.
+`changed` and `removed` remain the snapshot and digest comparison for existing
+units. A project built with `from_programs` retains no discovery scope and
+remains fresh for its existing units when a sibling file appears. Queries
+refuse stale state. `refresh(new_project)` replaces the project, its discovery
+scope, and discards every derived index.
 
 `ProjectSession.source_slice(entity, lines=...)` returns the exact text from the
 original source at the entity span, with zero surrounding lines, N full lines
