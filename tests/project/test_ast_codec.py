@@ -777,6 +777,174 @@ def test_decode_rejects_malformed_class_and_literal_shapes(tmp_path: Path) -> No
         )
 
 
+def test_trusted_decode_still_rejects_malformed_structure() -> None:
+    good = _payload(1)
+    with pytest.raises(AstCodecError, match="truncated"):
+        decode_payload(good[:-1], expected_version=FILE_AST_CACHE_VERSION, validate=False)
+    with pytest.raises(AstCodecError, match="forged"):
+        decode_payload(_message(bytes([0xFF])), expected_version=FILE_AST_CACHE_VERSION, validate=False)
+    with pytest.raises(AstCodecError, match="object table"):
+        decode_payload(_message(bytes([codec._TAG_REF, 0])), expected_version=FILE_AST_CACHE_VERSION, validate=False)
+    with pytest.raises(AstCodecError, match="forward or cyclic"):
+        decode_payload(
+            _message(bytes([codec._TAG_LIST, 1, codec._TAG_REF, 0])),
+            expected_version=FILE_AST_CACHE_VERSION,
+            validate=False,
+        )
+    with pytest.raises(AstCodecError, match="sequence length"):
+        decode_payload(_message(bytes([codec._TAG_LIST, 2])), expected_version=FILE_AST_CACHE_VERSION, validate=False)
+    with pytest.raises(AstCodecError, match="mapping key"):
+        decode_payload(
+            _message(bytes([codec._TAG_DICT, 1, codec._TAG_INT, 0x00, codec._TAG_NONE])),
+            expected_version=FILE_AST_CACHE_VERSION,
+            validate=False,
+        )
+
+
+def test_decode_rejects_multibyte_truncation_paths() -> None:
+    cases: list[bytes] = [
+        codec._HEADER_BYTES + b"\x80" * 4,
+        _message(bytes([codec._TAG_STR])),
+        _message(bytes([codec._TAG_STR, 0x80])),
+        _message(bytes([codec._TAG_STR, 0x80, 0x80])),
+        _message(bytes([codec._TAG_LIST])),
+        _message(bytes([codec._TAG_LIST, 0x80])),
+        _message(bytes([codec._TAG_LIST, 0x80, 0x80])),
+        _message(bytes([codec._TAG_INT_LITERAL, 0x00, 0, 0])),
+        _message(bytes([codec._TAG_INT_LITERAL, 0x00, 0])),
+    ]
+    for body in cases:
+        with pytest.raises(AstCodecError, match="truncated"):
+            decode_payload(body, expected_version=FILE_AST_CACHE_VERSION)
+
+
+def test_decode_object_bounds_cover_all_reference_tags(monkeypatch: pytest.MonkeyPatch) -> None:
+    values: list[object] = [
+        m.SourceSpan(0, 1, 1, 1),
+        ident.IdentifierSegment("A", False),
+        m.Variable(name="A", datatype=m.ScalarDatatype.INTEGER),
+        m.IntLiteral(1),
+    ]
+    payloads = [encode_payload(FILE_AST_CACHE_VERSION, value) for value in values]
+    literal_prefix = encode_payload(FILE_AST_CACHE_VERSION, m.IntLiteral(1))
+    literal_body = literal_prefix[len(codec._HEADER_BYTES) + 1 : -1]
+    monkeypatch.setattr(codec, "MAX_AST_OBJECT_COUNT", 0)
+    for payload in payloads:
+        with pytest.raises(AstCodecError, match="object bound"):
+            decode_payload(payload, expected_version=FILE_AST_CACHE_VERSION)
+
+    monkeypatch.setattr(codec, "MAX_AST_OBJECT_COUNT", 1)
+    span_tag = codec._CLASS_BY_TYPE[m.SourceSpan].tag
+    segment_tag = codec._CLASS_BY_TYPE[ident.IdentifierSegment].tag
+    plain_tag = codec._CLASS_BY_TYPE[m.GraphicsPayloadPosition].tag
+    for span_body in (
+        bytes([span_tag, 0, 0, 0, 0]),
+        bytes([segment_tag, 0, 0]),
+        bytes([plain_tag]),
+    ):
+        with pytest.raises(AstCodecError, match="object bound"):
+            decode_payload(_message(literal_body + span_body), expected_version=FILE_AST_CACHE_VERSION)
+    for generic_span in (bytes([codec._TAG_LIST, 0]), bytes([codec._TAG_DICT, 0])):
+        with pytest.raises(AstCodecError, match="object bound"):
+            decode_payload(_message(literal_body + generic_span), expected_version=FILE_AST_CACHE_VERSION)
+
+
+def test_literal_span_rejects_class_and_reference_shapes() -> None:
+    prefix = bytes([codec._TAG_INT_LITERAL, 0x00, 0, 0])
+    segment_tag = codec._CLASS_BY_TYPE[ident.IdentifierSegment].tag
+    plain_tag = codec._CLASS_BY_TYPE[m.GraphicsPayloadPosition].tag
+    frozen_tag = codec._CLASS_BY_TYPE[m.Variable].tag
+    cases: list[tuple[bytes, str]] = [
+        (prefix + bytes([0xFF]), "forged"),
+        (prefix + bytes([segment_tag, 0x00, 0x00]), "literal span"),
+        (prefix + bytes([plain_tag]), "literal span"),
+        (prefix + bytes([frozen_tag, 0x00]), "literal span"),
+        (prefix + bytes([frozen_tag, 0x02]), "frozen flag"),
+        (prefix + bytes([frozen_tag]), "truncated"),
+        (
+            prefix
+            + bytes(
+                [
+                    codec._TAG_LIST,
+                    0x02,
+                    codec._TAG_LIST,
+                    0x00,
+                    codec._TAG_INT_LITERAL,
+                    0x00,
+                    0,
+                    0,
+                    codec._TAG_REF,
+                    0x01,
+                ]
+            ),
+            "literal span",
+        ),
+    ]
+    for body, message in cases:
+        with pytest.raises(AstCodecError, match=message):
+            decode_payload(_message(body), expected_version=FILE_AST_CACHE_VERSION)
+
+
+def test_decode_validation_flag_controls_only_slot_validation() -> None:
+    variable = m.Variable(name="A", datatype=m.ScalarDatatype.INTEGER)
+    object.__setattr__(variable, "name", 1)
+    payload = encode_payload(FILE_AST_CACHE_VERSION, variable)
+    trusted = assert_isinstance(
+        decode_payload(payload, expected_version=FILE_AST_CACHE_VERSION, validate=False), m.Variable
+    )
+    assert trusted.name == 1
+    with pytest.raises(AstCodecError, match=r"Variable\.name has the wrong type"):
+        decode_payload(payload, expected_version=FILE_AST_CACHE_VERSION)
+
+
+def test_literal_span_rejects_non_span_after_header_validation() -> None:
+    prefix = bytes([codec._TAG_INT_LITERAL, 0x00, 0, 0])
+    cases: list[tuple[bytes, str]] = [
+        (prefix + bytes([codec._TAG_FALSE]), "literal span"),
+        (prefix + bytes([codec._TAG_INT_LITERAL]), "truncated"),
+        (prefix + bytes([codec._TAG_INT, 0x00]), "literal span"),
+        (prefix + bytes([codec._TAG_FLOAT]) + b"\x00" * 8, "literal span"),
+        (prefix + bytes([codec._TAG_BYTES, 0x00]), "literal span"),
+        (prefix + bytes([codec._TAG_STR, 0x00]), "literal span"),
+        (prefix + bytes([codec._TAG_DICT, 0x00]), "literal span"),
+        (prefix + bytes([codec._TAG_FROZEN_MAPPING, 0x00]), "literal span"),
+        (prefix + bytes([codec._TAG_ENUM, 0x00, 0x00]), "literal span"),
+        (prefix + bytes([codec._TAG_INT_LITERAL, 0x00, 0, 0, codec._TAG_NONE]), "literal span"),
+        (prefix + bytes([codec._TAG_LIST, 0x01, 0xFF]), "literal span"),
+        (prefix + bytes([codec._TAG_LIST, 0x02, codec._TAG_NONE]), "sequence length"),
+        (prefix + bytes([codec._TAG_DICT, 0x01]), "mapping length"),
+    ]
+    for body, message in cases:
+        with pytest.raises(AstCodecError, match=message):
+            decode_payload(_message(body), expected_version=FILE_AST_CACHE_VERSION)
+
+
+def test_deep_containers_decode_and_excess_nesting_is_a_codec_error() -> None:
+    def nested_lists(depth: int) -> bytes:
+        body = bytearray()
+        for _ in range(depth):
+            body.extend((codec._TAG_LIST, 1))
+        body.append(codec._TAG_NONE)
+        return _message(bytes(body))
+
+    depth = 200
+    value = decode_payload(nested_lists(depth), expected_version=FILE_AST_CACHE_VERSION, validate=False)
+    for _ in range(depth):
+        assert _is_object_list(value)
+        assert len(value) == 1
+        value = value[0]
+    assert value is None
+
+    with pytest.raises(AstCodecError, match="nested too deeply"):
+        decode_payload(nested_lists(2000), expected_version=FILE_AST_CACHE_VERSION, validate=False)
+
+
+def test_source_span_large_and_negative_fields_roundtrip() -> None:
+    span = m.SourceSpan(1 << 20, (1 << 20) + 5, 70000, -12345)
+    restored = assert_isinstance(_roundtrip(span), m.SourceSpan)
+    assert restored == span
+
+
 def test_decode_rejects_malformed_varref_and_canonical_shapes(tmp_path: Path) -> None:
     ref = e.VarRef("A")
     object.__setattr__(ref, "_segments", [ident.IdentifierSegment("A", False)])
@@ -862,6 +1030,9 @@ def test_registry_guard_branches(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(codec, "_model_class_names", not_dataclass)
     with pytest.raises(AssertionError, match="not a dataclass"):
         codec._build_registry()
+
+    with pytest.raises(AssertionError, match="missing slot descriptor"):
+        codec._slot_setter(m.SourceSpan, "missing")
 
 
 def test_decode_empty_containers_and_optional_aggregate_state(tmp_path: Path) -> None:
