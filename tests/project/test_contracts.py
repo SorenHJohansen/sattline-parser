@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from sattline_parser.project import (
     SattLineProject,
     StorageBudget,
 )
+from sattline_parser.project import contracts as contracts_module
 from sattline_parser.project.contracts import (
     DEFAULT_UNRESOLVED_LIMIT,
     ContractAccessStatus,
@@ -32,6 +34,7 @@ from sattline_parser.project.contracts import (
     ContractOptionError,
     ContractQueryError,
     ContractSubjectKind,
+    ContractSummary,
     ContractVariable,
     ModuleContract,
     _alias_paths,
@@ -1202,6 +1205,195 @@ def test_unresolved_summary_mode_and_option_errors() -> None:
         module_contract(project, unit="Main", unresolved_all=True, unresolved_limit=1)
     with pytest.raises(ContractOptionError, match="must be 'reason'"):
         module_contract(project, unit="Main", unresolved_group_by="kind")
+
+
+_SUMMARY_OPTION_CASES: tuple[dict[str, object], ...] = (
+    {},
+    {"show_unresolved": True},
+    {"unresolved_all": True},
+    {"unresolved_limit": 0},
+    {"unresolved_limit": 2},
+)
+
+
+def _summary_projection(full: ModuleContract, *, keep_unresolved: bool) -> ModuleContract:
+    shown = full.unresolved if keep_unresolved else ()
+    truncated = len(shown) < full.unresolved_total
+    summary_value = ContractSummary(
+        outcomes=full.summary.outcomes,
+        unresolved_by_reason=full.unresolved_summary,
+        unresolved_total=full.unresolved_total,
+        unresolved_shown=len(shown),
+        unresolved_truncated=truncated,
+        budget_exhausted=full.budget_exhausted,
+    )
+    return replace(
+        full,
+        formals=(),
+        variables=(),
+        mappings=(),
+        children=(),
+        unresolved=shown,
+        unresolved_summary=full.unresolved_summary,
+        unresolved_total=full.unresolved_total,
+        unresolved_truncated=truncated,
+        summary=summary_value,
+    )
+
+
+def _assert_summary_projects_full(
+    project: SattLineProject,
+    *,
+    unit: str,
+    module_path: str | tuple[str, ...] | None = None,
+    instance_path: str | tuple[str, ...] | None = None,
+    formal: str | None = None,
+    budget: StorageBudget | None = None,
+) -> None:
+    for options in _SUMMARY_OPTION_CASES:
+        show_unresolved = bool(options.get("show_unresolved", False))
+        unresolved_all = bool(options.get("unresolved_all", False))
+        unresolved_limit = options.get("unresolved_limit")
+        if unresolved_limit is not None and not isinstance(unresolved_limit, int):
+            raise AssertionError("unresolved_limit test option must be an int")
+        keep_unresolved = show_unresolved or unresolved_all or unresolved_limit is not None
+        full = module_contract(
+            project,
+            unit=unit,
+            module_path=module_path,
+            instance_path=instance_path,
+            formal=formal,
+            budget=budget,
+            summary=False,
+            show_unresolved=show_unresolved,
+            unresolved_all=unresolved_all,
+            unresolved_limit=unresolved_limit,
+        )
+        expected = _summary_projection(full, keep_unresolved=keep_unresolved)
+        summary = module_contract(
+            project,
+            unit=unit,
+            module_path=module_path,
+            instance_path=instance_path,
+            formal=formal,
+            budget=budget,
+            summary=True,
+            show_unresolved=show_unresolved,
+            unresolved_all=unresolved_all,
+            unresolved_limit=unresolved_limit,
+        )
+        assert summary == expected
+        assert summary.to_json() == expected.to_json()
+
+
+def test_summary_contract_is_exact_projection_across_subjects() -> None:
+    projects = (
+        _project(),
+        _project(_NESTED_SOURCE),
+        _project(_NESTED_MODULE_TYPE_SOURCE),
+        _project(_many_unresolved_source(12)),
+        _project(_scoped_source(4)),
+    )
+    checked = 0
+    for project in projects:
+        for definition in project.index.definitions:
+            if definition.kind.value not in {"moduletype", "program"} or definition.span is None:
+                continue
+            _assert_summary_projects_full(
+                project,
+                unit=definition.program,
+                module_path=definition.module_path,
+            )
+            checked += 1
+        for instance in project.index.storage_expansion().inventory.instances:
+            if not instance.path:
+                continue
+            _assert_summary_projects_full(
+                project,
+                unit=instance.program,
+                instance_path=instance.path,
+            )
+            checked += 1
+    assert checked > 0
+
+
+def _test_selector_option(value: object, label: str) -> str | None:
+    if value is None or isinstance(value, str):
+        return value
+    raise AssertionError(f"{label} test option must be a string selector")
+
+
+def test_summary_contract_formal_filters_and_budgets_match_full_projection() -> None:
+    main = _project()
+    nested = _project(_NESTED_SOURCE)
+    nested_types = _project(_NESTED_MODULE_TYPE_SOURCE)
+    small_budget = StorageBudget(max_instances=1)
+    cases: tuple[tuple[SattLineProject, dict[str, object]], ...] = (
+        (main, {"unit": "Main"}),
+        (main, {"unit": "Main", "budget": small_budget}),
+        (main, {"unit": "Main", "budget": StorageBudget(max_depth=1)}),
+        (main, {"unit": "Main", "module_path": "Main/TypeDef:ChildType", "formal": "Param"}),
+        (main, {"unit": "Main", "module_path": "ChildType", "formal": "Gain", "budget": small_budget}),
+        (main, {"unit": "Main", "instance_path": "Main/First", "formal": "Param"}),
+        (nested, {"unit": "Main", "instance_path": "Main/OuterInst"}),
+        (nested, {"unit": "Main", "instance_path": "Main/OuterInst", "formal": "P"}),
+        (nested, {"unit": "Main", "module_path": "Main/TypeDef:Outer/InnerFrame", "formal": "FP"}),
+        (nested, {"unit": "Main", "instance_path": "Main/OuterInst", "budget": small_budget}),
+        (nested_types, {"unit": "Main", "module_path": "Main/TypeDef:Outer/TypeDef:Nested", "formal": "NP"}),
+        (nested_types, {"unit": "Main", "module_path": "Main/TypeDef:Outer/TypeDef:Nested", "budget": small_budget}),
+    )
+    for project, options in cases:
+        unit = options["unit"]
+        module_path = _test_selector_option(options.get("module_path"), "module_path")
+        instance_path = _test_selector_option(options.get("instance_path"), "instance_path")
+        formal = options.get("formal")
+        budget = options.get("budget")
+        if not isinstance(unit, str):
+            raise AssertionError("unit test option must be a str")
+        if formal is not None and not isinstance(formal, str):
+            raise AssertionError("formal test option must be a str")
+        if budget is not None and not isinstance(budget, StorageBudget):
+            raise AssertionError("budget test option must be a StorageBudget")
+        _assert_summary_projects_full(
+            project,
+            unit=unit,
+            module_path=module_path,
+            instance_path=instance_path,
+            formal=formal,
+            budget=budget,
+        )
+
+
+def test_summary_path_skips_discarded_detail_builders(monkeypatch: pytest.MonkeyPatch) -> None:
+    project = _project(_NESTED_SOURCE)
+
+    def fail(*args: object, **kwargs: object) -> object:
+        raise AssertionError("summary path built discarded detail")
+
+    for name in (
+        "_alias_paths",
+        "_child_binding",
+        "_contract_call",
+        "_definition_children",
+        "_instance_children",
+        "_mapping_rows",
+        "_variables",
+    ):
+        monkeypatch.setattr(contracts_module, name, fail)
+    root = module_contract(project, unit="Main", summary=True)
+    assert root.formals == ()
+    assert root.variables == ()
+    assert root.mappings == ()
+    assert root.children == ()
+    instance = module_contract(project, unit="Main", instance_path="Main/OuterInst", summary=True)
+    assert instance.formals == ()
+    assert instance.variables == ()
+    assert instance.mappings == ()
+    assert instance.children == ()
+    shown = module_contract(project, unit="Main", summary=True, show_unresolved=True)
+    assert shown.formals == ()
+    assert shown.unresolved
+    assert shown.summary.unresolved_shown == len(shown.unresolved)
 
 
 def test_contract_selector_helper_branches(monkeypatch: pytest.MonkeyPatch) -> None:
