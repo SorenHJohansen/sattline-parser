@@ -1159,7 +1159,7 @@ def _read_header(reader: _Reader, refs: list[object], frames: list[_Frame]) -> o
     return _read_literal_header(reader, refs, frames, tag)
 
 
-def _decode_ast_value(reader: _Reader) -> object:
+def _decode_ast_value(reader: _Reader, *, validate: bool = True) -> object:
     refs: list[object] = []
     frames: list[_Frame] = []
     read_header = _read_header
@@ -1186,7 +1186,8 @@ def _decode_ast_value(reader: _Reader) -> object:
                 if index < frame.total:
                     break
                 frames.pop()
-                _validate_instance(frame.obj)
+                if validate:
+                    _validate_instance(frame.obj)
                 if frame.frozen_flag:
                     object.__setattr__(frame.obj, "_frozen", True)
                 refs[frame.ref_id] = frame.obj
@@ -1199,7 +1200,7 @@ def _decode_ast_value(reader: _Reader) -> object:
             value = completed
 
 
-def decode_payload(data: bytes, *, expected_version: int) -> object:
+def decode_payload(data: bytes, *, expected_version: int, validate: bool = True) -> object:
     """Decode one compact payload record and return its root value.
 
     Raises :class:`AstCodecError` for a wrong magic, unsupported codec
@@ -1218,6 +1219,6 @@ def decode_payload(data: bytes, *, expected_version: int) -> object:
         version = reader.uvarint()
         if version != expected_version:
             raise AstCodecError("AST cache payload version mismatch")
-        return _decode_ast_value(reader)
+        return _decode_ast_value(reader, validate=validate)
     except _DecodeError as exc:
         raise AstCodecError(str(exc)) from exc

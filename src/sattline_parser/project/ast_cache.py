@@ -511,7 +511,7 @@ def _read_entry(directory: PrivateDirectory, name: str) -> object | None:
     if entry is None:
         return None
     try:
-        return decode_payload(entry.payload, expected_version=FILE_AST_CACHE_VERSION)
+        return decode_payload(entry.payload, expected_version=FILE_AST_CACHE_VERSION, validate=False)
     except Exception:  # noqa: BLE001 - a bad cache entry is a miss, never a load failure
         return None
 
@@ -918,7 +918,7 @@ class FileASTCache:
         if entry is None or entry.header != header_bytes:
             return None
         try:
-            ast = decode_payload(entry.payload, expected_version=FILE_AST_CACHE_VERSION)
+            ast = decode_payload(entry.payload, expected_version=FILE_AST_CACHE_VERSION, validate=False)
         except Exception:  # noqa: BLE001 - a bad cache entry is a miss, never a load failure
             return None
         if not isinstance(ast, BasePicture):

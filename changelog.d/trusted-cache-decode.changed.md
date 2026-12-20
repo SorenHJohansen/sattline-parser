@@ -1,0 +1,1 @@
+- **Skip redundant validation for signed cache payloads.** AST cache entries are decoded only after their HMAC envelope and metadata checks pass, so the warm loader no longer revalidates every reconstructed node's field types. Direct codec decoding still validates by default.

@@ -1920,7 +1920,9 @@ re-parsing the body.
   when an enabled cache can store the result. New entries are written from a
   frozen copy, so a warm decode arrives with its node locks already set. The
   loader no longer traverses the tree to freeze it again; older entries still
-  decode and are frozen once on first load.
+  decode and are frozen once on first load. Entries that pass the signed
+  envelope check skip per-node type validation during decode; direct codec use
+  keeps validation enabled.
 - Declaration type-reference binding is deferred per unit during assembly. A
   load that never reads a unit's `diagnostics` skips that binding work, and the
   first read computes and caches the same ordered diagnostics tuple.
