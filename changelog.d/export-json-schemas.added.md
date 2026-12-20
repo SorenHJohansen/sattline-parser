@@ -1,0 +1,1 @@
+- **Exported JSON Schema documents.** Add an authoritative `SCHEMA_REGISTRY` for every CLI payload schema id and `sattline schema [ID] [--all]` to print one document or all documents as separate JSON lines. `version --json` continues to list the same versioned identifiers.
