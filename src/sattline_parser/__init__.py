@@ -73,6 +73,7 @@ if TYPE_CHECKING:
         resolve_distribution_companion_path,
         resolve_graphics_companion_path,
     )
+    from .schemas import SCHEMA_IDS, SCHEMA_REGISTRY, SCHEMAS, schema_document, schema_ids
     from .serialization import to_json, to_jsonable
 
 #: Lazy public exports: name -> defining module imported on first attribute access.
@@ -96,6 +97,9 @@ _EXPORT_MODULES: dict[str, str] = {
     "ModuleSnapshot": "sattline_parser.api",
     "NodeVisitor": "sattline_parser.models",
     "NotOp": "sattline_parser.models.expressions",
+    "SCHEMA_IDS": "sattline_parser.schemas",
+    "SCHEMA_REGISTRY": "sattline_parser.schemas",
+    "SCHEMAS": "sattline_parser.schemas",
     "SEMANTIC_FINGERPRINT_VERSION": "sattline_parser.models.semantics",
     "SLExpression": "sattline_parser.models.expressions",
     "SLStmt": "sattline_parser.models.expressions",
@@ -125,6 +129,8 @@ _EXPORT_MODULES: dict[str, str] = {
     "preprocess_source": "sattline_parser.preprocessing",
     "render_ide_text": "sattline_parser.preprocessing",
     "semantic_diff": "sattline_parser.api",
+    "schema_document": "sattline_parser.schemas",
+    "schema_ids": "sattline_parser.schemas",
     "semantic_fingerprint": "sattline_parser.models.semantics",
     "split_source_lines": "sattline_parser.api",
     "statement_kind": "sattline_parser.models.semantics",
@@ -166,6 +172,9 @@ def __getattr__(name: str) -> object:
 
 __all__ = [
     "MAX_SOURCE_DEPTH",
+    "SCHEMAS",
+    "SCHEMA_IDS",
+    "SCHEMA_REGISTRY",
     "SEMANTIC_FINGERPRINT_VERSION",
     "Assignment",
     "BasePicture",
@@ -220,6 +229,8 @@ __all__ = [
     "render_ide_text",
     "resolve_distribution_companion_path",
     "resolve_graphics_companion_path",
+    "schema_document",
+    "schema_ids",
     "semantic_diff",
     "semantic_fingerprint",
     "split_source_lines",
