@@ -1933,7 +1933,10 @@ re-parsing the body.
   loader no longer traverses the tree to freeze it again; older entries still
   decode and are frozen once on first load. Entries that pass the signed
   envelope check skip per-node type validation during decode; direct codec use
-  keeps validation enabled.
+  keeps validation enabled. The decoder uses recursive, state-local value
+  decoding with precomputed class tables, fast short-varint paths and direct
+  slot reconstruction. Nesting beyond the Python recursion limit is reported as
+  a codec depth error.
 - Declaration type-reference binding is deferred per unit during assembly. A
   load that never reads a unit's `diagnostics` skips that binding work, and the
   first read computes and caches the same ordered diagnostics tuple.
