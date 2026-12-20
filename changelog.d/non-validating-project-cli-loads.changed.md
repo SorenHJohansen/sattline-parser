@@ -1,0 +1,1 @@
+- **Skip unneeded validation in project-backed queries.** `facts`, `contract`, `search`, and project-mode `query` now load projects with `LoadValidation.NONE` because they never emit validation findings; `project` keeps its `INVOKED` default and `--validate` behavior.

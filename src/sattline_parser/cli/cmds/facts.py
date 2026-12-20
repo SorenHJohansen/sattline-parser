@@ -6,7 +6,14 @@ import argparse
 from collections.abc import Sequence
 
 from sattline_parser.cli._project_load import add_project_load_flags, load_project
-from sattline_parser.project import FACT_FAMILIES, FactFamily, FactQueryError, FactQueryResult, ProjectLoadError
+from sattline_parser.project import (
+    FACT_FAMILIES,
+    FactFamily,
+    FactQueryError,
+    FactQueryResult,
+    LoadValidation,
+    ProjectLoadError,
+)
 from sattline_parser.project.facts import query_facts
 
 from .._errors import CliError
@@ -87,7 +94,7 @@ def run(args: argparse.Namespace) -> int:
         raise CliError("--formal applies only to --family parameter-bindings")
     fields = _parse_fields(args.fields)
     try:
-        project = load_project(args)
+        project = load_project(args, validate=LoadValidation.NONE)
     except ProjectLoadError as exc:
         _emit_failure([project_load_failure_finding(exc)], args=args)
         return int(ExitCode.FINDINGS)

@@ -205,7 +205,8 @@ sattline query --project-root programs/ --project-what calls --name Abs
 selects one loaded unit, and `--project-what` accepts `definitions`,
 `references`, `calls`, `accesses`, `instances`, and `mappings`. Project mode
 accepts the shared project load flags and `--name`, `--module`, `--limit`, and
-`--queries-file`. Rows carry ownership and source location (`owner`, `program`,
+`--queries-file`. Because project queries never emit validation findings, they
+load the project with validation `NONE` regardless of `--validate`. Rows carry ownership and source location (`owner`, `program`,
 `library`, `source`, `file`, `span`, `line`, `column`), module and instance
 paths, target or shared `outcome` evidence, and family fields. Raw status fields
 are omitted in favor of `ResolutionOutcome`. Project JSON uses
@@ -260,8 +261,9 @@ values parse as JSON scalars when valid (including `true`, `false`, numeric
 values, and quoted strings) and otherwise match as strings, while arrays and
 objects require `--pattern`. `--list-nodes` prints every supported AST node
 kind and its fields and exits `0`. Positional roots and the shared project load
-flags load the project; `--of`/`--unit`, `--module`, `--name`, and `--limit`
-filter matches. `--module` accepts a module path prefix or module-type name;
+flags load the project with validation `NONE` regardless of `--validate`,
+because search never emits validation findings; `--of`/`--unit`, `--module`,
+`--name`, and `--limit` filter matches. `--module` accepts a module path prefix or module-type name;
 an unmatched selector is a `PROJECT_QUERY_ERROR`. `--no-resolve` skips
 resolution evidence for `VarRef`, `FuncCall`, and `ModuleTypeInstance` matches.
 Search builds the resolved project index only when a matched pattern kind needs
@@ -436,9 +438,10 @@ sattline facts programs/ libs/ --family storage-inventory --of Main --unresolved
 sattline facts programs/ libs/ --family parameter-bindings --formal Speed --instance Main.Pump
 ```
 
-`facts` loads the project with the same root and load flags as `project`, then
-projects one policy-free fact family. `--family` is required and accepts
-`storage-inventory`, `semantic-facts`, `journal-facts`, `event-facts`,
+`facts` loads the project with the same root and load flags as `project`, with
+validation `NONE` regardless of `--validate` because facts never emit validation
+findings, then projects one policy-free fact family. `--family` is required and
+accepts `storage-inventory`, `semantic-facts`, `journal-facts`, `event-facts`,
 `call-arguments`, and `parameter-bindings`.
 
 `--of NAME` restricts the query to one loaded unit. `--module PATH` accepts a
@@ -494,8 +497,10 @@ sattline contract programs/ libs/ --of Main --instance Main.Pump --formal Speed
 sattline contract programs/ libs/ --of Main --module Child --max-locations 500 --json
 ```
 
-`contract` loads the project with the shared project-load flags and summarizes
-one module definition or concrete instance for `--of UNIT`. `--module PATH`
+`contract` loads the project with the shared project-load flags, with validation
+`NONE` regardless of `--validate` because contract never emits validation
+findings, and summarizes one module definition or concrete instance for
+`--of UNIT`. `--module PATH`
 selects a definition (the default is the unit root) by module path or
 module-type/definition name; `--instance PATH` selects a concrete expanded
 instance by slash or dot separated path; combining both is a usage error.
