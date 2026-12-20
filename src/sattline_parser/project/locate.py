@@ -48,7 +48,7 @@ class MatchMode(StrEnum):
     """Closed set of deterministic matching modes."""
 
     EXACT = "exact"
-    TOKEN = "token"
+    TOKEN = "token"  # nosec B105 - matching mode, not a credential
     SEGMENT = "segment"
     PREFIX = "prefix"
 
