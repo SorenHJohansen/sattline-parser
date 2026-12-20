@@ -1484,7 +1484,11 @@ identity and normalized module contracts. Contract matching removes subject
 identity and source positions while retaining the contract facets and their
 counts. Each result reports the dimensions that matched. Shape and fingerprint
 representations are versioned separately from the existing semantic
-fingerprint API.
+fingerprint API. Contract matching derives a canonical normalized summary
+projection directly from the resolved index for every definition candidate
+instead of constructing a full contract, then compares and hashes that
+projection, so equality, evidence digests, ordering, and self-exclusion are
+unchanged.
 
 `ProjectSession.freshness()` compares the current source snapshots with those
 held when the session was built. It uses the same content digest as the AST

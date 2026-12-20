@@ -22,7 +22,7 @@ from sattline_parser.names import fold_identifier
 from sattline_parser.serialization import to_jsonable
 from sattline_parser.source_io import decode_source_bytes
 
-from .contracts import ContractOptionError, ContractQueryError, module_contract
+from .contracts import ContractOptionError, ContractQueryError, definition_contract_projection
 from .index import ProjectIndex
 from .locate import LocatedEntity
 from .models import SattLineProgram
@@ -247,15 +247,14 @@ def _contract_digests(project: SattLineProject) -> dict[tuple[str, int], tuple[s
         if definition.kind.value not in {"moduletype", "program"} or definition.span is None:
             continue
         try:
-            contract = module_contract(
+            projection = definition_contract_projection(
                 project,
                 unit=definition.program,
                 module_path=definition.module_path,
-                summary=True,
             )
         except (ContractOptionError, ContractQueryError):
             continue
-        normalized = normalize_contract(contract)
+        normalized = normalize_contract(projection)
         text = json.dumps(normalized, ensure_ascii=True, sort_keys=True, default=repr)
         digests[(definition.program, definition.span.start)] = (hashlib.sha256(text.encode()).hexdigest(), text)
     return digests
