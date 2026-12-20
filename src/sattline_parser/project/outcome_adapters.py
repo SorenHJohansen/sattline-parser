@@ -57,7 +57,7 @@ from sattline_parser.project.storage import (
     StorageUnresolvedReason,
 )
 from sattline_parser.validation.mapping_storage import StorageIdentity
-from sattline_parser.validation.outcome_adapters import adapt_binding_status, adapt_storage_identity
+from sattline_parser.validation.outcome_adapters import adapt_binding_status_key, adapt_storage_identity
 
 __all__ = [
     "adapt_definition_selection",
@@ -68,6 +68,7 @@ __all__ = [
     "adapt_event_trigger_fact",
     "adapt_event_value_constraint_fact",
     "adapt_expanded_module_instance",
+    "adapt_expanded_module_instance_key",
     "adapt_instantiation_status",
     "adapt_journal_association",
     "adapt_journal_association_status",
@@ -81,13 +82,18 @@ __all__ = [
     "adapt_module_instantiation_unresolved",
     "adapt_resolved_access",
     "adapt_resolved_call",
+    "adapt_resolved_call_key",
     "adapt_resolved_parameter_binding",
+    "adapt_resolved_parameter_binding_key",
     "adapt_resolved_reference",
     "adapt_selection_status",
     "adapt_storage_instance_status",
+    "adapt_storage_instance_status_key",
     "adapt_storage_location",
     "adapt_storage_unresolved_fact",
+    "adapt_storage_unresolved_fact_key",
     "adapt_storage_unresolved_reason",
+    "adapt_storage_unresolved_reason_key",
     "adapt_unresolved_reason",
 ]
 
@@ -473,6 +479,27 @@ def adapt_resolved_call(
     )
 
 
+def adapt_resolved_call_key(call: ResolvedCall) -> tuple[OutcomeKind, OutcomeReason]:
+    """Map one resolved or unresolved index call to a lightweight outcome key."""
+    return _source_target_key(call.target, call.unresolved_reason)
+
+
+def _source_target_key(
+    target: str | None,
+    unresolved_reason: UnresolvedReason | None,
+) -> tuple[OutcomeKind, OutcomeReason]:
+    if target is not None:
+        return OutcomeKind.RESOLVED, OutcomeReason.NONE
+    if unresolved_reason is None:
+        raise ValueError("source fact has neither a selected target nor an unresolved reason")
+    return OutcomeKind.UNRESOLVED, _mapped(_UNRESOLVED_REASONS, unresolved_reason, "UnresolvedReason")
+
+
+def adapt_storage_instance_status_key(status: StorageInstanceStatus) -> tuple[OutcomeKind, OutcomeReason]:
+    """Map one expanded module-instance status to a lightweight outcome key."""
+    return _mapped(_STORAGE_INSTANCE_STATUSES, status, "StorageInstanceStatus")
+
+
 def adapt_storage_instance_status(
     status: StorageInstanceStatus,
     *,
@@ -486,7 +513,7 @@ def adapt_storage_instance_status(
     detail: str | None = None,
 ) -> ResolutionOutcome:
     """Map one expanded module-instance status to a shared outcome."""
-    kind, reason = _mapped(_STORAGE_INSTANCE_STATUSES, status, "StorageInstanceStatus")
+    kind, reason = adapt_storage_instance_status_key(status)
     return ResolutionOutcome(
         kind=kind,
         reason=reason,
@@ -499,6 +526,13 @@ def adapt_storage_instance_status(
         scope=scope,
         detail=detail,
     )
+
+
+def adapt_storage_unresolved_reason_key(
+    reason: StorageUnresolvedReason,
+) -> tuple[OutcomeKind, OutcomeReason]:
+    """Map one storage coverage-gap reason to a lightweight outcome key."""
+    return _mapped(_STORAGE_UNRESOLVED_REASONS, reason, "StorageUnresolvedReason")
 
 
 def adapt_storage_unresolved_reason(
@@ -518,7 +552,7 @@ def adapt_storage_unresolved_reason(
     An expansion limit keeps the explicit ``BUDGET_LIMIT`` reason, cycles keep
     their specific reason, and an unmodeled record is an unproven shape.
     """
-    kind, mapped = _mapped(_STORAGE_UNRESOLVED_REASONS, reason, "StorageUnresolvedReason")
+    kind, mapped = adapt_storage_unresolved_reason_key(reason)
     return ResolutionOutcome(
         kind=kind,
         reason=mapped,
@@ -544,6 +578,16 @@ def adapt_storage_unresolved_fact(fact: StorageUnresolvedFact) -> ResolutionOutc
         scope=fact.kind,
         detail=fact.detail,
     )
+
+
+def adapt_storage_unresolved_fact_key(fact: StorageUnresolvedFact) -> tuple[OutcomeKind, OutcomeReason]:
+    """Map one storage unresolved coverage fact to a lightweight outcome key."""
+    return adapt_storage_unresolved_reason_key(fact.reason)
+
+
+def adapt_expanded_module_instance_key(instance: ExpandedModuleInstance) -> tuple[OutcomeKind, OutcomeReason]:
+    """Map one expanded module instance to a lightweight outcome key."""
+    return adapt_storage_instance_status_key(instance.status)
 
 
 def adapt_expanded_module_instance(
@@ -578,6 +622,16 @@ def adapt_expanded_module_instance(
     )
 
 
+def adapt_resolved_parameter_binding_key(
+    binding: ResolvedParameterBinding,
+) -> tuple[OutcomeKind, OutcomeReason]:
+    """Map one resolved module parameter binding to a lightweight outcome key."""
+    kind, reason = adapt_binding_status_key(binding.status, binding.reason)
+    if kind is OutcomeKind.RESOLVED and (binding.alias_depth > 0 or binding.source_storage is not None):
+        kind = OutcomeKind.INHERITED
+    return kind, reason
+
+
 def adapt_resolved_parameter_binding(
     binding: ResolvedParameterBinding,
     *,
@@ -592,13 +646,9 @@ def adapt_resolved_parameter_binding(
     A resolved binding whose value came from caller storage or an alias chain is
     ``INHERITED`` and carries the source origin and storage snapshot.
     """
-    base = adapt_binding_status(binding.status, binding.reason)
-    kind = base.kind
-    reason = base.reason
-    inherited = kind is OutcomeKind.RESOLVED and (binding.alias_depth > 0 or binding.source_storage is not None)
+    kind, reason = adapt_resolved_parameter_binding_key(binding)
     inherited_from: OutcomeOrigin | None = None
-    if inherited:
-        kind = OutcomeKind.INHERITED
+    if kind is OutcomeKind.INHERITED:
         inherited_from = _source_origin(
             binding.source_storage,
             target=binding.source_text or binding.formal_name,

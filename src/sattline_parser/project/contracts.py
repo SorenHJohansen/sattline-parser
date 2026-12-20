@@ -14,12 +14,12 @@ severity, rule, finding, or policy verdict.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 from sattline_parser._json_data import to_jsonable
-from sattline_parser._json_types import JsonObject, require_json_object
+from sattline_parser._json_types import JsonObject, JsonValue, require_json_object
 from sattline_parser.models._ast_model_support import InitValue
 from sattline_parser.models.ast_model import ScalarDatatype, SourceSpan, Variable
 from sattline_parser.models.identifiers import parse_identifier_segments
@@ -54,9 +54,13 @@ from .introspection import (
 )
 from .outcome_adapters import (
     adapt_expanded_module_instance,
+    adapt_expanded_module_instance_key,
     adapt_resolved_call,
+    adapt_resolved_call_key,
     adapt_resolved_parameter_binding,
+    adapt_resolved_parameter_binding_key,
     adapt_storage_unresolved_fact,
+    adapt_storage_unresolved_fact_key,
 )
 from .project import SattLineProject
 from .storage import (
@@ -67,6 +71,7 @@ from .storage import (
     StorageExpansionScope,
     StorageInstanceKind,
     StorageLocation,
+    StorageUnresolvedFact,
     StorageUnresolvedReason,
 )
 
@@ -508,6 +513,17 @@ def module_contract(
             budget=budget,
             scope=StorageExpansionScope(paths=(parsed_instance.parts,)),
         )
+        if summary:
+            return _instance_contract_summary(
+                index,
+                info,
+                expansion,
+                parsed_instance,
+                formal=formal,
+                unresolved_limit=unresolved_limit,
+                unresolved_all=unresolved_all,
+                show_unresolved=show_unresolved,
+            )
         contract = _instance_contract(index, info, expansion, parsed_instance)
     else:
         node = _resolve_definition_node(info, parsed_module)
@@ -521,6 +537,18 @@ def module_contract(
             budget=budget,
             scope=_definition_expansion_scope(info, node),
         )
+        if summary:
+            return _definition_contract_summary(
+                index,
+                info,
+                expansion,
+                node,
+                parsed_module,
+                formal=formal,
+                unresolved_limit=unresolved_limit,
+                unresolved_all=unresolved_all,
+                show_unresolved=show_unresolved,
+            )
         contract = _definition_contract(index, info, expansion, node, parsed_module)
     if formal is not None:
         contract = _filter_formal(contract, formal)
@@ -1314,32 +1342,46 @@ def _variables(
     return tuple(rows)
 
 
-def _mapping_rows(
+@dataclass(frozen=True, slots=True)
+class _MappingFacet:
+    mapping: ScopeMapping
+    kind: OutcomeKind
+    reason: OutcomeReason
+    outcome: ResolutionOutcome | None
+    source_text: str | None
+    literal_value: InitValue | None
+
+
+def _mapping_facets(
     scope: LexicalScope,
     *,
     instance: ExpandedModuleInstance | None,
     unit_key: str,
     library: str | None,
-    locations: tuple[StorageLocation, ...],
-) -> tuple[ContractMapping, ...]:
+    build_outcome: bool,
+) -> Iterator[_MappingFacet]:
     bindings: dict[tuple[str, int], ResolvedParameterBinding] = {}
     if instance is not None:
         for binding in instance.parameter_bindings:
             bindings[(fold_identifier(binding.formal_name), binding.position)] = binding
-    rows: list[ContractMapping] = []
     for mapping in scope.mappings:
         selected = mapping.selected
-        extra = (not selected) and mapping.formals_known and mapping.target_declaration is None
         binding = None
         if selected and instance is not None:
             binding = bindings.get((fold_identifier(mapping.target_name), mapping.occurrence_index + 1))
+        outcome: ResolutionOutcome | None
         if binding is not None:
-            outcome = adapt_resolved_parameter_binding(
-                binding,
-                owner=unit_key,
-                library=library,
-                scope="parameter-binding",
-            )
+            if build_outcome:
+                outcome = adapt_resolved_parameter_binding(
+                    binding,
+                    owner=unit_key,
+                    library=library,
+                    scope="parameter-binding",
+                )
+                kind, reason = outcome.kind, outcome.reason
+            else:
+                outcome = None
+                kind, reason = adapt_resolved_parameter_binding_key(binding)
             source_text = binding.source_text
             literal_value = binding.literal_value
         else:
@@ -1348,9 +1390,46 @@ def _mapping_rows(
                 occurrence_index=mapping.occurrence_index,
             )
             outcome = resolved.outcome
+            kind, reason = outcome.kind, outcome.reason
             source_text = _mapping_source_text(mapping)
             literal_value = resolved.literal_value
+        yield _MappingFacet(
+            mapping=mapping,
+            kind=kind,
+            reason=reason,
+            outcome=outcome,
+            source_text=source_text,
+            literal_value=literal_value,
+        )
+
+
+def _facet_outcome(facet: _MappingFacet) -> ResolutionOutcome:
+    if facet.outcome is None:
+        raise RuntimeError("mapping detail requires a full outcome")
+    return facet.outcome
+
+
+def _mapping_rows(
+    scope: LexicalScope,
+    *,
+    instance: ExpandedModuleInstance | None,
+    unit_key: str,
+    library: str | None,
+    locations: tuple[StorageLocation, ...],
+) -> tuple[ContractMapping, ...]:
+    rows: list[ContractMapping] = []
+    for facet in _mapping_facets(
+        scope,
+        instance=instance,
+        unit_key=unit_key,
+        library=library,
+        build_outcome=True,
+    ):
+        mapping = facet.mapping
+        outcome = _facet_outcome(facet)
         source_storage = outcome.source_storage
+        selected = mapping.selected
+        extra = (not selected) and mapping.formals_known and mapping.target_declaration is None
         rows.append(
             ContractMapping(
                 target_name=mapping.target_name,
@@ -1362,12 +1441,12 @@ def _mapping_rows(
                 source_kind=mapping.source_kind,
                 source_path=mapping.source_path,
                 source_literal=mapping.source_literal,
-                literal_value=literal_value,
+                literal_value=facet.literal_value,
                 target_datatype=mapping.target_datatype_text,
                 declaring_module=mapping.declaring_module,
                 caller_module=mapping.caller_module,
                 field_offset=mapping.field_offset,
-                source_text=source_text,
+                source_text=facet.source_text,
                 outcome=outcome,
                 source_storage=source_storage,
                 alias_paths=_alias_paths(source_storage, locations),
@@ -1410,12 +1489,20 @@ def _alias_paths(
     return tuple(collected)
 
 
-def _definition_children(
+@dataclass(frozen=True, slots=True)
+class _DefinitionChildFacet:
+    child: ModuleNode
+    kind: OutcomeKind
+    reason: OutcomeReason
+    moduletype_name: str | None
+    moduletype_owner: str | None
+
+
+def _definition_child_facets(
     index: ProjectIndex,
     info: _UnitInfo,
     node: ModuleNode,
-) -> tuple[ContractChildInstance, ...]:
-    children: list[ContractChildInstance] = []
+) -> Iterator[_DefinitionChildFacet]:
     for child in node.children:
         if child.kind not in {
             ModuleNodeKind.MODULE,
@@ -1426,9 +1513,44 @@ def _definition_children(
         if child.kind is ModuleNodeKind.INSTANCE:
             definition = index.definition(child.target_key) if child.target_key is not None else None
             if definition is None:
-                outcome = ResolutionOutcome(
+                yield _DefinitionChildFacet(
+                    child=child,
                     kind=OutcomeKind.UNRESOLVED,
                     reason=OutcomeReason.NO_SELECTED_OWNER,
+                    moduletype_name=None,
+                    moduletype_owner=None,
+                )
+                continue
+            yield _DefinitionChildFacet(
+                child=child,
+                kind=OutcomeKind.RESOLVED,
+                reason=OutcomeReason.NONE,
+                moduletype_name=definition.name,
+                moduletype_owner=definition.owner,
+            )
+            continue
+        yield _DefinitionChildFacet(
+            child=child,
+            kind=OutcomeKind.RESOLVED,
+            reason=OutcomeReason.NONE,
+            moduletype_name=None,
+            moduletype_owner=None,
+        )
+
+
+def _definition_children(
+    index: ProjectIndex,
+    info: _UnitInfo,
+    node: ModuleNode,
+) -> tuple[ContractChildInstance, ...]:
+    children: list[ContractChildInstance] = []
+    for facet in _definition_child_facets(index, info, node):
+        child = facet.child
+        if child.kind is ModuleNodeKind.INSTANCE:
+            if facet.moduletype_name is None:
+                outcome = ResolutionOutcome(
+                    kind=facet.kind,
+                    reason=facet.reason,
                     target=child.name,
                     owner=info.unit_key,
                     unit=info.program,
@@ -1436,52 +1558,37 @@ def _definition_children(
                     path=child.path,
                     detail="module-type instance has no selected target",
                 )
-                moduletype_name = None
-                moduletype_owner = None
             else:
+                owner = facet.moduletype_owner
+                if owner is None:
+                    raise RuntimeError("resolved module-type child has no owner")
                 outcome = ResolutionOutcome(
-                    kind=OutcomeKind.RESOLVED,
-                    reason=OutcomeReason.NONE,
-                    target=definition.name,
-                    owner=definition.owner,
+                    kind=facet.kind,
+                    reason=facet.reason,
+                    target=facet.moduletype_name,
+                    owner=owner,
                     unit=info.program,
                     library=info.library,
                     path=child.path,
                 )
-                moduletype_name = definition.name
-                moduletype_owner = definition.owner
-            children.append(
-                ContractChildInstance(
-                    owner=info.unit_key,
-                    path=child.path,
-                    name=child.name,
-                    kind=child.kind.value,
-                    moduletype_name=moduletype_name,
-                    moduletype_owner=moduletype_owner,
-                    span=None,
-                    outcome=outcome,
-                    bindings=(),
-                    calls=(),
-                )
+        else:
+            outcome = ResolutionOutcome(
+                kind=facet.kind,
+                reason=facet.reason,
+                target=child.name,
+                owner=info.unit_key,
+                unit=info.program,
+                library=info.library,
+                path=child.path,
             )
-            continue
-        outcome = ResolutionOutcome(
-            kind=OutcomeKind.RESOLVED,
-            reason=OutcomeReason.NONE,
-            target=child.name,
-            owner=info.unit_key,
-            unit=info.program,
-            library=info.library,
-            path=child.path,
-        )
         children.append(
             ContractChildInstance(
                 owner=info.unit_key,
                 path=child.path,
                 name=child.name,
                 kind=child.kind.value,
-                moduletype_name=None,
-                moduletype_owner=None,
+                moduletype_name=facet.moduletype_name,
+                moduletype_owner=facet.moduletype_owner,
                 span=None,
                 outcome=outcome,
                 bindings=(),
@@ -1497,19 +1604,41 @@ def _instance_kind_text(kind: StorageInstanceKind) -> str:
     return kind.value
 
 
+def _direct_instance_children(
+    info: _UnitInfo,
+    expansion: StorageExpansion,
+    instance: ExpandedModuleInstance,
+) -> tuple[ExpandedModuleInstance, ...]:
+    wanted = _folded_path(instance.path)
+    return tuple(
+        child
+        for child in expansion.inventory.instances
+        if child.unit == info.unit_key and child.parent_path is not None and _folded_path(child.parent_path) == wanted
+    )
+
+
+def _child_calls(
+    info: _UnitInfo,
+    child: ExpandedModuleInstance,
+    calls: tuple[ResolvedCall, ...],
+) -> tuple[ResolvedCall, ...]:
+    return tuple(
+        call
+        for call in calls
+        if call.owner == info.unit_key and bool(call.instance_path) and _path_has_prefix(call.instance_path, child.path)
+    )
+
+
 def _instance_children(
     info: _UnitInfo,
     expansion: StorageExpansion,
     instance: ExpandedModuleInstance,
     calls: tuple[ResolvedCall, ...],
 ) -> tuple[ContractChildInstance, ...]:
-    wanted = _folded_path(instance.path)
-    rows = [
+    return tuple(
         _instance_child_row(info, expansion, child, calls)
-        for child in expansion.inventory.instances
-        if child.unit == info.unit_key and child.parent_path is not None and _folded_path(child.parent_path) == wanted
-    ]
-    return tuple(rows)
+        for child in _direct_instance_children(info, expansion, instance)
+    )
 
 
 def _instance_child_row(
@@ -1527,11 +1656,7 @@ def _instance_child_row(
         )
         for binding in child.parameter_bindings
     )
-    child_calls = tuple(
-        _contract_call(call)
-        for call in calls
-        if call.owner == info.unit_key and bool(call.instance_path) and _path_has_prefix(call.instance_path, child.path)
-    )
+    child_calls = tuple(_contract_call(call) for call in _child_calls(info, child, calls))
     return ContractChildInstance(
         owner=child.unit,
         path=child.path,
@@ -1625,50 +1750,484 @@ def _definition_unresolved_prefixes(
     )
 
 
+def _scoped_unresolved_facts(
+    expansion: StorageExpansion,
+    prefixes: tuple[tuple[str, ...], ...],
+) -> tuple[StorageUnresolvedFact, ...]:
+    return tuple(
+        fact
+        for fact in expansion.inventory.unresolved
+        if fact.reason is StorageUnresolvedReason.EXPANSION_LIMIT
+        or any(_path_has_prefix(fact.path, prefix) for prefix in prefixes)
+    )
+
+
+def _unresolved_rows_from_facts(facts: Sequence[StorageUnresolvedFact]) -> tuple[ContractUnresolved, ...]:
+    return tuple(
+        ContractUnresolved(
+            kind=fact.kind,
+            path=fact.path,
+            owner=fact.unit,
+            program=fact.program,
+            outcome=adapt_storage_unresolved_fact(fact),
+            detail=fact.detail,
+            span=fact.span,
+        )
+        for fact in facts
+    )
+
+
 def _unresolved_rows(
     expansion: StorageExpansion,
     prefixes: tuple[tuple[str, ...], ...],
 ) -> tuple[ContractUnresolved, ...]:
-    rows: list[ContractUnresolved] = []
-    for fact in expansion.inventory.unresolved:
-        if fact.reason is not StorageUnresolvedReason.EXPANSION_LIMIT and not any(
-            _path_has_prefix(fact.path, prefix) for prefix in prefixes
-        ):
-            continue
-        rows.append(
-            ContractUnresolved(
-                kind=fact.kind,
-                path=fact.path,
-                owner=fact.unit,
-                program=fact.program,
-                outcome=adapt_storage_unresolved_fact(fact),
-                detail=fact.detail,
-                span=fact.span,
-            )
+    return _unresolved_rows_from_facts(_scoped_unresolved_facts(expansion, prefixes))
+
+
+class _OutcomeTally:
+    __slots__ = ("_counts",)
+
+    def __init__(self) -> None:
+        self._counts: dict[tuple[str, str], int] = {}
+
+    def add(self, kind: OutcomeKind, reason: OutcomeReason, count: int = 1) -> None:
+        key = (kind.value, reason.value)
+        self._counts[key] = self._counts.get(key, 0) + count
+
+    def add_outcome(self, outcome: ResolutionOutcome) -> None:
+        self.add(outcome.kind, outcome.reason)
+
+    def counts(self) -> tuple[ContractOutcomeCount, ...]:
+        return tuple(
+            ContractOutcomeCount(kind=kind, reason=reason, count=self._counts[(kind, reason)])
+            for kind, reason in sorted(self._counts)
         )
-    return tuple(rows)
 
 
-def _finalize_contract(
-    contract: ModuleContract,
+def _unresolved_shown_limit(
+    total: int,
     *,
     unresolved_limit: int | None,
     unresolved_all: bool,
     show_unresolved: bool,
-    unresolved_group_by: str,
+    summary: bool,
+) -> int:
+    if summary and not (show_unresolved or unresolved_all or unresolved_limit is not None):
+        return 0
+    if unresolved_all:
+        return total
+    limit = DEFAULT_UNRESOLVED_LIMIT if unresolved_limit is None else unresolved_limit
+    return min(limit, total)
+
+
+def _unresolved_groups_and_total(
+    tally: _OutcomeTally,
+    facts: tuple[StorageUnresolvedFact, ...],
+) -> tuple[tuple[ContractUnresolvedGroup, ...], int]:
+    reason_counts: dict[str, int] = {}
+    for fact in facts:
+        kind, reason = adapt_storage_unresolved_fact_key(fact)
+        tally.add(kind, reason)
+        reason_counts[reason.value] = reason_counts.get(reason.value, 0) + 1
+    groups = tuple(
+        ContractUnresolvedGroup(reason=reason, count=reason_counts[reason]) for reason in sorted(reason_counts)
+    )
+    return groups, len(facts)
+
+
+def _summarize_unresolved_facts(
+    tally: _OutcomeTally,
+    facts: tuple[StorageUnresolvedFact, ...],
+    *,
+    unresolved_limit: int | None,
+    unresolved_all: bool,
+    show_unresolved: bool,
+) -> tuple[tuple[ContractUnresolvedGroup, ...], int, tuple[ContractUnresolved, ...]]:
+    groups, total = _unresolved_groups_and_total(tally, facts)
+    limit = _unresolved_shown_limit(
+        total,
+        unresolved_limit=unresolved_limit,
+        unresolved_all=unresolved_all,
+        show_unresolved=show_unresolved,
+        summary=True,
+    )
+    return groups, total, _unresolved_rows_from_facts(facts[:limit])
+
+
+def _validate_summary_declarations(context: _ScopeContext) -> None:
+    for declaration in context.formals_scope.parameters:
+        _require_variable(declaration)
+    parameter_names = context.variables_scope.parameter_names
+    for key, declaration in context.variables_scope.declarations.items():
+        if key in parameter_names:
+            continue
+        _require_variable(declaration)
+
+
+def _tally_definition_outcomes(
+    tally: _OutcomeTally,
+    index: ProjectIndex,
+    info: _UnitInfo,
+    scope: LexicalScope,
+    node: ModuleNode,
+    *,
+    wanted: str | None,
+) -> None:
+    if wanted is None:
+        formal_count = len(scope.parameters)
+    else:
+        formal_count = sum(1 for declaration in scope.parameters if fold_identifier(declaration.name) == wanted)
+    if formal_count:
+        tally.add(OutcomeKind.UNPROVEN, OutcomeReason.PARAMETER_UNRESOLVED, formal_count)
+    for facet in _mapping_facets(
+        scope,
+        instance=None,
+        unit_key=info.unit_key,
+        library=info.library,
+        build_outcome=False,
+    ):
+        declaration = facet.mapping.target_declaration
+        formal_name = None if declaration is None else declaration.name
+        if wanted is not None and (formal_name is None or fold_identifier(formal_name) != wanted):
+            continue
+        tally.add(facet.kind, facet.reason)
+    for child in _definition_child_facets(index, info, node):
+        tally.add(child.kind, child.reason)
+
+
+@dataclass(frozen=True, slots=True)
+class _DefinitionSummaryFacts:
+    scope_path: tuple[str, ...]
+    module_kind: str
+    outcomes: tuple[ContractOutcomeCount, ...]
+    groups: tuple[ContractUnresolvedGroup, ...]
+    unresolved_facts: tuple[StorageUnresolvedFact, ...]
+    budget_exhausted: bool
+
+
+def _definition_summary_facts(
+    index: ProjectIndex,
+    info: _UnitInfo,
+    expansion: StorageExpansion,
+    context: _ScopeContext,
+    node: ModuleNode,
+    *,
+    wanted: str | None,
+) -> _DefinitionSummaryFacts:
+    _validate_summary_declarations(context)
+    tally = _OutcomeTally()
+    tally.add(OutcomeKind.RESOLVED, OutcomeReason.NONE)
+    _tally_definition_outcomes(tally, index, info, context.formals_scope, node, wanted=wanted)
+    unresolved_facts = _scoped_unresolved_facts(expansion, _definition_unresolved_prefixes(info, expansion, node))
+    groups, _total = _unresolved_groups_and_total(tally, unresolved_facts)
+    return _DefinitionSummaryFacts(
+        scope_path=context.variables_scope.module_path,
+        module_kind=context.formals_scope.kind.value,
+        outcomes=tally.counts(),
+        groups=groups,
+        unresolved_facts=unresolved_facts,
+        budget_exhausted=expansion.budget_exhausted,
+    )
+
+
+def _definition_context(
+    index: ProjectIndex,
+    info: _UnitInfo,
+    node: ModuleNode,
+    selector: ModuleSelector | None,
+) -> tuple[LexicalScope, _ScopeContext]:
+    scope_path = _scope_path_for_tree_path(node.path)
+    scope = index.scope_graph(info.unit_key).scope_at(scope_path).scope
+    if scope is None:
+        label = selector.display if selector is not None else ".".join(node.path)
+        raise ContractQueryError(f"module {label!r} has no lexical scope")
+    return scope, _ScopeContext(
+        formals_scope=scope,
+        variables_scope=scope,
+        mapping_scope=scope,
+        owner_unit=info.unit_key,
+        owner_library=info.library,
+        tree_module_path=node.path,
+        definition_key=node.definition_key,
+    )
+
+
+def _definition_contract_summary(
+    index: ProjectIndex,
+    info: _UnitInfo,
+    expansion: StorageExpansion,
+    node: ModuleNode,
+    selector: ModuleSelector | None,
+    *,
+    formal: str | None,
+    unresolved_limit: int | None,
+    unresolved_all: bool,
+    show_unresolved: bool,
+) -> ModuleContract:
+    _scope, context = _definition_context(index, info, node, selector)
+    span = _definition_span(index, node, expansion, info.unit_key)
+    outcome = ResolutionOutcome(
+        kind=OutcomeKind.RESOLVED,
+        reason=OutcomeReason.NONE,
+        target=node.name,
+        owner=info.unit_key,
+        unit=info.program,
+        library=info.library,
+        path=node.path,
+        span=span,
+    )
+    wanted = None if formal is None else fold_identifier(formal)
+    facts = _definition_summary_facts(index, info, expansion, context, node, wanted=wanted)
+    total = len(facts.unresolved_facts)
+    limit = _unresolved_shown_limit(
+        total,
+        unresolved_limit=unresolved_limit,
+        unresolved_all=unresolved_all,
+        show_unresolved=show_unresolved,
+        summary=True,
+    )
+    shown = _unresolved_rows_from_facts(facts.unresolved_facts[:limit])
+    contract = ModuleContract(
+        subject_kind=ContractSubjectKind.DEFINITION,
+        subject_name=node.name,
+        unit=info.unit_key,
+        program=info.program,
+        library=info.library,
+        source=info.source,
+        file=info.file,
+        module_path=node.path,
+        scope_path=facts.scope_path,
+        instance_path=None,
+        module_kind=facts.module_kind,
+        definition_key=node.definition_key,
+        moduletype_name=node.name if node.kind is ModuleNodeKind.MODULE_TYPE else None,
+        moduletype_owner=info.unit_key if node.kind is ModuleNodeKind.MODULE_TYPE else None,
+        span=span,
+        outcome=outcome,
+        formals=(),
+        variables=(),
+        mappings=(),
+        children=(),
+        unresolved=(),
+        budget_exhausted=facts.budget_exhausted,
+    )
+    return _project_contract(
+        contract,
+        outcomes=facts.outcomes,
+        groups=facts.groups,
+        total=total,
+        shown=shown,
+        summary=True,
+    )
+
+
+def definition_contract_projection(
+    project: SattLineProject | ProjectIndex,
+    *,
+    unit: str,
+    module_path: str | Sequence[str] | None = None,
+    budget: StorageBudget | None = None,
+) -> JsonObject:
+    """Return the canonical normalized summary payload for one definition.
+
+    The result has the same non-identity fields as
+    ``normalize_contract(module_contract(..., summary=True))`` without building
+    the detailed contract rows or a ``ModuleContract`` object. Related search
+    hashes this projection to compare definitions.
+    """
+    index = _split_project(project)
+    parsed_module = _parse_selector(module_path, label="module")
+    info = _resolve_unit(index, unit)
+    node = _resolve_definition_node(info, parsed_module)
+    _scope, context = _definition_context(index, info, node, parsed_module)
+    expansion = index.storage_expansion(
+        info.unit_key,
+        budget=budget,
+        scope=_definition_expansion_scope(info, node),
+    )
+    facts = _definition_summary_facts(index, info, expansion, context, node, wanted=None)
+    total = len(facts.unresolved_facts)
+    truncated = total > 0
+    outcomes_payload: list[JsonValue] = [
+        {"kind": item.kind, "reason": item.reason, "count": item.count} for item in facts.outcomes
+    ]
+    groups_payload: list[JsonValue] = [{"reason": item.reason, "count": item.count} for item in facts.groups]
+    summary_groups_payload: list[JsonValue] = [{"reason": item.reason, "count": item.count} for item in facts.groups]
+    return {
+        "subject_kind": ContractSubjectKind.DEFINITION.value,
+        "module_kind": facts.module_kind,
+        "formals": [],
+        "variables": [],
+        "mappings": [],
+        "children": [],
+        "unresolved": [],
+        "budget_exhausted": facts.budget_exhausted,
+        "unresolved_summary": groups_payload,
+        "unresolved_total": total,
+        "unresolved_truncated": truncated,
+        "summary": {
+            "outcomes": outcomes_payload,
+            "unresolved_by_reason": summary_groups_payload,
+            "unresolved_total": total,
+            "unresolved_shown": 0,
+            "unresolved_truncated": truncated,
+            "budget_exhausted": facts.budget_exhausted,
+        },
+    }
+
+
+def _tally_instance_mappings(
+    tally: _OutcomeTally,
+    context: _ScopeContext,
+    info: _UnitInfo,
+    instance: ExpandedModuleInstance,
+    *,
+    wanted: str | None,
+) -> dict[str, tuple[OutcomeKind, OutcomeReason]]:
+    selected: dict[str, tuple[OutcomeKind, OutcomeReason]] = {}
+    for facet in _mapping_facets(
+        context.mapping_scope,
+        instance=instance,
+        unit_key=info.unit_key,
+        library=info.library,
+        build_outcome=False,
+    ):
+        declaration = facet.mapping.target_declaration
+        formal_name = None if declaration is None else declaration.name
+        if wanted is not None and (formal_name is None or fold_identifier(formal_name) != wanted):
+            continue
+        tally.add(facet.kind, facet.reason)
+        if facet.mapping.selected and formal_name is not None:
+            selected.setdefault(fold_identifier(formal_name), (facet.kind, facet.reason))
+    return selected
+
+
+def _tally_instance_formals(
+    tally: _OutcomeTally,
+    context: _ScopeContext,
+    selected: dict[str, tuple[OutcomeKind, OutcomeReason]],
+    *,
+    wanted: str | None,
+) -> None:
+    for declaration in context.formals_scope.parameters:
+        folded = fold_identifier(declaration.name)
+        if wanted is not None and folded != wanted:
+            continue
+        binding = selected.get(folded)
+        if binding is None:
+            tally.add(OutcomeKind.UNRESOLVED, OutcomeReason.SOURCE_MISSING)
+        else:
+            tally.add(binding[0], binding[1])
+
+
+def _tally_instance_children(
+    tally: _OutcomeTally,
+    index: ProjectIndex,
+    info: _UnitInfo,
+    expansion: StorageExpansion,
+    instance: ExpandedModuleInstance,
+    *,
+    wanted: str | None,
+) -> None:
+    children = _direct_instance_children(info, expansion, instance)
+    if not children:
+        return
+    calls = index.instance_calls_for_expansion(expansion)
+    for child in children:
+        kind, reason = adapt_expanded_module_instance_key(child)
+        tally.add(kind, reason)
+        for binding in child.parameter_bindings:
+            if wanted is not None and fold_identifier(binding.formal_name) != wanted:
+                continue
+            binding_kind, binding_reason = adapt_resolved_parameter_binding_key(binding)
+            tally.add(binding_kind, binding_reason)
+        for call in _child_calls(info, child, calls):
+            call_kind, call_reason = adapt_resolved_call_key(call)
+            tally.add(call_kind, call_reason)
+
+
+def _instance_contract_summary(
+    index: ProjectIndex,
+    info: _UnitInfo,
+    expansion: StorageExpansion,
+    selector: ModuleSelector,
+    *,
+    formal: str | None,
+    unresolved_limit: int | None,
+    unresolved_all: bool,
+    show_unresolved: bool,
+) -> ModuleContract:
+    wanted_selector = selector.parts
+    instance = next(
+        (
+            item
+            for item in expansion.inventory.instances
+            if item.unit == info.unit_key and _canonical_path(item.path) == wanted_selector
+        ),
+        None,
+    )
+    if instance is None:
+        raise ContractQueryError(f"instance {selector.display!r} is not in the loaded project")
+    context = _instance_context(index, info, expansion, instance)
+    outcome = adapt_expanded_module_instance(instance, scope=context.mapping_scope.kind.value)
+    _validate_summary_declarations(context)
+    tally = _OutcomeTally()
+    tally.add_outcome(outcome)
+    wanted = None if formal is None else fold_identifier(formal)
+    selected = _tally_instance_mappings(tally, context, info, instance, wanted=wanted)
+    _tally_instance_formals(tally, context, selected, wanted=wanted)
+    _tally_instance_children(tally, index, info, expansion, instance, wanted=wanted)
+    facts = _scoped_unresolved_facts(expansion, (instance.path,))
+    groups, total, shown = _summarize_unresolved_facts(
+        tally,
+        facts,
+        unresolved_limit=unresolved_limit,
+        unresolved_all=unresolved_all,
+        show_unresolved=show_unresolved,
+    )
+    contract = ModuleContract(
+        subject_kind=ContractSubjectKind.INSTANCE,
+        subject_name=instance.name,
+        unit=info.unit_key,
+        program=info.program,
+        library=info.library,
+        source=info.source,
+        file=info.file,
+        module_path=context.tree_module_path,
+        scope_path=context.variables_scope.module_path,
+        instance_path=instance.path,
+        module_kind=context.mapping_scope.kind.value,
+        definition_key=context.definition_key,
+        moduletype_name=instance.moduletype_name,
+        moduletype_owner=instance.moduletype_owner,
+        span=instance.span,
+        outcome=outcome,
+        formals=(),
+        variables=(),
+        mappings=(),
+        children=(),
+        unresolved=(),
+        budget_exhausted=expansion.budget_exhausted,
+    )
+    return _project_contract(
+        contract,
+        outcomes=tally.counts(),
+        groups=groups,
+        total=total,
+        shown=shown,
+        summary=True,
+    )
+
+
+def _project_contract(
+    contract: ModuleContract,
+    *,
+    outcomes: tuple[ContractOutcomeCount, ...],
+    groups: tuple[ContractUnresolvedGroup, ...],
+    total: int,
+    shown: tuple[ContractUnresolved, ...],
     summary: bool,
 ) -> ModuleContract:
-    del unresolved_group_by
-    total = len(contract.unresolved)
-    groups = _unresolved_groups(contract.unresolved)
-    outcomes = _outcome_counts(contract)
-    if summary and not (show_unresolved or unresolved_all or unresolved_limit is not None):
-        shown: tuple[ContractUnresolved, ...] = ()
-    elif unresolved_all:
-        shown = contract.unresolved
-    else:
-        limit = DEFAULT_UNRESOLVED_LIMIT if unresolved_limit is None else unresolved_limit
-        shown = contract.unresolved[:limit]
     truncated = len(shown) < total
     summary_value = ContractSummary(
         outcomes=outcomes,
@@ -1687,6 +2246,37 @@ def _finalize_contract(
         unresolved_total=total,
         unresolved_truncated=truncated,
         summary=summary_value,
+    )
+
+
+def _finalize_contract(
+    contract: ModuleContract,
+    *,
+    unresolved_limit: int | None,
+    unresolved_all: bool,
+    show_unresolved: bool,
+    unresolved_group_by: str,
+    summary: bool,
+) -> ModuleContract:
+    del unresolved_group_by
+    total = len(contract.unresolved)
+    groups = _unresolved_groups(contract.unresolved)
+    outcomes = _outcome_counts(contract)
+    limit = _unresolved_shown_limit(
+        total,
+        unresolved_limit=unresolved_limit,
+        unresolved_all=unresolved_all,
+        show_unresolved=show_unresolved,
+        summary=summary,
+    )
+    shown = contract.unresolved[:limit]
+    return _project_contract(
+        contract,
+        outcomes=outcomes,
+        groups=groups,
+        total=total,
+        shown=shown,
+        summary=summary,
     )
 
 

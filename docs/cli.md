@@ -533,7 +533,9 @@ groups the unresolved summary counts by reason. `--summary` omits per-row
 formals, variables, mappings, children, and unresolved detail by default while
 keeping `unresolved_total`, `unresolved_truncated`, `unresolved_summary`, and
 the `summary` object with outcome counts by kind and reason, unresolved total
-and shown counts, truncation, and budget state. Unknown unit, module, instance,
+and shown counts, truncation, and budget state. The summary path computes those
+fields without building the omitted detail rows and matches the full contract
+projection exactly. Unknown unit, module, instance,
 or formal is a `PROJECT_QUERY_ERROR`; a completed query exits `0` even when it
 contains unresolved facts or budget exhaustion. The JSON document has
 `schema: sattline.v1.contract`, `mode`, `ok`, `counts`, `findings`, and the
