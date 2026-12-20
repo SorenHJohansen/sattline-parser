@@ -1457,7 +1457,9 @@ empty success.
 and freshness share the same state and refuse stale reads.
 `locate` indexes resolved definitions and references together with review rows,
 including comments and literals, and returns matches with explicit evidence for
-the indexed field and matching mode. Identifier comparison uses CP1252 folding;
+the indexed field and matching mode. The review rows are built from the loaded
+project AST and the source text decoded through the same parse-path decoder, so
+indexing does not decode or parse each unit a second time. Identifier comparison uses CP1252 folding;
 paths match unit and module segments. Ordering is fixed by field, mode,
 definition status, path specificity and source position. Each unit is saturated
 before the global limit is applied, and the unsaturated total is reported.

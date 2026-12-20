@@ -122,7 +122,13 @@ class ProjectSession:
     def entity_index(self) -> EntityIndex:
         self._require_fresh()
         if self._entity_index is None:
-            self._entity_index = build_entity_index(self._project, self._index)
+            programs = self._project.programs()
+            source_texts = {
+                unit: self._source_text(unit)
+                for unit, program in sorted(programs.items())
+                if program.source_path is not None
+            }
+            self._entity_index = build_entity_index(self._project, self._index, source_texts=source_texts)
         return self._entity_index
 
     def locate(self, request: LocateRequest) -> LocateResult:

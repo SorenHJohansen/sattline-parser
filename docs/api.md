@@ -341,6 +341,7 @@ source through the formatter.
 | Name | Signature summary | Returns |
 | --- | --- | --- |
 | `review_source_text` | `(src, *, name=None, coded=False, module=None, kinds=None, start_line=None, end_line=None, outline=False, include_comments=True, include_literals=True, limit=None, log_failures=True)` | `ReviewDocument` |
+| `review_source_picture` | `(picture, src, *, name=None, coded=False, module=None, kinds=None, start_line=None, end_line=None, outline=False, include_comments=True, include_literals=True, limit=None)` | `ReviewDocument` |
 | `review_source_file` | `(path, *, module=None, kinds=None, start_line=None, end_line=None, outline=False, include_comments=True, include_literals=True, limit=None, log_failures=True)` | `ReviewDocument` |
 | `ReviewDocument` | `encoding`, `program`, `rows`, `name`, `to_json()`, `to_text()` | document value |
 | `ReviewRow` | `kind`, `module_path`, `name`, `line`, `column`, `start`, `end`, `source`, `written`, `clamped`, `comments`, `detail`, `to_json()`, `to_text()` | row value |
@@ -349,7 +350,9 @@ source through the formatter.
 Rows cover modules, module instances, equations, sequences, steps,
 transitions, subsequences and substeps, expressions, numeric literals,
 statements, and comments, ordered by original source start offset, line, and
-column. Each row carries its module path, span, and exact original source
+column. `review_source_picture` builds the same document from an already parsed
+`BasePicture` and the exact decoded source text whose coordinates its spans use,
+without decoding or parsing again. Each row carries its module path, span, and exact original source
 slice. For plain and marker-compressed input the slice comes from the original
 compressed text; for a coded stream it comes from the decoded text that the
 parser used. `written` and `clamped` are preserved, and `detail` is a read-only

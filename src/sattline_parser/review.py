@@ -62,6 +62,7 @@ __all__ = [
     "ReviewRow",
     "ReviewText",
     "review_source_file",
+    "review_source_picture",
     "review_source_text",
 ]
 
@@ -260,6 +261,75 @@ def review_source_text(
     text = _strip_text_bom(src)
     encoding = _encoding_name(text, coded=coded)
     picture = parse_source_text(text, log_failures=log_failures)
+    return _review_picture(
+        picture,
+        text,
+        encoding=encoding,
+        name=name,
+        module=module,
+        kinds=kinds,
+        start_line=start_line,
+        end_line=end_line,
+        outline=outline,
+        include_comments=include_comments,
+        include_literals=include_literals,
+        limit=limit,
+    )
+
+
+def review_source_picture(
+    picture: m.BasePicture,
+    src: str,
+    *,
+    name: str | None = None,
+    coded: bool = False,
+    module: str | None = None,
+    kinds: str | Sequence[str] | None = None,
+    start_line: int | None = None,
+    end_line: int | None = None,
+    outline: bool = False,
+    include_comments: bool = True,
+    include_literals: bool = True,
+    limit: int | None = None,
+) -> ReviewDocument:
+    """Return the review document for an already parsed *picture* and its *src* text.
+
+    ``src`` must be the exact decoded source text whose coordinates *picture*
+    spans use. The review rows are built without decoding or parsing again, so
+    the result matches :func:`review_source_text` on the same text and filters.
+    """
+    text = _strip_text_bom(src)
+    return _review_picture(
+        picture,
+        text,
+        encoding=_encoding_name(text, coded=coded),
+        name=name,
+        module=module,
+        kinds=kinds,
+        start_line=start_line,
+        end_line=end_line,
+        outline=outline,
+        include_comments=include_comments,
+        include_literals=include_literals,
+        limit=limit,
+    )
+
+
+def _review_picture(
+    picture: m.BasePicture,
+    text: str,
+    *,
+    encoding: str,
+    name: str | None,
+    module: str | None,
+    kinds: str | Sequence[str] | None,
+    start_line: int | None,
+    end_line: int | None,
+    outline: bool,
+    include_comments: bool,
+    include_literals: bool,
+    limit: int | None,
+) -> ReviewDocument:
     rows = _build_rows(picture, text)
     rows = _select_rows(
         rows,

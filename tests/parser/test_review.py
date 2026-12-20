@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from sattline_parser.api import PARSE_FAILURES
+from sattline_parser.api import PARSE_FAILURES, parse_source_text
 from sattline_parser.ast import IntLiteral, Variable
 from sattline_parser.module_selectors import parse_module_selector
 from sattline_parser.review import (
@@ -20,6 +20,7 @@ from sattline_parser.review import (
     _literal_rows,
     _row_matches_module,
     review_source_file,
+    review_source_picture,
     review_source_text,
 )
 
@@ -763,6 +764,57 @@ def test_review_plain_and_coded_files_use_the_decoded_text_for_slices(tmp_path: 
     marked = review_source_file(marked_path)
     assert marked.encoding == "coded"
     _assert_slices(marked.rows, _CODED_TEXT)
+
+
+@pytest.mark.parametrize(
+    ("source", "coded"),
+    [
+        (_REVIEW_SOURCE, False),
+        (_COMPRESSED_SOURCE, False),
+        (_CODED_TEXT, True),
+    ],
+)
+def test_review_source_picture_matches_review_source_text(source: str, coded: bool) -> None:
+    picture = parse_source_text(source, log_failures=False)
+    expected = review_source_text(source, name="Sample.s", coded=coded)
+    actual = review_source_picture(picture, source, name="Sample.s", coded=coded)
+    assert actual.to_json() == expected.to_json()
+    assert actual.to_text() == expected.to_text()
+
+
+def test_review_source_picture_applies_the_same_filters() -> None:
+    picture = parse_source_text(_REVIEW_SOURCE, log_failures=False)
+    expected = review_source_text(
+        _REVIEW_SOURCE,
+        name="Sample.s",
+        module="Child",
+        kinds="comments,equations",
+        start_line=4,
+        limit=3,
+    )
+    actual = review_source_picture(
+        picture,
+        _REVIEW_SOURCE,
+        name="Sample.s",
+        module="Child",
+        kinds="comments,equations",
+        start_line=4,
+        limit=3,
+    )
+    assert actual.to_json() == expected.to_json()
+    assert actual.to_text() == expected.to_text()
+
+
+def test_review_source_picture_does_not_parse_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    picture = parse_source_text(_REVIEW_SOURCE, log_failures=False)
+
+    def fail_parse(*args: object, **kwargs: object) -> object:
+        raise AssertionError("review_source_picture must not parse")
+
+    monkeypatch.setattr("sattline_parser.review.parse_source_text", fail_parse)
+    document = review_source_picture(picture, _REVIEW_SOURCE)
+    assert document.program == "ReviewSample"
+    assert document.rows
 
 
 def test_review_text_value_model_and_decoding_metadata() -> None:

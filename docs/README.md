@@ -25,7 +25,7 @@ Draft is `.s`, `.l`, `.g`, `.p`; official is `.x`, `.z`, `.y`, `.q`. See
 | Syntax diagnostics | `errors.py` | `describe_parse_error` |
 | Shared resolution outcomes | `outcomes.py`, `validation/outcome_adapters.py`, `project/outcome_adapters.py` | `sattline_parser.outcomes` |
 | Shared record graph, lexical scopes, and leaf expansion | `semantics.py`, `validation/type_graph.py`, `validation/leaf_expansion.py`, `validation/public_scope.py` | `sattline_parser.semantics` |
-| Source-preserving review rows | `review.py` | `review_source_text`, `review_source_file` |
+| Source-preserving review rows | `review.py` | `review_source_text`, `review_source_picture`, `review_source_file` |
 | Graphics and distribution companion parsing and data models | `project/graphics_*.py`, `project/distribution.py`, `project/models.py` | `parse_graphics_file`, `parse_distribution_file` |
 | SattLine project discovery | `project/discovery.py`, `project/formats.py` | `ProjectLookup` |
 | Draft/official resolution | `project/formats.py` | `LoadMode` |
