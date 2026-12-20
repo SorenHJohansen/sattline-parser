@@ -1,0 +1,1 @@
+- **Reuse scoped storage expansions.** Contract and fact queries using the same immutable project, unit and storage scope now reuse that scope's expansion instead of rebuilding it on every request. Explicit budgets still build a fresh expansion.
