@@ -23,7 +23,7 @@ import types
 import typing
 from collections.abc import Callable, Mapping
 from enum import Enum
-from typing import TypeGuard
+from typing import Never, TypeGuard
 
 from sattline_parser.models import _ast_model_support as _support
 from sattline_parser.models import ast_model as m
@@ -124,7 +124,6 @@ _INT64_MAX = (1 << 63) - 1
 _UINT64_MAX = (1 << 64) - 1
 
 _PENDING = object()
-_WAIT = object()
 
 _FLOAT_STRUCT = struct.Struct("<d")
 _HEADER_BYTES = AST_CODEC_MAGIC + bytes((AST_CODEC_VERSION,))
@@ -224,6 +223,14 @@ def _schema_slots(cls: type[object]) -> tuple[str, ...]:
     return dataclass_field_names(object.__new__(cls))
 
 
+def _slot_setter(cls: type[object], slot: str) -> Callable[[object, object], None]:
+    for base in cls.__mro__:
+        descriptor = base.__dict__.get(slot)
+        if isinstance(descriptor, types.MemberDescriptorType):
+            return descriptor.__set__
+    raise AssertionError(f"missing slot descriptor {cls.__name__}.{slot}")
+
+
 def _build_registry() -> tuple[tuple[_ClassInfo, ...], dict[type[object], _ClassInfo]]:
     infos: list[_ClassInfo] = []
     by_type: dict[type[object], _ClassInfo] = {}
@@ -247,6 +254,26 @@ def _build_registry() -> tuple[tuple[_ClassInfo, ...], dict[type[object], _Class
 
 
 _CLASS_INFOS, _CLASS_BY_TYPE = _build_registry()
+_CLASS_COUNT = len(_CLASS_INFOS)
+_CLASS_KIND_NORMAL = 0
+_CLASS_KIND_SOURCE_SPAN = 1
+_CLASS_KIND_IDENTIFIER_SEGMENT = 2
+_CLASS_KINDS: tuple[int, ...] = tuple(
+    _CLASS_KIND_SOURCE_SPAN
+    if info.cls is m.SourceSpan
+    else _CLASS_KIND_IDENTIFIER_SEGMENT
+    if info.cls is IdentifierSegment
+    else _CLASS_KIND_NORMAL
+    for info in _CLASS_INFOS
+)
+_CLASS_DECODE: tuple[tuple[type[object], tuple[Callable[[object, object], None], ...], bool], ...] = tuple(
+    (
+        info.cls,
+        tuple(_slot_setter(info.cls, slot) for slot in info.slots),
+        info.has_frozen_flag,
+    )
+    for info in _CLASS_INFOS
+)
 
 _LITERAL_TAGS: dict[type[object], tuple[int, bool]] = {
     m.IntLiteral: (_TAG_INT_LITERAL, False),
@@ -754,174 +781,163 @@ class _Reader:
         self.length = len(data)
         self.pos = 0
 
-    def remaining(self) -> int:
-        return self.length - self.pos
 
-    def advance(self, count: int) -> None:
-        self.pos += count
+_SIMPLE_TAGS: tuple[object, object, object] = (None, False, True)
 
-    def byte(self) -> int:
-        if self.pos >= self.length:
-            raise _DecodeError("truncated payload")
-        value = self.data[self.pos]
-        self.pos += 1
-        return value
 
-    def take(self, count: int) -> bytes:
-        if count > self.remaining():
-            raise _DecodeError("truncated payload")
-        start = self.pos
-        self.pos += count
-        return self.data[start : start + count]
-
-    def uvarint(self) -> int:
-        pos = self.pos
-        data = self.data
-        length = self.length
+def _read_uvarint_slow(data: bytes, length: int, pos: int, result: int, shift: int) -> tuple[int, int]:
+    """Finish a varint after two 7-bit groups have already been consumed."""
+    for _ in range(7):
         if pos >= length:
             raise _DecodeError("truncated payload")
         byte = data[pos]
         pos += 1
+        result |= (byte & 0x7F) << shift
         if byte < 0x80:
-            self.pos = pos
-            return byte
+            return result, pos
+        shift += 7
+    if pos >= length:
+        raise _DecodeError("truncated payload")
+    byte = data[pos]
+    pos += 1
+    if byte & 0x80:
+        raise _DecodeError("varint is too long")
+    if byte > 1:
+        raise _DecodeError("varint overflows 64 bits")
+    return result | (byte << 63), pos
+
+
+def _read_uvarint(data: bytes, length: int, pos: int) -> tuple[int, int]:
+    """Decode one bounded unsigned varint, returning the value and new cursor."""
+    if pos >= length:
+        raise _DecodeError("truncated payload")
+    byte = data[pos]
+    pos += 1
+    if byte < 0x80:
+        return byte, pos
+    result = byte & 0x7F
+    if pos >= length:
+        raise _DecodeError("truncated payload")
+    byte = data[pos]
+    pos += 1
+    result |= (byte & 0x7F) << 7
+    if byte < 0x80:
+        return result, pos
+    return _read_uvarint_slow(data, length, pos, result, 14)
+
+
+def _read_text(data: bytes, length: int, pos: int) -> tuple[str, int]:
+    """Decode one bounded UTF-8 string, returning the text and new cursor."""
+    if pos >= length:
+        raise _DecodeError("truncated payload")
+    byte = data[pos]
+    pos += 1
+    if byte < 0x80:
+        size = byte
+    else:
         result = byte & 0x7F
-        shift = 7
-        for _ in range(8):
-            if pos >= length:
-                raise _DecodeError("truncated payload")
-            byte = data[pos]
-            pos += 1
-            result |= (byte & 0x7F) << shift
-            if byte < 0x80:
-                self.pos = pos
-                return result
-            shift += 7
         if pos >= length:
             raise _DecodeError("truncated payload")
         byte = data[pos]
         pos += 1
-        self.pos = pos
-        if byte & 0x80:
-            raise _DecodeError("varint is too long")
-        if byte > 1:
-            raise _DecodeError("varint overflows 64 bits")
-        return result | (byte << 63)
-
-    def svarint(self) -> int:
-        encoded = self.uvarint()
-        return (encoded >> 1) ^ -(encoded & 1)
-
-    def float64(self) -> float:
-        raw = self.take(8)
-        return float(_FLOAT_STRUCT.unpack(raw)[0])
-
-    def text(self) -> str:
-        length = self.uvarint()
-        if length > self.remaining():
-            raise _DecodeError("string extends past the payload")
-        raw = self.take(length)
-        try:
-            return raw.decode("utf-8", "surrogatepass")
-        except UnicodeDecodeError as exc:
-            raise _DecodeError("invalid UTF-8 string") from exc
-
-    def blob(self) -> bytes:
-        length = self.uvarint()
-        if length > self.remaining():
-            raise _DecodeError("bytes extend past the payload")
-        return self.take(length)
-
-
-def _register_ref(refs: list[object]) -> int:
-    if len(refs) >= MAX_AST_OBJECT_COUNT:
-        raise _DecodeError("payload exceeds the object bound")
-    refs.append(_PENDING)
-    return len(refs) - 1
-
-
-class _ClassFrame:
-    """Decodes the fixed ordered slots of one model dataclass."""
-
-    __slots__ = ("frozen_flag", "index", "obj", "ref_id", "slots", "total")
-
-    def __init__(
-        self,
-        *,
-        obj: object,
-        slots: tuple[str, ...],
-        ref_id: int,
-        frozen_flag: bool,
-    ) -> None:
-        self.obj = obj
-        self.slots = slots
-        self.ref_id = ref_id
-        self.frozen_flag = frozen_flag
-        self.index = 0
-        self.total = len(slots)
-
-
-class _SequenceFrame:
-    """Decodes one list or tuple value."""
-
-    __slots__ = ("as_tuple", "index", "items", "ref_id", "total")
-
-    def __init__(self, *, as_tuple: bool, total: int, ref_id: int) -> None:
-        self.as_tuple = as_tuple
-        self.items: list[object] = []
-        self.total = total
-        self.ref_id = ref_id
-        self.index = 0
-
-    def accept(self, value: object, refs: list[object]) -> object:
-        self.items.append(value)
-        self.index += 1
-        if self.index < self.total:
-            return _WAIT
-        result: object = tuple(self.items) if self.as_tuple else self.items
-        refs[self.ref_id] = result
-        return result
-
-
-class _MappingFrame:
-    """Decodes one dict or read-only FrozenMapping value."""
-
-    __slots__ = ("as_frozen", "data", "index", "key", "ref_id", "total")
-
-    def __init__(self, *, as_frozen: bool, pairs: int, ref_id: int) -> None:
-        self.as_frozen = as_frozen
-        self.data: dict[str, object] = {}
-        self.total = pairs * 2
-        self.ref_id = ref_id
-        self.key = ""
-        self.index = 0
-
-    def accept(self, value: object, refs: list[object]) -> object:
-        index = self.index
-        if index % 2 == 0:
-            if type(value) is not str:
-                raise _DecodeError("mapping key must be a string")
-            self.key = value
+        result |= (byte & 0x7F) << 7
+        if byte < 0x80:
+            size = result
         else:
-            key = self.key
-            if key in self.data:
-                raise _DecodeError("duplicate mapping key")
-            self.data[key] = value
-        self.index = index + 1
-        if self.index < self.total:
-            return _WAIT
-        result: object
-        if self.as_frozen:
-            frozen: FrozenMapping[str, object] = FrozenMapping()
-            object.__setattr__(frozen, "_data", self.data)
-            result = frozen
-        else:
-            result = self.data
-        refs[self.ref_id] = result
-        return result
+            size, pos = _read_uvarint_slow(data, length, pos, result, 14)
+    if size > length - pos:
+        raise _DecodeError("string extends past the payload")
+    raw = data[pos : pos + size]
+    pos += size
+    try:
+        return raw.decode("utf-8", "surrogatepass"), pos
+    except UnicodeDecodeError as exc:
+        raise _DecodeError("invalid UTF-8 string") from exc
 
 
-type _Frame = _ClassFrame | _SequenceFrame | _MappingFrame
+def _read_blob(data: bytes, length: int, pos: int) -> tuple[bytes, int]:
+    """Decode one bounded byte string, returning the bytes and new cursor."""
+    size, pos = _read_uvarint(data, length, pos)
+    if size > length - pos:
+        raise _DecodeError("bytes extend past the payload")
+    end = pos + size
+    return data[pos:end], end
+
+
+def _read_float64(data: bytes, length: int, pos: int) -> tuple[float, int]:
+    """Decode one little-endian double, returning the value and new cursor."""
+    if pos + 8 > length:
+        raise _DecodeError("truncated payload")
+    return _FLOAT_STRUCT.unpack_from(data, pos)[0], pos + 8
+
+
+def _truncated() -> Never:
+    raise _DecodeError("truncated payload")
+
+
+def _read_source_span(data: bytes, length: int, pos: int) -> tuple[m.SourceSpan, int]:
+    """Decode one SourceSpan's four signed varints."""
+    first = data[pos] if pos < length else _truncated()
+    pos += 1
+    if first < 0x80:
+        e0 = first
+    else:
+        second = data[pos] if pos < length else _truncated()
+        pos += 1
+        e0 = (first & 0x7F) | ((second & 0x7F) << 7)
+        if second >= 0x80:
+            e0, pos = _read_uvarint_slow(data, length, pos, e0, 14)
+    first = data[pos] if pos < length else _truncated()
+    pos += 1
+    if first < 0x80:
+        e1 = first
+    else:
+        second = data[pos] if pos < length else _truncated()
+        pos += 1
+        e1 = (first & 0x7F) | ((second & 0x7F) << 7)
+        if second >= 0x80:
+            e1, pos = _read_uvarint_slow(data, length, pos, e1, 14)
+    first = data[pos] if pos < length else _truncated()
+    pos += 1
+    if first < 0x80:
+        e2 = first
+    else:
+        second = data[pos] if pos < length else _truncated()
+        pos += 1
+        e2 = (first & 0x7F) | ((second & 0x7F) << 7)
+        if second >= 0x80:
+            e2, pos = _read_uvarint_slow(data, length, pos, e2, 14)
+    first = data[pos] if pos < length else _truncated()
+    pos += 1
+    if first < 0x80:
+        e3 = first
+    else:
+        second = data[pos] if pos < length else _truncated()
+        pos += 1
+        e3 = (first & 0x7F) | ((second & 0x7F) << 7)
+        if second >= 0x80:
+            e3, pos = _read_uvarint_slow(data, length, pos, e3, 14)
+    return (
+        m.SourceSpan(
+            (e0 >> 1) ^ -(e0 & 1),
+            (e1 >> 1) ^ -(e1 & 1),
+            (e2 >> 1) ^ -(e2 & 1),
+            (e3 >> 1) ^ -(e3 & 1),
+        ),
+        pos,
+    )
+
+
+def _read_identifier_segment(data: bytes, length: int, pos: int) -> tuple[IdentifierSegment, int]:
+    """Decode one IdentifierSegment's spelling and quoted flag."""
+    spelling, pos = _read_text(data, length, pos)
+    if pos >= length:
+        raise _DecodeError("truncated payload")
+    quoted_byte = data[pos]
+    pos += 1
+    if quoted_byte > 1:
+        raise _DecodeError("IdentifierSegment quoted flag must be 0 or 1")
+    return IdentifierSegment(spelling, quoted_byte == 1), pos
 
 
 def _new_frozen_mapping(data: dict[str, object]) -> FrozenMapping[str, object]:
@@ -988,216 +1004,393 @@ def _validate_instance(value: object) -> None:
             raise _DecodeError(f"{cls.__name__}.{slot} has the wrong type")
 
 
-def _read_enum_header(reader: _Reader) -> Enum:
-    enum_index = reader.uvarint()
+def _decode_class_value(
+    reader: _Reader,
+    pos: int,
+    tag: int,
+    refs: list[object],
+    max_objects: int,
+    validate: bool,
+) -> object:
+    data = reader.data
+    length = reader.length
+    class_index = tag - _TAG_CLASS_BASE
+    if class_index >= _CLASS_COUNT:
+        raise _DecodeError("forged AST class tag")
+    kind = _CLASS_KINDS[class_index]
+    if kind == _CLASS_KIND_SOURCE_SPAN:
+        span, pos = _read_source_span(data, length, pos)
+        if len(refs) >= max_objects:
+            raise _DecodeError("payload exceeds the object bound")
+        refs.append(span)
+        reader.pos = pos
+        return span
+    if kind == _CLASS_KIND_IDENTIFIER_SEGMENT:
+        segment, pos = _read_identifier_segment(data, length, pos)
+        if len(refs) >= max_objects:
+            raise _DecodeError("payload exceeds the object bound")
+        refs.append(segment)
+        reader.pos = pos
+        return segment
+    cls, setters, has_frozen_flag = _CLASS_DECODE[class_index]
+    frozen_flag = False
+    if has_frozen_flag:
+        if pos >= length:
+            raise _DecodeError("truncated payload")
+        flag_byte = data[pos]
+        pos += 1
+        if flag_byte > 1:
+            raise _DecodeError(f"frozen flag on {cls.__name__} must be 0 or 1")
+        frozen_flag = flag_byte == 1
+    obj = object.__new__(cls)
+    if len(refs) >= max_objects:
+        raise _DecodeError("payload exceeds the object bound")
+    ref_id = len(refs)
+    refs.append(_PENDING)
+    reader.pos = pos
+    for setter in setters:
+        setter(obj, _decode_value(reader, refs, max_objects, validate))
+    if validate:
+        _validate_instance(obj)
+    if frozen_flag:
+        object.__setattr__(obj, "_frozen", True)
+    refs[ref_id] = obj
+    return obj
+
+
+def _decode_sequence_value(
+    reader: _Reader,
+    pos: int,
+    tag: int,
+    refs: list[object],
+    max_objects: int,
+    validate: bool,
+) -> object:
+    data = reader.data
+    length = reader.length
+    as_tuple = tag == _TAG_TUPLE
+    if pos >= length:
+        raise _DecodeError("truncated payload")
+    first = data[pos]
+    pos += 1
+    if first < 0x80:
+        count = first
+    else:
+        result = first & 0x7F
+        if pos >= length:
+            raise _DecodeError("truncated payload")
+        byte = data[pos]
+        pos += 1
+        result |= (byte & 0x7F) << 7
+        if byte < 0x80:
+            count = result
+        else:
+            count, pos = _read_uvarint_slow(data, length, pos, result, 14)
+    if count > max_objects or count > length - pos:
+        raise _DecodeError("sequence length exceeds its bound")
+    if len(refs) >= max_objects:
+        raise _DecodeError("payload exceeds the object bound")
+    ref_id = len(refs)
+    if count == 0:
+        value: object = () if as_tuple else []
+        refs.append(value)
+        reader.pos = pos
+        return value
+    refs.append(_PENDING)
+    reader.pos = pos
+    items: list[object] = [_decode_value(reader, refs, max_objects, validate) for _ in range(count)]
+    tuple_or_list: object = tuple(items) if as_tuple else items
+    refs[ref_id] = tuple_or_list
+    return tuple_or_list
+
+
+def _decode_mapping_value(
+    reader: _Reader,
+    pos: int,
+    tag: int,
+    refs: list[object],
+    max_objects: int,
+    validate: bool,
+) -> object:
+    data = reader.data
+    length = reader.length
+    as_frozen = tag == _TAG_FROZEN_MAPPING
+    pairs, pos = _read_uvarint(data, length, pos)
+    if pairs > max_objects or pairs > (length - pos) // 2:
+        raise _DecodeError("mapping length exceeds its bound")
+    if len(refs) >= max_objects:
+        raise _DecodeError("payload exceeds the object bound")
+    ref_id = len(refs)
+    if pairs == 0:
+        empty_map: object = _new_frozen_mapping({}) if as_frozen else {}
+        refs.append(empty_map)
+        reader.pos = pos
+        return empty_map
+    refs.append(_PENDING)
+    reader.pos = pos
+    mapping: dict[str, object] = {}
+    for _ in range(pairs):
+        key = _decode_value(reader, refs, max_objects, validate)
+        if type(key) is not str:
+            raise _DecodeError("mapping key must be a string")
+        member = _decode_value(reader, refs, max_objects, validate)
+        if key in mapping:
+            raise _DecodeError("duplicate mapping key")
+        mapping[key] = member
+    mapping_result: object = _new_frozen_mapping(mapping) if as_frozen else mapping
+    refs[ref_id] = mapping_result
+    return mapping_result
+
+
+def _read_enum_header(data: bytes, length: int, pos: int) -> tuple[object, int]:
+    enum_index, pos = _read_uvarint(data, length, pos)
     if enum_index >= len(_ENUM_MEMBERS):
         raise _DecodeError("unknown enum class tag")
     members = _ENUM_MEMBERS[enum_index]
-    member_index = reader.uvarint()
+    member_index, pos = _read_uvarint(data, length, pos)
     if member_index >= len(members):
         raise _DecodeError("unknown enum member index")
-    return members[member_index]
+    return members[member_index], pos
 
 
-def _read_ref_header(reader: _Reader, refs: list[object]) -> object:
-    ref_id = reader.uvarint()
+def _read_ref_header(data: bytes, length: int, pos: int, refs: list[object]) -> tuple[object, int]:
+    if pos >= length:
+        raise _DecodeError("truncated payload")
+    first = data[pos]
+    pos += 1
+    if first < 0x80:
+        ref_id = first
+    else:
+        result = first & 0x7F
+        if pos >= length:
+            raise _DecodeError("truncated payload")
+        byte = data[pos]
+        pos += 1
+        result |= (byte & 0x7F) << 7
+        if byte < 0x80:
+            ref_id = result
+        else:
+            ref_id, pos = _read_uvarint_slow(data, length, pos, result, 14)
     if ref_id >= len(refs):
         raise _DecodeError("reference points past the object table")
     target = refs[ref_id]
     if target is _PENDING:
         raise _DecodeError("forward or cyclic object reference")
-    return target
+    return target, pos
 
 
-def _read_sequence_header(
+def _decode_literal_span_other(
     reader: _Reader,
-    refs: list[object],
-    frames: list[_Frame],
-    *,
-    as_tuple: bool,
-) -> object:
-    count = reader.uvarint()
-    if count > MAX_AST_OBJECT_COUNT or count > reader.remaining():
-        raise _DecodeError("sequence length exceeds its bound")
-    ref_id = _register_ref(refs)
-    if count == 0:
-        empty: object = () if as_tuple else []
-        refs[ref_id] = empty
-        return empty
-    frames.append(_SequenceFrame(as_tuple=as_tuple, total=count, ref_id=ref_id))
-    return _WAIT
-
-
-def _read_mapping_header(
-    reader: _Reader,
-    refs: list[object],
-    frames: list[_Frame],
-    *,
-    as_frozen: bool,
-) -> object:
-    pairs = reader.uvarint()
-    if pairs > MAX_AST_OBJECT_COUNT or pairs > reader.remaining() // 2:
-        raise _DecodeError("mapping length exceeds its bound")
-    ref_id = _register_ref(refs)
-    if pairs == 0:
-        empty_map: object = _new_frozen_mapping({}) if as_frozen else {}
-        refs[ref_id] = empty_map
-        return empty_map
-    frames.append(_MappingFrame(as_frozen=as_frozen, pairs=pairs, ref_id=ref_id))
-    return _WAIT
-
-
-def _read_literal_header(
-    reader: _Reader,
-    refs: list[object],
-    frames: list[_Frame],
+    pos: int,
     tag: int,
+    refs: list[object],
+    max_objects: int,
+    validate: bool,
+) -> None:
+    data = reader.data
+    length = reader.length
+    if tag == _TAG_INT:
+        _read_uvarint(data, length, pos)
+    elif tag == _TAG_FLOAT:
+        _read_float64(data, length, pos)
+    elif tag == _TAG_STR:
+        _read_text(data, length, pos)
+    elif tag == _TAG_BYTES:
+        _read_blob(data, length, pos)
+    elif tag in (_TAG_LIST, _TAG_TUPLE):
+        count, pos = _read_uvarint(data, length, pos)
+        if count > max_objects or count > length - pos:
+            raise _DecodeError("sequence length exceeds its bound")
+        if len(refs) >= max_objects:
+            raise _DecodeError("payload exceeds the object bound")
+    elif tag in (_TAG_DICT, _TAG_FROZEN_MAPPING):
+        pairs, pos = _read_uvarint(data, length, pos)
+        if pairs > max_objects or pairs > (length - pos) // 2:
+            raise _DecodeError("mapping length exceeds its bound")
+        if len(refs) >= max_objects:
+            raise _DecodeError("payload exceeds the object bound")
+    elif tag == _TAG_ENUM:
+        _read_enum_header(data, length, pos)
+    elif tag >= _TAG_INT_LITERAL:
+        reader.pos = pos
+        _decode_literal_value(reader, pos, tag, refs, max_objects, validate)
+
+
+def _decode_literal_span(
+    reader: _Reader,
+    refs: list[object],
+    max_objects: int,
+    validate: bool,
 ) -> object:
+    data = reader.data
+    length = reader.length
+    pos = reader.pos
+    if pos >= length:
+        raise _DecodeError("truncated payload")
+    tag = data[pos]
+    pos += 1
+    if tag == _TAG_NONE:
+        reader.pos = pos
+        return None
+    if tag >= _TAG_CLASS_BASE:
+        class_index = tag - _TAG_CLASS_BASE
+        if class_index >= _CLASS_COUNT:
+            raise _DecodeError("forged AST class tag")
+        kind = _CLASS_KINDS[class_index]
+        if kind == _CLASS_KIND_SOURCE_SPAN:
+            span, pos = _read_source_span(data, length, pos)
+            if len(refs) >= max_objects:
+                raise _DecodeError("payload exceeds the object bound")
+            refs.append(span)
+            reader.pos = pos
+            return span
+        if kind == _CLASS_KIND_IDENTIFIER_SEGMENT:
+            segment, pos = _read_identifier_segment(data, length, pos)
+            if len(refs) >= max_objects:
+                raise _DecodeError("payload exceeds the object bound")
+            refs.append(segment)
+            raise _DecodeError("literal span must be a SourceSpan or None")
+        cls, _setters, has_frozen_flag = _CLASS_DECODE[class_index]
+        if has_frozen_flag:
+            if pos >= length:
+                raise _DecodeError("truncated payload")
+            flag_byte = data[pos]
+            pos += 1
+            if flag_byte > 1:
+                raise _DecodeError(f"frozen flag on {cls.__name__} must be 0 or 1")
+        if len(refs) >= max_objects:
+            raise _DecodeError("payload exceeds the object bound")
+        raise _DecodeError("literal span must be a SourceSpan or None")
+    if tag == _TAG_REF:
+        target, pos = _read_ref_header(data, length, pos, refs)
+        if target is None or type(target) is m.SourceSpan:
+            reader.pos = pos
+            return target
+        raise _DecodeError("literal span must be a SourceSpan or None")
+    if tag < 3 or tag >= _TAG_SMALL_INT_BASE:
+        raise _DecodeError("literal span must be a SourceSpan or None")
+    _decode_literal_span_other(reader, pos, tag, refs, max_objects, validate)
+    raise _DecodeError("literal span must be a SourceSpan or None")
+
+
+def _decode_literal_value(
+    reader: _Reader,
+    pos: int,
+    tag: int,
+    refs: list[object],
+    max_objects: int,
+    validate: bool,
+) -> object:
+    data = reader.data
+    length = reader.length
     is_float = tag == _TAG_FLOAT_LITERAL
-    raw_value: int | float = reader.float64() if is_float else reader.svarint()
-    clamped_byte = reader.byte()
+    raw_value: int | float
+    if is_float:
+        raw_value, pos = _read_float64(data, length, pos)
+    else:
+        encoded, pos = _read_uvarint(data, length, pos)
+        raw_value = (encoded >> 1) ^ -(encoded & 1)
+    if pos >= length:
+        raise _DecodeError("truncated payload")
+    clamped_byte = data[pos]
+    pos += 1
     if clamped_byte > 1:
         raise _DecodeError("literal clamped flag must be 0 or 1")
-    written_marker = reader.byte()
+    if pos >= length:
+        raise _DecodeError("truncated payload")
+    written_marker = data[pos]
+    pos += 1
+    written: str | None
     if written_marker == 0:
-        written: str | None = None
+        written = None
     elif written_marker == 1:
-        written = reader.text()
+        written, pos = _read_text(data, length, pos)
     else:
         raise _DecodeError("literal written marker must be 0 or 1")
+    clamped = clamped_byte == 1
     literal: object
     if is_float:
-        literal = m.FloatLiteral(float(raw_value), None, bool(clamped_byte), written)
+        literal = m.FloatLiteral(float(raw_value), None, clamped, written)
     elif tag == _TAG_LAYER_INFO:
-        literal = m.LayerInfo(int(raw_value), None, bool(clamped_byte), written)
+        literal = m.LayerInfo(int(raw_value), None, clamped, written)
     else:
-        literal = m.IntLiteral(int(raw_value), None, bool(clamped_byte), written)
-    ref_id = _register_ref(refs)
-    refs[ref_id] = literal
-    span = _read_header(reader, refs, frames)
-    if span is _WAIT or not (span is None or type(span) is m.SourceSpan):
-        raise _DecodeError("literal span must be a SourceSpan or None")
+        literal = m.IntLiteral(int(raw_value), None, clamped, written)
+    if len(refs) >= max_objects:
+        raise _DecodeError("payload exceeds the object bound")
+    ref_id = len(refs)
+    refs.append(literal)
+    reader.pos = pos
+    span = _decode_literal_span(reader, refs, max_objects, validate)
     object.__setattr__(literal, "span", span)
+    refs[ref_id] = literal
     return literal
 
 
-def _read_class_header(
+def _decode_value(
     reader: _Reader,
     refs: list[object],
-    frames: list[_Frame],
-    tag: int,
+    max_objects: int,
+    validate: bool,
 ) -> object:
-    class_index = tag - _TAG_CLASS_BASE
-    if class_index >= len(_CLASS_INFOS):
-        raise _DecodeError("forged AST class tag")
-    info = _CLASS_INFOS[class_index]
-    if info.cls is m.SourceSpan:
-        span = m.SourceSpan(reader.svarint(), reader.svarint(), reader.svarint(), reader.svarint())
-        ref_id = _register_ref(refs)
-        refs[ref_id] = span
-        return span
-    if info.cls is IdentifierSegment:
-        spelling = reader.text()
-        quoted_byte = reader.byte()
-        if quoted_byte > 1:
-            raise _DecodeError("IdentifierSegment quoted flag must be 0 or 1")
-        segment = IdentifierSegment(spelling, quoted_byte == 1)
-        ref_id = _register_ref(refs)
-        refs[ref_id] = segment
-        return segment
-    frozen_flag = False
-    if info.has_frozen_flag:
-        flag_byte = reader.byte()
-        if flag_byte > 1:
-            raise _DecodeError(f"frozen flag on {info.cls.__name__} must be 0 or 1")
-        frozen_flag = flag_byte == 1
-    obj = object.__new__(info.cls)
-    ref_id = _register_ref(refs)
-    frames.append(
-        _ClassFrame(
-            obj=obj,
-            slots=info.slots,
-            ref_id=ref_id,
-            frozen_flag=frozen_flag,
-        )
-    )
-    return _WAIT
-
-
-def _read_header(reader: _Reader, refs: list[object], frames: list[_Frame]) -> object:
+    data = reader.data
+    length = reader.length
     pos = reader.pos
-    if pos >= reader.length:
+    if pos >= length:
         raise _DecodeError("truncated payload")
-    tag = reader.data[pos]
-    reader.pos = pos + 1
+    tag = data[pos]
+    pos += 1
     if tag >= _TAG_CLASS_BASE:
-        return _read_class_header(reader, refs, frames, tag)
+        return _decode_class_value(reader, pos, tag, refs, max_objects, validate)
+    value: object
     if tag >= _TAG_SMALL_INT_BASE:
-        return tag - _TAG_SMALL_INT_BASE
-    if tag == _TAG_NONE:
-        return None
-    if tag == _TAG_FALSE:
-        return False
-    if tag == _TAG_TRUE:
-        return True
-    if tag == _TAG_INT:
-        return reader.svarint()
-    if tag == _TAG_FLOAT:
-        return reader.float64()
-    if tag == _TAG_STR:
-        return reader.text()
-    if tag == _TAG_BYTES:
-        return reader.blob()
-    if tag == _TAG_ENUM:
-        return _read_enum_header(reader)
-    if tag == _TAG_REF:
-        return _read_ref_header(reader, refs)
-    if tag in (_TAG_LIST, _TAG_TUPLE):
-        return _read_sequence_header(reader, refs, frames, as_tuple=tag == _TAG_TUPLE)
-    if tag in (_TAG_DICT, _TAG_FROZEN_MAPPING):
-        return _read_mapping_header(reader, refs, frames, as_frozen=tag == _TAG_FROZEN_MAPPING)
-    return _read_literal_header(reader, refs, frames, tag)
+        value = tag - _TAG_SMALL_INT_BASE
+    elif tag < 3:
+        value = _SIMPLE_TAGS[tag]
+    elif tag == _TAG_INT:
+        encoded, pos = _read_uvarint(data, length, pos)
+        value = (encoded >> 1) ^ -(encoded & 1)
+    elif tag == _TAG_STR:
+        value, pos = _read_text(data, length, pos)
+    elif tag in (_TAG_LIST, _TAG_TUPLE):
+        return _decode_sequence_value(reader, pos, tag, refs, max_objects, validate)
+    elif tag == _TAG_REF:
+        first = data[pos] if pos < length else _truncated()
+        pos += 1
+        if first < 0x80:
+            ref_id = first
+        else:
+            result = first & 0x7F
+            second = data[pos] if pos < length else _truncated()
+            pos += 1
+            result |= (second & 0x7F) << 7
+            if second < 0x80:
+                ref_id = result
+            else:
+                ref_id, pos = _read_uvarint_slow(data, length, pos, result, 14)
+        if ref_id >= len(refs):
+            raise _DecodeError("reference points past the object table")
+        value = refs[ref_id]
+        if value is _PENDING:
+            raise _DecodeError("forward or cyclic object reference")
+    elif tag >= _TAG_INT_LITERAL:
+        return _decode_literal_value(reader, pos, tag, refs, max_objects, validate)
+    elif tag == _TAG_FLOAT:
+        value, pos = _read_float64(data, length, pos)
+    elif tag == _TAG_BYTES:
+        value, pos = _read_blob(data, length, pos)
+    elif tag in (_TAG_DICT, _TAG_FROZEN_MAPPING):
+        return _decode_mapping_value(reader, pos, tag, refs, max_objects, validate)
+    else:
+        value, pos = _read_enum_header(data, length, pos)
+    reader.pos = pos
+    return value
 
 
 def _decode_ast_value(reader: _Reader, *, validate: bool = True) -> object:
-    refs: list[object] = []
-    frames: list[_Frame] = []
-    read_header = _read_header
-    value = read_header(reader, refs, frames)
-    if value is not _WAIT:
-        if reader.remaining() != 0:
-            raise _DecodeError("trailing bytes after the root value")
-        return value
-    while True:
-        value = read_header(reader, refs, frames)
-        if value is _WAIT:
-            continue
-        while True:
-            if not frames:
-                if reader.remaining() != 0:
-                    raise _DecodeError("trailing bytes after the root value")
-                return value
-            frame = frames[-1]
-            if isinstance(frame, _ClassFrame):
-                index = frame.index
-                object.__setattr__(frame.obj, frame.slots[index], value)
-                index += 1
-                frame.index = index
-                if index < frame.total:
-                    break
-                frames.pop()
-                if validate:
-                    _validate_instance(frame.obj)
-                if frame.frozen_flag:
-                    object.__setattr__(frame.obj, "_frozen", True)
-                refs[frame.ref_id] = frame.obj
-                value = frame.obj
-                continue
-            completed = frame.accept(value, refs)
-            if completed is _WAIT:
-                break
-            frames.pop()
-            value = completed
+    value = _decode_value(reader, [], MAX_AST_OBJECT_COUNT, validate)
+    if reader.pos != reader.length:
+        raise _DecodeError("trailing bytes after the root value")
+    return value
 
 
 def decode_payload(data: bytes, *, expected_version: int, validate: bool = True) -> object:
@@ -1214,11 +1407,12 @@ def decode_payload(data: bytes, *, expected_version: int, validate: bool = True)
     if not data.startswith(_HEADER_BYTES):
         raise AstCodecError("foreign or unsupported AST codec header")
     reader = _Reader(data)
-    reader.advance(len(_HEADER_BYTES))
     try:
-        version = reader.uvarint()
+        version, reader.pos = _read_uvarint(data, reader.length, len(_HEADER_BYTES))
         if version != expected_version:
             raise AstCodecError("AST cache payload version mismatch")
         return _decode_ast_value(reader, validate=validate)
     except _DecodeError as exc:
         raise AstCodecError(str(exc)) from exc
+    except RecursionError as exc:
+        raise AstCodecError("AST payload is nested too deeply") from exc
