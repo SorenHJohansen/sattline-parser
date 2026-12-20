@@ -1917,7 +1917,10 @@ re-parsing the body.
   process with effective-terminal-set deduplication.
 - The lookup cache skips repeated ordered scans for a stable layout.
 - The AST cache skips re-parsing an unchanged file, and a source is hashed only
-  when an enabled cache can store the result.
+  when an enabled cache can store the result. New entries are written from a
+  frozen copy, so a warm decode arrives with its node locks already set. The
+  loader no longer traverses the tree to freeze it again; older entries still
+  decode and are frozen once on first load.
 - Declaration type-reference binding is deferred per unit during assembly. A
   load that never reads a unit's `diagnostics` skips that binding work, and the
   first read computes and caches the same ordered diagnostics tuple.

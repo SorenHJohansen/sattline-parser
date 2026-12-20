@@ -334,7 +334,7 @@ def parse_code_file(
         cache_enabled = cache.enabled
         if cache_enabled and lookup_cache:
             cache_attempted = True
-            cached = cache.load(code_path, mode)
+            cached = cache.load_frozen(code_path, mode)
             if cached is not None:
                 if collect_debug:
                     _append_bounded_debug(messages, f"Using cached AST for: {code_path}")
@@ -606,7 +606,7 @@ class ParseExecutor:
         if cache is None or not cache.enabled:
             return None
         code_path = plan.artifact.code_path
-        cached = cache.load_read_only(code_path, self._mode.value)
+        cached = cache.load_read_only_frozen(code_path, self._mode.value)
         if cached is None:
             self.ast_misses += 1
             return None
@@ -676,7 +676,7 @@ class ParseExecutor:
             return
         code_path = plan.artifact.code_path
         try:
-            cache.save(code_path, self._mode.value, outcome.ast, snapshot=outcome.snapshot)
+            cache.save_frozen(code_path, self._mode.value, outcome.ast, snapshot=outcome.snapshot)
         except OSError as exc:
             # The cache is an optimisation: a failed write must not turn a
             # successful parse into a load failure.
@@ -692,7 +692,7 @@ class ParseExecutor:
     ) -> BasePicture:
         cache = self._ast_cache
         if cache is not None and cache.enabled and not skip_cache_lookup:
-            cached = cache.load(code_path, self._mode.value)
+            cached = cache.load_frozen(code_path, self._mode.value)
             if cached is not None:
                 self.ast_hits += 1
                 self._dbg(f"Using cached AST for: {code_path}")
@@ -742,7 +742,7 @@ class ParseExecutor:
             # write when the file changed while it was being parsed.
             snapshot = source_snapshot(code_path, raw_bytes)
             try:
-                cache.save(code_path, self._mode.value, basepicture, snapshot=snapshot)
+                cache.save_frozen(code_path, self._mode.value, basepicture, snapshot=snapshot)
             except OSError as exc:
                 # The cache is an optimisation: a failed write must not turn a
                 # successful parse into a load failure.

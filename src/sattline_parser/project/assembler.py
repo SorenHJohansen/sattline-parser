@@ -295,15 +295,21 @@ CompanionLoader = Callable[..., tuple[Path | None, "GraphicsModel | None"]]
 
 
 def _set_origin(basepicture: BasePicture, *, file_name: str, library: str) -> None:
-    basepicture.origin_file = file_name
-    basepicture.origin_lib = library
+    """Set provenance before the tree enters the immutable project snapshot.
+
+    A warm AST cache can hand the assembler a tree whose frozen flags are
+    already set. The tree is still private to this assembly, so the origin
+    fields are written through ``object.__setattr__`` without unfreezing it.
+    """
+    object.__setattr__(basepicture, "origin_file", file_name)
+    object.__setattr__(basepicture, "origin_lib", library)
     datatypes, moduletypes = unit_declarations(basepicture)
     for moduletype in moduletypes:
-        moduletype.origin_file = file_name
-        moduletype.origin_lib = library
+        object.__setattr__(moduletype, "origin_file", file_name)
+        object.__setattr__(moduletype, "origin_lib", library)
     for datatype in datatypes:
-        datatype.origin_file = file_name
-        datatype.origin_lib = library
+        object.__setattr__(datatype, "origin_file", file_name)
+        object.__setattr__(datatype, "origin_lib", library)
 
 
 def _load_graphics(

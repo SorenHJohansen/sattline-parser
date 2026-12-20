@@ -1,0 +1,1 @@
+- **Skip freezing warm cached ASTs twice.** New AST cache entries are written from a frozen copy, so a warm project load decodes directly into the immutable snapshot form. Existing cache entries remain readable and are frozen once. Internal assembly updates origin fields before exposing the snapshot without unlocking it.
