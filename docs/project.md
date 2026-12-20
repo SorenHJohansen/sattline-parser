@@ -1448,6 +1448,38 @@ reports a resolved module path, and reject unmatched selectors explicitly.
 Search never matches formatted text; a valid pattern with no matches returns an
 empty success.
 
+## Entity location and related search
+
+`ProjectSession` holds one loaded project and builds its derived indexes lazily.
+`locate` indexes resolved definitions and references together with review rows,
+including comments and literals, and returns matches with explicit evidence for
+the indexed field and matching mode. Identifier comparison uses CP1252 folding;
+paths match unit and module segments. Ordering is fixed by field, mode,
+definition status, path specificity and source position. Each unit is saturated
+before the global limit is applied, and the unsaturated total is reported.
+
+`find_related` starts from a parsed node selected by unit and source position.
+It can compare normalized AST shape, the semantic fingerprint and resolved
+target identity. Each result reports the dimensions that matched. Shape and
+fingerprint representations are versioned separately from the existing
+semantic fingerprint API.
+
+`ProjectSession.freshness()` compares the current source snapshots with those
+held when the session was built. It uses the same content digest as the AST
+cache, so an edit that preserves size and modification time still makes the
+session stale. Queries refuse stale state. `refresh(new_project)` replaces the
+project and discards every derived index.
+
+`ProjectSession.source_slice(entity, lines=...)` returns the exact text from the
+original source at the entity span, with zero surrounding lines, N full lines
+on each side, or the complete source. The slice result preserves original line
+endings and reports its line bounds and clamping flags.
+
+`parse_and_validate_file` composes the existing file reader with the same
+strict validation used by `parse_and_validate`. `discover_targets` exposes the
+default direct-root target rule used by the CLI without moving CLI
+presentation into the project layer.
+
 ## Caches
 
 Both project caches are opt-in through `cache_dir=`. When it is `None`, the

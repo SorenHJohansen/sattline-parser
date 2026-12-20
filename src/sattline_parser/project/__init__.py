@@ -157,6 +157,16 @@ from .loader import (
     read_dependency_declarations,
     read_dependency_names,
 )
+from .locate import (
+    LocatedEntity,
+    LocateEvidence,
+    LocateMatch,
+    LocateRequest,
+    LocateResult,
+    MatchField,
+    MatchMode,
+    tokenize,
+)
 from .lookup_cache import DEFAULT_LOOKUP_CACHE_FLUSH_INTERVAL, LOOKUP_CACHE_VERSION, FileLookupCache
 from .models import (
     GRAPHICS_SELECTOR_EDITOR_LIMIT,
@@ -219,6 +229,15 @@ from .query_session import (
     parse_query_requests,
 )
 from .reachability import invoked_moduletypes
+from .related import (
+    RelatedDimension,
+    RelatedEvidence,
+    RelatedMatch,
+    RelatedRequest,
+    RelatedResult,
+    SourceSpanAnchor,
+    find_related,
+)
 from .resolution import (
     DefinitionNamespace,
     DefinitionResolver,
@@ -317,6 +336,7 @@ from .semantic_facts import (
     event_condition_name_fact,
     journal_tag_identity,
 )
+from .session import Freshness, ProjectSession, StaleProjectError
 from .shallow import ProjectResolution, ProjectUnresolvedFact, ShallowLoadResult
 from .storage import (
     DEFAULT_STORAGE_BUDGET,
@@ -439,6 +459,7 @@ __all__ = [
     "FallbackPolicy",
     "FileASTCache",
     "FileLookupCache",
+    "Freshness",
     "GraphicsAlarmListRecord",
     "GraphicsBar",
     "GraphicsBarGraphRecord",
@@ -516,6 +537,13 @@ __all__ = [
     "LoadValidation",
     "LoadedShallowTarget",
     "LoadedTarget",
+    "LocateEvidence",
+    "LocateMatch",
+    "LocateRequest",
+    "LocateResult",
+    "LocatedEntity",
+    "MatchField",
+    "MatchMode",
     "ModuleContract",
     "ModuleInstantiationEdge",
     "ModuleInstantiationGraph",
@@ -539,8 +567,14 @@ __all__ = [
     "ProjectQueryRequestError",
     "ProjectQuerySession",
     "ProjectResolution",
+    "ProjectSession",
     "ProjectUnresolvedFact",
     "ReferenceOrigin",
+    "RelatedDimension",
+    "RelatedEvidence",
+    "RelatedMatch",
+    "RelatedRequest",
+    "RelatedResult",
     "ResolvedAccess",
     "ResolvedCall",
     "ResolvedDefinition",
@@ -559,6 +593,8 @@ __all__ = [
     "ShallowLoadResult",
     "SidecarState",
     "SourceIndex",
+    "SourceSpanAnchor",
+    "StaleProjectError",
     "StorageBudget",
     "StorageExpansion",
     "StorageExpansionScope",
@@ -600,6 +636,7 @@ __all__ = [
     "distribution_extensions_for_code",
     "event_condition_name_fact",
     "find_companion_beside",
+    "find_related",
     "graphics_ext",
     "graphics_ext_candidates",
     "invoked_moduletypes",
@@ -629,4 +666,5 @@ __all__ = [
     "resolve_program_key",
     "search_structural",
     "structural_node_catalog",
+    "tokenize",
 ]

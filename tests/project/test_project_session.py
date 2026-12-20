@@ -1,0 +1,51 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from sattline_parser.project import SattLineProgram, SattLineProject
+from sattline_parser.project.locate import LocateRequest
+from sattline_parser.project.session import ProjectSession, StaleProjectError
+from sattline_parser.source_io import parse_source_file
+from tests.project.test_locate import _SOURCE
+
+
+def _project(path: Path) -> SattLineProject:
+    program = SattLineProgram(name="LocateSample", code=parse_source_file(path, log_failures=False), source_path=path)
+    return SattLineProject.from_programs({"LocateSample": program})
+
+
+def test_session_refuses_a_read_after_a_same_size_edit_with_same_mtime(tmp_path: Path) -> None:
+    path = tmp_path / "LocateSample.s"
+    path.write_text(_SOURCE, encoding="cp1252")
+    session = ProjectSession(_project(path))
+    before = path.stat()
+    session.locate(LocateRequest("SpeedRef"))
+
+    path.write_bytes(path.read_bytes().replace(b"SpeedRef", b"SpeedXef"))
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert session.freshness().stale
+    with pytest.raises(StaleProjectError):
+        session.locate(LocateRequest("SpeedRef"))
+
+
+def test_refresh_discards_derived_indexes(tmp_path: Path) -> None:
+    path = tmp_path / "LocateSample.s"
+    path.write_text(_SOURCE, encoding="cp1252")
+    session = ProjectSession(_project(path))
+    first = session.entity_index()
+    session.refresh(_project(path))
+    assert session.entity_index() is not first
+
+
+def test_session_slices_exact_original_text_and_context(tmp_path: Path) -> None:
+    path = tmp_path / "LocateSample.s"
+    path.write_text(_SOURCE, encoding="cp1252")
+    session = ProjectSession(_project(path))
+    entity = session.locate(LocateRequest("SpeedRef")).matches[0].entity
+    exact = session.source_slice(entity)
+    assert exact.slice_text == exact.span_text == "SpeedRef"
+    context = session.source_slice(entity, lines=1)
+    assert context.slice_text == "LOCALVARIABLES\n   SpeedRef: real := 50.0;\n\n"
