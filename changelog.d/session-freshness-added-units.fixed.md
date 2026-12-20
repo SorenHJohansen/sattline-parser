@@ -1,1 +1,0 @@
-- **Project session freshness tracks added units.** A loaded project retains its roots, mode, strictness, and requested or default target scope, so `ProjectSession.freshness()` reports newly selected unit names in `Freshness.added` and refuses stale reads after the project layout changes while files outside the scope leave the session fresh.

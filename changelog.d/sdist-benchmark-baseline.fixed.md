@@ -1,1 +1,0 @@
-- **Source distribution benchmark baseline.** Include `benchmarks/baseline.json` in the source distribution and require it in the sdist contents check, so tests run from the extracted source archive find the committed benchmark baseline.

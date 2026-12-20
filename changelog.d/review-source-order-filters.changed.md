@@ -1,1 +1,0 @@
-- **Review ordering and filters.** Order review rows by original source offset with stable ties, document overlapping module-definition slices, and add `--kind`, `--lines START:END`, `--no-comments`, `--no-literals`, and `--outline` filters while keeping the default row schema and exact source slices unchanged.

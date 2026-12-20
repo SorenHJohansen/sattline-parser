@@ -1,1 +1,0 @@
-- **Compact AST cache codec.** Replace the signed pickle AST cache payload with a compact typed codec, validate decoded bounds and shapes, and bump `FILE_AST_CACHE_VERSION` to 18 so older entries are discarded. Public JSON and CLI schemas are unchanged.

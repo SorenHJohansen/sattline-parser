@@ -1,1 +1,0 @@
-- **Deferred per-unit type reference binding.** Defer declaration type-reference binding until a unit's `diagnostics` is read, cache the same ordered diagnostics tuple on first access, and keep explicit diagnostics appends and program copies from forcing the deferred work.

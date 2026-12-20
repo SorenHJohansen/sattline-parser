@@ -1,1 +1,0 @@
-- **Public scope and alias resolution.** Add typed read-only scope graphs, mapping and alias outcomes, field-prefix reconstruction, `GLOBAL` climbing, and owner-aware project scope access through `sattline_parser.semantics` and `ProjectIndex.scope_graph`.

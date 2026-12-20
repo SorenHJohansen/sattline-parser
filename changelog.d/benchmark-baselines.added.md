@@ -1,1 +1,0 @@
-- **Benchmark baselines.** Add deterministic synthetic benchmark scenarios, a metadata-bearing committed baseline, and an advisory comparison script covering cache states, worker modes, aliases, instances, companions, AST and cache sizes, and CLI costs.

@@ -1,1 +1,0 @@
-- **Validation traversal and context reuse.** Merge numeric range checking into the validation scan and share an owner-aware per-load validation context across units and `load_many` targets, exposed as `SattLineProject.validation_context`.

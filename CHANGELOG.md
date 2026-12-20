@@ -9,6 +9,105 @@ policy are documented in the README.
 
 ## [Unreleased]
 
+## [2026.12.1] - 2026-12-20
+
+### Added
+
+- **Benchmark baselines.** Add deterministic synthetic benchmark scenarios, a metadata-bearing committed baseline, and an advisory comparison script covering cache states, worker modes, aliases, instances, companions, AST and cache sizes, and CLI costs.
+
+- **Contract-based related search.** Related search can now match module definitions whose normalized contracts agree, while retaining all other matching dimensions and reporting the contract evidence separately.
+
+- **Subject-scoped contract expansion and summaries.** Scope contract storage expansion to the selected subject with non-budgeted support ancestors and relative depth, report subject-only budget exhaustion, summarize unresolved rows by reason with a default detail limit of 10, and add `--summary`, `--show-unresolved`, `--unresolved-limit`, `--unresolved-all`, and `--unresolved-group-by`.
+
+- **Exported JSON Schema documents.** Add an authoritative `SCHEMA_REGISTRY` for every CLI payload schema id and `sattline schema [ID] [--all]` to print one document or all documents as separate JSON lines. `version --json` continues to list the same versioned identifiers.
+
+- **Fact query projections and batch project queries.** Add `--fields` and `--summary` to `facts`, additive truncation and empty-reason metadata on fact query results, early row limits, a lightweight unit catalog, and `ProjectQuerySession` with `query --queries-file` JSONL batch execution on one loaded project.
+
+- **Parser introspection foundations.** Add `ProjectSession` with source-digest freshness checks, deterministic locate with explicit match evidence and per-unit saturation, related search over AST shape, semantic fingerprints and resolved targets, and exact source slices with optional line context.
+- **File and discovery entry points.** Add `parse_and_validate_file` and public `discover_targets` while keeping the CLI target selection and error behaviour unchanged.
+
+- **Module contract summary.** Add `module_contract` and `sattline contract` to report formals, access status, mappings, child effects, unresolved facts, and expansion limits for a module definition or concrete instance.
+
+- **Partial project results on the CLI.** Add `sattline project --partial` to load requested targets independently with `load_many`, report successful and failed targets in one versioned result, and return a findings exit code when any target fails. Inspection, graph and SARIF combinations are rejected rather than given partial semantics.
+
+- **Project facts query.** Add the policy-free `query_facts` library projection and `sattline facts` command for storage inventory, semantic, journal, event, call-argument, and parameter-binding facts with shared resolution outcomes.
+
+- **Project query and structural search.** Add explicit project-mode `query` selectors for resolved definitions, references, calls, accesses, instances, and mappings, plus conservative AST pattern search through `search` and `search_structural`.
+
+- **Project validation row ownership.** Project validation JSON rows now carry the owning unit's `file`, `library`, and `source` values using the same conventions as inspection rows.
+
+- **Public scope and alias resolution.** Add typed read-only scope graphs, mapping and alias outcomes, field-prefix reconstruction, `GLOBAL` climbing, and owner-aware project scope access through `sattline_parser.semantics` and `ProjectIndex.scope_graph`.
+
+- **Source-preserving review dump.** Add the `sattline_parser.review` library and `sattline review` command for compact structural rows with spans, exact original source slices, and preserved literal spelling.
+
+- **Shallow project resolution.** Add `SattLineProject.load_shallow` and `check --project-root --project-resolution shallow` to resolve only a target and its direct dependencies while reporting deeper dependencies as explicit unresolved facts.
+
+- **Shared resolution outcomes.** Add the policy-free `sattline_parser.outcomes` model and exhaustive validation and project adapters for resolved, unresolved, ambiguous, inherited, and unproven results.
+
+- **Shared semantic graph.** Add the public `sattline_parser.semantics` façade, owner-aware `RecordGraph` lookups with shape and modifier facts, and reusable leaf expansion with structured issues and bounded caching.
+
+- **Static shell completion.** Add `sattline completion bash|zsh|fish` to print completion scripts generated from the command definitions. Completion covers commands, options and fixed choices without loading a project.
+
+### Changed
+
+- **Compact AST cache codec.** Replace the signed pickle AST cache payload with a compact typed codec, validate decoded bounds and shapes, and bump `FILE_AST_CACHE_VERSION` to 18 so older entries are discarded. Public JSON and CLI schemas are unchanged.
+
+- **Deferred per-unit type reference binding.** Defer declaration type-reference binding until a unit's `diagnostics` is read, cache the same ordered diagnostics tuple on first access, and keep explicit diagnostics appends and program copies from forcing the deferred work.
+
+- **Faster warm AST cache decoding.** The codec now uses recursive state-local decoding, precomputed class tables, short-varint fast paths and direct slot reconstruction. Payload format, cache version and validation behavior are unchanged.
+
+- **Faster summary contracts.** `module_contract(..., summary=True)` now projects definition and instance summaries directly from resolved index facets without building discarded formal, variable, mapping, child, binding, call, alias, access, or record-shape detail. Contract fields, outcomes, unresolved summary and totals, budget state, and JSON remain identical to the full-result projection, including formal filters and budgets.
+
+- **Skip freezing warm cached ASTs twice.** New AST cache entries are written from a frozen copy, so a warm project load decodes directly into the immutable snapshot form. Existing cache entries remain readable and are frozen once. Internal assembly updates origin fields before exposing the snapshot without unlocking it.
+
+- **Lazy CLI startup and streaming JSON.** Load CLI command modules only for the selected command, resolve top-level package exports lazily, and stream CLI JSON output directly from model values with lower peak allocation while keeping public serialization and CLI schemas unchanged.
+
+- **Lazy scanner compilation.** Deduplicate contextual lexer configurations by effective terminal set, compile scanners lazily per process, and warm only the parser for workers, reducing first-parse and worker startup cost without changing parse results.
+
+- **Leaner AST nodes.** Slot AST dataclasses, store canonical sections, module-code items, header coordinate tails, and `VarRef` segments with derived public views, share spans and identifier segments within one parse or transform, and bump `FILE_AST_CACHE_VERSION` to 17 so older entries are discarded. `VarRef` now rejects a name and segments that disagree with `ValueError`.
+
+- **Skip unneeded validation in project-backed queries.** `facts`, `contract`, `search`, and project-mode `query` now load projects with `LoadValidation.NONE` because they never emit validation findings; `project` keeps its `INVOKED` default and `--validate` behavior.
+
+- **Parent-side AST cache hits.** Serve parallel AST cache hits in the parent before starting workers, send only miss plans to the pool, and keep counters, snapshots, debug replay, and fallbacks unchanged. An all-hit warm load with `workers > 1` starts no pool.
+
+- **Faster contract-based related search.** Related search now derives canonical normalized summary contract keys for definitions directly instead of constructing a contract object per candidate, while preserving exact normalized equality, contract evidence digests, ordering, and self-exclusion.
+
+- **Build locate review rows from loaded ASTs.** Add `review_source_picture` to build review rows from an already parsed `BasePicture` and its exact decoded source text, and use it so `ProjectSession` locate indexing no longer decodes and reparses each unit through `review_source_file`.
+
+- **Review ordering and filters.** Order review rows by original source offset with stable ties, document overlapping module-definition slices, and add `--kind`, `--lines START:END`, `--no-comments`, `--no-literals`, and `--outline` filters while keeping the default row schema and exact source slices unchanged.
+
+- **Reuse scoped storage expansions.** Contract and fact queries using the same immutable project, unit and storage scope now reuse that scope's expansion instead of rebuilding it on every request. Explicit budgets still build a fresh expansion.
+
+- **Selectable companion content loading.** Add `load_graphics` and `load_distribution` options to `SattLineProject.load`, both true by default, so companion paths still drive `ProgramFormat` while callers that never inspect companion data can skip reading and parsing their contents. `facts`, `contract`, and project-mode `query` skip distribution contents; `search` skips both because its resolution evidence ignores graphics origins.
+
+- **Structural search workflow and performance.** Avoid building the project index for non-resolving structural patterns, add `search_structural(resolve=False)`, `search --node`, repeatable `--field NAME=VALUE`, `--list-nodes`, and `--no-resolve`, and emit search JSON rows only under `rows`. Module selectors accept module-type names and reject unmatched selectors.
+
+- **Skip redundant validation for signed cache payloads.** AST cache entries are decoded only after their HMAC envelope and metadata checks pass, so the warm loader no longer revalidates every reconstructed node's field types. Direct codec decoding still validates by default.
+
+- **Unit-scoped lazy project index and storage setup.** Build resolved index families lazily per unit and its dependency closure instead of every loaded unit, merge cached unit results into the same all-unit aggregates, and add `ProjectIndex.programs_by_unit()` as a read-only lightweight unit catalog for facts and query commands. Storage expansion uses cached lightweight per-unit type graphs and a pruned declaration-only key walk instead of forcing full unit contexts for datatype-only or module-type-only dependency units, caches module-type reachability traversal, and avoids repeated ancestor expansion in declaration walks.
+
+- **Validation traversal and context reuse.** Merge numeric range checking into the validation scan and share an owner-aware per-load validation context across units and `load_many` targets, exposed as `SattLineProject.validation_context`.
+
+### Fixed
+
+- **AST cache field validation.** Validate model field types for every decoded AST cache payload so malformed or forged values cannot reconstruct a registered model with wrong slot types.
+
+- **Module selector behavior.** Use one canonical module path and module-type selector rule across `review`, `search`, `contract`, `facts`, `project --inspect`, and `query --project`: accept slash and dot separators, quoted segments, normalized `TypeDef:` prefixes, full module path prefixes, and module-type names; match declared and instance paths where relevant; and report unknown or unmatched selectors explicitly instead of returning unexplained empty results.
+
+- **Source distribution benchmark baseline.** Include `benchmarks/baseline.json` in the source distribution and require it in the sdist contents check, so tests run from the extracted source archive find the committed benchmark baseline.
+
+- **Project session freshness tracks added units.** A loaded project retains its roots, mode, strictness, and requested or default target scope, so `ProjectSession.freshness()` reports newly selected unit names in `Freshness.added` and refuses stale reads after the project layout changes while files outside the scope leave the session fresh.
+
+- **Shallow resolution false field findings.** Treat record shapes from unavailable or shadowing providers as unproven in partial unit validation, including builtin-only record fallbacks, so shallow loads no longer report false `UNDEFINED_VARIABLE` findings while known local record shapes still report definite missing fields.
+
+- **Storage scope edge cases.** Treat an empty `StorageExpansionScope()` as the whole target unit, and scope contract definitions nested inside module types through their nearest enclosing module type with relative paths free of synthetic `TypeDef:` segments.
+
+- **Structural pattern nesting.** Refuse deeply nested structural pattern JSON as a pattern syntax error instead of letting a recursion error escape as an internal CLI failure.
+
+- **Validation context callback identity.** Include owner and record callback identity in the shared validation context cache key while keeping project-scoped callbacks reusable across equal validator scopes.
+
+- **Workflow selector edge cases.** Filter resolved structural-search matches by their walked module path, preserve quoted module paths containing `/` in review selectors, report known-but-unmatched module selectors in `project --inspect` with a path-shape explanation, and apply inspection filters to instantiation unresolved rows.
+
 ## [2026.12.0] - 2026-12-17
 
 ### Added

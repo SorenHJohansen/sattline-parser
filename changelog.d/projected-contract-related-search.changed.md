@@ -1,1 +1,0 @@
-- **Faster contract-based related search.** Related search now derives canonical normalized summary contract keys for definitions directly instead of constructing a contract object per candidate, while preserving exact normalized equality, contract evidence digests, ordering, and self-exclusion.

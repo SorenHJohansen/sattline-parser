@@ -1,1 +1,0 @@
-- **AST cache field validation.** Validate model field types for every decoded AST cache payload so malformed or forged values cannot reconstruct a registered model with wrong slot types.
