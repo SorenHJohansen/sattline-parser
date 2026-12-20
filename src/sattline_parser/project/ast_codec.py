@@ -68,7 +68,7 @@ from sattline_parser.models.expressions import (
     UnaryOp,
     VarRef,
 )
-from sattline_parser.models.freeze import CanonicalFrozenNode, FrozenMapping, FrozenNode, freeze_ast
+from sattline_parser.models.freeze import CanonicalFrozenNode, FrozenMapping, FrozenNode
 from sattline_parser.models.header import HeaderInfo
 from sattline_parser.models.identifiers import IdentifierSegment
 from sattline_parser.models.tails import LitStringTail, VarTail
@@ -1221,14 +1221,3 @@ def decode_payload(data: bytes, *, expected_version: int) -> object:
         return _decode_ast_value(reader)
     except _DecodeError as exc:
         raise AstCodecError(str(exc)) from exc
-
-
-def decode_payload_frozen(data: bytes, *, expected_version: int) -> object:
-    """Decode a cache payload and return a tree whose nodes are all frozen.
-
-    A payload written from a frozen snapshot already carries every lock flag, so
-    this is the ordinary decode. Older payloads are frozen once here instead of
-    later during project assembly.
-    """
-    value = decode_payload(data, expected_version=expected_version)
-    return freeze_ast(value)

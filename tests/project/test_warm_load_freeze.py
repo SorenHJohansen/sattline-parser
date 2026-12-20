@@ -30,6 +30,6 @@ def test_frozen_cache_entry_decodes_without_a_second_freeze(tmp_path: Path) -> N
     snapshot = source_snapshot(source, source.read_bytes())
     assert snapshot is not None
     cache.save_frozen(source, "draft", parse_source_file(source, log_failures=False), snapshot=snapshot)
-    cached = cache.load_frozen(source, "draft")
+    cached = cache.load(source, "draft")
     assert cached is not None
     assert freeze_ast(cached) is cached
