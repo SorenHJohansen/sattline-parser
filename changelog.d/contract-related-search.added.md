@@ -1,0 +1,1 @@
+- **Contract-based related search.** Related search can now match module definitions whose normalized contracts agree, while retaining all other matching dimensions and reporting the contract evidence separately.
