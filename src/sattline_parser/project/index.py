@@ -755,6 +755,7 @@ class ProjectIndex:
                 owner_details=self._owner_details_by_mapping,
             )
         self._contexts: dict[str, _UnitContext] = {}
+        self._scoped_storage_cache: dict[tuple[str | None, StorageExpansionScope], StorageExpansion] = {}
         self._init_type_graph_caches()
         self._ordered_unit_keys: tuple[str, ...] = tuple(
             self._unit_by_mapping[mapping_key] for mapping_key, _program in ordered
@@ -2963,11 +2964,19 @@ class ProjectIndex:
         """
         unit_key = self._optional_unit_key(unit)
         if scope is not None:
-            return self._build_storage_expansion(
+            key = (unit_key, scope)
+            if budget is None:
+                cached = self._scoped_storage_cache.get(key)
+                if cached is not None:
+                    return cached
+            expansion = self._build_storage_expansion(
                 targets=None if unit_key is None else (unit_key,),
                 budget=budget,
                 scope=scope,
             )
+            if budget is None:
+                self._scoped_storage_cache[key] = expansion
+            return expansion
         if unit_key is None:
             if budget is None:
                 return self._ensure_storage()
