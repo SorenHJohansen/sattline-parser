@@ -1214,7 +1214,9 @@ with `DEFAULT_STORAGE_BUDGET` as the default. `build_storage_expansion` and
 those roots expand, plus a `budget` and an optional `StorageExpansionScope`, and
 `StorageExpansion.budget_exhausted` reports whether a subject limit fired.
 `ProjectIndex.storage_expansion(unit=None, budget=None, scope=None)` returns the
-full expansion, scoped to one unit or all units; `storage_inventory_for`,
+full expansion, scoped to one unit or all units. A scoped expansion without an
+explicit budget is cached by unit and scope for the immutable index lifetime;
+an explicit budget always builds a fresh expansion. `storage_inventory_for`,
 `expanded_module_instances`, `storage_locations`, and `unresolved_storage`
 accept the same optional budget and scope. A target-scoped expansion spends its
 own budget instead of sharing one global budget with every loaded unit, and each
