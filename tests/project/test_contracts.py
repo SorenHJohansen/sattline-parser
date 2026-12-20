@@ -39,13 +39,18 @@ from sattline_parser.project.contracts import (
     ModuleContract,
     _alias_paths,
     _bool_text,
+    _definition_children,
     _definition_expansion_scope,
     _definition_unresolved_prefixes,
+    _DefinitionChildFacet,
     _enclosing_moduletype_node,
+    _facet_outcome,
     _find_module_node,
     _instance_contract,
+    _instance_contract_summary,
     _instance_subject_for_node,
     _mapping_source_text,
+    _MappingFacet,
     _moduletype_target_node,
     _path_has_prefix,
     _require_definition,
@@ -1021,6 +1026,64 @@ def test_private_contract_helpers_cover_empty_sources_and_duplicate_aliases() ->
     )
     with pytest.raises(ContractQueryError, match="no source variable"):
         _require_variable(declaration)
+    facet = _MappingFacet(
+        mapping=mapping_scope(),
+        kind=OutcomeKind.RESOLVED,
+        reason=OutcomeReason.NONE,
+        outcome=None,
+        source_text=None,
+        literal_value=None,
+    )
+    with pytest.raises(RuntimeError, match="mapping detail requires a full outcome"):
+        _facet_outcome(facet)
+
+
+def test_definition_children_reject_resolved_child_without_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    project = _project()
+    info = _resolve_unit(project.index, "Main")
+    child = ModuleNode(
+        kind=ModuleNodeKind.INSTANCE,
+        name="Orphan",
+        path=("Main", "Orphan"),
+        owner="MAIN",
+        origin="Main.s",
+        target_key="child-key",
+    )
+
+    def facets(index: ProjectIndex, unit_info: _UnitInfo, node: ModuleNode) -> tuple[_DefinitionChildFacet, ...]:
+        del index, unit_info, node
+        return (
+            _DefinitionChildFacet(
+                child=child,
+                kind=OutcomeKind.RESOLVED,
+                reason=OutcomeReason.NONE,
+                moduletype_name="ChildType",
+                moduletype_owner=None,
+            ),
+        )
+
+    monkeypatch.setattr(contracts_module, "_definition_child_facets", facets)
+    with pytest.raises(RuntimeError, match="resolved module-type child has no owner"):
+        _definition_children(project.index, info, info.tree.root)
+
+
+def test_summary_formal_filter_skips_mappings_for_other_formals() -> None:
+    source = _NESTED_SOURCE.replace(
+        "      MODULEPARAMETERS\n         FP: integer;\n      LOCALVARIABLES",
+        "      MODULEPARAMETERS\n         FP: integer;\n         FP2: integer;\n      LOCALVARIABLES",
+    ).replace(
+        "      ENDDEF (*InnerFrame*) (FP => P);",
+        "      ENDDEF (*InnerFrame*) (FP => P, FP2 => P);",
+    )
+    project = _project(source)
+    contract = module_contract(
+        project, unit="Main", module_path="Main/TypeDef:Outer/InnerFrame", formal="FP", summary=True
+    )
+    assert contract.formals == ()
+    assert any(
+        item.kind == OutcomeKind.UNPROVEN.value and item.reason == OutcomeReason.PARAMETER_UNRESOLVED.value
+        for item in contract.summary.outcomes
+    )
 
 
 def test_contract_module_source_is_lightweight_and_reuses_public_surfaces() -> None:
@@ -1471,6 +1534,17 @@ def test_contract_selector_helper_branches(monkeypatch: pytest.MonkeyPatch) -> N
     )
     with pytest.raises(ContractQueryError, match="not in the loaded project"):
         _instance_contract(index, unit_info, empty_expansion, parse_module_selector("Main/First"))
+    with pytest.raises(ContractQueryError, match="not in the loaded project"):
+        _instance_contract_summary(
+            index,
+            unit_info,
+            empty_expansion,
+            parse_module_selector("Main/First"),
+            formal=None,
+            unresolved_limit=None,
+            unresolved_all=False,
+            show_unresolved=False,
+        )
 
     odd_node = ModuleNode(
         kind=ModuleNodeKind.RECORD,

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from sattline_parser.models import ast_model as m
 from sattline_parser.project import SattLineProgram, SattLineProject, StorageBudget
 from sattline_parser.project.contracts import (
     ContractOptionError,
@@ -14,15 +15,21 @@ from sattline_parser.project.contracts import (
     module_contract,
 )
 from sattline_parser.project.related import (
+    SHAPE_VERSION,
     RelatedDimension,
     RelatedEvidence,
     RelatedRequest,
     SourceSpanAnchor,
+    _anchor_contract,
+    _module_name,
+    _span,
     find_related,
     normalize_contract,
+    normalize_shape,
 )
-from sattline_parser.source_io import parse_source_file
+from sattline_parser.source_io import parse_source_file, parse_source_text
 
+from .._typing_support import invalid_value
 from .test_index import _SOURCE as MODULE_SOURCE
 
 _SOURCE = """\
@@ -48,11 +55,19 @@ ENDDEF (*RelatedSample*);
 """
 
 
+def _project_from_source(
+    tmp_path: Path,
+    source: str,
+    name: str = "RelatedSample",
+) -> tuple[SattLineProject, Path]:
+    path = tmp_path / f"{name}.s"
+    path.write_text(source, encoding="cp1252")
+    program = SattLineProgram(name=name, code=parse_source_file(path, log_failures=False), source_path=path)
+    return SattLineProject.from_programs({name: program}), path
+
+
 def _project(tmp_path: Path) -> tuple[SattLineProject, Path]:
-    path = tmp_path / "RelatedSample.s"
-    path.write_text(_SOURCE, encoding="cp1252")
-    program = SattLineProgram(name="RelatedSample", code=parse_source_file(path, log_failures=False), source_path=path)
-    return SattLineProject.from_programs({"RelatedSample": program}), path
+    return _project_from_source(tmp_path, _SOURCE)
 
 
 def test_shape_matches_equal_assignments(tmp_path: Path) -> None:
@@ -288,3 +303,122 @@ def test_definition_contract_projection_matches_summary_normalization(tmp_path: 
         definition_contract_projection(project, unit="Missing")
     with pytest.raises(ContractOptionError, match="requires a path"):
         definition_contract_projection(project, unit="Contracts", module_path="")
+
+
+_REPEATED_SOURCE = """\
+"Syntax version 2.23, date: 2026-06-19-12:00:00.000 N"
+"Original file date: ---"
+"Program date: 2026-06-19-12:00:00.000, name: RelatedSample"
+
+BasePicture Invocation
+   ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0
+    ) : MODULEDEFINITION DateCode_ 1
+LOCALVARIABLES
+   A: integer := 0;
+
+ModuleDef
+ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )
+ModuleCode
+EQUATIONBLOCK Eq COORD 0.0 , 0.0 OBJSIZE 1.0 , 1.0 :
+   A = A + 1;
+   A = A + 1;
+ENDDEF (*RelatedSample*);
+"""
+
+
+def test_related_request_and_normalization_validation() -> None:
+    with pytest.raises(ValueError, match="at least one dimension"):
+        RelatedRequest(SourceSpanAnchor("RelatedSample", 1), dimensions=())
+    with pytest.raises(ValueError, match="limit must be positive"):
+        RelatedRequest(SourceSpanAnchor("RelatedSample", 1), limit=0)
+    assert normalize_contract(7) == ("contract.v1", 7)
+    assert normalize_contract({"subject_name": "X", "unit": "U", "value": 1}) == ("contract.v1", {"value": 1})
+    assert normalize_shape({"b": 1, "a": [True, None]}) == (
+        SHAPE_VERSION,
+        ("map", (("a", ("seq", (("literal", True), ("literal", None)))), ("b", ("number",)))),
+    )
+
+
+def test_related_node_helpers_skip_malformed_names_and_non_dataclasses() -> None:
+    malformed = m.ModuleTypeDef(name=invalid_value(1))
+    assert _module_name(malformed) is None
+    assert _span(0) is None
+    assert _span(m.Variable) is None
+
+
+def test_find_related_validates_units_sources_lines_and_line_only_anchors(tmp_path: Path) -> None:
+    project, _ = _project(tmp_path)
+    with pytest.raises(ValueError, match="unknown unit"):
+        find_related(
+            project,
+            RelatedRequest(SourceSpanAnchor("Missing", 17, 6), dimensions=(RelatedDimension.SHAPE,)),
+        )
+    with pytest.raises(ValueError, match="outside the unit source"):
+        find_related(
+            project,
+            RelatedRequest(SourceSpanAnchor("RelatedSample", 999), dimensions=(RelatedDimension.SHAPE,)),
+        )
+    with pytest.raises(ValueError, match="outside the unit source"):
+        find_related(
+            project,
+            RelatedRequest(SourceSpanAnchor("RelatedSample", 0), dimensions=(RelatedDimension.SHAPE,)),
+        )
+    line_only = find_related(
+        project,
+        RelatedRequest(SourceSpanAnchor("RelatedSample", 17), dimensions=(RelatedDimension.SHAPE,)),
+    )
+    assert line_only.matches
+    assert line_only.anchor.span is not None
+
+    source_pathless = SattLineProgram(name="RelatedSample", code=parse_source_text(_SOURCE))
+    without_path = SattLineProject.from_programs({"RelatedSample": source_pathless})
+    with pytest.raises(ValueError, match="source-backed unit"):
+        find_related(
+            without_path,
+            RelatedRequest(SourceSpanAnchor("RelatedSample", 17, 6), dimensions=(RelatedDimension.SHAPE,)),
+        )
+
+
+def test_find_related_contract_dimension_without_definition_contract_returns_no_matches(tmp_path: Path) -> None:
+    project, _ = _project(tmp_path)
+    result = find_related(
+        project,
+        RelatedRequest(SourceSpanAnchor("RelatedSample", 10, 4), dimensions=(RelatedDimension.CONTRACT,)),
+    )
+    assert result.matches == ()
+    contract_keys = {("RelatedSample", 143): ("digest", "text")}
+    assert _anchor_contract(project, contract_keys, "RelatedSample", 143, 143) == (
+        "digest",
+        ("RelatedSample", 143),
+    )
+
+
+def test_find_related_matches_fingerprint_and_target_and_honors_limit(tmp_path: Path) -> None:
+    project, _ = _project_from_source(tmp_path, _REPEATED_SOURCE)
+    first_line = _REPEATED_SOURCE[: _REPEATED_SOURCE.index("   A = A + 1;")].count("\n") + 1
+    second_line = first_line + 1
+    anchor = SourceSpanAnchor("RelatedSample", first_line, 6)
+    fingerprint = find_related(
+        project,
+        RelatedRequest(anchor, dimensions=(RelatedDimension.FINGERPRINT,)),
+    )
+    assert any(
+        match.entity.kind == "Assignment" and match.entity.span is not None and match.entity.span.line == second_line
+        for match in fingerprint.matches
+    )
+    assert all(match.evidence[0].dimension is RelatedDimension.FINGERPRINT for match in fingerprint.matches)
+
+    target = find_related(
+        project,
+        RelatedRequest(anchor, dimensions=(RelatedDimension.TARGET,)),
+    )
+    assert target.matches
+    assert all(match.evidence[0].dimension is RelatedDimension.TARGET for match in target.matches)
+    assert any(match.entity.kind == "VarRef" for match in target.matches)
+
+    limited = find_related(
+        project,
+        RelatedRequest(anchor, dimensions=(RelatedDimension.SHAPE,), limit=1),
+    )
+    assert limited.total_before_limit >= len(limited.matches)
+    assert len(limited.matches) == 1

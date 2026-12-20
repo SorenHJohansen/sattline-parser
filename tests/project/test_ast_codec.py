@@ -919,6 +919,54 @@ def test_literal_span_rejects_non_span_after_header_validation() -> None:
             decode_payload(_message(body), expected_version=FILE_AST_CACHE_VERSION)
 
 
+def test_literal_span_reference_headers_validate_bounds_and_multibyte_paths() -> None:
+    prefix = bytes([codec._TAG_INT_LITERAL, 0x00, 0, 0])
+    cases: list[tuple[bytes, str]] = [
+        (prefix + bytes([codec._TAG_REF]), "truncated"),
+        (prefix + bytes([codec._TAG_REF, 0x80]), "truncated"),
+        (prefix + bytes([codec._TAG_REF, 0x01]), "object table"),
+        (prefix + bytes([codec._TAG_REF, 0x80, 0x00]), "literal span"),
+        (prefix + bytes([codec._TAG_REF, 0x80, 0x80, 0x00]), "literal span"),
+    ]
+    for body, message in cases:
+        with pytest.raises(AstCodecError, match=message):
+            decode_payload(_message(body), expected_version=FILE_AST_CACHE_VERSION)
+
+    with pytest.raises(AstCodecError, match="forward or cyclic"):
+        decode_payload(
+            _message(
+                bytes(
+                    [
+                        codec._TAG_LIST,
+                        1,
+                        codec._TAG_INT_LITERAL,
+                        0x00,
+                        0,
+                        0,
+                        codec._TAG_REF,
+                        0x00,
+                    ]
+                )
+            ),
+            expected_version=FILE_AST_CACHE_VERSION,
+        )
+
+
+def test_decode_payload_resolves_multibyte_reference_header() -> None:
+    body = bytes([codec._TAG_LIST, 2, codec._TAG_LIST, 0, codec._TAG_REF, 0x81, 0x80, 0x00])
+    restored = decode_payload(_message(body), expected_version=FILE_AST_CACHE_VERSION)
+    assert _is_object_list(restored)
+    assert len(restored) == 2
+    assert _is_object_list(restored[0])
+    assert restored[1] is restored[0]
+
+
+def test_literal_span_helper_falls_through_for_already_dispatched_reference_tag() -> None:
+    reader = codec._Reader(b"")
+    codec._decode_literal_span_other(reader, 0, codec._TAG_REF, [], codec.MAX_AST_OBJECT_COUNT, True)
+    assert reader.pos == 0
+
+
 def test_deep_containers_decode_and_excess_nesting_is_a_codec_error() -> None:
     def nested_lists(depth: int) -> bytes:
         body = bytearray()
