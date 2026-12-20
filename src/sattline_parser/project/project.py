@@ -38,6 +38,7 @@ from .resolution import dependency_entries_from_programs, lookup_dependencies_fr
 from .semantic_facts import SemanticFacts
 from .shallow import ShallowLoadResult
 from .storage import ResolvedParameterBinding, StorageBudget
+from .targets import DefaultTargetSet, SourceDiscoveryScope, discover_targets, source_discovery_scope
 
 
 class SattLineProject:
@@ -62,6 +63,7 @@ class SattLineProject:
         self._index: ProjectIndex | None = None
         self._validation_context: ValidationLoadContext | None = None
         self._cache_info = CacheInfo(enabled=False, disabled_reason=CacheDisabledReason.NOT_CONFIGURED)
+        self._source_scope: SourceDiscoveryScope | None = None
 
     def _attach(
         self,
@@ -118,7 +120,7 @@ class SattLineProject:
         cls,
         roots: Sequence[Path],
         mode: LoadMode,
-        targets: Sequence[str],
+        targets: Sequence[str] | None = None,
         *,
         debug: Callable[[str], None] | None = None,
         cache_dir: Path | None = None,
@@ -129,6 +131,12 @@ class SattLineProject:
         load_distribution: bool = True,
     ) -> SattLineProject:
         """Load a project from ``roots`` plus ``targets``.
+
+        ``targets`` defaults to the default direct-root target set discovered
+        under ``roots`` with the same mode and strictness. A target sequence
+        produced by :func:`discover_targets` keeps that default discovery scope;
+        any other explicit sequence limits the retained scope to those target
+        names. The project retains this discovery scope for session freshness.
 
         Every scope checks type-reference bindings in all loaded files.
         ``validate`` defaults to :attr:`LoadValidation.INVOKED`: additional
@@ -182,6 +190,8 @@ class SattLineProject:
         caller that never inspects companion data can skip that work. Both
         default to ``True``, so an unusable companion still fails the load.
         """
+        default_targets = targets is None or isinstance(targets, DefaultTargetSet)
+        selected = discover_targets(roots, mode=mode, strict=strict) if targets is None else targets
         loader = ProjectLoader(
             roots=roots,
             mode=mode,
@@ -193,7 +203,7 @@ class SattLineProject:
             load_graphics=load_graphics,
             load_distribution=load_distribution,
         )
-        program_registry = loader.resolve(targets)
+        program_registry = loader.resolve(selected)
         project = cls()
         project._attach(
             program_registry,
@@ -203,6 +213,13 @@ class SattLineProject:
         )
         project._diagnostics = loader.diagnostics
         project._cache_info = loader.cache_info
+        project._source_scope = source_discovery_scope(
+            roots,
+            mode=mode,
+            strict=strict,
+            targets=selected,
+            default_targets=default_targets,
+        )
         return project
 
     @classmethod
@@ -248,6 +265,13 @@ class SattLineProject:
         )
         project._diagnostics = loaded.diagnostics
         project._cache_info = loaded.cache_info
+        project._source_scope = source_discovery_scope(
+            roots,
+            mode=mode,
+            strict=strict,
+            targets=(target,),
+            default_targets=False,
+        )
         return ShallowLoadResult(target=target, project=project, unresolved=loaded.unresolved)
 
     @classmethod
@@ -255,7 +279,7 @@ class SattLineProject:
         cls,
         roots: Sequence[Path],
         mode: LoadMode,
-        targets: Sequence[str],
+        targets: Sequence[str] | None = None,
         *,
         debug: Callable[[str], None] | None = None,
         cache_dir: Path | None = None,
@@ -280,10 +304,14 @@ class SattLineProject:
         that require one complete dependency closure.
 
         ``cache_dir``, ``validate``, ``workers``, ``debug``, and ``strict``
-        have the same meaning as in :meth:`load`. A cache that cannot be
-        established is reported through :attr:`cache_info` on each returned
-        project.
+        have the same meaning as in :meth:`load`, including the optional
+        default target set when ``targets`` is omitted or ``None``. Each
+        successful project retains the load's shared source discovery scope for
+        session freshness. A cache that cannot be established is reported
+        through :attr:`cache_info` on each returned project.
         """
+        default_targets = targets is None or isinstance(targets, DefaultTargetSet)
+        selected = discover_targets(roots, mode=mode, strict=strict) if targets is None else targets
         try:
             loader = ProjectLoader(
                 roots=roots,
@@ -296,13 +324,24 @@ class SattLineProject:
                 strict=strict,
             )
         except ProjectLoadError as exc:
-            return {target: TargetLoadResult(target=target, error=clone_load_error(exc)) for target in targets}
+            return {target: TargetLoadResult(target=target, error=clone_load_error(exc)) for target in selected}
         try:
-            loaded, failures = loader.resolve_many(targets)
+            loaded, failures = loader.resolve_many(selected)
         except ProjectLoadError as exc:
-            return {target: TargetLoadResult(target=target, error=clone_load_error(exc)) for target in targets}
+            return {target: TargetLoadResult(target=target, error=clone_load_error(exc)) for target in selected}
+        scope = (
+            source_discovery_scope(
+                roots,
+                mode=mode,
+                strict=strict,
+                targets=selected,
+                default_targets=default_targets,
+            )
+            if loaded
+            else None
+        )
         results: dict[str, TargetLoadResult] = {}
-        for target in targets:
+        for target in selected:
             if target in results:
                 continue
             if target in failures:
@@ -320,6 +359,7 @@ class SattLineProject:
             )
             project._diagnostics = payload.diagnostics
             project._cache_info = payload.cache_info
+            project._source_scope = scope
             results[target] = TargetLoadResult(target=target, project=project)
         return results
 
@@ -395,6 +435,11 @@ class SattLineProject:
         because a missing *body* is a load failure and a sidecar is not.
         """
         return self._diagnostics
+
+    @property
+    def source_discovery_scope(self) -> SourceDiscoveryScope | None:
+        """Retained file-discovery scope, or ``None`` for :meth:`from_programs`."""
+        return self._source_scope
 
     @property
     def cache_info(self) -> CacheInfo:
