@@ -81,6 +81,7 @@ failure and exit `120`.
 | `diff` | `analyse` on two units | Which findings and counts moved? |
 | `corpus` | `analyse` over a tree | What is the rule histogram for a whole source tree? |
 | `version` | package metadata | What tool and schema versions am I talking to? |
+| `completion` | CLI argument definitions | What shell completion script matches the current commands and options? |
 
 ### `check`
 
