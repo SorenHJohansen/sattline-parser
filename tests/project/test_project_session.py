@@ -41,7 +41,7 @@ def _project(path: Path) -> SattLineProject:
 
 def test_session_refuses_a_read_after_a_same_size_edit_with_same_mtime(tmp_path: Path) -> None:
     path = tmp_path / "LocateSample.s"
-    path.write_text(_SOURCE, encoding="cp1252")
+    path.write_text(_SOURCE, encoding="cp1252", newline="\n")
     session = ProjectSession(_project(path))
     before = path.stat()
     session.locate(LocateRequest("SpeedRef"))
@@ -55,7 +55,7 @@ def test_session_refuses_a_read_after_a_same_size_edit_with_same_mtime(tmp_path:
 
 def test_refresh_discards_derived_indexes(tmp_path: Path) -> None:
     path = tmp_path / "LocateSample.s"
-    path.write_text(_SOURCE, encoding="cp1252")
+    path.write_text(_SOURCE, encoding="cp1252", newline="\n")
     session = ProjectSession(_project(path))
     first = session.entity_index()
     session.refresh(_project(path))
@@ -64,7 +64,7 @@ def test_refresh_discards_derived_indexes(tmp_path: Path) -> None:
 
 def test_session_slices_exact_original_text_and_context(tmp_path: Path) -> None:
     path = tmp_path / "LocateSample.s"
-    path.write_text(_SOURCE, encoding="cp1252")
+    path.write_text(_SOURCE, encoding="cp1252", newline="\n")
     session = ProjectSession(_project(path))
     entity = session.locate(LocateRequest("SpeedRef")).matches[0].entity
     exact = session.source_slice(entity)
@@ -78,7 +78,7 @@ def test_locate_reuses_loaded_ast_and_indexes_comments_and_literals(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     path = tmp_path / "LocateSample.s"
-    path.write_text(_SOURCE, encoding="cp1252")
+    path.write_text(_SOURCE, encoding="cp1252", newline="\n")
     session = ProjectSession(_project(path))
 
     def fail_review(*args: object, **kwargs: object) -> object:
@@ -110,7 +110,7 @@ def test_locate_reuses_loaded_ast_and_indexes_comments_and_literals(
 
 def test_build_entity_index_decodes_source_text_when_not_supplied(tmp_path: Path) -> None:
     path = tmp_path / "LocateSample.s"
-    path.write_text(_SOURCE, encoding="cp1252")
+    path.write_text(_SOURCE, encoding="cp1252", newline="\n")
     project = _project(path)
     index = build_entity_index(project, project.index)
     comment = next(record.entity for record in index.records if record.entity.kind == "comment")
@@ -120,7 +120,7 @@ def test_build_entity_index_decodes_source_text_when_not_supplied(tmp_path: Path
 
 def test_project_query_session_shares_session_state_and_freshness(tmp_path: Path) -> None:
     path = tmp_path / "LocateSample.s"
-    path.write_text(_SOURCE, encoding="cp1252")
+    path.write_text(_SOURCE, encoding="cp1252", newline="\n")
     session = ProjectQuerySession(_project(path))
     assert session.query(ProjectQueryRequest("definitions", target="LocateSample"))
     assert session.freshness().fresh
@@ -256,7 +256,7 @@ def test_session_detects_loaded_same_size_edit_with_preserved_mtime(tmp_path: Pa
 
 def test_session_from_programs_keeps_no_discovery_scope(tmp_path: Path) -> None:
     path = tmp_path / "LocateSample.s"
-    path.write_text(_SOURCE, encoding="cp1252")
+    path.write_text(_SOURCE, encoding="cp1252", newline="\n")
     session = ProjectSession(_project(path))
     _write_unit(tmp_path, "NewUnit")
 

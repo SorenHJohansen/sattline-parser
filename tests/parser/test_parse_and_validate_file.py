@@ -48,7 +48,7 @@ _INVALID_SOURCE = (
 @pytest.mark.parametrize("as_string", [False, True])
 def test_parse_and_validate_file_matches_parse_and_validate_for_valid_source(tmp_path: Path, as_string: bool) -> None:
     source_file = tmp_path / "Valid.s"
-    source_file.write_text(_VALID_SOURCE, encoding="utf-8")
+    source_file.write_text(_VALID_SOURCE, encoding="utf-8", newline="\n")
     target: Path | str = str(source_file) if as_string else source_file
 
     picture, diagnostics = parse_and_validate_file(target)
@@ -61,7 +61,7 @@ def test_parse_and_validate_file_matches_parse_and_validate_for_valid_source(tmp
 
 def test_parse_and_validate_file_is_exported_and_forwards_debug(tmp_path: Path) -> None:
     source_file = tmp_path / "Program.s"
-    source_file.write_text(_VALID_SOURCE, encoding="utf-8")
+    source_file.write_text(_VALID_SOURCE, encoding="utf-8", newline="\n")
     events: list[str] = []
 
     _picture, diagnostics = parse_and_validate_file(source_file, debug=events.append)
@@ -75,7 +75,7 @@ def test_parse_and_validate_file_is_exported_and_forwards_debug(tmp_path: Path) 
 
 def test_parse_and_validate_file_matches_parse_and_validate_for_invalid_source(tmp_path: Path) -> None:
     source_file = tmp_path / "Invalid.s"
-    source_file.write_text(_INVALID_SOURCE, encoding="utf-8")
+    source_file.write_text(_INVALID_SOURCE, encoding="utf-8", newline="\n")
 
     picture, diagnostics = parse_and_validate_file(source_file)
     expected_picture, expected_diagnostics = parse_and_validate(_INVALID_SOURCE)
