@@ -70,10 +70,11 @@ from sattline_parser.__version__ import __version__
 from sattline_parser._json_types import JsonObject, require_json_object
 from sattline_parser.grammar.resolved import grammar_fingerprint
 from sattline_parser.models.ast_model import BasePicture
+from sattline_parser.models.freeze import copy_frozen_ast
 
 from ._atomic import TEMP_SUFFIX, PrivateDirectory
 from ._atomic import temp_file_is_abandoned as _temp_file_is_abandoned
-from .ast_codec import decode_payload, encode_payload
+from .ast_codec import decode_payload, decode_payload_frozen, encode_payload
 
 FILE_AST_CACHE_VERSION = 18
 
@@ -832,10 +833,10 @@ class FileASTCache:
         """The absolute entry path, for a caller that inspects the cache."""
         return self.cache_dir / self._entry_name(code_path, mode)
 
-    def _load_counted(self, code_path: Path, mode: str, *, touch: bool) -> BasePicture | None:
+    def _load_counted(self, code_path: Path, mode: str, *, touch: bool, frozen: bool = False) -> BasePicture | None:
         if not self._enabled:
             return None
-        ast = self._load_entry(code_path, mode, touch=touch)
+        ast = self._load_entry(code_path, mode, touch=touch, frozen=frozen)
         if ast is None:
             self._misses += 1
         else:
@@ -863,6 +864,20 @@ class FileASTCache:
         """
         return self._load_counted(code_path, mode, touch=False)
 
+    def load_frozen(self, code_path: Path, mode: str) -> BasePicture | None:
+        """Return a cached AST already carrying its frozen-node flags.
+
+        Entries written by :meth:`save_frozen` decode directly into the immutable
+        form the project snapshot needs, so the loader does not traverse and
+        freeze the whole tree again. Entries written earlier still decode
+        correctly; the project snapshot's final freeze step handles those.
+        """
+        return self._load_counted(code_path, mode, touch=True, frozen=True)
+
+    def load_read_only_frozen(self, code_path: Path, mode: str) -> BasePicture | None:
+        """The read-only pre-lookup counterpart of :meth:`load_frozen`."""
+        return self._load_counted(code_path, mode, touch=False, frozen=True)
+
     def _meta_is_current(self, meta: dict[object, object], code_path: Path, mode: str) -> bool:
         if meta.get("path") != _code_path_key(code_path):
             return False
@@ -883,7 +898,9 @@ class FileASTCache:
             digest=meta.get("sha256"),
         )
 
-    def _load_entry(self, code_path: Path, mode: str, *, touch: bool = True) -> BasePicture | None:
+    def _load_entry(
+        self, code_path: Path, mode: str, *, touch: bool = True, frozen: bool = False
+    ) -> BasePicture | None:
         directory = self._ready_directory()
         if directory is None:
             return None
@@ -917,7 +934,10 @@ class FileASTCache:
         if entry is None or entry.header != header_bytes:
             return None
         try:
-            ast = decode_payload(entry.payload, expected_version=FILE_AST_CACHE_VERSION)
+            if frozen:
+                ast = decode_payload_frozen(entry.payload, expected_version=FILE_AST_CACHE_VERSION)
+            else:
+                ast = decode_payload(entry.payload, expected_version=FILE_AST_CACHE_VERSION)
         except Exception:  # noqa: BLE001 - a bad cache entry is a miss, never a load failure
             return None
         if not isinstance(ast, BasePicture):
@@ -929,7 +949,32 @@ class FileASTCache:
             directory.touch(name)
         return ast
 
+    def save_frozen(
+        self,
+        code_path: Path,
+        mode: str,
+        ast: BasePicture,
+        *,
+        snapshot: SourceSnapshot | None = None,
+    ) -> None:
+        """Store a frozen copy of *ast*, so a warm load skips freezing it again."""
+        frozen = copy_frozen_ast(ast)
+        if not isinstance(frozen, BasePicture):
+            raise TypeError("AST cache root must be a BasePicture")
+        self.save(code_path, mode, frozen, snapshot=snapshot)
+
     def save(
+        self,
+        code_path: Path,
+        mode: str,
+        ast: BasePicture,
+        *,
+        snapshot: SourceSnapshot | None = None,
+    ) -> None:
+        """Store *ast* for ``code_path``/``mode`` unchanged for cache round trips."""
+        self._save_ast(code_path, mode, ast, snapshot=snapshot)
+
+    def _save_ast(
         self,
         code_path: Path,
         mode: str,
@@ -955,6 +1000,7 @@ class FileASTCache:
         current = _safe_stat(code_path)
         if current is None or current.st_size != snapshot.size:
             return
+        saved_ast = ast
         payload: dict[str, object] = {
             "version": FILE_AST_CACHE_VERSION,
             "meta": {
@@ -968,7 +1014,7 @@ class FileASTCache:
                 "size": snapshot.size,
                 "sha256": snapshot.sha256,
             },
-            "ast": ast,
+            "ast": saved_ast,
         }
         try:
             key = self._directory_key(directory, create=True)
