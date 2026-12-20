@@ -44,6 +44,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
     CommandSpec("corpus", "parse and validate a whole tree"),
     CommandSpec("rules", "list validator rules by id, name and status"),
     CommandSpec("version", "print the tool and JSON schema versions"),
+    CommandSpec("completion", "print a static shell completion script"),
 )
 
 COMMANDS: tuple[str, ...] = tuple(spec.name for spec in COMMAND_SPECS)

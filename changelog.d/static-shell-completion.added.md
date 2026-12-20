@@ -1,0 +1,1 @@
+- **Static shell completion.** Add `sattline completion bash|zsh|fish` to print completion scripts generated from the command definitions. Completion covers commands, options and fixed choices without loading a project.
