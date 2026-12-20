@@ -1,0 +1,1 @@
+- **Faster warm AST cache decoding.** The codec now uses recursive state-local decoding, precomputed class tables, short-varint fast paths and direct slot reconstruction. Payload format, cache version and validation behavior are unchanged.
