@@ -1423,7 +1423,12 @@ reason, `unresolved_by_reason`, `unresolved_total`, `unresolved_shown`,
 `unresolved_truncated`, and `budget_exhausted`. `unresolved_limit` and
 `unresolved_all` control the shown detail rows, and `summary=True` drops
 detailed formals, variables, mappings, children, and unresolved rows unless
-`show_unresolved=True` or the unresolved limit options keep them.
+`show_unresolved=True` or the unresolved limit options keep them. The summary
+path projects those fields directly from the resolved index facets without
+building the dropped row detail, aliases, access rows, or record shapes, and
+produces the same identity, outcome, unresolved summary and totals, budget
+state, and JSON as a projection of the full result for definitions and
+instances, including formal filters and explicit budgets.
 
 ### Project-aware query and structural search
 
@@ -1479,7 +1484,11 @@ identity and normalized module contracts. Contract matching removes subject
 identity and source positions while retaining the contract facets and their
 counts. Each result reports the dimensions that matched. Shape and fingerprint
 representations are versioned separately from the existing semantic
-fingerprint API.
+fingerprint API. Contract matching derives a canonical normalized summary
+projection directly from the resolved index for every definition candidate
+instead of constructing a full contract, then compares and hashes that
+projection, so equality, evidence digests, ordering, and self-exclusion are
+unchanged.
 
 `ProjectSession.freshness()` compares the current source snapshots with those
 held when the session was built. It uses the same content digest as the AST

@@ -40,6 +40,7 @@ from sattline_parser.validation.type_rules import TypeOutcome
 __all__ = [
     "adapt_binding_reason",
     "adapt_binding_status",
+    "adapt_binding_status_key",
     "adapt_effective_binding",
     "adapt_field_availability",
     "adapt_generated_sequence_field",
@@ -112,6 +113,26 @@ def adapt_binding_reason(reason: BindingReason) -> OutcomeReason:
     return _mapped(_BINDING_REASONS, reason, "BindingReason")
 
 
+def adapt_binding_status_key(
+    status: BindingStatus,
+    reason: BindingReason = BindingReason.NONE,
+) -> tuple[OutcomeKind, OutcomeReason]:
+    """Map a binding status and its reason to a lightweight outcome key.
+
+    The key carries the same kind and reason as :func:`adapt_binding_status`
+    without constructing the full outcome object.
+    """
+    kind, default_reason = _mapped(_BINDING_STATUSES, status, "BindingStatus")
+    mapped_reason = adapt_binding_reason(reason)
+    if status is BindingStatus.STALE:
+        mapped_reason = OutcomeReason.STALE_MAPPING
+    elif mapped_reason is OutcomeReason.NONE:
+        if default_reason is None:
+            raise ValueError("BindingStatus.UNRESOLVED requires a concrete BindingReason")
+        mapped_reason = default_reason
+    return kind, mapped_reason
+
+
 def adapt_binding_status(
     status: BindingStatus,
     reason: BindingReason = BindingReason.NONE,
@@ -123,14 +144,7 @@ def adapt_binding_status(
     always reports ``STALE_MAPPING``, while a literal conversion reports
     ``LITERAL_CONVERSION`` on a resolved outcome.
     """
-    kind, default_reason = _mapped(_BINDING_STATUSES, status, "BindingStatus")
-    mapped_reason = adapt_binding_reason(reason)
-    if status is BindingStatus.STALE:
-        mapped_reason = OutcomeReason.STALE_MAPPING
-    elif mapped_reason is OutcomeReason.NONE:
-        if default_reason is None:
-            raise ValueError("BindingStatus.UNRESOLVED requires a concrete BindingReason")
-        mapped_reason = default_reason
+    kind, mapped_reason = adapt_binding_status_key(status, reason)
     return ResolutionOutcome(kind=kind, reason=mapped_reason)
 
 
