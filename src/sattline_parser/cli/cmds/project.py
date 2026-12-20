@@ -47,7 +47,7 @@ from .._errors import CliError
 from .._exit import ExitCode
 from .._findings import PROJECT_QUERY_RULE, Finding
 from .._json import SCHEMA_PREFIX, dumps, to_jsonable, write_document
-from .._project_load import add_project_load_flags, load_project
+from .._project_load import add_project_load_flags, load_project, load_project_many
 from .._text import sanitize_text
 from ._common import (
     SubparserRegistry,
@@ -164,6 +164,11 @@ def register(subparsers: SubparserRegistry) -> None:
         metavar="RULE",
         help="only validation rows for this active rule id or enum name; repeatable",
     )
+    parser.add_argument(
+        "--partial",
+        action="store_true",
+        help="load requested targets independently and report each target's outcome",
+    )
     parser.add_argument("--reverse", action="store_true", help="follow dependents instead of dependencies")
     parser.add_argument("--depth", type=positive_int, metavar="N", help="limit the graph traversal depth")
     parser.set_defaults(handler=run)
@@ -186,6 +191,21 @@ def run(args: argparse.Namespace) -> int:
         raise CliError("--name, --module, and --limit require --inspect or an inspection flag")
     rule_ids = _resolve_rule_filter(args)
     target_names = _parse_filter_targets(args.target)
+    if args.partial:
+        if (
+            args.graph
+            or args.sarif
+            or inspection is not None
+            or args.of is not None
+            or args.target is not None
+            or args.reverse
+            or args.depth is not None
+            or args.name is not None
+            or args.module is not None
+            or args.limit is not None
+        ):
+            raise CliError("--partial supports only the project summary")
+        return _run_partial(args, rule_ids)
     try:
         project = load_project(args)
     except CliError:
@@ -239,6 +259,67 @@ def run(args: argparse.Namespace) -> int:
         _emit_programs(programs, edges, load_diagnostics, validation_rows, args=args)
     failing = _validation_fails(validation_rows, args.fail_on)
     return int(ExitCode.FINDINGS if failing else ExitCode.OK)
+
+
+def _run_partial(args: argparse.Namespace, rule_ids: frozenset[str] | None) -> int:
+    results = load_project_many(args)
+    rows: list[dict[str, object]] = []
+    failed = False
+    validation_failed = False
+    for target, result in results.items():
+        if result.project is None:
+            failed = True
+            error = result.error
+            row: dict[str, object] = {
+                "target": target,
+                "ok": False,
+                "error": None
+                if error is None
+                else {
+                    "program": error.program,
+                    "message": error.message,
+                    "dependency": error.dependency,
+                    "path": None if error.path is None else str(error.path),
+                    "source_line": error.source_line,
+                },
+            }
+            rows.append(row)
+            continue
+        project = result.project
+        programs = project.programs()
+        validation = _filter_validation_rows(_validation_rows(programs), allowed=None, rule_ids=rule_ids)
+        validation_failed = validation_failed or _validation_fails(validation, args.fail_on)
+        rows.append(
+            {
+                "target": target,
+                "ok": True,
+                "programs": [_program_row(program) for program in programs.values()],
+                "diagnostics": [_diagnostic_row(item) for item in project.diagnostics()],
+                "validation": validation,
+            }
+        )
+    if args.json or args.jsonl:
+        payload = {
+            "schema": f"{SCHEMA_PREFIX}.project.partial",
+            "mode": args.mode,
+            "status": "failed"
+            if failed and not any(bool(row["ok"]) for row in rows)
+            else "partial"
+            if failed
+            else "ok",
+            "targets": rows,
+        }
+        write_document(payload, compact=bool(args.jsonl))
+    else:
+        for target, result in results.items():
+            if result.project is not None:
+                print(f"{sanitize_text(target)}: ok programs={len(result.project.programs())}")
+            elif result.error is not None:
+                print(f"{sanitize_text(target)}: failed {sanitize_text(result.error.message)}")
+            else:
+                print(f"{sanitize_text(target)}: failed unknown error")
+        print(f"targets: {len(rows)}")
+    return int(ExitCode.FINDINGS if failed or validation_failed else ExitCode.OK)
 
 
 def _inspection_module_selector(

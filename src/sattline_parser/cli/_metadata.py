@@ -61,6 +61,7 @@ SCHEMAS: dict[str, str] = {
         "search",
         "review",
         "project",
+        "project.partial",
         "facts",
         "contract",
         "graphics",
