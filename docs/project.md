@@ -1451,6 +1451,8 @@ empty success.
 ## Entity location and related search
 
 `ProjectSession` holds one loaded project and builds its derived indexes lazily.
+`ProjectQuerySession` extends it, so existing project queries, locate, slices
+and freshness share the same state and refuse stale reads.
 `locate` indexes resolved definitions and references together with review rows,
 including comments and literals, and returns matches with explicit evidence for
 the indexed field and matching mode. Identifier comparison uses CP1252 folding;
