@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from sattline_parser.project import SattLineProgram, SattLineProject
+from sattline_parser.project import ProjectQueryRequest, ProjectQuerySession, SattLineProgram, SattLineProject
 from sattline_parser.project.locate import LocateRequest
 from sattline_parser.project.session import ProjectSession, StaleProjectError
 from sattline_parser.source_io import parse_source_file
@@ -49,3 +49,14 @@ def test_session_slices_exact_original_text_and_context(tmp_path: Path) -> None:
     assert exact.slice_text == exact.span_text == "SpeedRef"
     context = session.source_slice(entity, lines=1)
     assert context.slice_text == "LOCALVARIABLES\n   SpeedRef: real := 50.0;\n\n"
+
+
+def test_project_query_session_shares_session_state_and_freshness(tmp_path: Path) -> None:
+    path = tmp_path / "LocateSample.s"
+    path.write_text(_SOURCE, encoding="cp1252")
+    session = ProjectQuerySession(_project(path))
+    assert session.query(ProjectQueryRequest("definitions", target="LocateSample"))
+    assert session.freshness().fresh
+    path.write_text(_SOURCE.replace("SpeedRef", "SpeedXef"), encoding="cp1252")
+    with pytest.raises(StaleProjectError):
+        session.query(ProjectQueryRequest("definitions", target="LocateSample"))

@@ -33,6 +33,7 @@ from .outcome_adapters import (
 )
 from .ownership import program_ownership
 from .project import SattLineProject
+from .session import ProjectSession
 from .storage import ExpandedModuleInstance, ResolvedParameterBinding
 
 __all__ = [
@@ -694,32 +695,18 @@ def _coerce_request(request: ProjectQueryRequest | Mapping[str, object]) -> Proj
     return ProjectQueryRequest.from_mapping(request)
 
 
-class ProjectQuerySession:
+class ProjectQuerySession(ProjectSession):
     """Run validated project queries against one loaded project and index."""
-
-    def __init__(self, project: SattLineProject) -> None:
-        if type(project) is not SattLineProject:
-            raise TypeError(f"expected SattLineProject, got {type(project).__name__}")
-        self._project = project
-        self._index = project.index
-
-    @property
-    def project(self) -> SattLineProject:
-        """The loaded project held for the session lifetime."""
-        return self._project
-
-    @property
-    def index(self) -> ProjectIndex:
-        """The one resolved index shared by every query in the session."""
-        return self._index
 
     def query(self, request: ProjectQueryRequest | Mapping[str, object]) -> tuple[dict[str, object], ...]:
         """Run one query request and return its projected rows."""
+        self._require_fresh()
         resolved = _coerce_request(request)
         return _collect_project_query(self._project, self._index, resolved)
 
     def execute(self, request: ProjectQueryRequest | Mapping[str, object]) -> ProjectQueryOutcome:
         """Run one request, returning rows or a captured query error."""
+        self._require_fresh()
         resolved = _coerce_request(request)
         try:
             rows = _collect_project_query(self._project, self._index, resolved)
