@@ -7,6 +7,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
+from sattline_parser.schemas import SCHEMA_PREFIX, SCHEMAS
+
 __all__ = [
     "COMMANDS",
     "COMMAND_NAMES",
@@ -16,9 +18,6 @@ __all__ = [
     "CommandSpec",
     "SubparserRegistry",
 ]
-
-#: Every payload the CLI emits is tagged with a versioned schema id.
-SCHEMA_PREFIX = "sattline.v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,34 +42,13 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
     CommandSpec("diff", "compare the official and draft code files of one unit"),
     CommandSpec("corpus", "parse and validate a whole tree"),
     CommandSpec("rules", "list validator rules by id, name and status"),
+    CommandSpec("schema", "print the JSON Schema for a CLI payload"),
     CommandSpec("version", "print the tool and JSON schema versions"),
     CommandSpec("completion", "print a static shell completion script"),
 )
 
 COMMANDS: tuple[str, ...] = tuple(spec.name for spec in COMMAND_SPECS)
 COMMAND_NAMES: frozenset[str] = frozenset(COMMANDS)
-
-#: Schema ids in the authoritative ``version --json`` order.
-SCHEMAS: dict[str, str] = {
-    name: f"{SCHEMA_PREFIX}.{name}"
-    for name in (
-        "version",
-        "check",
-        "parse",
-        "query",
-        "search",
-        "review",
-        "project",
-        "project.partial",
-        "facts",
-        "contract",
-        "graphics",
-        "decode",
-        "diff",
-        "corpus",
-        "rules",
-    )
-}
 
 
 class SubparserRegistry(Protocol):
