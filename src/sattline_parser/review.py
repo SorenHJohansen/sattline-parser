@@ -54,6 +54,7 @@ from sattline_parser.module_selectors import (
 )
 from sattline_parser.preprocessing import is_coded, is_compressed
 from sattline_parser.source_io import decode_source_bytes, parse_source_text
+from sattline_parser.source_slice import clamped_span_offsets
 
 __all__ = [
     "ReviewDocument",
@@ -873,8 +874,7 @@ def _make_row(
     end: int | None = None
     source: str | None = None
     if span is not None:
-        start = min(max(span.start, 0), len(source_text))
-        end = min(max(span.end, start), len(source_text))
+        start, end = clamped_span_offsets(source_text, span)
         line = span.line
         column = span.column
         source = source_text[start:end]
