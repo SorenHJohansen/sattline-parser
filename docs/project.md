@@ -266,6 +266,15 @@ recorded as absent, so `has_executing_system` is `None`. Standalone source
 parsing through `parse_source_file`, `parse_source_text`, and `parse_source_bytes`
 never requires any companion.
 
+`SattLineProject.load` also accepts `load_graphics` and `load_distribution`,
+both true by default. Their path probing still fills `ProgramFormat` and reports
+the same missing or family-mismatch diagnostics, but `False` skips reading and
+parsing that companion's contents. The parsed `graphics` or `distribution`
+model then stays `None`, and a skipped distribution still records its resolved
+`distribution_path`. This lets a caller that never inspects companion data
+avoid that work; the default still parses every paired companion and fails the
+load when one is unusable.
+
 Type-reference binding checks run as each file is assembled against the
 definitions directly visible to it: the file itself and its effective direct
 dependency list in lookup order. Loading still walks the transitive dependency

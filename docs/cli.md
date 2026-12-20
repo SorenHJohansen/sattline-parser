@@ -206,7 +206,9 @@ selects one loaded unit, and `--project-what` accepts `definitions`,
 `references`, `calls`, `accesses`, `instances`, and `mappings`. Project mode
 accepts the shared project load flags and `--name`, `--module`, `--limit`, and
 `--queries-file`. Because project queries never emit validation findings, they
-load the project with validation `NONE` regardless of `--validate`. Rows carry ownership and source location (`owner`, `program`,
+load the project with validation `NONE` regardless of `--validate`, and because
+they never expose distribution companion data they skip parsing distribution
+companion contents. Rows carry ownership and source location (`owner`, `program`,
 `library`, `source`, `file`, `span`, `line`, `column`), module and instance
 paths, target or shared `outcome` evidence, and family fields. Raw status fields
 are omitted in favor of `ResolutionOutcome`. Project JSON uses
@@ -261,8 +263,9 @@ values parse as JSON scalars when valid (including `true`, `false`, numeric
 values, and quoted strings) and otherwise match as strings, while arrays and
 objects require `--pattern`. `--list-nodes` prints every supported AST node
 kind and its fields and exits `0`. Positional roots and the shared project load
-flags load the project with validation `NONE` regardless of `--validate`,
-because search never emits validation findings; `--of`/`--unit`, `--module`,
+flags load the project with validation `NONE` regardless of `--validate` and
+skip graphics and distribution companion content parsing, because search never
+emits validation findings or companion data; `--of`/`--unit`, `--module`,
 `--name`, and `--limit` filter matches. `--module` accepts a module path prefix or module-type name;
 an unmatched selector is a `PROJECT_QUERY_ERROR`. `--no-resolve` skips
 resolution evidence for `VarRef`, `FuncCall`, and `ModuleTypeInstance` matches.
@@ -439,8 +442,9 @@ sattline facts programs/ libs/ --family parameter-bindings --formal Speed --inst
 ```
 
 `facts` loads the project with the same root and load flags as `project`, with
-validation `NONE` regardless of `--validate` because facts never emit validation
-findings, then projects one policy-free fact family. `--family` is required and
+validation `NONE` regardless of `--validate` and distribution companion content
+parsing skipped because facts never emit validation findings or distribution
+data, then projects one policy-free fact family. `--family` is required and
 accepts `storage-inventory`, `semantic-facts`, `journal-facts`, `event-facts`,
 `call-arguments`, and `parameter-bindings`.
 
@@ -498,9 +502,9 @@ sattline contract programs/ libs/ --of Main --module Child --max-locations 500 -
 ```
 
 `contract` loads the project with the shared project-load flags, with validation
-`NONE` regardless of `--validate` because contract never emits validation
-findings, and summarizes one module definition or concrete instance for
-`--of UNIT`. `--module PATH`
+`NONE` regardless of `--validate` and distribution companion content parsing
+skipped because contract never emits validation findings or distribution data,
+and summarizes one module definition or concrete instance for `--of UNIT`. `--module PATH`
 selects a definition (the default is the unit root) by module path or
 module-type/definition name; `--instance PATH` selects a concrete expanded
 instance by slash or dot separated path; combining both is a usage error.

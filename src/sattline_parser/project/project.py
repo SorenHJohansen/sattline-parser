@@ -125,6 +125,8 @@ class SattLineProject:
         validate: LoadValidation = LoadValidation.INVOKED,
         workers: int = 1,
         strict: bool = True,
+        load_graphics: bool = True,
+        load_distribution: bool = True,
     ) -> SattLineProject:
         """Load a project from ``roots`` plus ``targets``.
 
@@ -172,6 +174,13 @@ class SattLineProject:
         official mode may select a ``.s`` body when no ``.x`` exists. Strict
         loading also reports a missing graphics companion; missing distribution
         companions are always tolerated.
+
+        ``load_graphics`` and ``load_distribution`` select whether companion
+        contents are read and parsed after their paths are resolved for the
+        program format records and diagnostics. With ``False`` the parsed
+        companion model stays ``None`` even when a paired companion exists; a
+        caller that never inspects companion data can skip that work. Both
+        default to ``True``, so an unusable companion still fails the load.
         """
         loader = ProjectLoader(
             roots=roots,
@@ -181,6 +190,8 @@ class SattLineProject:
             validate=validate,
             workers=workers,
             strict=strict,
+            load_graphics=load_graphics,
+            load_distribution=load_distribution,
         )
         program_registry = loader.resolve(targets)
         project = cls()

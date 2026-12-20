@@ -128,7 +128,7 @@ def run(args: argparse.Namespace) -> int:
         raise CliError("--unresolved-all and --unresolved-limit cannot be combined")
     budget = _budget(args)
     try:
-        project = load_project(args, validate=LoadValidation.NONE)
+        project = load_project(args, validate=LoadValidation.NONE, load_distribution=False)
     except ProjectLoadError as exc:
         _emit_failure([project_load_failure_finding(exc)], args=args)
         return int(ExitCode.FINDINGS)

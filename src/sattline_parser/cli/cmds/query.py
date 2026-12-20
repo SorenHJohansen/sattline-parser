@@ -229,7 +229,7 @@ def _run_project_query(args: argparse.Namespace) -> int:
     if args.project_roots:
         args.root = list(args.project_roots)
     try:
-        project = load_project(args, validate=LoadValidation.NONE)
+        project = load_project(args, validate=LoadValidation.NONE, load_distribution=False)
     except ProjectLoadError as exc:
         _emit_project_failure([project_load_failure_finding(exc)], args=args)
         return int(ExitCode.FINDINGS)
@@ -262,7 +262,7 @@ def _run_batch_project_query(args: argparse.Namespace) -> int:
     except ProjectQueryRequestError as exc:
         raise CliError(str(exc)) from exc
     try:
-        project = load_project(args, validate=LoadValidation.NONE)
+        project = load_project(args, validate=LoadValidation.NONE, load_distribution=False)
     except ProjectLoadError as exc:
         _emit_project_failure([project_load_failure_finding(exc)], args=args, batch=True)
         return int(ExitCode.FINDINGS)

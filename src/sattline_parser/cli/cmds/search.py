@@ -101,7 +101,7 @@ def run(args: argparse.Namespace) -> int:
         return int(ExitCode.OK)
     pattern = _pattern_from_args(args)
     try:
-        project = load_project(args, validate=LoadValidation.NONE)
+        project = load_project(args, validate=LoadValidation.NONE, load_graphics=False, load_distribution=False)
     except ProjectLoadError as exc:
         _emit_failure([project_load_failure_finding(exc)], pattern=pattern, args=args)
         return int(ExitCode.FINDINGS)
