@@ -86,6 +86,39 @@ def parse_and_validate(
     )
 
 
+def parse_and_validate_file(
+    path: Path | str,
+    *,
+    parser: Lark | None = None,
+    transformer: SLTransformer | None = None,
+    debug: Callable[[str], None] | None = None,
+    log_failures: bool = True,
+    external_datatypes: Sequence[DataType] = (),
+    external_moduletype_defs: Sequence[ModuleTypeDef] = (),
+    allow_unresolved_external_datatypes: bool = False,
+    rules: Collection[str] | None = None,
+) -> tuple[BasePicture, tuple[Diagnostic, ...]]:
+    """Parse a SattLine source file and run strict single-source validation.
+
+    Reads and decodes the file through :func:`parse_source_file`, then runs the
+    same validation call as :func:`parse_and_validate`.
+    """
+    basepic = parse_source_file(
+        Path(path),
+        parser=parser,
+        transformer=transformer,
+        debug=debug,
+        log_failures=log_failures,
+    )
+    return basepic, validate_basepicture(
+        basepic,
+        external_datatypes=external_datatypes,
+        external_moduletype_defs=external_moduletype_defs,
+        allow_unresolved_external_datatypes=allow_unresolved_external_datatypes,
+        rules=rules,
+    )
+
+
 __all__ = [
     "MAX_SOURCE_DEPTH",
     "PARSE_FAILURES",
@@ -104,6 +137,7 @@ __all__ = [
     "module_fingerprints",
     "module_snapshots",
     "parse_and_validate",
+    "parse_and_validate_file",
     "parse_source_bytes",
     "parse_source_file",
     "parse_source_text",

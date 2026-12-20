@@ -18,7 +18,6 @@ import pytest
 from lark.exceptions import UnexpectedCharacters, UnexpectedEOF, UnexpectedInput, VisitError
 
 from sattline_parser.api import parse_source_bytes, parse_source_file
-from sattline_parser.cli._project_load import _discover_targets
 from sattline_parser.errors import SourceTooDeepError
 from sattline_parser.models.ast_model import (
     BasePicture,
@@ -35,6 +34,7 @@ from sattline_parser.project import (
     ProjectLoadError,
     SattLineProject,
     StructuralProjectError,
+    discover_targets,
     read_dependency_names,
 )
 from sattline_parser.project import executor as executor_module
@@ -2542,7 +2542,7 @@ def test_a_code_file_with_a_dotted_stem_is_not_a_discovered_target(tmp_path: Pat
     write_file(tmp_path, "Main.s", _source("Main"))
     write_file(tmp_path, "Pump.v2.s", _source("Pump"))
 
-    assert _discover_targets([tmp_path], mode=LoadMode.DRAFT) == ("Main",)
+    assert discover_targets([tmp_path], mode=LoadMode.DRAFT) == ("Main",)
 
 
 def test_a_skipped_candidate_outside_the_requested_mode_is_not_reported(tmp_path: Path) -> None:
