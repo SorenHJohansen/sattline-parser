@@ -69,10 +69,14 @@ class ProjectAssembler:
         companions: CompanionIndex,
         diagnose: Diagnose,
         strict: bool = True,
+        load_graphics: bool = True,
+        load_distribution: bool = True,
         companion_loader: CompanionLoader | None = None,
     ) -> None:
         self._mode = mode
         self._strict = strict
+        self._load_graphics_contents = load_graphics
+        self._load_distribution_contents = load_distribution
         self._registry = registry
         self._validator = validator
         self._debug = debug
@@ -220,6 +224,8 @@ class ProjectAssembler:
                     code_path,
                 )
             return None, None
+        if not self._load_graphics_contents:
+            return graphics_path, None
         graphics = _load_graphics(self._dbg, graphics_path, name=name)
         return graphics_path, graphics
 
@@ -276,6 +282,8 @@ class ProjectAssembler:
                 family=ALL_DISTRIBUTION_EXTENSIONS,
             )
             return None, None
+        if not self._load_distribution_contents:
+            return distribution_path, None
         self._dbg(f"Parsing distribution: {distribution_path}")
         try:
             distribution = parse_distribution_file(distribution_path)

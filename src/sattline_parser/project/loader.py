@@ -114,6 +114,8 @@ class ProjectLoader:
         workers: int = 1,
         defer_validation: bool = False,
         strict: bool = True,
+        load_graphics: bool = True,
+        load_distribution: bool = True,
     ) -> None:
         # Validate the roots before constructing either cache, so a bad root is
         # reported as a root error instead of a cache side effect.
@@ -211,6 +213,8 @@ class ProjectLoader:
             companions=self._companions,
             diagnose=self._diagnose,
             strict=strict,
+            load_graphics=load_graphics,
+            load_distribution=load_distribution,
         )
         self._executor_mode = mode
         self._executor_workers = workers

@@ -94,7 +94,7 @@ def run(args: argparse.Namespace) -> int:
         raise CliError("--formal applies only to --family parameter-bindings")
     fields = _parse_fields(args.fields)
     try:
-        project = load_project(args, validate=LoadValidation.NONE)
+        project = load_project(args, validate=LoadValidation.NONE, load_distribution=False)
     except ProjectLoadError as exc:
         _emit_failure([project_load_failure_finding(exc)], args=args)
         return int(ExitCode.FINDINGS)

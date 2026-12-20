@@ -12,7 +12,7 @@ from sattline_parser._json_types import JsonObject, load_json_object, require_js
 from sattline_parser.cli import main
 from sattline_parser.cli._exit import ExitCode
 from sattline_parser.cli.cmds import query as query_cmd
-from sattline_parser.project import SattLineProject
+from sattline_parser.project import LoadValidation, SattLineProject
 
 from ..project.test_facts import _MAIN_SOURCE, _OTHER_SOURCE
 from ._cli_support import PARSE_ERROR_SOURCE, write_source
@@ -170,8 +170,19 @@ def test_batch_loads_the_project_once_for_many_queries(
     real_load = query_cmd.load_project
     loads: list[SattLineProject] = []
 
-    def counting_load(args: argparse.Namespace) -> SattLineProject:
-        project = real_load(args)
+    def counting_load(
+        args: argparse.Namespace,
+        *,
+        validate: LoadValidation | None = None,
+        load_graphics: bool = True,
+        load_distribution: bool = True,
+    ) -> SattLineProject:
+        project = real_load(
+            args,
+            validate=validate,
+            load_graphics=load_graphics,
+            load_distribution=load_distribution,
+        )
         loads.append(project)
         return project
 
@@ -220,7 +231,14 @@ def test_batch_usage_errors_validate_file_and_cli_combinations(
     )
     called = False
 
-    def fail_load(_args: argparse.Namespace) -> SattLineProject:
+    def fail_load(
+        _args: argparse.Namespace,
+        *,
+        validate: LoadValidation | None = None,
+        load_graphics: bool = True,
+        load_distribution: bool = True,
+    ) -> SattLineProject:
+        del validate, load_graphics, load_distribution
         nonlocal called
         called = True
         raise AssertionError("request validation must happen before loading")

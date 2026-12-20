@@ -37,6 +37,8 @@ def _record_loads(monkeypatch: pytest.MonkeyPatch, *, force: LoadValidation | No
         validate: LoadValidation = LoadValidation.INVOKED,
         workers: int = 1,
         strict: bool = True,
+        load_graphics: bool = True,
+        load_distribution: bool = True,
     ) -> SattLineProject:
         del cls
         seen.append(validate)
@@ -49,6 +51,8 @@ def _record_loads(monkeypatch: pytest.MonkeyPatch, *, force: LoadValidation | No
             validate=validate if force is None else force,
             workers=workers,
             strict=strict,
+            load_graphics=load_graphics,
+            load_distribution=load_distribution,
         )
 
     monkeypatch.setattr(SattLineProject, "load", classmethod(recording_load))

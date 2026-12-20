@@ -136,11 +136,15 @@ def load_project(
     args: argparse.Namespace,
     *,
     validate: LoadValidation | None = None,
+    load_graphics: bool = True,
+    load_distribution: bool = True,
 ) -> SattLineProject:
     """Load the project requested by parsed CLI arguments.
 
     ``validate`` overrides the shared ``--validate`` flag for commands whose
-    output never includes validation findings.
+    output never includes validation findings. ``load_graphics`` and
+    ``load_distribution`` let commands whose output never exposes those
+    companions skip reading and parsing their contents.
     """
     roots, mode, targets = _load_request(args)
     return SattLineProject.load(
@@ -152,6 +156,8 @@ def load_project(
         validate=LoadValidation(args.validate) if validate is None else validate,
         workers=args.workers,
         strict=args.strict,
+        load_graphics=load_graphics,
+        load_distribution=load_distribution,
     )
 
 
