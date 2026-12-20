@@ -1,1 +1,0 @@
-- **Leaner AST nodes.** Slot AST dataclasses, store canonical sections, module-code items, header coordinate tails, and `VarRef` segments with derived public views, share spans and identifier segments within one parse or transform, and bump `FILE_AST_CACHE_VERSION` to 17 so older entries are discarded. `VarRef` now rejects a name and segments that disagree with `ValueError`.

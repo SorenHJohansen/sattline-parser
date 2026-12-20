@@ -1,1 +1,0 @@
-- **Lazy CLI startup and streaming JSON.** Load CLI command modules only for the selected command, resolve top-level package exports lazily, and stream CLI JSON output directly from model values with lower peak allocation while keeping public serialization and CLI schemas unchanged.

@@ -1,1 +1,0 @@
-- **Validation context callback identity.** Include owner and record callback identity in the shared validation context cache key while keeping project-scoped callbacks reusable across equal validator scopes.

@@ -1,1 +1,0 @@
-- **Module contract summary.** Add `module_contract` and `sattline contract` to report formals, access status, mappings, child effects, unresolved facts, and expansion limits for a module definition or concrete instance.

@@ -1,1 +1,0 @@
-- **Shallow project resolution.** Add `SattLineProject.load_shallow` and `check --project-root --project-resolution shallow` to resolve only a target and its direct dependencies while reporting deeper dependencies as explicit unresolved facts.

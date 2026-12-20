@@ -1,1 +1,0 @@
-- **Shared resolution outcomes.** Add the policy-free `sattline_parser.outcomes` model and exhaustive validation and project adapters for resolved, unresolved, ambiguous, inherited, and unproven results.

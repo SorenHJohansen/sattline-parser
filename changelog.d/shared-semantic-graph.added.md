@@ -1,1 +1,0 @@
-- **Shared semantic graph.** Add the public `sattline_parser.semantics` façade, owner-aware `RecordGraph` lookups with shape and modifier facts, and reusable leaf expansion with structured issues and bounded caching.
