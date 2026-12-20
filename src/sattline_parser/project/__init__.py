@@ -332,6 +332,7 @@ from .storage import (
     StorageUnresolvedFact,
     StorageUnresolvedReason,
 )
+from .targets import TargetDiscoveryError, discover_targets
 
 __all__ = [
     "DEFAULT_LOOKUP_CACHE_FLUSH_INTERVAL",
@@ -573,6 +574,7 @@ __all__ = [
     "StructuralSearchError",
     "StructuralSearchResult",
     "SymbolKind",
+    "TargetDiscoveryError",
     "TargetLoadResult",
     "TargetView",
     "UnitIdentity",
@@ -592,6 +594,7 @@ __all__ = [
     "deps_ext",
     "deps_ext_candidates",
     "deps_extensions_for_code",
+    "discover_targets",
     "distribution_ext",
     "distribution_ext_candidates",
     "distribution_extensions_for_code",
