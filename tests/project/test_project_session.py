@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 import sattline_parser.review as review_module
+from sattline_parser.models.ast_model import SourceSpan
 from sattline_parser.project import (
     LoadMode,
     ProjectQueryRequest,
@@ -14,9 +16,10 @@ from sattline_parser.project import (
     SattLineProject,
     discover_targets,
 )
-from sattline_parser.project.locate import LocateRequest, build_entity_index
+from sattline_parser.project.locate import LocatedEntity, LocateRequest, build_entity_index
 from sattline_parser.project.session import ProjectSession, StaleProjectError
-from sattline_parser.source_io import parse_source_file
+from sattline_parser.source_io import parse_source_file, parse_source_text
+from tests._typing_support import invalid_value
 from tests.project.test_locate import _SOURCE
 
 _LOAD_SOURCE = """"Syntax version 2.23, date: 2026-04-23-12:00:00.000 N"
@@ -274,3 +277,43 @@ def test_load_many_projects_retain_the_shared_discovery_scope(tmp_path: Path) ->
     session = ProjectSession(project)
     _write_unit(root, "Added")
     assert session.freshness().added == ("Added",)
+
+
+def test_session_exposes_project_and_index_and_rejects_foreign_projects(tmp_path: Path) -> None:
+    path = tmp_path / "LocateSample.s"
+    path.write_text(_SOURCE, encoding="cp1252", newline="\n")
+    project = _project(path)
+    session = ProjectSession(project)
+
+    assert session.project is project
+    assert session.index is project.index
+    with pytest.raises(TypeError, match="expected SattLineProject, got object"):
+        ProjectSession(invalid_value(object()))
+    with pytest.raises(TypeError, match="expected SattLineProject, got object"):
+        session.refresh(invalid_value(object()))
+
+
+def test_session_source_slice_rejects_missing_span_unknown_unit_and_missing_source(tmp_path: Path) -> None:
+    path = tmp_path / "LocateSample.s"
+    path.write_text(_SOURCE, encoding="cp1252", newline="\n")
+    session = ProjectSession(_project(path))
+    entity = session.locate(LocateRequest("SpeedRef")).matches[0].entity
+
+    with pytest.raises(ValueError, match="entity has no source span"):
+        session.source_slice(replace(entity, span=None))
+    with pytest.raises(ValueError, match="unknown unit 'Missing'"):
+        session.source_slice(replace(entity, unit="Missing"))
+
+    sourceless = SattLineProgram(name="NoPath", code=parse_source_text(_SOURCE, log_failures=False))
+    sourceless_session = ProjectSession(SattLineProject.from_programs({"NoPath": sourceless}))
+    sourceless_entity = LocatedEntity(
+        id="literal:NoPath",
+        unit="NoPath",
+        kind="literal",
+        name="50.0",
+        module_path=(),
+        span=SourceSpan(start=0, end=0, line=1, column=1),
+        is_definition=False,
+    )
+    with pytest.raises(ValueError, match="unit 'NoPath' has no source file"):
+        sourceless_session.source_slice(sourceless_entity)

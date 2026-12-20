@@ -10,6 +10,7 @@ from sattline_parser import SCHEMA_IDS, SCHEMA_REGISTRY, SCHEMAS, schema_documen
 from sattline_parser._json_types import JsonObject, load_json_object, require_json_object
 from sattline_parser.cli import main
 from sattline_parser.cli._exit import ExitCode
+from sattline_parser.schemas import _object, _string
 
 from ._cli_support import PARSE_ERROR_SOURCE, write_source
 from ._schema_validator import schema_errors
@@ -274,3 +275,23 @@ def test_jsonl_summary_payloads_validate_against_exported_schemas(
         summary = load_json_object(lines[-1])
         assert summary["schema"] == schema_id
         _assert_payload(schema_id, summary)
+
+
+def test_schema_object_builder_supports_optional_keywords() -> None:
+    assert _object() == {"type": "object"}
+
+    described = _object(
+        {"name": _string()},
+        required=("name",),
+        additional=False,
+        any_of=(_object({"kind": _string()}),),
+        description="one named value",
+    )
+    assert described == {
+        "type": "object",
+        "description": "one named value",
+        "properties": {"name": {"type": "string"}},
+        "required": ["name"],
+        "additionalProperties": False,
+        "anyOf": [{"type": "object", "properties": {"kind": {"type": "string"}}}],
+    }

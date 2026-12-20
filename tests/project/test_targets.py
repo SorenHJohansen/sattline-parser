@@ -9,8 +9,10 @@ import pytest
 from sattline_parser.project import (
     LoadMode,
     TargetDiscoveryError,
+    UnitIdentity,
     discover_targets,
 )
+from sattline_parser.project.targets import SourceDiscoveryScope, source_discovery_scope
 
 from ._support import write_file
 
@@ -114,3 +116,34 @@ def test_discover_targets_reports_iterdir_errors(tmp_path: Path, monkeypatch: py
     assert excinfo.value.root == root
     assert excinfo.value.detail == "Permission denied"
     assert str(excinfo.value) == f"cannot read {root}: Permission denied"
+
+
+def test_scope_added_units_tolerates_a_missing_root(tmp_path: Path) -> None:
+    scope = SourceDiscoveryScope(
+        roots=(tmp_path / "Absent",),
+        mode=LoadMode.DRAFT,
+        strict=True,
+        target_identities=None,
+        baseline=frozenset(),
+    )
+
+    assert scope.added_units() == ()
+
+
+def test_explicit_scope_with_missing_root_keeps_targets_and_recovers_later(tmp_path: Path) -> None:
+    root = tmp_path / "Lib"
+    scope = source_discovery_scope(
+        [root],
+        mode=LoadMode.DRAFT,
+        strict=True,
+        targets=("Main",),
+        default_targets=False,
+    )
+
+    assert scope.target_identities == frozenset({UnitIdentity.of("Main").key})
+    assert scope.baseline == frozenset()
+
+    write_file(root, "Main.s")
+    write_file(root, "Other.s")
+
+    assert scope.added_units() == ("Main",)
