@@ -52,6 +52,7 @@ from sattline_parser.project.outcome_adapters import (
     adapt_module_instantiation_unresolved,
     adapt_resolved_access,
     adapt_resolved_call,
+    adapt_resolved_call_key,
     adapt_resolved_parameter_binding,
     adapt_resolved_reference,
     adapt_selection_status,
@@ -517,6 +518,16 @@ def test_resolved_reference_access_and_call_adapters() -> None:
 def test_source_fact_without_target_or_reason_fails_loudly() -> None:
     with pytest.raises(ValueError, match="neither a selected target nor an unresolved reason"):
         adapt_resolved_reference(_reference(target_key=None, unresolved_reason=None))
+
+
+def test_resolved_call_key_maps_target_and_unresolved_reason() -> None:
+    assert adapt_resolved_call_key(_call()) == (OutcomeKind.RESOLVED, OutcomeReason.NONE)
+    assert adapt_resolved_call_key(_call(target=None, unresolved_reason=UnresolvedReason.UNKNOWN_RULE)) == (
+        OutcomeKind.UNRESOLVED,
+        OutcomeReason.UNKNOWN_RULE,
+    )
+    with pytest.raises(ValueError, match="neither a selected target nor an unresolved reason"):
+        adapt_resolved_call_key(_call(target=None, unresolved_reason=None))
 
 
 @pytest.mark.parametrize(("status", "kind", "reason"), _STORAGE_INSTANCE_CASES)
