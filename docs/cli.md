@@ -73,7 +73,7 @@ failure and exit `120`.
 | `search` | `search_structural` | Which loaded AST nodes match one conservative structural pattern? |
 | `review` | `sattline_parser.review` | What are the compact structural rows, spans, and exact source slices for this unit? |
 | `rules` | validation rule registry | Which rules exist, what they mean, and whether they are active? |
-| `project` | `SattLineProject.load` | What does this tree contain, and how does it depend? |
+| `project` | `SattLineProject.load` | What does this tree contain, and how does it depend? `--partial` uses `load_many` and reports each requested target independently |
 | `facts` | `query_facts` | What storage, semantic, journal, event, call, or binding facts does a loaded project contain? |
 | `contract` | `module_contract` | What formals, variables, mappings, child effects, and unresolved limits does one module or instance have? |
 | `graphics` | `parse_graphics_text` | What bindings and scan messages does this companion have? |

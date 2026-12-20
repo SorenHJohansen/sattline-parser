@@ -1,0 +1,1 @@
+- **Partial project results on the CLI.** Add `sattline project --partial` to load requested targets independently with `load_many`, report successful and failed targets in one versioned result, and return a findings exit code when any target fails. Inspection, graph and SARIF combinations are rejected rather than given partial semantics.

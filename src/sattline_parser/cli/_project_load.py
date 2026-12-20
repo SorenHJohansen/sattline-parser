@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from sattline_parser.project import (
@@ -12,6 +13,7 @@ from sattline_parser.project import (
     LoadValidation,
     SattLineProject,
     TargetDiscoveryError,
+    TargetLoadResult,
     code_ext_candidates,
     discover_targets,
     parse_search_path,
@@ -21,7 +23,7 @@ from ._errors import CliError
 from ._text import sanitize_text
 from .cmds._common import add_fail_on, bounded_positive_int
 
-__all__ = ["add_project_load_flags", "load_project"]
+__all__ = ["add_project_load_flags", "load_project", "load_project_many"]
 
 _MAX_DEFAULT_WORKERS = 8
 _MAX_WORKERS = 32
@@ -96,8 +98,7 @@ def add_project_load_flags(parser: argparse.ArgumentParser) -> None:
     add_fail_on(parser)
 
 
-def load_project(args: argparse.Namespace) -> SattLineProject:
-    """Load the project requested by parsed CLI arguments."""
+def _load_request(args: argparse.Namespace) -> tuple[Sequence[Path], LoadMode, tuple[str, ...]]:
     roots = _roots(args)
     for root in roots:
         try:
@@ -128,10 +129,31 @@ def load_project(args: argparse.Namespace) -> SattLineProject:
         if mode is LoadMode.OFFICIAL:
             message += "; use --mode draft to read .s sources"
         raise CliError(message)
+    return roots, mode, targets
+
+
+def load_project(args: argparse.Namespace) -> SattLineProject:
+    """Load the project requested by parsed CLI arguments."""
+    roots, mode, targets = _load_request(args)
     return SattLineProject.load(
         roots,
         mode=mode,
         targets=targets,
+        debug=_debug_sink if args.debug else None,
+        cache_dir=_cache_dir(args),
+        validate=LoadValidation(args.validate),
+        workers=args.workers,
+        strict=args.strict,
+    )
+
+
+def load_project_many(args: argparse.Namespace) -> dict[str, TargetLoadResult]:
+    """Load each requested target independently, retaining successful targets."""
+    roots, mode, targets = _load_request(args)
+    return SattLineProject.load_many(
+        roots,
+        mode,
+        targets,
         debug=_debug_sink if args.debug else None,
         cache_dir=_cache_dir(args),
         validate=LoadValidation(args.validate),
