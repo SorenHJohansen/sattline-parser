@@ -1461,10 +1461,12 @@ definition status, path specificity and source position. Each unit is saturated
 before the global limit is applied, and the unsaturated total is reported.
 
 `find_related` starts from a parsed node selected by unit and source position.
-It can compare normalized AST shape, the semantic fingerprint and resolved
-target identity. Each result reports the dimensions that matched. Shape and
-fingerprint representations are versioned separately from the existing
-semantic fingerprint API.
+It can compare normalized AST shape, the semantic fingerprint, resolved target
+identity and normalized module contracts. Contract matching removes subject
+identity and source positions while retaining the contract facets and their
+counts. Each result reports the dimensions that matched. Shape and fingerprint
+representations are versioned separately from the existing semantic
+fingerprint API.
 
 `ProjectSession.freshness()` compares the current source snapshots with those
 held when the session was built. It uses the same content digest as the AST

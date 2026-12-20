@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -18,8 +19,11 @@ from sattline_parser.ast import BasePicture, FrameModule, ModuleTypeDef, SingleM
 from sattline_parser.models._reflection import dataclass_field_value
 from sattline_parser.models.semantics import semantic_fingerprint
 from sattline_parser.names import fold_identifier
+from sattline_parser.serialization import to_jsonable
 from sattline_parser.source_io import decode_source_bytes
 
+from .contracts import ContractOptionError, ContractQueryError, module_contract
+from .index import ProjectIndex
 from .locate import LocatedEntity
 from .models import SattLineProgram
 from .project import SattLineProject
@@ -33,6 +37,7 @@ __all__ = [
     "RelatedResult",
     "SourceSpanAnchor",
     "find_related",
+    "normalize_contract",
     "normalize_shape",
 ]
 
@@ -42,6 +47,7 @@ SHAPE_VERSION = "ast-shape.v1"
 class RelatedDimension(StrEnum):
     SHAPE = "shape"
     FINGERPRINT = "fingerprint"
+    CONTRACT = "contract"
     TARGET = "target"
 
 
@@ -203,6 +209,133 @@ def _entity(record: _NodeRecord) -> LocatedEntity:
     )
 
 
+_CONTRACT_IDENTITY_FIELDS = frozenset(
+    {
+        "subject_name",
+        "unit",
+        "program",
+        "library",
+        "source",
+        "file",
+        "module_path",
+        "scope_path",
+        "instance_path",
+        "definition_key",
+        "moduletype_name",
+        "moduletype_owner",
+        "span",
+        "outcome",
+    }
+)
+
+
+def normalize_contract(contract: object) -> object:
+    """Strip subject identity from a contract and return its canonical value."""
+    payload = to_jsonable(contract)
+    if _is_object_mapping(payload):
+        filtered: dict[object, object] = {}
+        for key, value in payload.items():
+            if key not in _CONTRACT_IDENTITY_FIELDS:
+                filtered[key] = value
+        return ("contract.v1", filtered)
+    return ("contract.v1", payload)
+
+
+def _contract_digests(project: SattLineProject) -> dict[tuple[str, int], tuple[str, str]]:
+    digests: dict[tuple[str, int], tuple[str, str]] = {}
+    for definition in project.index.definitions:
+        if definition.kind.value not in {"moduletype", "program"} or definition.span is None:
+            continue
+        try:
+            contract = module_contract(
+                project,
+                unit=definition.program,
+                module_path=definition.module_path,
+                summary=True,
+            )
+        except (ContractOptionError, ContractQueryError):
+            continue
+        normalized = normalize_contract(contract)
+        text = json.dumps(normalized, ensure_ascii=True, sort_keys=True, default=repr)
+        digests[(definition.program, definition.span.start)] = (hashlib.sha256(text.encode()).hexdigest(), text)
+    return digests
+
+
+def _record_evidence(
+    record: _NodeRecord,
+    *,
+    request: RelatedRequest,
+    shapes: object,
+    shape_digest: str,
+    fingerprint: bytes,
+    fingerprint_digest: str,
+    target_key: str | None,
+    index: ProjectIndex,
+) -> list[RelatedEvidence]:
+    evidence: list[RelatedEvidence] = []
+    if RelatedDimension.SHAPE in request.dimensions and normalize_shape(record.node) == shapes:
+        evidence.append(RelatedEvidence(RelatedDimension.SHAPE, f"{SHAPE_VERSION}:{shape_digest}"))
+    if RelatedDimension.FINGERPRINT in request.dimensions and semantic_fingerprint(record.node) == fingerprint:
+        evidence.append(RelatedEvidence(RelatedDimension.FINGERPRINT, fingerprint_digest))
+    if RelatedDimension.TARGET in request.dimensions and target_key is not None:
+        for reference in index.references_for(record.program.name):
+            if reference.target_key == target_key and reference.span == record.span:
+                evidence.append(RelatedEvidence(RelatedDimension.TARGET, target_key))
+                break
+    return evidence
+
+
+def _anchor_contract(
+    project: SattLineProject,
+    contract_keys: Mapping[tuple[str, int], tuple[str, str]],
+    unit: str,
+    anchor_start: int,
+    clicked_offset: int,
+) -> tuple[str | None, tuple[str, int]]:
+    direct = contract_keys.get((unit, anchor_start))
+    if direct is not None:
+        return direct[0], (unit, anchor_start)
+    for definition in project.index.definitions:
+        if (
+            definition.program == unit
+            and definition.span is not None
+            and definition.span.start <= clicked_offset < definition.span.end
+        ):
+            contract = contract_keys.get((definition.program, definition.span.start))
+            if contract is not None:
+                return contract[0], (definition.program, definition.span.start)
+    return None, (unit, anchor_start)
+
+
+def _contract_matches(
+    project: SattLineProject,
+    contract_keys: Mapping[tuple[str, int], tuple[str, str]],
+    anchor_value: str | None,
+    own: tuple[str, int],
+) -> list[RelatedMatch]:
+    if anchor_value is None:
+        return []
+    matches: list[RelatedMatch] = []
+    for definition in project.index.definitions:
+        if definition.span is None or (definition.program, definition.span.start) == own:
+            continue
+        candidate = contract_keys.get((definition.program, definition.span.start))
+        if candidate is None or candidate[0] != anchor_value:
+            continue
+        entity = LocatedEntity(
+            id=f"definition:{definition.key}",
+            unit=definition.program,
+            kind="ModuleTypeDef" if definition.kind.value == "moduletype" else "Module",
+            name=definition.name,
+            module_path=definition.module_path,
+            span=definition.span,
+            is_definition=True,
+            target_key=definition.key,
+        )
+        matches.append(RelatedMatch(entity, (RelatedEvidence(RelatedDimension.CONTRACT, candidate[0]),)))
+    return matches
+
+
 def find_related(project: SattLineProject, request: RelatedRequest) -> RelatedResult:
     programs = project.programs()
     wanted = fold_identifier(request.anchor.unit)
@@ -221,6 +354,19 @@ def find_related(project: SattLineProject, request: RelatedRequest) -> RelatedRe
     fingerprint = semantic_fingerprint(anchor_record.node)
     fingerprint_digest = hashlib.sha256(fingerprint).hexdigest()
     anchored_at = anchor_record.span
+    clicked_offset = _offset_at(
+        text,
+        request.anchor.line,
+        request.anchor.column if request.anchor.column is not None else 1,
+    )
+    contract_keys = _contract_digests(project) if RelatedDimension.CONTRACT in request.dimensions else {}
+    contract_value, own_contract_key = _anchor_contract(
+        project,
+        contract_keys,
+        program.name,
+        anchored_at.start,
+        clicked_offset,
+    )
 
     index = project.index
     target_key = None
@@ -238,19 +384,21 @@ def find_related(project: SattLineProject, request: RelatedRequest) -> RelatedRe
             entity = _entity(record)
             if entity.id in seen:
                 continue
-            evidence: list[RelatedEvidence] = []
-            if RelatedDimension.SHAPE in request.dimensions and normalize_shape(record.node) == shapes:
-                evidence.append(RelatedEvidence(RelatedDimension.SHAPE, f"{SHAPE_VERSION}:{shape_digest}"))
-            if RelatedDimension.FINGERPRINT in request.dimensions and semantic_fingerprint(record.node) == fingerprint:
-                evidence.append(RelatedEvidence(RelatedDimension.FINGERPRINT, fingerprint_digest))
-            if RelatedDimension.TARGET in request.dimensions and target_key is not None:
-                for reference in index.references_for(unit):
-                    if reference.target_key == target_key and reference.span == record.span:
-                        evidence.append(RelatedEvidence(RelatedDimension.TARGET, target_key))
-                        break
+            evidence = _record_evidence(
+                record,
+                request=request,
+                shapes=shapes,
+                shape_digest=shape_digest,
+                fingerprint=fingerprint,
+                fingerprint_digest=fingerprint_digest,
+                target_key=target_key,
+                index=index,
+            )
             if evidence:
                 matches.append(RelatedMatch(entity, tuple(evidence)))
                 seen.add(entity.id)
+    if RelatedDimension.CONTRACT in request.dimensions:
+        matches.extend(_contract_matches(project, contract_keys, contract_value, own_contract_key))
     matches.sort(
         key=lambda match: (match.entity.unit, match.entity.span.start if match.entity.span else -1, match.entity.kind)
     )
