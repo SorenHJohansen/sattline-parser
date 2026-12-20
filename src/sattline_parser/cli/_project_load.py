@@ -5,18 +5,17 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections.abc import Sequence
 from pathlib import Path
 
 from sattline_parser.project import (
     LoadMode,
     LoadValidation,
     SattLineProject,
+    TargetDiscoveryError,
     code_ext_candidates,
-    ordered_lookup_bases,
+    discover_targets,
     parse_search_path,
 )
-from sattline_parser.project.discovery import is_unit_name
 
 from ._errors import CliError
 from ._text import sanitize_text
@@ -112,7 +111,13 @@ def load_project(args: argparse.Namespace) -> SattLineProject:
             raise CliError(f"cannot read {root}: not a directory")
     mode = LoadMode(args.mode)
     requested = _parse_targets(args.targets)
-    targets = requested if requested is not None else _discover_targets(roots, mode=mode, strict=args.strict)
+    if requested is not None:
+        targets = requested
+    else:
+        try:
+            targets = discover_targets(roots, mode=mode, strict=args.strict)
+        except TargetDiscoveryError as exc:
+            raise CliError(str(exc)) from exc
     if not targets:
         roots_text = " ".join(str(root) for root in roots)
         expected = ", ".join(code_ext_candidates(mode, strict=args.strict))
@@ -185,22 +190,3 @@ def _default_cache_dir() -> Path | None:
 
 def _default_workers() -> int:
     return max(1, min(_MAX_DEFAULT_WORKERS, os.cpu_count() or 1))
-
-
-def _discover_targets(roots: Sequence[Path], *, mode: LoadMode, strict: bool = True) -> tuple[str, ...]:
-    extensions = {extension.lower() for extension in code_ext_candidates(mode, strict=strict)}
-    names: set[str] = set()
-    for root in ordered_lookup_bases(roots):
-        names.update(
-            path.stem
-            for path in _root_entries(root)
-            if path.is_file() and path.suffix.lower() in extensions and is_unit_name(path.stem)
-        )
-    return tuple(sorted(names))
-
-
-def _root_entries(root: Path) -> list[Path]:
-    try:
-        return list(root.iterdir())
-    except OSError as exc:
-        raise CliError(f"cannot read {root}: {exc.strerror or exc}") from exc

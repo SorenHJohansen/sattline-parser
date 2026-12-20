@@ -11,7 +11,6 @@ import pytest
 from sattline_parser._json_types import JsonObject, JsonValue, load_json_object, require_json_list, require_json_object
 from sattline_parser.cli import _project_load as load_module
 from sattline_parser.cli import main
-from sattline_parser.cli._errors import CliError
 from sattline_parser.cli._exit import ExitCode
 from sattline_parser.cli.cmds import facts as facts_cmd
 from sattline_parser.project import FACT_FAMILIES
@@ -537,8 +536,8 @@ def test_facts_load_helper_branch_paths(
         return real_iterdir(self)
 
     monkeypatch.setattr(Path, "iterdir", failing_iterdir)
-    with pytest.raises(CliError, match="cannot read"):
-        load_module._root_entries(root)
+    assert main(["project", str(root), "--no-cache", "--workers", "1"]) == ExitCode.USAGE
+    assert "cannot read" in capsys.readouterr().err
     monkeypatch.undo()
 
 
