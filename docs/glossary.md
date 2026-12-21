@@ -110,7 +110,7 @@
 | Inspection binding | A regex-scanner candidate that is never authoritative and never resolves a code variable. |
 | Lookup cache | A JSON cache of `(kind, name, mode) -> (base, extension)` resolutions. |
 | AST cache | An HMAC-signed compact typed-codec cache of parsed `BasePicture` values. |
-| Hermetic load | A load with `cache_dir=None`: the project caches neither read nor write; the separate Lark grammar cache may still be written. |
+| Hermetic load | A load with no `cache_dir` and no injected cache handles: the project caches neither read nor write; the separate Lark grammar cache may still be written. |
 
 ## CLI
 

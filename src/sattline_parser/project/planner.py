@@ -42,6 +42,7 @@ from .errors import (
 )
 from .formats import ALL_DEPS_EXTENSIONS, CompanionIndex, code_ext_candidates, find_companion_beside
 from .identity import ArtifactIdentity
+from .load_stats import LoadStatsTracker
 from .models import LoadDiagnosticKind, LoadMode, SidecarState
 from .plan import Plan, ResolvedArtifact
 
@@ -134,6 +135,7 @@ class ProjectPlanner:
         artifact_resolver: ArtifactResolver | None = None,
         companions: CompanionIndex | None = None,
         strict: bool = True,
+        stats: LoadStatsTracker | None = None,
     ) -> None:
         self._lookup = lookup
         self._mode = mode
@@ -141,6 +143,7 @@ class ProjectPlanner:
         self._debug = debug
         self._diagnose = diagnose
         self._artifact_resolver = artifact_resolver or self.resolve_artifact
+        self._stats = LoadStatsTracker() if stats is None else stats
         #: The per-load companion directory index, shared with the assembler so
         #: the sidecar family probe and the two companion roles cost one scan per
         #: directory.
@@ -581,7 +584,8 @@ class ProjectPlanner:
         if deps_path is None:
             return DependencyDeclarations.empty()
         try:
-            return read_dependency_declarations(deps_path)
+            size = deps_path.stat().st_size
+            declarations = read_dependency_declarations(deps_path)
         except (OSError, UnicodeError) as exc:
             raise DependencyParseError(
                 program_name,
@@ -589,6 +593,10 @@ class ProjectPlanner:
                 dependency=dependency,
                 path=deps_path,
             ) from exc
+        self._stats.files_stat_ed += 1
+        self._stats.sidecar_reads += 1
+        self._stats.bytes_read += size
+        return declarations
 
 
 #: The artifact resolver the planner uses: the loader's own method by default.

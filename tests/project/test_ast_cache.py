@@ -8,7 +8,9 @@ import os
 import pickle
 import shutil
 import stat
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -47,6 +49,7 @@ from sattline_parser.project.ast_cache import (
     _write_entry,
     source_snapshot,
 )
+from sattline_parser.project.load_stats import LoadStatsTracker
 
 _AC_PATH = "sattline_parser.project.ast_cache"
 
@@ -1563,3 +1566,67 @@ def test_a_stale_entry_is_rejected_without_reading_its_body(tmp_path: Path, monk
 
     monkeypatch.setattr(PrivateDirectory, "read", _forbidden)
     assert cache.load(code_path, "draft") is None
+
+
+def test_a_read_only_handle_serializes_shared_reads_and_stat_binding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code_path = _write_code(tmp_path)
+    writer = FileASTCache(tmp_path / "cache")
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+    writer.save(code_path, "draft", ast, snapshot=snapshot)
+    writer.close()
+    reader = FileASTCache(tmp_path / "cache", read_only=True)
+    real_load_entry = FileASTCache._load_entry
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocking_load_entry(
+        self: FileASTCache, code_path: Path, mode: str, *, touch: bool = True
+    ) -> BasePicture | None:
+        entered.set()
+        assert release.wait(timeout=5)
+        return real_load_entry(self, code_path, mode, touch=touch)
+
+    try:
+        monkeypatch.setattr(FileASTCache, "_load_entry", blocking_load_entry)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            loading = pool.submit(reader.load_read_only, code_path, "draft")
+            assert entered.wait(timeout=5)
+            binding = pool.submit(reader.bind_stats, LoadStatsTracker())
+            with pytest.raises(TimeoutError):
+                binding.result(timeout=0.05)
+            release.set()
+            assert loading.result(timeout=5) is not None
+            binding.result(timeout=5)
+        assert reader.hits == 1
+        assert reader.misses == 0
+    finally:
+        release.set()
+        reader.close()
+
+
+def test_read_only_cache_counts_concurrent_reads(tmp_path: Path) -> None:
+    code_path = _write_code(tmp_path)
+    writer = FileASTCache(tmp_path / "cache")
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+    writer.save(code_path, "draft", ast, snapshot=snapshot)
+    writer.close()
+    reader = FileASTCache(tmp_path / "cache", read_only=True)
+    try:
+
+        def read_once(index: int) -> BasePicture | None:
+            del index
+            return reader.load_read_only(code_path, "draft")
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(read_once, range(32)))
+        assert all(result is not None for result in results)
+        assert reader.hits == 32
+        assert reader.misses == 0
+    finally:
+        reader.close()

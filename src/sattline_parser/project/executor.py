@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from logging import getLogger
 from pathlib import Path
 from typing import Protocol, cast
@@ -33,6 +33,7 @@ from sattline_parser.source_io import decode_source_bytes, parse_source_bytes, w
 
 from .ast_cache import FileASTCache, SourceSnapshot, source_snapshot
 from .errors import ArtifactLoadError, DependencyParseError, ProjectLoadError
+from .load_stats import LoadStats, LoadStatsTracker
 from .models import LoadMode
 from .parallel import pool_allowed
 from .plan import Plan
@@ -161,6 +162,9 @@ class ParseOutcome:
     #: A disabled parent or a worker whose cache became unusable reports no
     #: attempt, so the parent's counters reflect what happened.
     cache_attempted: bool = False
+    #: Work counters and measured times this outcome performed, so a parent
+    #: load can include worker reads, hashes, and AST decodes in its summary.
+    stats: LoadStats = field(default_factory=LoadStats)
 
 
 #: Longest source line a failure carries back to the parent. A pathological
@@ -327,10 +331,12 @@ def parse_code_file(
     code_text, mode, cache_text, log_failures, collect_debug, lookup_cache = task
     code_path = Path(code_text)
     messages: list[str] = []
+    stats = LoadStatsTracker()
     cache = _worker_cache(cache_text) if cache_text is not None else None
     cache_enabled = False
     cache_attempted = False
     if cache is not None:
+        cache.bind_stats(stats)
         cache_enabled = cache.enabled
         if cache_enabled and lookup_cache:
             cache_attempted = True
@@ -343,6 +349,7 @@ def parse_code_file(
                     cached=True,
                     debug=tuple(messages),
                     cache_attempted=True,
+                    stats=stats.snapshot(),
                 )
     try:
         raw_bytes = code_path.read_bytes()
@@ -352,7 +359,9 @@ def parse_code_file(
             failure_record=parse_failure_record(exc),
             debug=tuple(messages),
             cache_attempted=cache_attempted,
+            stats=stats.snapshot(),
         )
+    stats.bytes_read += len(raw_bytes)
     if collect_debug:
         _append_bounded_debug(messages, f"Parsing: {code_path}")
 
@@ -374,16 +383,22 @@ def parse_code_file(
             source_line=failure_source_line(raw_bytes, record.line),
             debug=tuple(messages),
             cache_attempted=cache_attempted,
+            stats=stats.snapshot(),
         )
     # A worker hashes only when its own read-only handle is usable. A body with
     # no snapshot is not stored by the parent, so an unavailable worker cache
     # costs no SHA-256 pass, and a failed parse above never reaches this point.
     source_revision = snapshot(code_path, raw_bytes) if cache_enabled else None
+    if cache_enabled:
+        stats.files_stat_ed += 1
+        if source_revision is not None:
+            stats.bytes_hashed += len(raw_bytes)
     return ParseOutcome(
         ast=picture,
         snapshot=source_revision,
         debug=tuple(messages),
         cache_attempted=cache_attempted,
+        stats=stats.snapshot(),
     )
 
 
@@ -439,6 +454,7 @@ class ParseExecutor:
         secure_cache_dir: Path | None,
         pool_factory: Callable[[int], ProcessPoolExecutor],
         nested: bool = False,
+        stats: LoadStatsTracker | None = None,
     ) -> None:
         self._mode = mode
         self._workers = max(1, workers)
@@ -447,6 +463,7 @@ class ParseExecutor:
         self._ast_cache = ast_cache
         self._secure_cache_dir = secure_cache_dir
         self._pool_factory = pool_factory
+        self._stats = LoadStatsTracker() if stats is None else stats
         #: Whether this load was constructed inside another load's resolve. A
         #: nested load parses in place: a second pool would multiply processes.
         self._nested = nested
@@ -609,8 +626,10 @@ class ParseExecutor:
         cached = cache.load_read_only(code_path, self._mode.value)
         if cached is None:
             self.ast_misses += 1
+            self._stats.ast_misses += 1
             return None
         self.ast_hits += 1
+        self._stats.ast_hits += 1
         message = f"Using cached AST for: {code_path}"
         debug = (message,) if self._debug is not None else ()
         return ParseOutcome(ast=cached, cached=True, debug=debug)
@@ -619,6 +638,7 @@ class ParseExecutor:
         """Replay debug messages, record one outcome, and optionally store it."""
         for message in outcome.debug:
             self._dbg(message)
+        self._stats.add_stats(outcome.stats)
         self.outcomes[plan.key] = outcome
         if save:
             self._save_cached(plan, outcome)
@@ -695,9 +715,11 @@ class ParseExecutor:
             cached = cache.load(code_path, self._mode.value)
             if cached is not None:
                 self.ast_hits += 1
+                self._stats.ast_hits += 1
                 self._dbg(f"Using cached AST for: {code_path}")
                 return cached
             self.ast_misses += 1
+            self._stats.ast_misses += 1
         # Read the source once. A snapshot is only taken when a successful parse
         # can be stored: an uncached load, or a source that fails to parse, must
         # not pay for a SHA-256 pass over every body.
@@ -712,6 +734,7 @@ class ParseExecutor:
                 dependency=dependency,
                 path=code_path,
             ) from exc
+        self._stats.bytes_read += len(raw_bytes)
         self._dbg(f"Parsing: {code_path}")
         try:
             basepicture = parse_source_bytes(
@@ -740,7 +763,9 @@ class ParseExecutor:
             # Hash the exact bytes that were parsed, after the parse succeeded:
             # the entry then describes that revision, and save() refuses to
             # write when the file changed while it was being parsed.
+            self._stats.files_stat_ed += 1
             snapshot = source_snapshot(code_path, raw_bytes)
+            self._stats.bytes_hashed += len(raw_bytes)
             try:
                 cache.save_frozen(code_path, self._mode.value, basepicture, snapshot=snapshot)
             except OSError as exc:

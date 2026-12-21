@@ -72,6 +72,7 @@ from .errors import (
 from .facts import FACT_FAMILIES, FactFamily, FactQueryError, FactQueryResult, FactRow, query_facts
 from .formats import (
     ArtifactKind,
+    CompanionIndex,
     body_mode,
     candidate_extensions,
     code_ext,
@@ -150,6 +151,8 @@ from .introspection import (
     SymbolKind,
     UnresolvedReason,
 )
+from .load_session import ProjectLoadSession
+from .load_stats import LoadStats
 from .loader import (
     LoadedShallowTarget,
     LoadedTarget,
@@ -385,6 +388,7 @@ __all__ = [
     "CacheInfo",
     "CallArgumentFact",
     "CallKind",
+    "CompanionIndex",
     "ContractAccessStatus",
     "ContractBinding",
     "ContractCall",
@@ -534,6 +538,7 @@ __all__ = [
     "LoadDiagnostic",
     "LoadDiagnosticKind",
     "LoadMode",
+    "LoadStats",
     "LoadValidation",
     "LoadedShallowTarget",
     "LoadedTarget",
@@ -559,6 +564,7 @@ __all__ = [
     "ProgramFormat",
     "ProjectIndex",
     "ProjectLoadError",
+    "ProjectLoadSession",
     "ProjectLoader",
     "ProjectLookup",
     "ProjectQueryError",

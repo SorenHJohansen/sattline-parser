@@ -28,9 +28,13 @@ from .formats import (
     deps_extensions_for_code,
 )
 from .identity import ArtifactIdentity, UnitIdentity
+from .load_stats import LoadStatsTracker
 from .lookup_cache import FileLookupCache
 from .models import LoadMode
 from .unit_names import is_unit_name as _is_unit_name
+
+#: Tracker used by standalone discovery calls outside a measured project load.
+_DISCARD_STATS = LoadStatsTracker()
 
 
 def _resolved(path: Path | None) -> Path | None:
@@ -117,8 +121,14 @@ def _is_regular_file(path: Path, *, base: Path | None = None) -> bool:
     return base is None or _is_relative_to(path, base)
 
 
-def _regular_or_root_error(path: Path, *, base: Path) -> bool:
+def _regular_or_root_error(
+    path: Path,
+    *,
+    base: Path,
+    stats: LoadStatsTracker = _DISCARD_STATS,
+) -> bool:
     """Check *path* and report an unreadable base as a load error."""
+    stats.files_stat_ed += 1
     try:
         return _is_regular_file(path, base=base)
     except OSError as exc:
@@ -208,11 +218,26 @@ class SourceIndex:
 
     INDEXED_EXTENSIONS = ALL_CODE_EXTENSIONS | ALL_DEPS_EXTENSIONS
 
-    def __init__(self, roots: Sequence[Path]) -> None:
+    def __init__(self, roots: Sequence[Path], *, stats: LoadStatsTracker | None = None) -> None:
         self._roots = tuple(Path(root) for root in roots)
         self._indexes: dict[Path, dict[str, dict[str, Path]]] = {}
         self._collisions: dict[Path, dict[tuple[str, str], NameCollision]] = {}
         self._unusable: dict[Path, tuple[Path, ...]] = {}
+        self._stats = LoadStatsTracker() if stats is None else stats
+
+    def bind_stats(self, stats: LoadStatsTracker) -> None:
+        """Route this index's discovery work to *stats* for the next load."""
+        self._stats = stats
+
+    def invalidate(self) -> None:
+        """Forget every cached directory listing so the next lookup rescans.
+
+        The index lives for one session; callers invalidate it after a
+        workspace edit that must be visible to the next load in the session.
+        """
+        self._indexes.clear()
+        self._collisions.clear()
+        self._unusable.clear()
 
     @property
     def roots(self) -> tuple[Path, ...]:
@@ -234,8 +259,12 @@ class SourceIndex:
         try:
             status = base.stat()
             present = stat.S_ISDIR(status.st_mode)
-            # Sorted so the collision winner does not depend on directory order.
-            entries = sorted(base.iterdir(), key=lambda entry: entry.name) if present else []
+            if present:
+                self._stats.root_listings += 1
+                # Sorted so the collision winner does not depend on directory order.
+                entries = sorted(base.iterdir(), key=lambda entry: entry.name)
+            else:
+                entries = []
         except OSError as exc:
             if _stat_is_absent(exc):
                 entries = []
@@ -248,6 +277,7 @@ class SourceIndex:
                     f"cannot read {base}: {exc.strerror or exc}",
                 ) from exc
         for entry in entries:
+            self._stats.files_stat_ed += 1
             try:
                 regular = _is_regular_file(entry, base=base)
             except OSError as exc:
@@ -287,14 +317,14 @@ class SourceIndex:
         for ext in extensions:
             path = entries.get(ext)
             if path is not None:
-                if _regular_or_root_error(path, base=base):
+                if _regular_or_root_error(path, base=base, stats=self._stats):
                     return path
                 continue
             # A higher-priority extension that appeared after the directory
             # snapshot must beat a lower-priority indexed candidate, so a warm
             # index and a cold lookup agree.
             candidate = base / f"{name}{ext}"
-            if _regular_or_root_error(candidate, base=base):
+            if _regular_or_root_error(candidate, base=base, stats=self._stats):
                 entries[ext] = candidate
                 return candidate
         return None
@@ -428,6 +458,7 @@ class ProjectLookup:
         cache: FileLookupCache | None = None,
         debug: Callable[[str], None] | None = None,
         strict: bool = True,
+        stats: LoadStatsTracker | None = None,
     ) -> None:
         #: The effective roots. A later root with a name an earlier root already
         #: holds is shadowed and never searched.
@@ -439,9 +470,44 @@ class ProjectLookup:
         #: Whether source selection rejects the other artifact family. Fallback
         #: policy is separate from the selected mode.
         self._strict = strict
-        self._index = index if index is not None else SourceIndex(self._roots)
+        self._stats = LoadStatsTracker() if stats is None else stats
+        self._index = index if index is not None else SourceIndex(self._roots, stats=self._stats)
+        self._index.bind_stats(self._stats)
         self._cache = cache
         self._debug = debug
+
+    @property
+    def roots(self) -> tuple[Path, ...]:
+        """The effective roots in lookup order."""
+        return self._roots
+
+    @property
+    def mode(self) -> LoadMode:
+        """The requested artifact mode."""
+        return self._mode
+
+    @property
+    def cache(self) -> FileLookupCache | None:
+        """The lookup cache handle attached to this lookup, when any."""
+        return self._cache
+
+    def set_cache(self, cache: FileLookupCache | None) -> None:
+        """Attach *cache* to this lookup for subsequent resolutions."""
+        self._cache = cache
+
+    @property
+    def strict(self) -> bool:
+        """Whether source selection rejects the other artifact family."""
+        return self._strict
+
+    def bind_stats(self, stats: LoadStatsTracker) -> None:
+        """Route this lookup's next load activity to *stats*."""
+        self._stats = stats
+        self._index.bind_stats(stats)
+
+    def invalidate(self) -> None:
+        """Forget cached root directory listings after a workspace edit."""
+        self._index.invalidate()
 
     def _dbg(self, message: str) -> None:
         if self._debug is not None:
@@ -458,7 +524,7 @@ class ProjectLookup:
             self._dbg(f"Refusing {kind} name {name!r}: a unit name may not carry a path")
             return None
         indexed = self._index.find_in_index(base=base, name=name, extensions=extensions)
-        if indexed is not None and _regular_or_root_error(indexed, base=base):
+        if indexed is not None and _regular_or_root_error(indexed, base=base, stats=self._stats):
             self._dbg(f"Using ordered lookup file: {indexed}")
             self._remember(kind, name, base, indexed.suffix.lower())
             return indexed
@@ -467,7 +533,7 @@ class ProjectLookup:
             # Only a regular file that resolves inside the base is an artifact:
             # a directory, a FIFO, or a symlink escaping the root must not
             # shadow a real body in a later root.
-            if _regular_or_root_error(candidate, base=base):
+            if _regular_or_root_error(candidate, base=base, stats=self._stats):
                 self._dbg(f"Using ordered lookup file: {candidate}")
                 self._remember(kind, name, base, ext)
                 self._index.add(base=base, name=name, path=candidate)
@@ -538,7 +604,7 @@ class ProjectLookup:
         # fall through to a coarser extension. A stale index only costs a full
         # ordered scan: the caller forgets the entry and rescans.
         found = self._index.find_in_index(base=base, name=name, extensions=extensions)
-        if found is not None and _regular_or_root_error(found, base=base):
+        if found is not None and _regular_or_root_error(found, base=base, stats=self._stats):
             self._dbg(f"Using cached {kind} file: {found}")
             self._remember(kind, name, base, found.suffix.lower())
             return found, base
@@ -548,9 +614,11 @@ class ProjectLookup:
     def _remember(self, kind: str, name: str, base: Path, ext: str) -> None:
         if self._cache is not None:
             self._cache.set(kind, name, self._cache_mode, base, ext)
+            self._stats.lookup_remembered += 1
 
     def _find_with_base(self, name: str, kind: ArtifactKind) -> tuple[Path, Path] | None:
         """Resolve ``name`` and return ``(path, resolving_base)``, or ``None``."""
+        self._stats.lookup_queries += 1
         if kind in self._BODY_ANCHORED_KINDS:
             raise ValueError(
                 f"{kind.value} companions are resolved beside the body that owns them, "
@@ -602,6 +670,7 @@ class ProjectLookup:
         the other family is never paired. A name that carries a path separator
         or a parent reference is refused rather than resolved beside the body.
         """
+        self._stats.lookup_queries += 1
         if not is_unit_name(name):
             self._dbg(f"Refusing deps name {name!r}: a unit name may not carry a path")
             return None

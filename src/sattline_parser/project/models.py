@@ -71,10 +71,11 @@ class LoadValidation(StrEnum):
 class CacheDisabledReason(StrEnum):
     """Why a project cache is not usable for this load.
 
-    ``NOT_CONFIGURED`` means the caller passed no ``cache_dir``.
-    ``PRIVACY`` means the supplied directory could not be proven private to
-    this user. ``UNAVAILABLE`` means it could not be created or opened, or a
-    cache handle was disabled after construction.
+    ``NOT_CONFIGURED`` means neither a ``cache_dir`` nor an injected cache
+    handle was supplied. ``PRIVACY`` means the supplied directory could not be
+    proven private to this user. ``UNAVAILABLE`` means the directory could not
+    be created or opened, a cache handle was disabled after construction, or
+    injected handles do not provide both enabled caches.
     """
 
     NOT_CONFIGURED = "not-configured"

@@ -18,7 +18,7 @@ from sattline_parser.models.ast_model import BasePicture
 from sattline_parser.project import FileASTCache, LoadMode
 from sattline_parser.project import executor as executor_module
 from sattline_parser.project import parallel as parallel_module
-from sattline_parser.project.ast_cache import source_snapshot
+from sattline_parser.project.ast_cache import SourceSnapshot, source_snapshot
 from sattline_parser.project.executor import (
     MAX_FAILURE_MESSAGE,
     MAX_FAILURE_TOKEN_VALUE,
@@ -142,6 +142,28 @@ def test_worker_outcomes_report_cache_attempts(tmp_path: Path) -> None:
     warm = parse_code_file(task)
     assert warm.cache_attempted
     assert warm.cached
+
+
+def test_worker_outcome_without_a_snapshot_reports_no_hash(tmp_path: Path) -> None:
+    code = tmp_path / "Main.s"
+    code.write_text(_CODE, encoding="utf-8")
+    cache_root = tmp_path / "cache"
+    assert FileASTCache(cache_root).enabled
+
+    def missing_snapshot(path: Path, raw_bytes: bytes | None = None) -> SourceSnapshot | None:
+        del path, raw_bytes
+        return None
+
+    outcome = parse_code_file(
+        (str(code), LoadMode.DRAFT.value, str(cache_root), False, False, True),
+        snapshot=missing_snapshot,
+    )
+
+    assert outcome.ast is not None
+    assert outcome.snapshot is None
+    assert outcome.stats.bytes_read == len(_CODE.encode("utf-8"))
+    assert outcome.stats.files_stat_ed >= 1
+    assert outcome.stats.bytes_hashed == 0
 
 
 _Task = tuple[str, str, str | None, bool, bool]

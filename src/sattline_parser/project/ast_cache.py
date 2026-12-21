@@ -57,6 +57,7 @@ import os
 import secrets
 import stat
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from functools import lru_cache
@@ -75,6 +76,7 @@ from sattline_parser.models.freeze import copy_frozen_ast
 from ._atomic import TEMP_SUFFIX, PrivateDirectory
 from ._atomic import temp_file_is_abandoned as _temp_file_is_abandoned
 from .ast_codec import decode_payload, encode_payload
+from .load_stats import LoadStatsTracker
 
 FILE_AST_CACHE_VERSION = 18
 
@@ -116,6 +118,9 @@ _FOREIGN_IDENTITY_MAX_AGE_SECONDS = 3600.0
 #: Read once at import so the identity is stable even if the module attribute is
 #: monkeypatched later.
 _REGEX_VERSION = regex.__version__
+
+#: Discard tracker for standalone cache calls outside a measured project load.
+_DISCARD_STATS = LoadStatsTracker()
 
 
 @lru_cache(maxsize=1)
@@ -197,7 +202,14 @@ def _as_data_dict(value: object) -> dict[object, object] | None:
     return value if _is_object_dict(value) else None
 
 
-def _matches_source_identity(path: Path, *, mtime_ns: object, size: object, digest: object) -> bool:
+def _matches_source_identity(
+    path: Path,
+    *,
+    mtime_ns: object,
+    size: object,
+    digest: object,
+    stats: LoadStatsTracker | None = None,
+) -> bool:
     """Whether *path* is still the revision the entry describes.
 
     ``(mtime_ns, size)`` is the cheap filter; a match is confirmed by hashing
@@ -206,6 +218,8 @@ def _matches_source_identity(path: Path, *, mtime_ns: object, size: object, dige
     """
     if not isinstance(mtime_ns, int) or not isinstance(size, int) or not isinstance(digest, str):
         return False
+    tracker = _DISCARD_STATS if stats is None else stats
+    tracker.files_stat_ed += 1
     stat_result = _safe_stat(path)
     if stat_result is None or stat_result.st_mtime_ns != mtime_ns or stat_result.st_size != size:
         return False
@@ -213,6 +227,8 @@ def _matches_source_identity(path: Path, *, mtime_ns: object, size: object, dige
         raw_bytes = path.read_bytes()
     except OSError:
         return False
+    tracker.bytes_read += len(raw_bytes)
+    tracker.bytes_hashed += len(raw_bytes)
     return hmac.compare_digest(hashlib.sha256(raw_bytes).hexdigest(), digest)
 
 
@@ -555,9 +571,11 @@ class FileASTCache:
     """Per-file AST cache keyed by code path and source mode.
 
     The backing store lives under ``<cache_dir>/file_ast`` so it never collides
-    with the file-lookup cache. A ``read_only`` handle is for a worker process:
-    it reads entries and never prunes, rewrites the identity marker, touches an
-    entry, or writes one.
+    with the file-lookup cache. A ``read_only`` handle is for a worker process
+    or thread: it reads entries and never prunes, rewrites the identity marker,
+    touches an entry, or writes one. Public operations, hit and miss counters,
+    cached-key state, and bound stat tracker updates are serialized by one
+    handle lock, so a read-only handle may be shared for concurrent reads.
     """
 
     def __init__(
@@ -567,6 +585,7 @@ class FileASTCache:
         max_entries: int = MAX_AST_CACHE_ENTRIES,
         read_only: bool = False,
     ) -> None:
+        self._lock = threading.RLock()
         self.cache_dir = cache_dir / _KEY_DIR_NAME
         self._enabled = False
         self._read_only = read_only
@@ -576,6 +595,7 @@ class FileASTCache:
         self._misses = 0
         self._fingerprint = ""
         self._identity = ""
+        self._stats = LoadStatsTracker()
         self._writes_since_cap = 0
         self._root: PrivateDirectory | None = None
         self._directory: PrivateDirectory | None = None
@@ -625,7 +645,8 @@ class FileASTCache:
     @property
     def enabled(self) -> bool:
         """Whether the cache could establish a private, user-owned directory."""
-        return self._enabled
+        with self._lock:
+            return self._enabled
 
     def revalidate(self) -> bool:
         """Whether the held directory still matches the identity it opened.
@@ -635,7 +656,8 @@ class FileASTCache:
         as a worker process) use this to drop and recreate a handle after a
         transient directory change.
         """
-        return self._ready_directory() is not None
+        with self._lock:
+            return self._ready_directory() is not None
 
     @property
     def read_only(self) -> bool:
@@ -645,12 +667,19 @@ class FileASTCache:
     @property
     def hits(self) -> int:
         """Cache reads that returned an AST so far."""
-        return self._hits
+        with self._lock:
+            return self._hits
 
     @property
     def misses(self) -> int:
         """Cache reads that found no usable entry so far."""
-        return self._misses
+        with self._lock:
+            return self._misses
+
+    def bind_stats(self, stats: LoadStatsTracker) -> None:
+        """Attach the load tracker that receives this handle's measured work."""
+        with self._lock:
+            self._stats = stats
 
     def _identity_text(self) -> str:
         """The full cache identity, recorded in the marker and digested below."""
@@ -661,17 +690,19 @@ class FileASTCache:
 
     def close(self) -> None:
         """Release this handle's descriptors; further operations are refused."""
-        self._disable()
+        with self._lock:
+            self._disable()
 
     def _disable(self) -> None:
         """Refuse this handle for the rest of the process and release its descriptors."""
-        self._enabled = False
-        self._cached_key = None
-        self._cached_key_signature = None
-        if self._directory is not None:
-            self._directory.close()
-        if self._root is not None:
-            self._root.close()
+        with self._lock:
+            self._enabled = False
+            self._cached_key = None
+            self._cached_key_signature = None
+            if self._directory is not None:
+                self._directory.close()
+            if self._root is not None:
+                self._root.close()
 
     def _directory_key(self, directory: PrivateDirectory, *, create: bool = False) -> bytes | None:
         """The HMAC key for *directory*, cached per handle while its file is unchanged."""
@@ -834,14 +865,15 @@ class FileASTCache:
         return self.cache_dir / self._entry_name(code_path, mode)
 
     def _load_counted(self, code_path: Path, mode: str, *, touch: bool) -> BasePicture | None:
-        if not self._enabled:
-            return None
-        ast = self._load_entry(code_path, mode, touch=touch)
-        if ast is None:
-            self._misses += 1
-        else:
-            self._hits += 1
-        return ast
+        with self._lock:
+            if not self._enabled:
+                return None
+            ast = self._load_entry(code_path, mode, touch=touch)
+            if ast is None:
+                self._misses += 1
+            else:
+                self._hits += 1
+            return ast
 
     def load(self, code_path: Path, mode: str) -> BasePicture | None:
         """Return the cached AST for ``code_path``/``mode``, or ``None``.
@@ -882,6 +914,7 @@ class FileASTCache:
             mtime_ns=meta.get("mtime_ns"),
             size=meta.get("size"),
             digest=meta.get("sha256"),
+            stats=self._stats,
         )
 
     def _load_entry(self, code_path: Path, mode: str, *, touch: bool = True) -> BasePicture | None:
@@ -918,9 +951,11 @@ class FileASTCache:
         if entry is None or entry.header != header_bytes:
             return None
         try:
+            started = time.perf_counter()
             ast = decode_payload(entry.payload, expected_version=FILE_AST_CACHE_VERSION, validate=False)
         except Exception:  # noqa: BLE001 - a bad cache entry is a miss, never a load failure
             return None
+        self._stats.decode_seconds += time.perf_counter() - started
         if not isinstance(ast, BasePicture):
             return None
         if touch and not self._read_only:
@@ -939,10 +974,13 @@ class FileASTCache:
         snapshot: SourceSnapshot | None = None,
     ) -> None:
         """Store a frozen copy of *ast*, so a warm load skips freezing it again."""
-        frozen = copy_frozen_ast(ast)
-        if not isinstance(frozen, BasePicture):
-            raise TypeError("AST cache root must be a BasePicture")
-        self.save(code_path, mode, frozen, snapshot=snapshot)
+        with self._lock:
+            started = time.perf_counter()
+            frozen = copy_frozen_ast(ast)
+            self._stats.freeze_seconds += time.perf_counter() - started
+            if not isinstance(frozen, BasePicture):
+                raise TypeError("AST cache root must be a BasePicture")
+            self.save(code_path, mode, frozen, snapshot=snapshot)
 
     def save(
         self,
@@ -953,7 +991,8 @@ class FileASTCache:
         snapshot: SourceSnapshot | None = None,
     ) -> None:
         """Store *ast* for ``code_path``/``mode`` unchanged for cache round trips."""
-        self._save_ast(code_path, mode, ast, snapshot=snapshot)
+        with self._lock:
+            self._save_ast(code_path, mode, ast, snapshot=snapshot)
 
     def _save_ast(
         self,
@@ -978,6 +1017,7 @@ class FileASTCache:
         directory = self._ready_directory()
         if directory is None:
             return
+        self._stats.files_stat_ed += 1
         current = _safe_stat(code_path)
         if current is None or current.st_size != snapshot.size:
             return
@@ -1025,32 +1065,34 @@ class FileASTCache:
         """
         if self._read_only:
             return 0
-        directory = self._ready_directory()
-        if directory is None:
-            return 0
-        removed = self._prune_temporary_files()
-        prefix = f"{self._identity}-"
-        cutoff = time.time() - _FOREIGN_IDENTITY_MAX_AGE_SECONDS
-        for name in directory.names():
-            if not name.endswith(".pickle") or name.startswith(prefix):
-                continue
-            info = directory.stat(name)
-            if info is None or not stat.S_ISREG(info.st_mode) or info.st_mtime > cutoff:
-                continue
-            if directory.unlink(name):
-                removed += 1
-        removed += self._prune_vanished_sources()
-        removed += self._enforce_entry_cap()
-        # An unwritable marker only means the next startup prunes again.
-        with contextlib.suppress(OSError):
-            directory.write_atomic(_IDENTITY_MARKER_NAME, self._identity_text().encode("ascii"))
-        return removed
+        with self._lock:
+            directory = self._ready_directory()
+            if directory is None:
+                return 0
+            removed = self._prune_temporary_files()
+            prefix = f"{self._identity}-"
+            cutoff = time.time() - _FOREIGN_IDENTITY_MAX_AGE_SECONDS
+            for name in directory.names():
+                if not name.endswith(".pickle") or name.startswith(prefix):
+                    continue
+                info = directory.stat(name)
+                if info is None or not stat.S_ISREG(info.st_mode) or info.st_mtime > cutoff:
+                    continue
+                if directory.unlink(name):
+                    removed += 1
+            removed += self._prune_vanished_sources()
+            removed += self._enforce_entry_cap()
+            # An unwritable marker only means the next startup prunes again.
+            with contextlib.suppress(OSError):
+                directory.write_atomic(_IDENTITY_MARKER_NAME, self._identity_text().encode("ascii"))
+            return removed
 
     def drain_startup_pruned_entries(self) -> int:
         """Return (and reset) the count of entries pruned at construction time."""
-        removed = self._startup_pruned_entries
-        self._startup_pruned_entries = 0
-        return removed
+        with self._lock:
+            removed = self._startup_pruned_entries
+            self._startup_pruned_entries = 0
+            return removed
 
 
 __all__ = ["FILE_AST_CACHE_VERSION", "MAX_AST_CACHE_ENTRIES", "FileASTCache", "SourceSnapshot", "source_snapshot"]

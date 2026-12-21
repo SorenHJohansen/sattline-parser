@@ -27,6 +27,7 @@ from sattline_parser.outcomes import OutcomeKind, OutcomeReason, ResolutionOutco
 
 from .dependencies import DependencyEntry
 from .identity import UnitIdentity
+from .load_stats import LoadStats
 from .models import CacheInfo, LoadDiagnostic, SattLineProgram
 from .ownership import program_ownership
 
@@ -147,6 +148,11 @@ class ShallowLoadResult:
     def cache_info(self) -> CacheInfo:
         """Cache configuration and counters for the resolved subset."""
         return self.project.cache_info
+
+    @property
+    def load_stats(self) -> LoadStats:
+        """Load counters and measured phase times for the resolved subset."""
+        return self.project.load_stats
 
     def get(self, name: str) -> SattLineProgram:
         """Return one loaded unit from the resolved subset."""

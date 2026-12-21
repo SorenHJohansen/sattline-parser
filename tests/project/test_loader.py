@@ -38,6 +38,7 @@ from sattline_parser.project import (
     read_dependency_names,
 )
 from sattline_parser.project import executor as executor_module
+from sattline_parser.project import load_session as project_load_session
 from sattline_parser.project import loader as project_loader
 from sattline_parser.project import parallel as project_loader_parallel
 from sattline_parser.project import plan as plan_module
@@ -1833,7 +1834,7 @@ def test_a_disabled_ast_cache_never_hashes_the_source(tmp_path: Path, monkeypatc
     def disabled(_cache_dir: Path) -> FileASTCache:
         return cache
 
-    monkeypatch.setattr(project_loader, "FileASTCache", disabled)
+    monkeypatch.setattr(project_load_session, "FileASTCache", disabled)
     monkeypatch.setattr(executor_module, "source_snapshot", _refuse_snapshot)
 
     project = _load(tmp_path, cache_dir=cache_dir)

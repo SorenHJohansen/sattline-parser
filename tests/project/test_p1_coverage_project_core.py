@@ -27,7 +27,7 @@ from sattline_parser.project import (
 from sattline_parser.project import discovery as discovery_module
 from sattline_parser.project import distribution as distribution_module
 from sattline_parser.project import formats as formats_module
-from sattline_parser.project import loader as loader_module
+from sattline_parser.project import load_session as loader_module
 from sattline_parser.project.assembler import ProjectAssembler
 from sattline_parser.project.discovery import _is_regular_file, _regular_or_root_error
 from sattline_parser.project.errors import PlanFailureError, clone_load_error

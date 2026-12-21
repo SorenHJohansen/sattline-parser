@@ -16,7 +16,7 @@ from sattline_parser.project import (
     SattLineProject,
 )
 from sattline_parser.project import ast_cache as ast_cache_module
-from sattline_parser.project import loader as loader_module
+from sattline_parser.project import load_session as loader_module
 from sattline_parser.project.ast_cache import source_snapshot
 
 from ._support import write_file

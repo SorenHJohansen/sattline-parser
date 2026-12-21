@@ -352,6 +352,45 @@ definite missing fields. The same distinction reaches the standalone
 `validate_basepicture` and `validate_moduletype_definitions` entry points
 through their `partial_unit_keys` parameter.
 
+### Shared load session and injectable handles
+
+`SattLineProject.load`, `SattLineProject.load_many`,
+`SattLineProject.load_shallow`, and `ProjectLoader` accept `session=` for a
+`ProjectLoadSession`. A session holds one ordered `ProjectLookup` with its
+`SourceIndex`, one `CompanionIndex`, and optional lookup and AST cache handles,
+so several target loads in one run share directory listings, ordered
+resolutions, companion scans, and open cache handles. The entry points also
+accept direct `lookup=`, `companions=`, `lookup_cache=`, and `ast_cache=`
+arguments. `cache_dir` cannot be combined with injected cache handles, and a
+supplied lookup must match the session roots, mode, and strictness. A `session=`
+cannot be combined with direct handles or `cache_dir`.
+
+A session's `close()` is idempotent: it flushes the lookup cache and closes cache
+handles the session created from `cache_dir=`. Injected cache handles are
+borrowed and stay open for their owner, although `close()` and the end of a
+loader still flush lookup cache mutations. Flush or close failures in
+session cleanup are suppressed because caches are optimizations, and every
+cleanup step is attempted even when one fails; the end of a loader likewise
+never turns a cache flush failure into a load failure. `flush()` writes pending
+lookup cache mutations. A closed session rejects further loads, flushes,
+invalidations, and context-manager entry with `RuntimeError`. Cache handle
+construction failures and privacy refusals disable that handle fail closed, as
+`CacheInfo` reports. `session.invalidate()` clears the cached root index and
+companion directory index so a workspace edit between loads on the same session
+is visible; a new session reopens the persisted cache entries.
+`session.lookup` is available for dependency path queries between loads.
+
+The thread-safety contract is explicit: one session and one `ProjectLoader` are
+single-threaded. Callers must serialize use of one session, and mutable session
+lookup, companion index, and per-load stat bindings take no locks. A read-only
+`FileASTCache` handle (`read_only=True`) may be shared with background threads
+or workers for reads: it never writes, prunes, or touches entries, and the
+handle lock serializes its reads, cached-key state, hit and miss counters, and
+bound stat tracker updates. A read-write `FileASTCache` handle, a
+`FileLookupCache` handle, and all session loads stay on the owning call path.
+Cross-process cache correctness comes from atomic writes, signed entries, and
+source validation, not from process-local locks.
+
 ## Dependencies and direct visibility
 
 A dependency sidecar is parsed into a `DependencyDeclarations` model on
@@ -655,6 +694,7 @@ classDiagram
         load(roots, mode, targets)
         load_many(roots, mode, targets)
         load_shallow(roots, mode, target)
+        load_stats
         get(name)
         programs()
         diagnostics()
@@ -700,6 +740,33 @@ classDiagram
         ast_misses: int
         lookup_hits: int
         lookup_misses: int
+    }
+    class LoadStats {
+        root_listings: int
+        files_stat_ed: int
+        sidecar_reads: int
+        bytes_read: int
+        bytes_hashed: int
+        ast_hits: int
+        ast_misses: int
+        lookup_hits: int
+        lookup_misses: int
+        lookup_queries: int
+        lookup_remembered: int
+        phase timings
+    }
+    class ProjectLoadSession {
+        roots
+        mode
+        strict
+        lookup
+        companions
+        lookup_cache
+        ast_cache
+        closed
+        flush()
+        close()
+        invalidate()
     }
     class DistributionData {
         version: str
@@ -884,6 +951,8 @@ classDiagram
     SattLineProject --> DependencyGraph
     SattLineProject --> ProjectIndex
     SattLineProject --> CacheInfo
+    SattLineProject --> LoadStats
+    SattLineProject --> ProjectLoadSession
     ProjectIndex --> ResolvedDefinition
     ProjectIndex --> ResolvedReference
     ProjectIndex --> ResolvedCall
@@ -1518,15 +1587,25 @@ presentation into the project layer.
 
 ## Caches
 
-Both project caches are opt-in through `cache_dir=`. When it is `None`, the
-project layer reads and writes neither project cache and shares no project cache
-state; the separate compiled Lark grammar cache is described below. A supplied
-`cache_dir` must be a directory this user owns privately: the level itself and
-every directory above it, so no other user can rename the tree and replace it.
-A root-owned sticky directory such as the system temporary directory is an
-acceptable ancestor, because another user cannot rename an entry they do not
-own there. Never point `cache_dir` at a shared location; a location that cannot
-be proven private disables both caches instead of being tightened or followed.
+Both project caches are opt-in: supply `cache_dir=` to create and own both
+handles, or inject `lookup_cache=` and `ast_cache=` handles directly or through
+a `ProjectLoadSession`. With no `cache_dir` and no injected handles, the project
+layer reads and writes neither project cache and shares no project cache state;
+the separate compiled Lark grammar cache is described below. Injected handles
+act without a `cache_dir`; `cache_dir` cannot be combined with injected cache
+handles. A supplied `cache_dir` must be a directory this user owns privately:
+the level itself and every directory above it, so no other user can rename the
+tree and replace it. A root-owned sticky directory such as the system temporary
+directory is an acceptable ancestor, because another user cannot rename an
+entry they do not own there. Never point `cache_dir` at a shared location; a
+location that cannot be proven private disables both caches instead of being
+tightened or followed.
+
+`FileLookupCache.close()` flushes pending mutations and releases the directory
+descriptor; a closed or disabled handle behaves as a cache miss and ignores
+writes. `FileASTCache.close()` releases its descriptors and disables the
+handle. Cache read, decode, validation, and write failures stay misses or
+no-ops and never fail a load.
 
 The compiled Lark grammar cache is separate: it lives under the temporary
 directory and may still be written on the first parse, as
@@ -1534,9 +1613,11 @@ directory and may still be written on the first parse, as
 root unless `--no-cache` is given, so a repeated load of the same tree skips
 parsing.
 
-The companion directory index is not one of those caches. It lives only for one
-load, so a second load lists its directories again and sees a file that changed
-in between; nothing about a companion scan outlives the load that made it.
+The companion directory index is not one of those caches. It lives on the load
+session or loader that owns it: loads sharing a session reuse its cached
+directory listings, and a fresh session lists directories again. Call
+`session.invalidate()` after a workspace edit that must be seen by a later load
+on the same session; nothing about a companion scan outlives the session.
 
 ### Cache diagnostics
 
@@ -1552,20 +1633,57 @@ built the project:
 | `lookup_hits` | Ordered resolutions served from the lookup cache |
 | `lookup_misses` | Ordered resolutions that found no usable lookup entry |
 
-`NOT_CONFIGURED` means the caller passed no `cache_dir`. `PRIVACY` means the
-supplied directory could not be proven private to this user. `UNAVAILABLE`
-means the directory could not be created or opened, or a cache handle was
-disabled after construction. A project built by `from_programs` reports
+`NOT_CONFIGURED` means the caller supplied neither a `cache_dir` nor any
+injected cache handles. `PRIVACY` means the supplied directory could not be
+proven private to this user. `UNAVAILABLE` means the directory could not be
+created or opened, a cache handle was disabled after construction, or injected
+handles do not provide both enabled caches (for example only one handle was
+supplied or one is disabled). A project built by `from_programs` reports
 `NOT_CONFIGURED` and zero counters.
 
-The counters describe this load. A cold load reports AST misses; a warm load of
-an unchanged tree reports AST hits and no misses. They let a consumer report
+The counters describe this load, using deltas from a shared handle's starting
+values when a load session is reused. A cold load reports AST misses; a warm
+load of an unchanged tree reports AST hits and no misses. They let a consumer report
 real loading performance and verify cache integration without inspecting the
 private cache directory. A parallel load performs the AST cache prelookup in the
 parent before any pool starts. Each plan is counted once: parent hits are served
 in order, miss plans go to workers with `lookup_cache=False` so workers skip the
 duplicate lookup, and the snapshot covers the whole load rather than only the
 parent process.
+
+### Load stats
+
+`SattLineProject.load_stats` returns a `LoadStats` snapshot for the load that
+built the project. `ProjectLoader.load_stats`, `LoadedTarget.load_stats`, and
+`LoadedShallowTarget.load_stats` expose the same typed value, and a shallow
+result forwards its project's stats. A `from_programs` project reports zero
+stats. `load_many` target projects share the whole shared load's stats, and
+each project adds its own snapshot freeze time. Freeze time from the cache write
+copy is included, and warm cache decode time is included when the AST cache
+answers a read. A parallel load includes worker source reads, hashes, and cache
+validation counts in the parent's snapshot.
+
+| Field | Meaning |
+| --- | --- |
+| `root_listings` | Directory listings performed by the root index and companion index |
+| `files_stat_ed` | Stat calls made by candidate checks, sidecar reads, and source cache revision checks |
+| `sidecar_reads` | Dependency sidecars read |
+| `bytes_read` | Workspace bytes read from sidecars, source bodies, and cache source verification |
+| `bytes_hashed` | Source bytes hashed for snapshots and cache validation |
+| `ast_hits`, `ast_misses` | Body parses served from or attempted against the AST cache |
+| `lookup_hits`, `lookup_misses` | Lookup cache reads served from or attempted against the lookup cache |
+| `lookup_queries` | Ordered resolution requests |
+| `lookup_remembered` | Successful resolutions recorded into the lookup cache |
+| `discovery_seconds` | Discovery phase duration |
+| `parse_seconds` | Parse phase duration |
+| `decode_seconds` | Signed AST cache payload decode time |
+| `freeze_seconds` | AST freeze time for cache writes and the project snapshot |
+| `assembly_seconds` | Assembly phase duration |
+| `validation_seconds` | Validation phase duration |
+
+Counter semantics stay per load even when a session shares cache handles across
+loads: `CacheInfo` and `LoadStats` report the deltas from the load's start, not
+raw handle lifetime totals.
 
 ### Lookup cache
 
@@ -1654,9 +1772,10 @@ The snapshot is taken from the exact bytes that are parsed, and the entry
 records those bytes' digest, so an entry can never claim a source revision it
 was not parsed from. A body whose source changed while a worker was reading it
 is left uncached: the next load reparses it instead of trusting a stale AST.
-Hashing is only paid when it can be used: a load with `cache_dir=None`, or one
-whose cache could not be proven private, reads every source without taking a
-snapshot, and a body that fails to parse is never hashed.
+Hashing is only paid when it can be used: a load whose AST cache is absent or
+disabled, including one with `cache_dir=None` and no injected AST handle, reads
+every source without taking a snapshot, and a body that fails to parse is never
+hashed.
 
 The namespace and file-format magic belong to `sattline-parser`
 (`FILE_AST_CACHE_VERSION`), so another tool's cache never cross-reads.
@@ -1969,10 +2088,10 @@ re-parsing the body.
   that only supply datatypes or module-type declarations.
 - `INVOKED` scope skips additional validation of a library's unused module
   types, while still checking their type bindings.
-- Companion resolution lists each directory once per load and indexes it by
-  language identity and extension. Graphics, distribution, and the sidecar
-  family probe share that one scan, so the non-parse phase stays flat as a
-  directory fills with units instead of growing with unit count times roles.
+- Companion resolution lists each directory once per load session and indexes
+  it by language identity and extension. Graphics, distribution, and the
+  sidecar family probe share that one scan, so the non-parse phase stays flat as
+  a directory fills with units instead of growing with unit count times roles.
 
 Measured with `sattline project` over a 268-program library tree (315 MB of
 `.x` bodies, `validate=invoked`) on a 6-core machine:
@@ -2054,6 +2173,7 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | `tests/project/test_project_layer_branches.py` | Defensive project-layer branch paths |
 | `tests/project/test_project_layer.py` | `SattLineProject` views and graph |
 | `tests/project/test_cache_info.py` | Cache configuration and hit/miss diagnostics |
+| `tests/project/test_load_session.py` | Shared session reuse, injectable handles, cache lifecycle, index invalidation, lookup reuse, and load stats |
 | `tests/project/test_project_validation.py` | Scopes and datecodes |
 | `tests/project/test_reachability.py` | Invoked module-type walk |
 | `tests/project/test_lookup_cache.py` | Cache trust, invalidation, and a prune that never stats a recorded base |

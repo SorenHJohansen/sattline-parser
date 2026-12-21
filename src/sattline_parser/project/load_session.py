@@ -1,0 +1,276 @@
+"""Shared load session: ordered lookup, companion index, and cache handles.
+
+A :class:`ProjectLoadSession` owns the long-lived pieces a run reuses across
+several project loads: one ordered :class:`ProjectLookup` with its per-root
+:class:`SourceIndex`, one :class:`CompanionIndex`, and optionally one
+:class:`FileLookupCache` and one :class:`FileASTCache`. Session state is
+single-threaded: the mutable lookup index, companion index, and per-load
+bindings are not locked, so callers must serialize use of one session. A
+read-only :class:`FileASTCache` handle is internally synchronized and may be
+shared with background threads or workers for reads; its hit and miss counters
+and bound stat tracker updates are serialized by the handle lock. Read-write
+handles and all session mutations belong to the session thread. Cross-process
+cache correctness stays with atomic writes, signed cache entries, and source
+validation rather than process-local locks.
+"""
+
+from __future__ import annotations
+
+import contextlib
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from types import TracebackType
+
+from sattline_parser.source_io import private_cache_dir
+
+from .ast_cache import FileASTCache
+from .discovery import ProjectLookup, ordered_lookup_bases
+from .errors import ProjectLoadError
+from .formats import CompanionIndex
+from .load_stats import LoadStatsTracker
+from .lookup_cache import FileLookupCache
+from .models import CacheDisabledReason, LoadMode
+
+__all__ = ["ProjectLoadSession", "validate_roots"]
+
+
+class ProjectLoadSession:
+    """Reusable lookup, companion index, and cache handles for loads in one run.
+
+    ``roots``, ``mode``, and ``strict`` describe the ordered lookup. A supplied
+    ``lookup`` must match that configuration. ``cache_dir`` creates and owns
+    both cache handles; it cannot be combined with injected cache handles.
+    Injected ``lookup_cache`` and ``ast_cache`` handles are borrowed: the
+    session flushes the lookup cache when asked or closed, but closes only
+    handles it created itself. ``close()`` is idempotent, and a closed session
+    rejects further use.
+    """
+
+    def __init__(
+        self,
+        roots: Sequence[Path],
+        mode: LoadMode,
+        *,
+        strict: bool = True,
+        cache_dir: Path | None = None,
+        lookup: ProjectLookup | None = None,
+        companions: CompanionIndex | None = None,
+        lookup_cache: FileLookupCache | None = None,
+        ast_cache: FileASTCache | None = None,
+        debug: Callable[[str], None] | None = None,
+    ) -> None:
+        validate_roots(roots)
+        if lookup is not None and (
+            ordered_lookup_bases(roots) != lookup.roots or mode is not lookup.mode or strict != lookup.strict
+        ):
+            raise ValueError("lookup configuration does not match session roots, mode, and strict")
+        if cache_dir is not None and (lookup_cache is not None or ast_cache is not None):
+            raise ValueError("cache_dir cannot be combined with injected cache handles")
+        controlled_cache = cache_dir is not None or lookup_cache is not None
+        self._cache_dir = cache_dir
+        self._secure_cache_dir: Path | None = None
+        self._owns_lookup_cache = False
+        self._owns_ast_cache = False
+        if cache_dir is not None:
+            try:
+                self._secure_cache_dir = private_cache_dir(cache_dir)
+            except OSError:
+                self._secure_cache_dir = None
+            if self._secure_cache_dir is not None:
+                try:
+                    lookup_cache = FileLookupCache(self._secure_cache_dir)
+                except OSError:
+                    lookup_cache = None
+                try:
+                    ast_cache = FileASTCache(self._secure_cache_dir)
+                except OSError:
+                    ast_cache = None
+            self._owns_lookup_cache = True
+            self._owns_ast_cache = True
+        elif lookup_cache is None and lookup is not None:
+            lookup_cache = lookup.cache
+        if lookup is None:
+            self._lookup = ProjectLookup(
+                roots,
+                mode,
+                cache=lookup_cache,
+                debug=debug,
+                strict=strict,
+            )
+        else:
+            if controlled_cache:
+                lookup.set_cache(lookup_cache)
+            self._lookup = lookup
+        self._companions = companions if companions is not None else CompanionIndex()
+        self._lookup_cache = lookup_cache
+        self._ast_cache = ast_cache
+        self._closed = False
+
+    @property
+    def lookup(self) -> ProjectLookup:
+        """The shared ordered lookup and root index."""
+        return self._lookup
+
+    @property
+    def companions(self) -> CompanionIndex:
+        """The shared companion directory index."""
+        return self._companions
+
+    @property
+    def lookup_cache(self) -> FileLookupCache | None:
+        """The attached lookup cache handle, when any."""
+        return self._lookup_cache
+
+    @property
+    def ast_cache(self) -> FileASTCache | None:
+        """The attached AST cache handle, when any."""
+        return self._ast_cache
+
+    @property
+    def roots(self) -> tuple[Path, ...]:
+        """The effective roots in lookup order."""
+        return self._lookup.roots
+
+    @property
+    def mode(self) -> LoadMode:
+        """The requested artifact mode."""
+        return self._lookup.mode
+
+    @property
+    def strict(self) -> bool:
+        """Whether source selection rejects the other artifact family."""
+        return self._lookup.strict
+
+    @property
+    def owns_lookup_cache(self) -> bool:
+        """Whether this session created and closes its lookup cache handle."""
+        return self._owns_lookup_cache
+
+    @property
+    def owns_ast_cache(self) -> bool:
+        """Whether this session created and closes its AST cache handle."""
+        return self._owns_ast_cache
+
+    @property
+    def closed(self) -> bool:
+        """Whether this session has been closed."""
+        return self._closed
+
+    def require_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("load session is closed")
+
+    @property
+    def cache_enabled(self) -> bool:
+        return (
+            self._lookup_cache is not None
+            and self._lookup_cache.enabled
+            and self._ast_cache is not None
+            and self._ast_cache.enabled
+        )
+
+    def disabled_cache_reason(self) -> CacheDisabledReason | None:
+        if self.cache_enabled:
+            return None
+        if self._cache_dir is None:
+            if self._lookup_cache is None and self._ast_cache is None:
+                return CacheDisabledReason.NOT_CONFIGURED
+            return CacheDisabledReason.UNAVAILABLE
+        if self._secure_cache_dir is None:
+            return CacheDisabledReason.PRIVACY if self._cache_dir.is_dir() else CacheDisabledReason.UNAVAILABLE
+        return CacheDisabledReason.UNAVAILABLE
+
+    def bind_load(self, stats: LoadStatsTracker, diagnose: Callable[..., None]) -> None:
+        """Bind one load's counters and diagnostic sink to shared handles."""
+        self.require_open()
+        self._lookup.bind_stats(stats)
+        self._companions.begin_load(diagnose, stats)
+        if self._ast_cache is not None:
+            self._ast_cache.bind_stats(stats)
+
+    @property
+    def cache_dir(self) -> Path | None:
+        """The configured cache directory, when one was supplied."""
+        return self._cache_dir
+
+    @property
+    def secure_cache_dir(self) -> Path | None:
+        """The validated private cache directory, or ``None``."""
+        return self._secure_cache_dir
+
+    def flush(self) -> None:
+        """Flush pending lookup cache mutations to disk."""
+        self.require_open()
+        if self._lookup_cache is not None:
+            self._lookup_cache.flush()
+
+    def close(self) -> None:
+        """Flush the lookup cache and close cache handles this session owns.
+
+        Borrowed handles stay open for their owner. Closing is idempotent, and
+        a cache flush or close failure never propagates because the caches are
+        optimizations rather than load inputs. Every cleanup step is attempted
+        even when an earlier one fails.
+        """
+        if self._closed:
+            return
+        self._closed = True
+        if self._lookup_cache is not None:
+            with contextlib.suppress(Exception):
+                self._lookup_cache.flush()
+            if self._owns_lookup_cache:
+                with contextlib.suppress(Exception):
+                    self._lookup_cache.close()
+        if self._ast_cache is not None and self._owns_ast_cache:
+            with contextlib.suppress(Exception):
+                self._ast_cache.close()
+
+    def invalidate(self) -> None:
+        """Forget cached root and companion directory listings.
+
+        Call this after a workspace edit that must be visible to a later load
+        on the same session.
+        """
+        self.require_open()
+        self._lookup.invalidate()
+        self._companions.invalidate()
+
+    def __enter__(self) -> ProjectLoadSession:
+        self.require_open()
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        del exc_type, exc, exc_tb
+        self.close()
+
+
+def validate_roots(roots: Sequence[Path]) -> None:
+    """Reject a configured root that is not a readable directory.
+
+    A root that is a regular file, missing, or under a denied ancestor is an
+    input problem about that root, not an empty root: ``Path.is_dir`` answers
+    ``False`` for all three, so the message names the root and the failure
+    happens before any target is resolved. Checking the effective roots keeps a
+    shadowed root, which is not on the loading path, out of the question.
+    """
+    for root in ordered_lookup_bases(roots):
+        try:
+            is_directory = root.is_dir()
+        except OSError as exc:
+            # A denied ancestor makes stat fail; that is the same input problem
+            # as a root that is not a directory, so name the root either way.
+            raise ProjectLoadError(
+                root.name or str(root),
+                f"root is not a readable directory: {root} ({exc.strerror or exc})",
+            ) from exc
+        if is_directory:
+            continue
+        raise ProjectLoadError(
+            root.name or str(root),
+            f"root is not a readable directory: {root}",
+        )
