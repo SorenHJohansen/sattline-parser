@@ -513,7 +513,7 @@ wheel, and the top-level package does not re-export them. Import
 
 | Group | Names |
 | --- | --- |
-| Loading | `SattLineProject` (including `from_programs`, `load`, `load_many`, and `load_shallow`), `ProjectLoadSession`, `ProjectLoader`, `LoadStats`, `LoadedTarget`, `LoadedShallowTarget`, `ProjectResolution`, `ProjectUnresolvedFact`, `ShallowLoadResult`, `LoadMode`, `LoadValidation`, `FallbackPolicy`, `TargetLoadResult` |
+| Loading | `SattLineProject` (including `from_programs`, `combine`, `load`, `load_many`, and `load_shallow`), `ProjectLoadSession`, `ProjectLoader`, `LoadStats`, `LoadedTarget`, `LoadedShallowTarget`, `ProjectResolution`, `ProjectUnresolvedFact`, `ShallowLoadResult`, `LoadMode`, `LoadValidation`, `FallbackPolicy`, `TargetLoadResult` |
 | Models | `SattLineProgram`, `DependencyGraph`, `ProgramFormat`, `SidecarState` |
 | Dependencies | `DependencyDeclarations`, `DependencyEntry`, `DependencyNameProblem`, `MAX_DEPENDENCY_NAME_BYTES`, `parse_dependency_text`, `read_dependency_declarations` |
 | Resolution | `DefinitionNamespace`, `DefinitionResolver`, `DefinitionSelection`, `SelectionStatus`, `moduletype_resolver`, `datatype_resolver`, `resolve_program_key`, `lookup_dependencies_from_programs`, `dependency_entries_from_programs`, `dependency_entries_from_pairs` |
@@ -762,9 +762,12 @@ with ProjectLoadSession([Path("programs"), Path("libs")], LoadMode.DRAFT, cache_
     print(first.load_stats, second.cache_info)
 ```
 
+`combine` builds one snapshot from already loaded projects without copying their frozen ASTs.
+
 `load` is all or nothing. For independent consumers, `load_many` returns one
 `TargetLoadResult` per target, so a failed consumer does not discard the
-successful ones:
+successful ones. It accepts the same `load_graphics` and `load_distribution`
+companion options as `load`:
 
 ```python
 from pathlib import Path

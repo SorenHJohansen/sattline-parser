@@ -1,0 +1,1 @@
+- **Batch companion options.** `SattLineProject.load_many` accepts `load_graphics` and `load_distribution` like `SattLineProject.load`.

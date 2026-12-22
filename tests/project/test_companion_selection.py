@@ -73,3 +73,35 @@ def test_unusable_companions_are_skipped_only_when_their_contents_are_not_loaded
     assert both_skipped.format.distribution_ext == ".p"
     assert both_skipped.graphics is None
     assert both_skipped.distribution is None
+
+
+def test_load_many_honors_companion_flags_for_every_target(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    (root / "Main.g").write_text(_GFX, encoding="cp1252")
+    (root / "Main.p").write_text(_DISTRIBUTION, encoding="cp1252")
+
+    skipped = SattLineProject.load_many(
+        [root],
+        LoadMode.DRAFT,
+        ("Main",),
+        validate=LoadValidation.NONE,
+        load_graphics=False,
+        load_distribution=False,
+    )["Main"]
+    assert skipped.project is not None
+    loaded = skipped.project.get("Main")
+    assert loaded.format.graphics_ext == ".g"
+    assert loaded.graphics is None
+    assert loaded.distribution is None
+
+    full = SattLineProject.load_many(
+        [root],
+        LoadMode.DRAFT,
+        ("Main",),
+        validate=LoadValidation.NONE,
+        load_graphics=True,
+        load_distribution=True,
+    )["Main"]
+    assert full.project is not None
+    assert full.project.get("Main").graphics is not None
+    assert full.project.get("Main").distribution is not None

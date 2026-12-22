@@ -127,6 +127,24 @@ class SattLineProject:
         return project
 
     @classmethod
+    def combine(cls, projects: Sequence[SattLineProject]) -> SattLineProject:
+        """Build one snapshot over already loaded projects without copying ASTs.
+
+        Every source project must already hold frozen ASTs, as returned by the
+        parser loaders. Programs whose names fold to the same registry key are
+        kept once, with the earliest project in the sequence winning.
+        """
+        registry: dict[str, SattLineProgram] = {}
+        identity_views: dict[str, str] = {}
+        for project in projects:
+            for program in project.programs().values():
+                registry.setdefault(program.name.casefold(), program)
+            identity_views.update(project._identity_views)
+        combined = cls()
+        combined._attach(registry, copy_ast=False, identity_views=identity_views)
+        return combined
+
+    @classmethod
     def load(
         cls,
         roots: Sequence[Path],
@@ -325,6 +343,8 @@ class SattLineProject:
         validate: LoadValidation = LoadValidation.INVOKED,
         workers: int = 1,
         strict: bool = True,
+        load_graphics: bool = True,
+        load_distribution: bool = True,
         session: ProjectLoadSession | None = None,
         lookup: ProjectLookup | None = None,
         companions: CompanionIndex | None = None,
@@ -347,12 +367,13 @@ class SattLineProject:
         every target. :meth:`load` keeps its all-or-nothing contract for callers
         that require one complete dependency closure.
 
-        ``cache_dir``, ``validate``, ``workers``, ``debug``, and ``strict``
-        have the same meaning as in :meth:`load`, including the optional
-        default target set when ``targets`` is omitted or ``None``. Each
-        successful project retains the load's shared source discovery scope for
-        session freshness. A cache that cannot be established is reported
-        through :attr:`cache_info` on each returned project.
+        ``cache_dir``, ``validate``, ``workers``, ``debug``, ``strict``,
+        ``load_graphics``, and ``load_distribution`` have the same meaning as
+        in :meth:`load`, including the optional default target set when
+        ``targets`` is omitted or ``None``. Each successful project retains the
+        load's shared source discovery scope for session freshness. A cache
+        that cannot be established is reported through :attr:`cache_info` on
+        each returned project.
         """
         default_targets = targets is None or isinstance(targets, DefaultTargetSet)
         selected = discover_targets(roots, mode=mode, strict=strict) if targets is None else targets
@@ -366,6 +387,8 @@ class SattLineProject:
                 workers=workers,
                 defer_validation=True,
                 strict=strict,
+                load_graphics=load_graphics,
+                load_distribution=load_distribution,
                 session=session,
                 lookup=lookup,
                 companions=companions,

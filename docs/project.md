@@ -304,7 +304,9 @@ for target, result in results.items():
 ```
 
 The result is keyed by the target spelling the caller supplied, and each value
-is a `TargetLoadResult`. Exactly one of `project` and `error` is set. A target
+is a `TargetLoadResult`. `SattLineProject.combine(projects)` builds one snapshot
+over several already loaded projects, sharing their frozen ASTs without copying
+them; duplicate folded names keep the earliest project in the sequence. Exactly one of `project` and `error` is set. A target
 whose own closure fails, whether during discovery, parsing, assembly, or
 module-type cycle checking, reports that error without stopping the other
 targets.
@@ -316,6 +318,9 @@ project over its own closure only. Scoped validation, module-type cycle
 checking, and unit-specific load diagnostics are applied against that target
 alone, so one consumer's findings never appear in another consumer's project.
 A skipped-file finding belongs to no loaded unit, so every target reports it.
+
+`load_many` accepts the same `load_graphics` and `load_distribution` options as
+`load`, applying them to every target in the shared pass.
 
 A plan that never finished because its target failed is rolled back before the
 next target is planned, so a later target can plan the same artifact cleanly. A
