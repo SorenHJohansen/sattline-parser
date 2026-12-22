@@ -440,17 +440,18 @@ class FileLookupCache:
                 self._hits += 1
             return entry
 
-    def set(self, kind: str, name: str, mode: str, base_dir: Path, ext: str) -> None:
+    def set(self, kind: str, name: str, mode: str, base_dir: Path, ext: str) -> bool:
+        """Record one resolution, returning whether the cache changed."""
         with self._lock:
             if self._closed:
-                return
+                return False
             entries = self._entries_map()
             if entries is None:
-                return
+                return False
             payload: dict[str, str] = {"base_dir": _normalize_base_dir(base_dir), "ext": ext}
             key = self._key(kind, name, mode)
             if entries.get(key) == payload:
-                return
+                return False
             entries[key] = payload
             removed = self._enforce_entry_cap(entries, key)
             for victim in removed:
@@ -458,6 +459,7 @@ class FileLookupCache:
             self._record_mutation(key, payload)
             if key in removed:
                 self._pending_changes[key] = None
+            return True
 
     def forget(self, kind: str, name: str, mode: str) -> None:
         with self._lock:

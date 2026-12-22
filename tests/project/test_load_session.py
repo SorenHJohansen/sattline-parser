@@ -16,6 +16,7 @@ from sattline_parser.project import (
     LoadMode,
     LoadStats,
     ProjectLoader,
+    ProjectLoadError,
     ProjectLoadSession,
     ProjectLookup,
     SattLineProject,
@@ -538,6 +539,8 @@ def test_cache_construction_failures_disable_session_handles(tmp_path: Path, mon
         session = ProjectLoadSession([root], LoadMode.DRAFT, cache_dir=cache_dir)
     assert session.lookup_cache is None
     assert session.ast_cache is None
+    assert session.owns_lookup_cache is False
+    assert session.owns_ast_cache is False
     info = _load(root, session=session).cache_info
     assert info.enabled is False
     assert info.disabled_reason is CacheDisabledReason.UNAVAILABLE
@@ -555,7 +558,26 @@ def test_cache_construction_failures_disable_session_handles(tmp_path: Path, mon
         broken = ProjectLoadSession([root], LoadMode.DRAFT, cache_dir=cache_dir)
     assert broken.lookup_cache is None
     assert broken.ast_cache is None
+    assert broken.owns_lookup_cache is False
+    assert broken.owns_ast_cache is False
     broken.close()
+
+
+def test_failed_load_records_elapsed_phase_timing(tmp_path: Path) -> None:
+    root = tmp_path / "Lib"
+    root.mkdir()
+    write_file(root, "Broken.s", "this is not a SattLine program")
+    loader = ProjectLoader(roots=[root], mode=LoadMode.DRAFT, debug=None, cache_dir=None)
+    try:
+        with pytest.raises(ProjectLoadError):
+            loader.resolve(["Broken"])
+        stats = loader.load_stats
+        assert stats.discovery_seconds > 0.0
+        assert stats.parse_seconds > 0.0
+        assert stats.assembly_seconds > 0.0
+        assert stats.validation_seconds == 0.0
+    finally:
+        loader.close()
 
 
 def test_from_programs_reports_zero_load_stats(tmp_path: Path) -> None:

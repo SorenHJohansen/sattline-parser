@@ -306,7 +306,10 @@ for target, result in results.items():
 The result is keyed by the target spelling the caller supplied, and each value
 is a `TargetLoadResult`. `SattLineProject.combine(projects)` builds one snapshot
 over several already loaded projects, sharing their frozen ASTs without copying
-them; duplicate folded names keep the earliest project in the sequence. Exactly one of `project` and `error` is set. A target
+them. Units with the same folded language identity keep the earliest project in
+the sequence; language-distinct units that share a `str.casefold` key remain
+separate and are keyed by their language identities, matching a single loaded
+project. Exactly one of `project` and `error` is set. A target
 whose own closure fails, whether during discovery, parsing, assembly, or
 module-type cycle checking, reports that error without stopping the other
 targets.
@@ -1678,7 +1681,7 @@ validation counts in the parent's snapshot.
 | `ast_hits`, `ast_misses` | Body parses served from or attempted against the AST cache |
 | `lookup_hits`, `lookup_misses` | Lookup cache reads served from or attempted against the lookup cache |
 | `lookup_queries` | Ordered resolution requests |
-| `lookup_remembered` | Successful resolutions recorded into the lookup cache |
+| `lookup_remembered` | Successful resolutions that changed the lookup cache |
 | `discovery_seconds` | Discovery phase duration |
 | `parse_seconds` | Parse phase duration |
 | `decode_seconds` | Signed AST cache payload decode time |
@@ -1688,7 +1691,9 @@ validation counts in the parent's snapshot.
 
 Counter semantics stay per load even when a session shares cache handles across
 loads: `CacheInfo` and `LoadStats` report the deltas from the load's start, not
-raw handle lifetime totals.
+raw handle lifetime totals. `LoadStatsTracker` is the mutable accumulator shared
+by the loader and session bindings; normal callers consume the immutable
+`LoadStats` snapshot.
 
 ### Lookup cache
 

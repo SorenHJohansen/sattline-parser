@@ -152,7 +152,7 @@ from .introspection import (
     UnresolvedReason,
 )
 from .load_session import ProjectLoadSession
-from .load_stats import LoadStats
+from .load_stats import LoadStats, LoadStatsTracker
 from .loader import (
     LoadedShallowTarget,
     LoadedTarget,
@@ -539,6 +539,7 @@ __all__ = [
     "LoadDiagnosticKind",
     "LoadMode",
     "LoadStats",
+    "LoadStatsTracker",
     "LoadValidation",
     "LoadedShallowTarget",
     "LoadedTarget",

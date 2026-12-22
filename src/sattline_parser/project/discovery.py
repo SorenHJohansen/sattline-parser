@@ -612,8 +612,7 @@ class ProjectLookup:
         return None
 
     def _remember(self, kind: str, name: str, base: Path, ext: str) -> None:
-        if self._cache is not None:
-            self._cache.set(kind, name, self._cache_mode, base, ext)
+        if self._cache is not None and self._cache.set(kind, name, self._cache_mode, base, ext):
             self._stats.lookup_remembered += 1
 
     def _find_with_base(self, name: str, kind: ArtifactKind) -> tuple[Path, Path] | None:

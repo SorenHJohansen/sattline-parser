@@ -131,15 +131,36 @@ class SattLineProject:
         """Build one snapshot over already loaded projects without copying ASTs.
 
         Every source project must already hold frozen ASTs, as returned by the
-        parser loaders. Programs whose names fold to the same registry key are
-        kept once, with the earliest project in the sequence winning.
+        parser loaders. Units with the same folded language identity are kept
+        once, with the earliest project in the sequence winning. Language-distinct
+        units that share a ``str.casefold`` key both remain addressable and use
+        their language identities as view keys, matching a single loaded project.
         """
-        registry: dict[str, SattLineProgram] = {}
-        identity_views: dict[str, str] = {}
+        selected: list[SattLineProgram] = []
+        seen_identities: set[str] = set()
         for project in projects:
             for program in project.programs().values():
-                registry.setdefault(program.name.casefold(), program)
-            identity_views.update(project._identity_views)
+                identity = UnitIdentity.of(program.name).key
+                if identity in seen_identities:
+                    continue
+                seen_identities.add(identity)
+                selected.append(program)
+        shared_casefold: dict[str, int] = {}
+        for program in selected:
+            folded = program.name.casefold()
+            shared_casefold[folded] = shared_casefold.get(folded, 0) + 1
+        registry: dict[str, SattLineProgram] = {}
+        view_by_identity: dict[str, str] = {}
+        for program in selected:
+            identity = UnitIdentity.of(program.name).key
+            view = identity if shared_casefold[program.name.casefold()] > 1 else program.name.casefold()
+            registry[view] = program
+            view_by_identity[identity] = view
+        identity_views: dict[str, str] = {}
+        for project in projects:
+            for identity, old_view in project._identity_views.items():
+                program = project._programs[old_view]
+                identity_views.setdefault(identity, view_by_identity[UnitIdentity.of(program.name).key])
         combined = cls()
         combined._attach(registry, copy_ast=False, identity_views=identity_views)
         return combined

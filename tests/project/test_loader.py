@@ -2212,6 +2212,23 @@ def test_two_units_that_casefold_together_both_stay_in_the_view(tmp_path: Path, 
     assert project.get("STRASSE").source_path == tmp_path / "STRASSE.s"
 
 
+def test_combine_keeps_language_distinct_units_that_share_casefold_key(tmp_path: Path, case_sensitive_fs: None) -> None:
+    sharp_root = tmp_path / "sharp"
+    upper_root = tmp_path / "upper"
+    write_file(sharp_root, "Straße.s", _source("Sharp"))
+    write_file(upper_root, "STRASSE.s", _source("Upper"))
+    sharp = _load(sharp_root, targets=("Straße",))
+    upper = _load(upper_root, targets=("STRASSE",))
+
+    combined = SattLineProject.combine((sharp, upper))
+
+    assert combined.get("Straße").source_path == sharp_root / "Straße.s"
+    assert combined.get("STRAßE").source_path == sharp_root / "Straße.s"
+    assert combined.get("STRASSE").source_path == upper_root / "STRASSE.s"
+    assert combined.get("strasse").source_path == upper_root / "STRASSE.s"
+    assert len(combined.programs()) == 2
+
+
 def test_a_folded_name_collision_round_trips_and_never_retargets_an_edge(
     tmp_path: Path, case_sensitive_fs: None
 ) -> None:

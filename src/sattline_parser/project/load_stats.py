@@ -8,9 +8,15 @@ mutable accumulator shared by the load phases.
 
 from __future__ import annotations
 
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
+from time import perf_counter
+from typing import Literal
 
 __all__ = ["LoadStats"]
+
+LoadPhase = Literal["discovery", "parse", "assembly", "validation"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +33,7 @@ class LoadStats:
     ``ast_hits`` and ``ast_misses`` count body parses served from or attempted
     against the AST cache. ``lookup_hits`` and ``lookup_misses`` count lookup
     cache reads; ``lookup_queries`` counts ordered resolution requests and
-    ``lookup_remembered`` counts resolutions recorded into the lookup cache.
+    ``lookup_remembered`` counts resolutions that changed the lookup cache.
 
     ``discovery_seconds``, ``parse_seconds``, ``assembly_seconds``, and
     ``validation_seconds`` measure those load phases. ``decode_seconds`` is
@@ -115,6 +121,23 @@ class LoadStatsTracker:
         self.freeze_seconds = 0.0
         self.assembly_seconds = 0.0
         self.validation_seconds = 0.0
+
+    @contextmanager
+    def timed_phase(self, phase: LoadPhase) -> Generator[None]:
+        """Add elapsed wall time to one phase counter, including on failure."""
+        started = perf_counter()
+        try:
+            yield
+        finally:
+            elapsed = perf_counter() - started
+            if phase == "discovery":
+                self.discovery_seconds += elapsed
+            elif phase == "parse":
+                self.parse_seconds += elapsed
+            elif phase == "assembly":
+                self.assembly_seconds += elapsed
+            else:
+                self.validation_seconds += elapsed
 
     def snapshot(self) -> LoadStats:
         """Return the current measurements as one immutable value."""

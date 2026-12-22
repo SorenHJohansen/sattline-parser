@@ -405,22 +405,18 @@ class ProjectLoader:
         try:
             with _parallel.load_in_progress():
                 self._phase = "discovery"
-                started = time.perf_counter()
-                self._planner.resolve(targets)
-                self._stats.discovery_seconds += time.perf_counter() - started
+                with self._stats.timed_phase("discovery"):
+                    self._planner.resolve(targets)
                 self._phase = "assembly"
-                started = time.perf_counter()
-                outcomes = self._executor.parse(self._planner.plans)
-                self._stats.parse_seconds += time.perf_counter() - started
-                started = time.perf_counter()
-                self._assembler.assemble(self._planner.plans, outcomes=outcomes)
-                self._assert_registry_post_order()
-                self._stats.assembly_seconds += time.perf_counter() - started
-                started = time.perf_counter()
-                self._validator.assert_no_moduletype_cycles()
-                if self._validate is LoadValidation.INVOKED:
-                    self._validator.validate_invoked()
-                self._stats.validation_seconds += time.perf_counter() - started
+                with self._stats.timed_phase("parse"):
+                    outcomes = self._executor.parse(self._planner.plans)
+                with self._stats.timed_phase("assembly"):
+                    self._assembler.assemble(self._planner.plans, outcomes=outcomes)
+                    self._assert_registry_post_order()
+                with self._stats.timed_phase("validation"):
+                    self._validator.assert_no_moduletype_cycles()
+                    if self._validate is LoadValidation.INVOKED:
+                        self._validator.validate_invoked()
                 programs, view_of_plan = self._name_registry(self._registry)
                 self._identity_views = self._identity_view_registry(self._registry, view_of_plan)
                 return programs
@@ -448,24 +444,20 @@ class ProjectLoader:
         try:
             with _parallel.load_in_progress():
                 self._phase = "discovery"
-                started = time.perf_counter()
-                self._planner.resolve_shallow(target)
-                self._stats.discovery_seconds += time.perf_counter() - started
+                with self._stats.timed_phase("discovery"):
+                    self._planner.resolve_shallow(target)
                 partial_keys = frozenset(item.owner_key for item in self._planner.unresolved_dependencies)
                 self._validator.set_partial_plan_keys(partial_keys)
                 self._phase = "assembly"
-                started = time.perf_counter()
-                outcomes = self._executor.parse(self._planner.plans)
-                self._stats.parse_seconds += time.perf_counter() - started
-                started = time.perf_counter()
-                self._assembler.assemble(self._planner.plans, outcomes=outcomes)
-                self._assert_registry_post_order()
-                self._stats.assembly_seconds += time.perf_counter() - started
-                started = time.perf_counter()
-                self._validator.assert_no_moduletype_cycles()
-                if self._validate is LoadValidation.INVOKED:
-                    self._validator.validate_invoked()
-                self._stats.validation_seconds += time.perf_counter() - started
+                with self._stats.timed_phase("parse"):
+                    outcomes = self._executor.parse(self._planner.plans)
+                with self._stats.timed_phase("assembly"):
+                    self._assembler.assemble(self._planner.plans, outcomes=outcomes)
+                    self._assert_registry_post_order()
+                with self._stats.timed_phase("validation"):
+                    self._validator.assert_no_moduletype_cycles()
+                    if self._validate is LoadValidation.INVOKED:
+                        self._validator.validate_invoked()
                 programs, view_of_plan = self._name_registry(self._registry)
                 identity_views = self._identity_view_registry(self._registry, view_of_plan)
                 unresolved = tuple(self._build_unresolved(item) for item in self._planner.unresolved_dependencies)
@@ -510,21 +502,18 @@ class ProjectLoader:
         try:
             with _parallel.load_in_progress():
                 self._phase = "discovery"
-                started = time.perf_counter()
-                try:
-                    successes, planning_failures = self._planner.resolve_many(targets)
-                except ProjectLoadError as exc:
-                    return loaded, {target: clone_load_error(exc) for target in targets}
-                self._stats.discovery_seconds += time.perf_counter() - started
+                with self._stats.timed_phase("discovery"):
+                    try:
+                        successes, planning_failures = self._planner.resolve_many(targets)
+                    except ProjectLoadError as exc:
+                        return loaded, {target: clone_load_error(exc) for target in targets}
                 failures.update(planning_failures)
                 self._phase = "assembly"
-                started = time.perf_counter()
-                outcomes = self._executor.parse(self._planner.plans)
-                self._stats.parse_seconds += time.perf_counter() - started
-                started = time.perf_counter()
-                assembly_failures = self._assembler.assemble_collecting(self._planner.plans, outcomes=outcomes)
-                self._assert_registry_post_order()
-                self._stats.assembly_seconds += time.perf_counter() - started
+                with self._stats.timed_phase("parse"):
+                    outcomes = self._executor.parse(self._planner.plans)
+                with self._stats.timed_phase("assembly"):
+                    assembly_failures = self._assembler.assemble_collecting(self._planner.plans, outcomes=outcomes)
+                    self._assert_registry_post_order()
                 for target, target_key in successes.items():
                     closure = self._closure(target_key)
                     failure = self._closure_failure(target, target_key, closure, assembly_failures)

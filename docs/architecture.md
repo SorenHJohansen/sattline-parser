@@ -153,7 +153,10 @@ The important import-direction rules:
   `dependencies.py` holds the raw and effective dependency model,
   `unit_names.py` holds the shared bare unit-name rule, and `resolution.py`
   provides the ordered definition selector used by `scope.py`, `reachability.py`,
-  `index.py`, and the project view. `index.py` builds the resolved project index
+  `index.py`, and the project view. `load_session.py` owns the reusable ordered
+  lookup, companion index, and cache-handle lifecycle for one run;
+  `load_stats.py` defines the public immutable load counters and phase timings
+  and the internal accumulator shared by the loading phases. `index.py` builds the resolved project index
   lazily by family from the immutable snapshot using that shared resolver and
   the `ScopeBuilder`; `introspection.py` holds the resolved fact, access-role,
   and module-tree value types, `storage.py` expands concrete module instances
@@ -259,6 +262,8 @@ The important import-direction rules:
 | `src/sattline_parser/project/project.py` | `SattLineProject` registry, graph, lazy index, and project-level entry points | You change the loaded project view |
 | `src/sattline_parser/project/models.py` | Project value models: `SattLineProgram`, `DependencyGraph`, `ProgramFormat`, distribution models | You change a project model |
 | `src/sattline_parser/project/discovery.py` | Ordered roots, `ProjectLookup`, `SourceIndex`, and path resolution | You change discovery |
+| `src/sattline_parser/project/load_session.py` | Shared per-run lookup, companion index, cache handles, lifecycle, and invalidation | You change session reuse or cache ownership |
+| `src/sattline_parser/project/load_stats.py` | Immutable `LoadStats` snapshot and internal load-work accumulator | You change load counters or phase timing fields |
 | `src/sattline_parser/project/formats.py` | Extension tables, mode selection, and companion index | You change artifact format rules |
 | `src/sattline_parser/project/errors.py` | Structured project load errors | You change load failure types |
 | `src/sattline_parser/project/ast_cache.py` | HMAC-signed per-file AST cache | You change AST cache format, keys, or pruning |

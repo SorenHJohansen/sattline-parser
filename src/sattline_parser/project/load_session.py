@@ -26,7 +26,7 @@ from sattline_parser.source_io import private_cache_dir
 from .ast_cache import FileASTCache
 from .discovery import ProjectLookup, ordered_lookup_bases
 from .errors import ProjectLoadError
-from .formats import CompanionIndex
+from .formats import CompanionDiagnose, CompanionIndex
 from .load_stats import LoadStatsTracker
 from .lookup_cache import FileLookupCache
 from .models import CacheDisabledReason, LoadMode
@@ -79,14 +79,14 @@ class ProjectLoadSession:
             if self._secure_cache_dir is not None:
                 try:
                     lookup_cache = FileLookupCache(self._secure_cache_dir)
+                    self._owns_lookup_cache = True
                 except OSError:
                     lookup_cache = None
                 try:
                     ast_cache = FileASTCache(self._secure_cache_dir)
+                    self._owns_ast_cache = True
                 except OSError:
                     ast_cache = None
-            self._owns_lookup_cache = True
-            self._owns_ast_cache = True
         elif lookup_cache is None and lookup is not None:
             lookup_cache = lookup.cache
         if lookup is None:
@@ -180,7 +180,7 @@ class ProjectLoadSession:
             return CacheDisabledReason.PRIVACY if self._cache_dir.is_dir() else CacheDisabledReason.UNAVAILABLE
         return CacheDisabledReason.UNAVAILABLE
 
-    def bind_load(self, stats: LoadStatsTracker, diagnose: Callable[..., None]) -> None:
+    def bind_load(self, stats: LoadStatsTracker, diagnose: CompanionDiagnose | None) -> None:
         """Bind one load's counters and diagnostic sink to shared handles."""
         self.require_open()
         self._lookup.bind_stats(stats)
