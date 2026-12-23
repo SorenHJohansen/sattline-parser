@@ -73,6 +73,7 @@ from sattline_parser.validation.type_graph import (
 from sattline_parser.validation.typing import format_datatype, infer_expression_datatype
 
 from .identity import UnitIdentity
+from .instance_scope import ConcreteInstanceScopes
 from .instance_semantics import build_instance_call_sites
 from .instantiation import (
     ModuleInstantiationGraph,
@@ -756,6 +757,10 @@ class ProjectIndex:
             )
         self._contexts: dict[str, _UnitContext] = {}
         self._scoped_storage_cache: dict[tuple[str | None, StorageExpansionScope], StorageExpansion] = {}
+        self._instance_scopes_cache: dict[
+            tuple[str | None, StorageExpansionScope | None],
+            ConcreteInstanceScopes,
+        ] = {}
         self._init_type_graph_caches()
         self._ordered_unit_keys: tuple[str, ...] = tuple(
             self._unit_by_mapping[mapping_key] for mapping_key, _program in ordered
@@ -2946,6 +2951,33 @@ class ProjectIndex:
         if unit is None:
             return None
         return self._required_unit_key(unit)
+
+    def instance_scopes(
+        self,
+        unit: str | None = None,
+        *,
+        budget: StorageBudget | None = None,
+        scope: StorageExpansionScope | None = None,
+    ) -> ConcreteInstanceScopes:
+        """Concrete instance scopes over this index's storage expansion.
+
+        Without an explicit budget, the wrapper and its expansion are cached for
+        the index lifetime, keyed by the resolved unit and optional expansion
+        scope, and never shared across projects. An explicit budget always
+        builds a fresh expansion and a fresh wrapper.
+        """
+        unit_key = self._optional_unit_key(unit)
+        cache_key = (unit_key, scope)
+        if budget is None:
+            cached = self._instance_scopes_cache.get(cache_key)
+            if cached is not None:
+                return cached
+            expansion = self.storage_expansion(unit_key, scope=scope)
+            view = ConcreteInstanceScopes(expansion, index=self)
+            self._instance_scopes_cache[cache_key] = view
+            return view
+        expansion = self.storage_expansion(unit_key, budget=budget, scope=scope)
+        return ConcreteInstanceScopes(expansion, index=self)
 
     def storage_expansion(
         self,

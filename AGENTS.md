@@ -63,6 +63,8 @@
 | `src/sattline_parser/project/storage.py` | Expanded module instances, recursive record storage, effective storage identities/modifiers, aliases, unresolved storage, target scopes and `StorageBudget` |
 | `src/sattline_parser/project/instantiation.py` | Static module-type and concrete expanded instantiation graph types and builders |
 | `src/sattline_parser/project/instance_semantics.py` | Instance-aware call specialization through module-type parameter mappings |
+| `src/sattline_parser/project/instance_scope.py` | Read-only concrete-instance scopes, resolutions, parameter bindings, and `GLOBAL` climbing over one expansion |
+| `src/sattline_parser/project/occurrence.py` | Ordered expanded-code reference, assignment, and call occurrence values |
 | `src/sattline_parser/builtins/` | Builtin function signatures, record field specs, and native string operation facts |
 | `src/sattline_parser/validation/` | Validator rules, diagnostics, immutable scopes, public scope facade, mapping storage, type graph, leaf expansion, builtin call checks |
 | `src/sattline_parser/source_document.py` | Source provenance: original/normalized text + source map, span remapping |

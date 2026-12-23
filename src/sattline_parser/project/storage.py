@@ -237,6 +237,32 @@ class StorageUnitInput:
 
 
 @dataclass(frozen=True, slots=True)
+class StorageScopeSnapshot:
+    """One concrete runtime scope captured while expanding a subject.
+
+    The snapshot is internal project infrastructure used to build the public
+    concrete-instance scope facade. It keeps the expanded runtime scope, its
+    record graph, and the AST and runtime units that supplied declarations.
+    """
+
+    path: tuple[str, ...]
+    scope: Scope
+    type_graph: TypeGraph
+    ast_unit: StorageUnitInput
+    runtime_unit: StorageUnitInput
+    inside_moduletype: bool
+
+
+@dataclass(frozen=True, slots=True)
+class StorageExpansionRuntime:
+    """Runtime scope snapshots and declaration-key hooks of one expansion."""
+
+    scopes: tuple[StorageScopeSnapshot, ...]
+    definition_key_for_location: Callable[[str, tuple[str, ...], str], str | None] | None
+    definition_key_for_node: Mapping[int, str] | None
+
+
+@dataclass(frozen=True, slots=True)
 class ResolvedParameterBinding:
     """One selected module parameter mapping resolved through caller aliases."""
 
@@ -420,11 +446,16 @@ class StorageExpansion:
     assignments: tuple[ExpandedAssignmentOccurrence, ...]
     code_blocks: tuple[ExpandedCodeBlock, ...] = ()
     budget: StorageBudget = field(default_factory=StorageBudget)
+    _runtime: StorageExpansionRuntime | None = field(default=None, compare=False, repr=False)
 
     @property
     def budget_exhausted(self) -> bool:
         """Whether expansion recorded any limit fact under its budget."""
         return any(fact.reason is StorageUnresolvedReason.EXPANSION_LIMIT for fact in self.inventory.unresolved)
+
+    def scope_runtime(self) -> StorageExpansionRuntime | None:
+        """Runtime scope snapshots silently captured for project facades."""
+        return self._runtime
 
 
 @dataclass(frozen=True, slots=True)
@@ -502,9 +533,22 @@ class _InventoryBuilder:
         self._calls: list[ExpandedCallOccurrence] = []
         self._assignments: list[ExpandedAssignmentOccurrence] = []
         self._code_blocks: list[ExpandedCodeBlock] = []
+        self._scope_snapshots: list[StorageScopeSnapshot] = []
         self._walked_code: dict[int, tuple[FuncCall | Assignment, ...]] = {}
         self._tasks: list[_ModuleTask] = []
         self._limit_unresolved: set[tuple[str, str]] = set()
+
+    def _capture_scope(self, runtime: _RuntimeScope, path: tuple[str, ...]) -> None:
+        self._scope_snapshots.append(
+            StorageScopeSnapshot(
+                path=path,
+                scope=runtime.scope,
+                type_graph=runtime.graph,
+                ast_unit=runtime.ast_unit,
+                runtime_unit=runtime.runtime_unit,
+                inside_moduletype=runtime.inside_moduletype,
+            )
+        )
 
     def _scope_mode(self, path: tuple[str, ...]) -> _ExpansionMode:
         if self._scope is None:
@@ -595,6 +639,11 @@ class _InventoryBuilder:
             assignments=tuple(self._assignments),
             code_blocks=tuple(self._code_blocks),
             budget=self._budget,
+            _runtime=StorageExpansionRuntime(
+                scopes=tuple(self._scope_snapshots),
+                definition_key_for_location=self._definition_key_for_location,
+                definition_key_for_node=self._definition_key_for_node,
+            ),
         )
 
     def _build_unit(self, unit: StorageUnitInput) -> None:
@@ -625,6 +674,7 @@ class _InventoryBuilder:
             runtime_unit=unit,
             record_mode=mode,
         )
+        self._capture_scope(root, path)
         if mode in {_ExpansionMode.SUBJECT, _ExpansionMode.SUPPORT}:
             self._add_instance(
                 root,
@@ -845,7 +895,7 @@ class _InventoryBuilder:
                 caller_scope=runtime.scope,
                 caller_graph=runtime.graph,
             )
-            if mode is _ExpansionMode.SUBJECT
+            if mode is not _ExpansionMode.DISCOVERY
             else ()
         )
         if mode is not _ExpansionMode.DISCOVERY:
@@ -876,6 +926,7 @@ class _InventoryBuilder:
             inside_moduletype=runtime.inside_moduletype,
             record_mode=mode,
         )
+        self._capture_scope(frame_runtime, path)
         if mode is not _ExpansionMode.DISCOVERY:
             self._process_declarations(frame_runtime, caller_scope=runtime.scope)
         if mode is _ExpansionMode.SUBJECT:
@@ -933,6 +984,7 @@ class _InventoryBuilder:
             inside_moduletype=runtime.inside_moduletype,
             record_mode=mode,
         )
+        self._capture_scope(child_runtime, path)
         bindings = (
             self._parameter_bindings(
                 current,
@@ -942,7 +994,7 @@ class _InventoryBuilder:
                 caller_scope=runtime.scope,
                 caller_graph=runtime.graph,
             )
-            if mode is _ExpansionMode.SUBJECT
+            if mode is not _ExpansionMode.DISCOVERY
             else ()
         )
         if mode is not _ExpansionMode.DISCOVERY:
@@ -1092,7 +1144,7 @@ class _InventoryBuilder:
                 caller_scope=runtime.scope,
                 caller_graph=runtime.graph,
             )
-            if mode is _ExpansionMode.SUBJECT
+            if mode is not _ExpansionMode.DISCOVERY
             else ()
         )
         if mode is not _ExpansionMode.DISCOVERY:
@@ -1119,6 +1171,7 @@ class _InventoryBuilder:
             inside_moduletype=True,
             record_mode=mode,
         )
+        self._capture_scope(instance_runtime, path)
         if mode is not _ExpansionMode.DISCOVERY:
             self._process_declarations(instance_runtime)
         if mode is _ExpansionMode.SUBJECT:
@@ -1583,6 +1636,11 @@ def _mapping_span(mappings: Sequence[ParameterMapping], index: int) -> SourceSpa
     if not 0 <= index < len(mappings):
         return None
     return mappings[index].span
+
+
+def storage_expansion_runtime(expansion: StorageExpansion) -> StorageExpansionRuntime | None:
+    """Return the scope snapshots and declaration hooks captured during expansion."""
+    return expansion.scope_runtime()
 
 
 def build_storage_expansion(
