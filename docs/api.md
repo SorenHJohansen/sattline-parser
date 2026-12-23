@@ -638,9 +638,17 @@ with an empty set when it reaches no module types.
 references by target key or position, and calls by name or file. Position
 queries accept a library-qualified file key and return original-source spans.
 Results sort by unit key and source offset, then the stable declaration key.
-Unit-scoped accessors and `ensure_family(family, unit=...)` build only the
-contexts needed for the selected unit and its dependency closure instead of
-every loaded unit, and `ProjectIndex.programs_by_unit()` returns a read-only
+Suffix matching uses a folded reverse suffix index with cached exact query
+results, and position lookup uses sorted per-source location indexes with line
+bisection. Query methods accept optional `unit` and positive `limit` filters:
+unit selection builds only that unit's contexts and the dependency contexts
+resolution needs, while limit, kind, role, and name filters apply before
+returning the sorted prefix. Reference, call, and access collection uses only
+the selected units and preserves unresolved entries, deduplication, canonical
+order, and call signature data. Unit-scoped accessors and
+`ensure_family(family, unit=...)` build only the contexts needed for the
+selected unit and its dependency closure instead of every loaded unit, and
+`ProjectIndex.programs_by_unit()` returns a read-only
 lightweight unit catalog without building a definitions or references family.
 `type_graph(unit)` returns the public owner-aware `RecordGraph` described in
 [Shared record graph and leaf expansion](#shared-record-graph-and-leaf-expansion).
