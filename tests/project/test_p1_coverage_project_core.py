@@ -243,7 +243,7 @@ def test_read_bounded_companion_rejects_growth_and_scan_race(tmp_path: Path, mon
     with monkeypatch.context() as context:
         context.setattr(formats_module.os, "read", growing_read)
         with pytest.raises(CompanionReadError, match="over the 0 byte limit"):
-            formats_module.read_bounded_companion_bytes(path, limit=0)
+            formats_module.read_bounded_companion_file(path, limit=0)
 
     body = write_file(tmp_path, "Main.s", _CODE)
     exact = write_file(tmp_path, "Main.g", "")

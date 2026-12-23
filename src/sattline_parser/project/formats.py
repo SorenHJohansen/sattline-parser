@@ -18,6 +18,7 @@ from pathlib import Path
 from .identity import UnitIdentity, resolved_is_within
 from .load_stats import LoadStatsTracker
 from .models import FallbackPolicy, LoadDiagnosticKind, LoadMode
+from .source_proof import SourceSnapshot, snapshot_from_bytes
 
 
 class ArtifactKind(Enum):
@@ -177,8 +178,8 @@ class CompanionReadError(ValueError):
     """A companion file is not a bounded regular file that can be read safely."""
 
 
-def read_bounded_companion_bytes(path: Path, *, limit: int) -> bytes:
-    """Read at most ``limit`` bytes from one already-opened descriptor.
+def read_bounded_companion_file(path: Path, *, limit: int) -> tuple[bytes, SourceSnapshot]:
+    """Read at most ``limit`` bytes and their exact source proof.
 
     The descriptor is opened once, checked with ``fstat`` for regularity and
     size, and read only up to ``limit + 1`` bytes so a file growing during the
@@ -205,7 +206,13 @@ def read_bounded_companion_bytes(path: Path, *, limit: int) -> bytes:
         raw = b"".join(chunks)
         if len(raw) > limit:
             raise CompanionReadError(f"companion is over the {limit} byte limit")
-        return raw
+        snapshot = snapshot_from_bytes(
+            path,
+            raw,
+            mtime_ns=status.st_mtime_ns,
+            ctime_ns=status.st_ctime_ns,
+        )
+        return raw, snapshot
     finally:
         os.close(descriptor)
 

@@ -17,6 +17,7 @@ from pathlib import Path
 from .dependencies import DependencyDeclarations
 from .identity import ArtifactIdentity
 from .models import SidecarState
+from .source_proof import SourceSnapshot
 
 __all__ = ["Plan", "ResolvedArtifact", "dependency_of", "plan_key", "program_of"]
 
@@ -32,6 +33,8 @@ class ResolvedArtifact:
     sidecar: SidecarState
     dependencies: tuple[str, ...]
     dependency_declarations: DependencyDeclarations = field(default_factory=DependencyDeclarations)
+    #: Exact source proof for the dependency sidecar when one was read.
+    deps_snapshot: SourceSnapshot | None = None
 
     def __post_init__(self) -> None:
         if not self.dependency_declarations.entries and self.dependencies:

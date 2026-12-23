@@ -23,6 +23,7 @@ from sattline_parser.project import (
     ProjectUnresolvedFact,
     SattLineProject,
     ShallowLoadResult,
+    SourceSnapshot,
 )
 from sattline_parser.project import executor as executor_module
 from sattline_parser.project import planner as planner_module
@@ -109,12 +110,17 @@ def _spy_reads(
 ) -> tuple[list[str], list[str]]:
     read_sidecars: list[str] = []
     parsed: list[str] = []
-    original_read = planner_module.read_dependency_declarations
+    original_read = planner_module.SidecarDeclarationCache.read_with_snapshot
     original_parse = executor_module.parse_source_bytes
 
-    def recording_read(path: Path) -> DependencyDeclarations:
-        read_sidecars.append(path.name)
-        return original_read(path)
+    def recording_read(
+        self: planner_module.SidecarDeclarationCache,
+        deps_path: Path,
+        *,
+        reader: Callable[[bytes], DependencyDeclarations] | None = None,
+    ) -> tuple[DependencyDeclarations, SourceSnapshot]:
+        read_sidecars.append(deps_path.name)
+        return original_read(self, deps_path, reader=reader)
 
     def recording_parse(
         raw_bytes: bytes,
@@ -132,7 +138,7 @@ def _spy_reads(
             log_failures=log_failures,
         )
 
-    monkeypatch.setattr(planner_module, "read_dependency_declarations", recording_read)
+    monkeypatch.setattr(planner_module.SidecarDeclarationCache, "read_with_snapshot", recording_read)
     monkeypatch.setattr(executor_module, "parse_source_bytes", recording_parse)
     return read_sidecars, parsed
 

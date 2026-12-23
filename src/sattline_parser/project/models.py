@@ -8,7 +8,7 @@ behavior in :mod:`sattline_parser.project.loader`.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
 from pathlib import Path
@@ -28,6 +28,7 @@ from .dependencies import DependencyDeclarations, DependencyEntry, DependencyNam
 from .errors import ProjectLoadError
 from .graphics_paths import GraphicsModuleDependency, GraphicsModulePath
 from .identity import ArtifactIdentity, UnitIdentity
+from .source_proof import SourceSnapshot
 
 if TYPE_CHECKING:
     from .project import SattLineProject
@@ -676,6 +677,11 @@ class TargetLoadResult:
     def ok(self) -> bool:
         """Whether this target loaded completely."""
         return self.project is not None
+
+    @property
+    def source_snapshots(self) -> Mapping[Path, SourceSnapshot]:
+        """Exact source proof for this target's artifacts, or an empty mapping."""
+        return {} if self.project is None else self.project.source_snapshots
 
 
 class DistributionVersionFamily(StrEnum):

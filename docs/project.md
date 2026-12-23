@@ -447,6 +447,47 @@ listing, so reverse-consumer discovery can find sidecars without another
 directory listings. Byte limits, reverse-consumer selection, warning wording,
 skip targets, and ICF inputs remain consumer policy.
 
+## Load source proof
+
+Every successful load records the source proof for every artifact whose
+contents it read: code bodies, dependency sidecars, graphics companions, and
+distribution companions. `SourceSnapshot` carries `path`, `size`, `mtime_ns`,
+`ctime_ns`, and the lowercase hexadecimal `sha256` digest of the exact bytes
+read. `source_snapshot(path, raw_bytes=None)` returns that proof for a path, or
+`None` when the path is missing or unreadable; passing already-read `raw_bytes`
+makes the digest describe exactly those bytes and only stats the file for
+metadata.
+
+The digest is always computed from the bytes, on every platform, so a same-size
+edit with a restored modification instant still changes the proof. On POSIX the
+status-change instant also changes; on Windows `ctime_ns` is the creation
+instant, so consumers keep full digest comparison there instead of treating a
+matching stat as proof of unchanged content. AST cache hits return the proof
+their signed source validation read, and metadata-validated sidecar cache hits
+return the proof captured when the sidecar was read. Companions are read during
+assembly on every load, so their proof covers those reads; a companion whose
+contents were skipped with `load_graphics=False` or `load_distribution=False`
+was not read and has no proof entry.
+
+A source that cannot be stat-ed after its bytes were read has no fabricated
+snapshot entry; a normal successful read has one. `SattLineProject.source_snapshots`
+is a read-only mapping of artifact path to `SourceSnapshot` for a load. `ProjectLoader.source_snapshots`,
+`LoadedTarget.source_snapshots`, `LoadedShallowTarget.source_snapshots`,
+`ShallowLoadResult.source_snapshots`, and `TargetLoadResult.source_snapshots`
+expose the same proof scoped to the loader or target that produced it.
+`ProjectSession` seeds its freshness snapshots from the loaded project's proof
+and exposes `ProjectSession.source_snapshots`; `SattLineProject.combine` merges
+the proof maps of its source projects, and a project built with `from_programs`
+has no load proof.
+
+The parser keeps no process-local source digest memo. A load already hashes
+each artifact's exact bytes once for its proof and for cache validation, while a
+status-keyed memo would still rely on platform stat metadata and would return a
+digest not proven by the current load's bytes. The measured decision was that
+the memo would not justify that weaker proof, so a consumer keeps its own
+bounded manifest digest memo for non-source inputs and uses parser source proof
+for source artifacts.
+
 ## Dependencies and direct visibility
 
 A dependency sidecar is parsed into a `DependencyDeclarations` model on
@@ -521,8 +562,9 @@ resolves it and lets the platform decide, so `/lib` and `/Lib` are two roots on
 a case-sensitive filesystem and one directory on Windows.
 
 `UnitIdentity.of(name)` and `ArtifactIdentity.of(path)` are exported for a
-consumer that needs the same comparisons. Equality and hashing use the key, so
-two spellings of one identity are equal.
+consumer that needs the same comparisons, and the top-level package exports the
+cached `fold_identifier` key directly. Equality and hashing use the key, so two
+spellings of one identity are equal.
 
 The loaded models expose those identities directly: `SattLineProgram.identity`
 is the unit's `UnitIdentity`, `SattLineProgram.artifact_identity` is the
@@ -751,6 +793,7 @@ classDiagram
         load_many(roots, mode, targets)
         load_shallow(roots, mode, target)
         load_stats
+        source_snapshots
         get(name)
         programs()
         diagnostics()
@@ -788,6 +831,7 @@ classDiagram
         project: SattLineProject | None
         error: ProjectLoadError | None
         ok: bool
+        source_snapshots: Mapping[Path, SourceSnapshot]
     }
     class CacheInfo {
         enabled: bool
@@ -1697,9 +1741,11 @@ projection, so equality, evidence digests, ordering, and self-exclusion are
 unchanged.
 
 `ProjectSession.freshness()` compares the current source snapshots with those
-held when the session was built. It uses the same content digest as the AST
-cache, so an edit that preserves size and modification time still makes the
-session stale. A project loaded from files retains its source discovery scope:
+held when the session was built. The initial snapshots come from the loaded
+project's source proof when present, and the check uses the same content digest
+as the AST cache, so an edit that preserves size and modification time still
+makes the session stale. `ProjectSession.source_snapshots` exposes the held load
+proof. A project loaded from files retains its source discovery scope:
 the ordered roots, load mode, strictness, and the requested target set or the
 default target set discovered under those roots. `freshness()` also discovers
 the direct-root unit names under that same scope and reports newly selected
@@ -1805,8 +1851,8 @@ validation counts in the parent's snapshot.
 | `root_listings` | Directory listings performed by the root index and companion index |
 | `files_stat_ed` | Stat calls made by candidate checks, sidecar reads, and source cache revision checks |
 | `sidecar_reads` | Dependency sidecars read |
-| `bytes_read` | Workspace bytes read from sidecars, source bodies, and cache source verification |
-| `bytes_hashed` | Source bytes hashed for snapshots and cache validation |
+| `bytes_read` | Workspace bytes read from sidecars, source bodies, companions, and cache source verification |
+| `bytes_hashed` | Source bytes hashed for load source proof, snapshots, and cache validation |
 | `ast_hits`, `ast_misses` | Body parses served from or attempted against the AST cache |
 | `lookup_hits`, `lookup_misses` | Lookup cache reads served from or attempted against the lookup cache |
 | `lookup_queries` | Ordered resolution requests |
@@ -1885,8 +1931,9 @@ A `mtime_ns` and `size` stat snapshot is the cheap first filter; on a match the
 cached digest is confirmed against the bytes on disk, so the bytes decide. An
 edit that keeps the file size and lands inside the filesystem's mtime
 granularity, or a restore that puts an old mtime back, is a miss and the body is
-reparsed. A cache hit still reads the source to verify the digest, so a warm
-load avoids parsing but not the source read.
+reparsed. A cache hit still reads the source to verify the digest, and returns
+that verified proof on the loaded project, so a warm load avoids parsing but not
+the source read.
 
 The payload is a small self-describing binary stream, not a pickle. It uses a
 static registry of model class tags, exact type tags, field-order encoding
@@ -1911,10 +1958,14 @@ The snapshot is taken from the exact bytes that are parsed, and the entry
 records those bytes' digest, so an entry can never claim a source revision it
 was not parsed from. A body whose source changed while a worker was reading it
 is left uncached: the next load reparses it instead of trusting a stale AST.
-Hashing is only paid when it can be used: a load whose AST cache is absent or
-disabled, including one with `cache_dir=None` and no injected AST handle, reads
-every source without taking a snapshot, and a body that fails to parse is never
-hashed.
+Every successful body parse hashes its exact bytes once for the load source
+proof, even when the AST cache is absent or disabled, including a load with
+`cache_dir=None` and no injected AST handle. The same snapshot is stored with
+the cache entry when the cache is enabled, so an uncached load still returns
+proof and a body that fails to parse is never hashed. `FileASTCache.load` and
+`load_read_only` return only the AST, while `load_with_snapshot` and
+`load_read_only_with_snapshot` return the AST with the source proof that
+validation read.
 
 The namespace and file-format magic belong to `sattline-parser`
 (`FILE_AST_CACHE_VERSION`), so another tool's cache never cross-reads.
@@ -2204,9 +2255,10 @@ re-parsing the body.
 - The parser is shared across files, and lexer scanners compile lazily per
   process with effective-terminal-set deduplication.
 - The lookup cache skips repeated ordered scans for a stable layout.
-- The AST cache skips re-parsing an unchanged file, and a source is hashed only
-  when an enabled cache can store the result. New entries are written from a
-  frozen copy, so a warm decode arrives with its node locks already set. The
+- The AST cache skips re-parsing an unchanged file, and every successful source
+  read is hashed once for the load source proof and cache validation. New
+  entries are written from a frozen copy, so a warm decode arrives with its node
+  locks already set. The
   loader no longer traverses the tree to freeze it again; older entries still
   decode and are frozen once on first load. Entries that pass the signed
   envelope check skip per-node type validation during decode; direct codec use
@@ -2275,9 +2327,9 @@ on the worker count: discovery fixes the plan order before any parse runs.
   for every plan. An all-hit load serves the ASTs in the parent, starts no pool,
   and transfers no AST over a pipe. A mixed load sends only the miss plans to
   workers, and each worker sets `lookup_cache=False` so it skips a duplicate
-  lookup while still computing the source snapshot from the parsed bytes when
-  caching is enabled. The parent owns every write, so the per-user key and entry
-  signatures stay single-process.
+  lookup while still computing the source snapshot from the parsed bytes for the
+  load proof and any cache write. The parent owns every write, so the per-user
+  key and entry signatures stay single-process.
 - If a pool cannot be created (a restricted sandbox, a bootstrap failure), the
   load logs and parses the missed plans in this process, retaining any
   parent-served hits and counters rather than failing.
@@ -2314,6 +2366,7 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | `tests/project/test_project_layer.py` | `SattLineProject` views and graph |
 | `tests/project/test_cache_info.py` | Cache configuration and hit/miss diagnostics |
 | `tests/project/test_load_session.py` | Shared session reuse, injectable handles, cache lifecycle, index invalidation, lookup reuse, and load stats |
+| `tests/project/test_source_proof.py` | Load source proof, cached identifier fold, changed bytes, same-size restored-mtime edits, Windows fallback hashing, missing and unreadable files, and proof handoff |
 | `tests/project/test_project_validation.py` | Scopes and datecodes |
 | `tests/project/test_reachability.py` | Invoked module-type walk |
 | `tests/project/test_lookup_cache.py` | Cache trust, invalidation, and a prune that never stats a recorded base |

@@ -24,9 +24,9 @@ from sattline_parser.project.ast_cache import (
     _read_entry,
     _read_entry_header,
     _write_entry,
-    source_snapshot,
 )
 from sattline_parser.project.ast_codec import encode_payload
+from sattline_parser.project.source_proof import source_snapshot
 
 _AC_PATH = "sattline_parser.project.ast_cache"
 

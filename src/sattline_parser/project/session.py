@@ -8,16 +8,18 @@ source discovery scope.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 from sattline_parser.source_io import decode_source_bytes
 from sattline_parser.source_slice import SourceSliceResult, source_slice
 
-from .ast_cache import SourceSnapshot, source_snapshot
 from .index import ProjectIndex
 from .locate import EntityIndex, LocatedEntity, LocateRequest, LocateResult, build_entity_index, locate
 from .project import SattLineProject
+from .source_proof import SourceSnapshot, source_snapshot
 from .targets import SourceDiscoveryScope
 
 __all__ = [
@@ -45,9 +47,13 @@ class Freshness:
 
 def _snapshot(project: SattLineProject) -> dict[str, SourceSnapshot | None]:
     snapshots: dict[str, SourceSnapshot | None] = {}
+    proof = project.source_snapshots
     for name, program in sorted(project.programs().items()):
         path = program.source_path
-        snapshots[name] = None if path is None else source_snapshot(path)
+        if path is None:
+            snapshots[name] = None
+            continue
+        snapshots[name] = proof.get(path) or source_snapshot(path)
     return snapshots
 
 
@@ -71,6 +77,11 @@ class ProjectSession:
     @property
     def index(self) -> ProjectIndex:
         return self._index
+
+    @property
+    def source_snapshots(self) -> Mapping[Path, SourceSnapshot]:
+        """Exact source proof of the project this session holds."""
+        return self._project.source_snapshots
 
     def freshness(self) -> Freshness:
         changed: list[str] = []

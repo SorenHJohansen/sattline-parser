@@ -33,9 +33,10 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import MappingProxyType
 
 from sattline_parser.validation.context import ValidationLoadContext
 
@@ -58,9 +59,11 @@ from .models import (
     LoadValidation,
     SattLineProgram,
 )
+from .plan import Plan
 from .planner import ProjectPlanner, UnresolvedPlanDependency, read_dependency_declarations, read_dependency_names
 from .scope import ProjectValidator
 from .shallow import ProjectUnresolvedFact, unresolved_fact_for_entry
+from .source_proof import SourceSnapshot
 
 __all__ = [
     "LoadedShallowTarget",
@@ -69,6 +72,9 @@ __all__ = [
     "read_dependency_declarations",
     "read_dependency_names",
 ]
+
+
+_EMPTY_SOURCE_SNAPSHOTS: Mapping[Path, SourceSnapshot] = MappingProxyType({})
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +91,8 @@ class LoadedTarget:
     diagnostics: tuple[LoadDiagnostic, ...]
     cache_info: CacheInfo
     load_stats: LoadStats
+    #: Exact source proof of every artifact read for this target's closure.
+    source_snapshots: Mapping[Path, SourceSnapshot] = _EMPTY_SOURCE_SNAPSHOTS
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +111,8 @@ class LoadedShallowTarget:
     diagnostics: tuple[LoadDiagnostic, ...]
     cache_info: CacheInfo
     load_stats: LoadStats
+    #: Exact source proof of every artifact read for the shallow subset.
+    source_snapshots: Mapping[Path, SourceSnapshot] = _EMPTY_SOURCE_SNAPSHOTS
 
 
 class ProjectLoader:
@@ -192,6 +202,7 @@ class ProjectLoader:
         self._stats = LoadStatsTracker()
         self._final_cache_info: CacheInfo | None = None
         self._final_load_stats: LoadStats | None = None
+        self._source_snapshots: Mapping[Path, SourceSnapshot] = MappingProxyType({})
         self._lookup_cache_baseline = (
             (self._lookup_cache.hits, self._lookup_cache.misses) if self._lookup_cache is not None else (0, 0)
         )
@@ -244,6 +255,7 @@ class ProjectLoader:
             strict=strict,
             load_graphics=load_graphics,
             load_distribution=load_distribution,
+            stats=self._stats,
         )
         self._executor_mode = mode
         self._executor_workers = workers
@@ -386,6 +398,33 @@ class ProjectLoader:
             return self._final_load_stats
         return self._current_load_stats()
 
+    @property
+    def source_snapshots(self) -> Mapping[Path, SourceSnapshot]:
+        """Exact source proof of every artifact read by the completed load."""
+        return self._source_snapshots
+
+    def _plan_source_snapshots(self, plan: Plan) -> tuple[SourceSnapshot, ...]:
+        """Source proofs one planned unit contributed to the load."""
+        snapshots: list[SourceSnapshot] = []
+        outcome_snapshot = self._executor.outcomes[plan.key].snapshot
+        if outcome_snapshot is not None:
+            snapshots.append(outcome_snapshot)
+        if plan.artifact.deps_snapshot is not None:
+            snapshots.append(plan.artifact.deps_snapshot)
+        snapshots.extend(self._assembler.snapshots_for(plan.key))
+        return tuple(snapshots)
+
+    def _proof_for(self, plan_keys: Iterable[str]) -> Mapping[Path, SourceSnapshot]:
+        """Union the source proofs of the given plans, keyed by artifact path."""
+        selected = set(plan_keys)
+        proofs: dict[Path, SourceSnapshot] = {}
+        for plan in self._planner.plans:
+            if plan.key not in selected:
+                continue
+            for snapshot in self._plan_source_snapshots(plan):
+                proofs[snapshot.path] = snapshot
+        return MappingProxyType(proofs)
+
     def _diagnose(self, kind: LoadDiagnosticKind, program: str, detail: str, path: Path | None = None) -> None:
         diagnostic = LoadDiagnostic(kind=kind, program=program, detail=detail, path=path)
         if diagnostic in self._diagnostic_set:
@@ -420,6 +459,7 @@ class ProjectLoader:
                         self._validator.validate_invoked()
                 programs, view_of_plan = self._name_registry(self._registry)
                 self._identity_views = self._identity_view_registry(self._registry, view_of_plan)
+                self._source_snapshots = self._proof_for(plan.key for plan in self._planner.plans)
                 return programs
         finally:
             self._finish_load()
@@ -462,6 +502,8 @@ class ProjectLoader:
                 programs, view_of_plan = self._name_registry(self._registry)
                 identity_views = self._identity_view_registry(self._registry, view_of_plan)
                 unresolved = tuple(self._build_unresolved(item) for item in self._planner.unresolved_dependencies)
+                source_snapshots = self._proof_for(plan.key for plan in self._planner.plans)
+                self._source_snapshots = source_snapshots
                 return LoadedShallowTarget(
                     target=target,
                     programs=programs,
@@ -470,6 +512,7 @@ class ProjectLoader:
                     diagnostics=self.diagnostics,
                     cache_info=self.cache_info,
                     load_stats=self._current_load_stats(),
+                    source_snapshots=source_snapshots,
                 )
         finally:
             self._finish_load()
@@ -528,6 +571,10 @@ class ProjectLoader:
                         loaded[target] = success
                 final_stats = self._current_load_stats()
                 loaded = {target: replace(item, load_stats=final_stats) for target, item in loaded.items()}
+                combined: dict[Path, SourceSnapshot] = {}
+                for item in loaded.values():
+                    combined.update(item.source_snapshots)
+                self._source_snapshots = MappingProxyType(combined)
                 return loaded, failures
         finally:
             self._finish_load()
@@ -640,6 +687,7 @@ class ProjectLoader:
             diagnostics=self._diagnostics_for(closure, target_key),
             cache_info=self.cache_info,
             load_stats=self._current_load_stats(),
+            source_snapshots=self._proof_for(closure),
         )
 
     def _diagnostics_for(self, closure: frozenset[str], target_key: str) -> tuple[LoadDiagnostic, ...]:

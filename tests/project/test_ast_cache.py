@@ -28,7 +28,6 @@ from sattline_parser.project._atomic import PrivateDirectory, temp_path_for
 from sattline_parser.project.ast_cache import (
     _CACHE_MAGIC,
     _HMAC_KEY_NAME,
-    SourceSnapshot,
     _as_data_dict,
     _code_fingerprint,
     _code_path_key,
@@ -39,17 +38,17 @@ from sattline_parser.project.ast_cache import (
     _identity_digest,
     _install_key,
     _load_or_create_key,
-    _matches_source_identity,
     _read_entry,
     _runtime_identity,
     _safe_stat,
     _split_entry,
     _split_head,
     _temp_file_is_abandoned,
+    _verified_source_snapshot,
     _write_entry,
-    source_snapshot,
 )
 from sattline_parser.project.load_stats import LoadStatsTracker
+from sattline_parser.project.source_proof import SourceSnapshot, source_snapshot
 
 _AC_PATH = "sattline_parser.project.ast_cache"
 
@@ -290,7 +289,7 @@ def test_matches_source_identity_is_false_when_the_read_fails(tmp_path: Path) ->
     stat_result = path.stat()
 
     with patch(f"{_AC_PATH}.Path.read_bytes", side_effect=OSError("boom")):
-        assert not _matches_source_identity(
+        assert not _verified_source_snapshot(
             path,
             mtime_ns=stat_result.st_mtime_ns,
             size=stat_result.st_size,
@@ -306,22 +305,24 @@ def test_source_snapshot_is_none_when_the_read_fails(tmp_path: Path) -> None:
         assert source_snapshot(path) is None
 
 
-def test_matches_source_identity(tmp_path: Path) -> None:
+def test_verified_source_snapshot(tmp_path: Path) -> None:
     path = tmp_path / "f"
     path.write_text("abc", encoding="utf-8")
     stat_result = path.stat()
     digest = hashlib.sha256(b"abc").hexdigest()
-    assert _matches_source_identity(path, mtime_ns=stat_result.st_mtime_ns, size=stat_result.st_size, digest=digest)
-    assert not _matches_source_identity(
+    assert _verified_source_snapshot(path, mtime_ns=stat_result.st_mtime_ns, size=stat_result.st_size, digest=digest)
+    assert not _verified_source_snapshot(
         path, mtime_ns=stat_result.st_mtime_ns, size=stat_result.st_size, digest=hashlib.sha256(b"abd").hexdigest()
     )
-    assert not _matches_source_identity(
+    assert not _verified_source_snapshot(
         path, mtime_ns=stat_result.st_mtime_ns, size=stat_result.st_size + 1, digest=digest
     )
     path.unlink()
-    assert not _matches_source_identity(path, mtime_ns=stat_result.st_mtime_ns, size=stat_result.st_size, digest=digest)
-    assert not _matches_source_identity(path, mtime_ns="x", size=stat_result.st_size, digest=digest)
-    assert not _matches_source_identity(path, mtime_ns=stat_result.st_mtime_ns, size=stat_result.st_size, digest=1)
+    assert not _verified_source_snapshot(
+        path, mtime_ns=stat_result.st_mtime_ns, size=stat_result.st_size, digest=digest
+    )
+    assert not _verified_source_snapshot(path, mtime_ns="x", size=stat_result.st_size, digest=digest)
+    assert not _verified_source_snapshot(path, mtime_ns=stat_result.st_mtime_ns, size=stat_result.st_size, digest=1)
 
 
 def test_read_pickle_hmac_key(tmp_path: Path) -> None:
@@ -976,7 +977,12 @@ def test_save_refuses_a_snapshot_the_source_no_longer_matches(tmp_path: Path) ->
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
 
-    cache.save(code_path, "draft", _picture(code_path), snapshot=SourceSnapshot(mtime_ns=0, size=0, sha256="0" * 64))
+    cache.save(
+        code_path,
+        "draft",
+        _picture(code_path),
+        snapshot=SourceSnapshot(path=code_path, size=0, mtime_ns=0, ctime_ns=0, sha256="0" * 64),
+    )
 
     assert cache.load(code_path, "draft") is None
 
@@ -1010,6 +1016,19 @@ def test_code_path_key_resolve_failure(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     with patch(f"{_AC_PATH}.Path.resolve", side_effect=OSError("boom")):
         assert _code_path_key(code_path) == str(code_path)
+
+
+def test_load_rejects_a_header_that_is_not_a_json_object(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    code_path = _write_code(tmp_path)
+    cache = FileASTCache(tmp_path)
+
+    def list_header(_payload: object) -> bytes:
+        return b"[]"
+
+    monkeypatch.setattr(ast_cache_module, "_entry_header", list_header)
+    cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
+
+    assert cache.load(code_path, "draft") is None
 
 
 def test_load_rejects_tampered_and_garbage_envelope(tmp_path: Path) -> None:
@@ -1585,7 +1604,7 @@ def test_a_read_only_handle_serializes_shared_reads_and_stat_binding(
 
     def blocking_load_entry(
         self: FileASTCache, code_path: Path, mode: str, *, touch: bool = True
-    ) -> BasePicture | None:
+    ) -> tuple[BasePicture, object] | None:
         entered.set()
         assert release.wait(timeout=5)
         return real_load_entry(self, code_path, mode, touch=touch)

@@ -30,6 +30,7 @@ from .identity import UnitIdentity
 from .load_stats import LoadStats
 from .models import CacheInfo, LoadDiagnostic, SattLineProgram
 from .ownership import program_ownership
+from .source_proof import SourceSnapshot
 
 if TYPE_CHECKING:
     from .project import SattLineProject
@@ -153,6 +154,11 @@ class ShallowLoadResult:
     def load_stats(self) -> LoadStats:
         """Load counters and measured phase times for the resolved subset."""
         return self.project.load_stats
+
+    @property
+    def source_snapshots(self) -> Mapping[Path, SourceSnapshot]:
+        """Exact source proof for every artifact read by the shallow load."""
+        return self.project.source_snapshots
 
     def get(self, name: str) -> SattLineProgram:
         """Return one loaded unit from the resolved subset."""

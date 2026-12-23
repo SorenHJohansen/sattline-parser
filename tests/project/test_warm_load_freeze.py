@@ -8,7 +8,7 @@ from sattline_parser.api import parse_source_file
 from sattline_parser.models.freeze import freeze_ast
 from sattline_parser.project import FileASTCache
 from sattline_parser.project import ast_cache as ast_cache_module
-from sattline_parser.project.ast_cache import source_snapshot
+from sattline_parser.project.source_proof import source_snapshot
 
 from .._typing_support import invalid_value
 

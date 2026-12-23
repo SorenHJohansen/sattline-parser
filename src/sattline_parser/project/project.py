@@ -46,6 +46,7 @@ from .reachability import invoked_moduletypes as _invoked_moduletypes
 from .resolution import dependency_entries_from_programs, lookup_dependencies_from_programs, moduletype_resolver
 from .semantic_facts import SemanticFacts
 from .shallow import ShallowLoadResult
+from .source_proof import SourceSnapshot
 from .storage import ResolvedParameterBinding, StorageBudget, StorageExpansionScope
 from .targets import DefaultTargetSet, SourceDiscoveryScope, discover_targets, source_discovery_scope
 
@@ -74,6 +75,7 @@ class SattLineProject:
         self._cache_info = CacheInfo(enabled=False, disabled_reason=CacheDisabledReason.NOT_CONFIGURED)
         self._load_stats = LoadStats()
         self._source_scope: SourceDiscoveryScope | None = None
+        self._source_snapshots: Mapping[Path, SourceSnapshot] = MappingProxyType({})
 
     def _attach(
         self,
@@ -82,6 +84,7 @@ class SattLineProject:
         copy_ast: bool,
         identity_views: Mapping[str, str] | None = None,
         validation_context: ValidationLoadContext | None = None,
+        source_snapshots: Mapping[Path, SourceSnapshot] | None = None,
     ) -> float:
         """Install the registry as an immutable snapshot.
 
@@ -101,6 +104,7 @@ class SattLineProject:
         for identity, view in (identity_views or {}).items():
             self._identity_views.setdefault(identity, view)
         self._validation_context = validation_context
+        self._source_snapshots = MappingProxyType(dict(source_snapshots or {}))
         return time.perf_counter() - started
 
     @classmethod
@@ -163,7 +167,16 @@ class SattLineProject:
                 program = project._programs[old_view]
                 identity_views.setdefault(identity, view_by_identity[UnitIdentity.of(program.name).key])
         combined = cls()
-        combined._attach(registry, copy_ast=False, identity_views=identity_views)
+        merged_snapshots: dict[Path, SourceSnapshot] = {}
+        for project in projects:
+            for path, snapshot in project.source_snapshots.items():
+                merged_snapshots.setdefault(path, snapshot)
+        combined._attach(
+            registry,
+            copy_ast=False,
+            identity_views=identity_views,
+            source_snapshots=merged_snapshots,
+        )
         return combined
 
     @classmethod
@@ -273,6 +286,7 @@ class SattLineProject:
             copy_ast=False,
             identity_views=loader.identity_views,
             validation_context=loader.validation_context,
+            source_snapshots=loader.source_snapshots,
         )
         project._diagnostics = loader.diagnostics
         project._cache_info = loader.cache_info
@@ -337,6 +351,7 @@ class SattLineProject:
             copy_ast=False,
             identity_views=loaded.identity_views,
             validation_context=loader.validation_context,
+            source_snapshots=loaded.source_snapshots,
         )
         project._diagnostics = loaded.diagnostics
         project._cache_info = loaded.cache_info
@@ -450,6 +465,7 @@ class SattLineProject:
                 copy_ast=False,
                 identity_views=payload.identity_views,
                 validation_context=loader.validation_context,
+                source_snapshots=payload.source_snapshots,
             )
             project._diagnostics = payload.diagnostics
             project._cache_info = payload.cache_info
@@ -552,6 +568,19 @@ class SattLineProject:
         cache answered.
         """
         return self._cache_info
+
+    @property
+    def source_snapshots(self) -> Mapping[Path, SourceSnapshot]:
+        """Exact source proof for every artifact read by this project's load.
+
+        Keys are the artifact paths the load used (code bodies, dependency
+        sidecars, graphics companions, and distribution companions whose
+        contents were read). Each value carries the path, size, modification and
+        status-change metadata, and SHA-256 of the exact bytes read, so a caller
+        can seed a manifest and reject stale writes without hashing again.
+        Projects built directly with :meth:`from_programs` have no load proof.
+        """
+        return self._source_snapshots
 
     @property
     def validation_context(self) -> ValidationLoadContext:

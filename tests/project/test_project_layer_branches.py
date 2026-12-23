@@ -30,10 +30,10 @@ from sattline_parser.project import (
 from sattline_parser.project import executor as executor_module
 from sattline_parser.project import scope as scope_module
 from sattline_parser.project._atomic import PrivateDirectory
-from sattline_parser.project.ast_cache import source_snapshot
 from sattline_parser.project.executor import parse_code_file
 from sattline_parser.project.graphics_bindings import parse_graphics_binding_line
 from sattline_parser.project.scope import ProjectValidator
+from sattline_parser.project.source_proof import source_snapshot
 
 from ._support import write_file
 
@@ -185,7 +185,7 @@ def test_parse_code_file_uses_an_explicit_parser_and_snapshot(tmp_path: Path) ->
 
     assert outcome.ast is not None
     assert outcome.failure is None
-    assert outcome.snapshot is None
+    assert outcome.snapshot == source_snapshot(code_path)
 
 
 def test_parse_code_file_misses_an_enabled_worker_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

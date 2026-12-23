@@ -429,8 +429,9 @@ keeps its original spelling and whether quotes were present. `VarRef.segments`
 holds the parsed tuple, and analyzer splitting uses those segments rather than a
 naive split on `.`.
 
-Identifier comparison is not Unicode case folding. `names.fold_identifier`
-implements the CP1252 byte table used by the language:
+Identifier comparison is not Unicode case folding. The cached
+`fold_identifier` key, published by the top-level package, implements the
+CP1252 byte table used by the language:
 
 ```mermaid
 flowchart LR

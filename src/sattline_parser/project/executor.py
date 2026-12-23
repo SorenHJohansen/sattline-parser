@@ -31,12 +31,13 @@ from sattline_parser.models.ast_model import BasePicture
 from sattline_parser.preprocessing.compressed import PreprocessError
 from sattline_parser.source_io import decode_source_bytes, parse_source_bytes, warm_default_parser
 
-from .ast_cache import FileASTCache, SourceSnapshot, source_snapshot
+from .ast_cache import FileASTCache
 from .errors import ArtifactLoadError, DependencyParseError, ProjectLoadError
 from .load_stats import LoadStats, LoadStatsTracker
 from .models import LoadMode
 from .parallel import pool_allowed
 from .plan import Plan
+from .source_proof import SourceSnapshot, source_snapshot
 
 __all__ = [
     "ParseExecutor",
@@ -144,8 +145,9 @@ class ParseOutcome:
     #: offset through ``__cause__``. A worker returns ``failure_record``.
     error: BaseException | None = None
     failure_record: ParseFailure | None = None
-    #: The exact source revision the worker parsed, so the parent can refuse to
-    #: cache an AST when the file changed while the worker was reading it.
+    #: The exact source proof for the artifact read by this parse or validated
+    #: by a cache hit, so the parent can cache the parsed revision and the
+    #: project can expose its load-time source proof without re-reading files.
     snapshot: SourceSnapshot | None = None
     #: The AST came from the cache, so it has nothing to store.
     cached: bool = False
@@ -298,7 +300,7 @@ def _worker_cache(cache_text: str) -> FileASTCache:
 #: log choice, whether the parent wants the worker's debug messages, and whether
 #: the worker performs a cache read before parsing. The parent sets the last flag
 #: false for a plan it already missed, because a worker must not duplicate the
-#: lookup while still computing the source snapshot when the cache is enabled.
+#: lookup while still computing the source snapshot from the parsed bytes.
 ParseTask = tuple[str, str, str | None, bool, bool, bool]
 
 
@@ -315,14 +317,15 @@ def parse_code_file(
     handle and never writes it: the parent owns every write, so the per-user
     cache key is created and the entries are signed by a single process, and a
     worker neither prunes an entry nor moves its mtime. A task whose parent
-    already missed the cache skips its own lookup and still computes the source
-    snapshot from the parsed bytes when caching is enabled. A failure comes back
-    as text, because the error type and wording depend on the dependency edge and
-    the parent owns both. ``log_failures`` mirrors the parent's choice: a plain
-    load keeps stderr for the structured finding, and ``--debug`` keeps the
-    parser traceback. ``collect_debug`` asks for the parser's progress messages,
-    which the parent replays in plan order; the callback itself is not picklable
-    and is never sent.
+    already missed the cache skips its own lookup; every successful parse still
+    snapshots the exact bytes it read, and a cache hit returns the proof its
+    validation checked. A failure comes back as text, because the error type and
+    wording depend on the dependency edge and the parent owns both.
+    ``log_failures`` mirrors the parent's choice: a plain load keeps stderr for
+    the structured finding, and ``--debug`` keeps the parser traceback.
+    ``collect_debug`` asks for the parser's progress messages, which the parent
+    replays in plan order; the callback itself is not picklable and is never
+    sent.
     """
     if parse_bytes is None:
         parse_bytes = parse_source_bytes
@@ -333,20 +336,20 @@ def parse_code_file(
     messages: list[str] = []
     stats = LoadStatsTracker()
     cache = _worker_cache(cache_text) if cache_text is not None else None
-    cache_enabled = False
     cache_attempted = False
     if cache is not None:
         cache.bind_stats(stats)
-        cache_enabled = cache.enabled
-        if cache_enabled and lookup_cache:
+        if cache.enabled and lookup_cache:
             cache_attempted = True
-            cached = cache.load(code_path, mode)
-            if cached is not None:
+            loaded = cache.load_with_snapshot(code_path, mode)
+            if loaded is not None:
+                cached, cached_snapshot = loaded
                 if collect_debug:
                     _append_bounded_debug(messages, f"Using cached AST for: {code_path}")
                 return ParseOutcome(
                     ast=cached,
                     cached=True,
+                    snapshot=cached_snapshot,
                     debug=tuple(messages),
                     cache_attempted=True,
                     stats=stats.snapshot(),
@@ -385,14 +388,13 @@ def parse_code_file(
             cache_attempted=cache_attempted,
             stats=stats.snapshot(),
         )
-    # A worker hashes only when its own read-only handle is usable. A body with
-    # no snapshot is not stored by the parent, so an unavailable worker cache
-    # costs no SHA-256 pass, and a failed parse above never reaches this point.
-    source_revision = snapshot(code_path, raw_bytes) if cache_enabled else None
-    if cache_enabled:
-        stats.files_stat_ed += 1
-        if source_revision is not None:
-            stats.bytes_hashed += len(raw_bytes)
+    # Every successful parse proves the exact bytes it read. A body with no
+    # snapshot is not stored by the parent, and a failed parse above never
+    # reaches this point.
+    source_revision = snapshot(code_path, raw_bytes)
+    stats.files_stat_ed += 1
+    if source_revision is not None:
+        stats.bytes_hashed += len(raw_bytes)
     return ParseOutcome(
         ast=picture,
         snapshot=source_revision,
@@ -617,22 +619,24 @@ class ParseExecutor:
 
         The pre-lookup uses the cache's non-touching read: validation is the same
         signed-envelope and source digest check as a serial hit, counters match
-        serial behavior, and cache maintenance state stays untouched.
+        serial behavior, and cache maintenance state stays untouched. The
+        validated source proof travels with the hit so the project can expose it.
         """
         cache = self._ast_cache
         if cache is None or not cache.enabled:
             return None
         code_path = plan.artifact.code_path
-        cached = cache.load_read_only(code_path, self._mode.value)
-        if cached is None:
+        loaded = cache.load_read_only_with_snapshot(code_path, self._mode.value)
+        if loaded is None:
             self.ast_misses += 1
             self._stats.ast_misses += 1
             return None
+        cached, snapshot = loaded
         self.ast_hits += 1
         self._stats.ast_hits += 1
         message = f"Using cached AST for: {code_path}"
         debug = (message,) if self._debug is not None else ()
-        return ParseOutcome(ast=cached, cached=True, debug=debug)
+        return ParseOutcome(ast=cached, cached=True, snapshot=snapshot, debug=debug)
 
     def _store_outcome(self, plan: Plan, outcome: ParseOutcome, *, save: bool) -> None:
         """Replay debug messages, record one outcome, and optionally store it."""
@@ -658,7 +662,7 @@ class ParseExecutor:
         program_name = plan.declared_by if plan.declared_by is not None else plan.name
         dependency = None if plan.declared_by is None else plan.name
         try:
-            ast = self._load_ast(
+            ast, snapshot = self._load_ast(
                 artifact.code_path,
                 program_name=program_name,
                 dependency=dependency,
@@ -674,7 +678,7 @@ class ParseExecutor:
                 error=exc.__cause__ or exc,
                 source_line=exc.source_line,
             )
-        return ParseOutcome(ast=ast)
+        return ParseOutcome(ast=ast, snapshot=snapshot)
 
     def _save_cached(self, plan: Plan, outcome: ParseOutcome) -> None:
         """Store a body the worker parsed and did not cache itself.
@@ -683,15 +687,16 @@ class ParseExecutor:
         signatures stay single-process. A parse that came from the cache has
         nothing to store, a disabled cache has nowhere to store it, and a body
         whose source changed while the worker was reading it is left uncached
-        rather than stored under newer metadata. A worker with no usable cache
-        returns no snapshot, which is also a reason not to store its body.
+        rather than stored under newer metadata. A worker that could not produce
+        a source proof returns no snapshot, which is also a reason not to store
+        its body.
         """
         cache = self._ast_cache
         if outcome.ast is None or outcome.cached or cache is None or not cache.enabled:
             return
-        # A worker that could not hash the body returns no snapshot. The parent
-        # must not store that body under its own newer metadata: the AST may have
-        # been parsed from older bytes. Only an armed snapshot closes the race.
+        # A worker whose snapshot is unavailable must not be stored under the
+        # parent's newer metadata: the AST may have been parsed from older bytes.
+        # Only a snapshot describing the parsed bytes closes the race.
         if outcome.snapshot is None:
             return
         code_path = plan.artifact.code_path
@@ -709,20 +714,20 @@ class ParseExecutor:
         program_name: str,
         dependency: str | None,
         skip_cache_lookup: bool = False,
-    ) -> BasePicture:
+    ) -> tuple[BasePicture, SourceSnapshot | None]:
         cache = self._ast_cache
         if cache is not None and cache.enabled and not skip_cache_lookup:
-            cached = cache.load(code_path, self._mode.value)
-            if cached is not None:
+            loaded = cache.load_with_snapshot(code_path, self._mode.value)
+            if loaded is not None:
+                cached, snapshot = loaded
                 self.ast_hits += 1
                 self._stats.ast_hits += 1
                 self._dbg(f"Using cached AST for: {code_path}")
-                return cached
+                return cached, snapshot
             self.ast_misses += 1
             self._stats.ast_misses += 1
-        # Read the source once. A snapshot is only taken when a successful parse
-        # can be stored: an uncached load, or a source that fails to parse, must
-        # not pay for a SHA-256 pass over every body.
+        # Read the source once. The snapshot always proves the exact bytes a
+        # successful parse read; a source that fails to parse is never hashed.
         try:
             raw_bytes = code_path.read_bytes()
         except OSError as exc:
@@ -759,17 +764,19 @@ class ParseExecutor:
                 path=code_path,
                 source_line=source_line,
             ) from exc
-        if cache is not None and cache.enabled:
-            # Hash the exact bytes that were parsed, after the parse succeeded:
-            # the entry then describes that revision, and save() refuses to
-            # write when the file changed while it was being parsed.
-            self._stats.files_stat_ed += 1
-            snapshot = source_snapshot(code_path, raw_bytes)
+        # Hash the exact bytes that were parsed, after the parse succeeded: the
+        # entry then describes that revision, save() refuses to write when the
+        # file changed while it was being parsed, and the project exposes the
+        # same proof without hashing the source again.
+        self._stats.files_stat_ed += 1
+        snapshot = source_snapshot(code_path, raw_bytes)
+        if snapshot is not None:
             self._stats.bytes_hashed += len(raw_bytes)
+        if cache is not None and cache.enabled:
             try:
                 cache.save_frozen(code_path, self._mode.value, basepicture, snapshot=snapshot)
             except OSError as exc:
                 # The cache is an optimisation: a failed write must not turn a
                 # successful parse into a load failure.
                 self._dbg(f"Cache write failed for {code_path}: {exc}")
-        return basepicture
+        return basepicture, snapshot

@@ -83,7 +83,7 @@ def test_sidecar_cache_failure_and_stale_misses(tmp_path: Path) -> None:
     sidecar = write_file(root, "Main.l", "Lib\n")
     cache = SidecarDeclarationCache(SourceIndex([root.resolve()]))
 
-    def reject(_path: Path) -> DependencyDeclarations:
+    def reject(_raw_bytes: bytes) -> DependencyDeclarations:
         raise UnicodeError("bad encoding")
 
     with pytest.raises(UnicodeError, match="bad encoding"):
@@ -96,7 +96,7 @@ def test_sidecar_cache_failure_and_stale_misses(tmp_path: Path) -> None:
 
     sidecar.write_text("Changed\n", encoding="cp1252")
 
-    def reject_oserror(_path: Path) -> DependencyDeclarations:
+    def reject_oserror(_raw_bytes: bytes) -> DependencyDeclarations:
         raise OSError("cannot read")
 
     with pytest.raises(OSError, match="cannot read"):

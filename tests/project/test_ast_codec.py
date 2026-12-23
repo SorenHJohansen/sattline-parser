@@ -29,8 +29,9 @@ from sattline_parser.project import FILE_AST_CACHE_VERSION, FileASTCache
 from sattline_parser.project import ast_cache as ast_cache_module
 from sattline_parser.project import ast_codec as codec
 from sattline_parser.project._atomic import PrivateDirectory
-from sattline_parser.project.ast_cache import _CACHE_MAGIC, _HMAC_KEY_NAME, source_snapshot
+from sattline_parser.project.ast_cache import _CACHE_MAGIC, _HMAC_KEY_NAME
 from sattline_parser.project.ast_codec import AstCodecError, decode_payload, encode_payload
+from sattline_parser.project.source_proof import source_snapshot
 
 from .._typing_support import assert_isinstance, invalid_value
 

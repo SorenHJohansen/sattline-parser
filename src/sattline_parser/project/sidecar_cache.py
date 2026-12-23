@@ -19,12 +19,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from sattline_parser.source_io import read_text_cp1252
-
 from .dependencies import DependencyDeclarations, parse_dependency_text
 from .discovery import SourceIndex
 from .inventory import FileMetadata, InventoryFile
 from .load_stats import LoadStatsTracker
+from .source_proof import SourceSnapshot, snapshot_from_bytes
 
 __all__ = [
     "SidecarDeclarationCache",
@@ -32,7 +31,15 @@ __all__ = [
     "read_dependency_names",
 ]
 
-_Reader = Callable[[Path], DependencyDeclarations]
+_UTF8_BOM = b"\xef\xbb\xbf"
+
+_Reader = Callable[[bytes], DependencyDeclarations]
+
+
+def _parse_dependency_bytes(raw_bytes: bytes) -> DependencyDeclarations:
+    """Parse dependency-sidecar bytes with the cp1252 BOM rule."""
+    text = (raw_bytes[len(_UTF8_BOM) :] if raw_bytes.startswith(_UTF8_BOM) else raw_bytes).decode("cp1252")
+    return parse_dependency_text(text)
 
 
 def read_dependency_declarations(deps_path: Path) -> DependencyDeclarations:
@@ -42,7 +49,7 @@ def read_dependency_declarations(deps_path: Path) -> DependencyDeclarations:
     are ignored, and declaration order is preserved. Raw entries retain source
     positions, duplicates, and normalization facts.
     """
-    return parse_dependency_text(read_text_cp1252(deps_path))
+    return _parse_dependency_bytes(deps_path.read_bytes())
 
 
 def read_dependency_names(deps_path: Path) -> tuple[str, ...]:
@@ -58,6 +65,7 @@ def read_dependency_names(deps_path: Path) -> tuple[str, ...]:
 class _CachedSidecar:
     metadata: FileMetadata
     declarations: DependencyDeclarations
+    snapshot: SourceSnapshot
 
 
 def _cache_key(path: Path) -> str:
@@ -119,6 +127,24 @@ class SidecarDeclarationCache:
         unchanged after dropping any stale cached entry, so callers keep their
         existing load-error classification.
         """
+        declarations, _snapshot = self.read_with_snapshot(deps_path, reader=reader)
+        return declarations
+
+    def read_with_snapshot(
+        self,
+        deps_path: Path,
+        *,
+        reader: _Reader | None = None,
+    ) -> tuple[DependencyDeclarations, SourceSnapshot]:
+        """Return declarations and the exact source proof for *deps_path*.
+
+        A metadata-validated cache hit returns the proof captured when the file
+        was read. On a miss the file is read once into bytes, those exact bytes
+        are hashed for the proof, and a reader receives the same bytes, so the
+        proof always describes what the reader consumed. The default reader
+        parses the same bytes; a caller-supplied reader must return declarations
+        for those bytes and never opens the file again.
+        """
         key = _cache_key(deps_path)
         try:
             status = deps_path.stat()
@@ -131,12 +157,20 @@ class SidecarDeclarationCache:
         cached = self._entries.get(key)
         if cached is not None and cached.metadata == metadata:
             self._hits += 1
-            return cached.declarations
+            return cached.declarations, cached.snapshot
         self._misses += 1
         self._entries.pop(key, None)
-        read = read_dependency_declarations if reader is None else reader
-        declarations = read(deps_path)
+        raw_bytes = deps_path.read_bytes()
+        snapshot = snapshot_from_bytes(
+            deps_path,
+            raw_bytes,
+            mtime_ns=metadata.mtime_ns,
+            ctime_ns=metadata.ctime_ns,
+        )
+        parse_reader = _parse_dependency_bytes if reader is None else reader
+        declarations = parse_reader(raw_bytes)
         self._stats.sidecar_reads += 1
-        self._stats.bytes_read += metadata.size
-        self._entries[key] = _CachedSidecar(metadata=metadata, declarations=declarations)
-        return declarations
+        self._stats.bytes_read += len(raw_bytes)
+        self._stats.bytes_hashed += len(raw_bytes)
+        self._entries[key] = _CachedSidecar(metadata=metadata, declarations=declarations, snapshot=snapshot)
+        return declarations, snapshot

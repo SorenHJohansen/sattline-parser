@@ -45,6 +45,7 @@ from .load_stats import LoadStatsTracker
 from .models import LoadDiagnosticKind, LoadMode, SidecarState
 from .plan import Plan, ResolvedArtifact
 from .sidecar_cache import SidecarDeclarationCache, read_dependency_declarations, read_dependency_names
+from .source_proof import SourceSnapshot
 
 __all__ = ["ProjectPlanner", "UnresolvedPlanDependency", "read_dependency_declarations", "read_dependency_names"]
 
@@ -533,7 +534,7 @@ class ProjectPlanner:
                     f"no dependency sidecar beside {code_path.name!r}",
                     code_path,
                 )
-        declarations = self._read_deps(name, deps_path, program_name, dependency)
+        declarations, deps_snapshot = self._read_deps(name, deps_path, program_name, dependency)
         dependencies = declarations.spellings
         if deps_path is not None:
             sidecar = SidecarState.PRESENT if declarations.entries else SidecarState.EMPTY
@@ -552,6 +553,7 @@ class ProjectPlanner:
             sidecar=sidecar,
             dependencies=dependencies,
             dependency_declarations=declarations,
+            deps_snapshot=deps_snapshot,
         )
 
     def _report_collisions(self, name: str, base: Path) -> None:
@@ -571,11 +573,11 @@ class ProjectPlanner:
         deps_path: Path | None,
         program_name: str,
         dependency: str | None,
-    ) -> DependencyDeclarations:
+    ) -> tuple[DependencyDeclarations, SourceSnapshot | None]:
         if deps_path is None:
-            return DependencyDeclarations.empty()
+            return DependencyDeclarations.empty(), None
         try:
-            return self._sidecar_cache.read(deps_path, reader=read_dependency_declarations)
+            return self._sidecar_cache.read_with_snapshot(deps_path)
         except (OSError, UnicodeError) as exc:
             raise DependencyParseError(
                 program_name,

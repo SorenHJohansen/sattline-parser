@@ -18,7 +18,6 @@ from sattline_parser.models.ast_model import BasePicture
 from sattline_parser.project import FileASTCache, LoadMode
 from sattline_parser.project import executor as executor_module
 from sattline_parser.project import parallel as parallel_module
-from sattline_parser.project.ast_cache import SourceSnapshot, source_snapshot
 from sattline_parser.project.executor import (
     MAX_FAILURE_MESSAGE,
     MAX_FAILURE_TOKEN_VALUE,
@@ -28,6 +27,7 @@ from sattline_parser.project.executor import (
 )
 from sattline_parser.project.models import SidecarState
 from sattline_parser.project.plan import Plan, ResolvedArtifact
+from sattline_parser.project.source_proof import SourceSnapshot, source_snapshot
 
 from .._typing_support import invalid_value
 

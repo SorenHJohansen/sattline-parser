@@ -31,7 +31,7 @@ from sattline_parser.project import (
     parse_distribution_file,
     parse_graphics_file,
 )
-from sattline_parser.project.ast_cache import source_snapshot
+from sattline_parser.project.source_proof import source_snapshot
 
 _REPEATED_COUNT = 48
 _ALIAS_DEPTH = 24

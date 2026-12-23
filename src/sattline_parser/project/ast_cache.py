@@ -77,6 +77,7 @@ from ._atomic import TEMP_SUFFIX, PrivateDirectory
 from ._atomic import temp_file_is_abandoned as _temp_file_is_abandoned
 from .ast_codec import decode_payload, encode_payload
 from .load_stats import LoadStatsTracker
+from .source_proof import SourceSnapshot
 
 FILE_AST_CACHE_VERSION = 18
 
@@ -202,34 +203,43 @@ def _as_data_dict(value: object) -> dict[object, object] | None:
     return value if _is_object_dict(value) else None
 
 
-def _matches_source_identity(
+def _verified_source_snapshot(
     path: Path,
     *,
     mtime_ns: object,
     size: object,
     digest: object,
     stats: LoadStatsTracker | None = None,
-) -> bool:
-    """Whether *path* is still the revision the entry describes.
+) -> SourceSnapshot | None:
+    """The source snapshot matching the recorded entry metadata, or ``None``.
 
     ``(mtime_ns, size)`` is the cheap filter; a match is confirmed by hashing
     the current bytes, so an edit that keeps the size and lands inside the
     filesystem's mtime granularity is still a miss.
     """
     if not isinstance(mtime_ns, int) or not isinstance(size, int) or not isinstance(digest, str):
-        return False
+        return None
     tracker = _DISCARD_STATS if stats is None else stats
     tracker.files_stat_ed += 1
     stat_result = _safe_stat(path)
     if stat_result is None or stat_result.st_mtime_ns != mtime_ns or stat_result.st_size != size:
-        return False
+        return None
     try:
         raw_bytes = path.read_bytes()
     except OSError:
-        return False
+        return None
     tracker.bytes_read += len(raw_bytes)
     tracker.bytes_hashed += len(raw_bytes)
-    return hmac.compare_digest(hashlib.sha256(raw_bytes).hexdigest(), digest)
+    actual = hashlib.sha256(raw_bytes).hexdigest()
+    if not hmac.compare_digest(actual, digest):
+        return None
+    return SourceSnapshot(
+        path=path,
+        size=len(raw_bytes),
+        mtime_ns=stat_result.st_mtime_ns,
+        ctime_ns=stat_result.st_ctime_ns,
+        sha256=actual,
+    )
 
 
 def _safe_stat(path: Path) -> os.stat_result | None:
@@ -246,43 +256,6 @@ def _is_regular_file(path: Path) -> bool:
     except OSError:
         return False
     return stat.S_ISREG(info.st_mode)
-
-
-@dataclass(frozen=True, slots=True)
-class SourceSnapshot:
-    """The source revision an AST was parsed from.
-
-    ``sha256`` is the digest of the exact bytes that were parsed. ``mtime_ns``
-    and ``size`` are a cheap pre-filter only: an edit that preserves the size
-    and lands inside the filesystem's mtime granularity changes the digest but
-    not the stat, so the digest is what decides.
-    """
-
-    mtime_ns: int
-    size: int
-    sha256: str
-
-
-def source_snapshot(path: Path, raw_bytes: bytes | None = None) -> SourceSnapshot | None:
-    """The snapshot an AST was parsed from, or ``None`` when the file is unreadable.
-
-    Pass *raw_bytes* when the caller already read the source: the digest then
-    describes exactly the bytes that were parsed, so no concurrent edit can
-    pair one revision's content with another revision's metadata.
-    """
-    stat_result = _safe_stat(path)
-    if stat_result is None:
-        return None
-    if raw_bytes is None:
-        try:
-            raw_bytes = path.read_bytes()
-        except OSError:
-            return None
-    return SourceSnapshot(
-        mtime_ns=stat_result.st_mtime_ns,
-        size=len(raw_bytes),
-        sha256=hashlib.sha256(raw_bytes).hexdigest(),
-    )
 
 
 def _code_path_key(code_path: Path) -> str:
@@ -864,16 +837,16 @@ class FileASTCache:
         """The absolute entry path, for a caller that inspects the cache."""
         return self.cache_dir / self._entry_name(code_path, mode)
 
-    def _load_counted(self, code_path: Path, mode: str, *, touch: bool) -> BasePicture | None:
+    def _load_counted(self, code_path: Path, mode: str, *, touch: bool) -> tuple[BasePicture, SourceSnapshot] | None:
         with self._lock:
             if not self._enabled:
                 return None
-            ast = self._load_entry(code_path, mode, touch=touch)
-            if ast is None:
+            loaded = self._load_entry(code_path, mode, touch=touch)
+            if loaded is None:
                 self._misses += 1
             else:
                 self._hits += 1
-            return ast
+            return loaded
 
     def load(self, code_path: Path, mode: str) -> BasePicture | None:
         """Return the cached AST for ``code_path``/``mode``, or ``None``.
@@ -884,7 +857,8 @@ class FileASTCache:
         disabled cache always returns ``None``. A usable handle counts every
         attempted read as a hit or a miss for :attr:`hits` and :attr:`misses`.
         """
-        return self._load_counted(code_path, mode, touch=True)
+        loaded = self._load_counted(code_path, mode, touch=True)
+        return None if loaded is None else loaded[0]
 
     def load_read_only(self, code_path: Path, mode: str) -> BasePicture | None:
         """Return the cached AST without touching the entry or writing anything.
@@ -894,22 +868,40 @@ class FileASTCache:
         mtime untouched. The parent pre-lookup uses it to decide whether a worker
         pool is needed without changing cache maintenance state.
         """
+        loaded = self._load_counted(code_path, mode, touch=False)
+        return None if loaded is None else loaded[0]
+
+    def load_with_snapshot(self, code_path: Path, mode: str) -> tuple[BasePicture, SourceSnapshot] | None:
+        """Return the cached AST and the source proof validated for it.
+
+        Same validation and hit/miss counters as :meth:`load`, with the exact
+        source snapshot the validation read so a load can expose its proof
+        without reading the source again.
+        """
+        return self._load_counted(code_path, mode, touch=True)
+
+    def load_read_only_with_snapshot(self, code_path: Path, mode: str) -> tuple[BasePicture, SourceSnapshot] | None:
+        """Return the cached AST and source proof without touching the entry.
+
+        The non-touching counterpart used by the parent pre-lookup before a
+        worker pool starts.
+        """
         return self._load_counted(code_path, mode, touch=False)
 
-    def _meta_is_current(self, meta: dict[object, object], code_path: Path, mode: str) -> bool:
+    def _meta_snapshot(self, meta: dict[object, object], code_path: Path, mode: str) -> SourceSnapshot | None:
         if meta.get("path") != _code_path_key(code_path):
-            return False
+            return None
         if meta.get("mode") != mode:
-            return False
+            return None
         if meta.get("parser_version") != __version__:
-            return False
+            return None
         if meta.get("grammar") != grammar_fingerprint():
-            return False
+            return None
         if meta.get("runtime") != _runtime_identity():
-            return False
+            return None
         if meta.get("code") != self._fingerprint:
-            return False
-        return _matches_source_identity(
+            return None
+        return _verified_source_snapshot(
             code_path,
             mtime_ns=meta.get("mtime_ns"),
             size=meta.get("size"),
@@ -917,7 +909,9 @@ class FileASTCache:
             stats=self._stats,
         )
 
-    def _load_entry(self, code_path: Path, mode: str, *, touch: bool = True) -> BasePicture | None:
+    def _load_entry(
+        self, code_path: Path, mode: str, *, touch: bool = True
+    ) -> tuple[BasePicture, SourceSnapshot] | None:
         directory = self._ready_directory()
         if directory is None:
             return None
@@ -942,7 +936,10 @@ class FileASTCache:
         except (ValueError, RecursionError):
             return None
         header = _as_data_dict(header_value)
-        if header is None or not self._meta_is_current(header, code_path, mode):
+        if header is None:
+            return None
+        snapshot = self._meta_snapshot(header, code_path, mode)
+        if snapshot is None:
             return None
         raw = directory.read(name)
         if raw is None:
@@ -963,7 +960,7 @@ class FileASTCache:
             # eviction instead of dropping whichever entry was written first. A
             # worker or read-only pre-lookup leaves the cache untouched.
             directory.touch(name)
-        return ast
+        return ast, snapshot
 
     def save_frozen(
         self,
@@ -1095,4 +1092,4 @@ class FileASTCache:
             return removed
 
 
-__all__ = ["FILE_AST_CACHE_VERSION", "MAX_AST_CACHE_ENTRIES", "FileASTCache", "SourceSnapshot", "source_snapshot"]
+__all__ = ["FILE_AST_CACHE_VERSION", "MAX_AST_CACHE_ENTRIES", "FileASTCache"]

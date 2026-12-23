@@ -359,6 +359,7 @@ from .semantic_facts import (
 from .session import Freshness, ProjectSession, StaleProjectError
 from .shallow import ProjectResolution, ProjectUnresolvedFact, ShallowLoadResult
 from .sidecar_cache import SidecarDeclarationCache
+from .source_proof import SourceSnapshot, source_snapshot
 from .storage import (
     DEFAULT_STORAGE_BUDGET,
     ExpandedModuleInstance,
@@ -635,6 +636,7 @@ __all__ = [
     "SidecarDeclarationCache",
     "SidecarState",
     "SourceIndex",
+    "SourceSnapshot",
     "SourceSpanAnchor",
     "StaleProjectError",
     "StorageBudget",
@@ -710,6 +712,7 @@ __all__ = [
     "resolve_graphics_companion_path",
     "resolve_program_key",
     "search_structural",
+    "source_snapshot",
     "structural_node_catalog",
     "tokenize",
 ]

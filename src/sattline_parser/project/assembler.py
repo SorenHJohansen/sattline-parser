@@ -20,11 +20,12 @@ from sattline_parser.models.ast_model import BasePicture
 from sattline_parser.models.walk import unit_declarations
 
 from .companion_resolution import resolve_distribution_path, resolve_graphics_path
-from .distribution import DistributionParseError, parse_distribution_file
+from .distribution import DistributionParseError, parse_distribution_file_with_snapshot
 from .errors import PlanFailureError, ProjectLoadError
 from .executor import ParseOutcome, rebuild_parse_failure
 from .formats import CompanionIndex, body_mode
-from .graphics_parsing import GraphicsParseError, parse_graphics_file
+from .graphics_parsing import GraphicsParseError, parse_graphics_file_with_snapshot
+from .load_stats import LoadStatsTracker
 from .models import (
     DistributionData,
     GraphicsModel,
@@ -35,6 +36,7 @@ from .models import (
 )
 from .plan import Plan, dependency_of, program_of
 from .scope import ProjectValidator
+from .source_proof import SourceSnapshot
 
 __all__ = ["ProjectAssembler"]
 
@@ -58,21 +60,29 @@ class ProjectAssembler:
         load_graphics: bool = True,
         load_distribution: bool = True,
         companion_loader: CompanionLoader | None = None,
+        stats: LoadStatsTracker | None = None,
     ) -> None:
         self._mode = mode
         self._strict = strict
         self._load_graphics_contents = load_graphics
         self._load_distribution_contents = load_distribution
+        self._stats = LoadStatsTracker() if stats is None else stats
         self._registry = registry
         self._validator = validator
         self._debug = debug
         self._companions = companions
         self._diagnose = diagnose
         self._companion_loader = companion_loader or self._load_companion
+        #: Plan key -> exact source proof of every companion whose contents were read.
+        self._plan_snapshots: dict[str, tuple[SourceSnapshot, ...]] = {}
 
     def _dbg(self, message: str) -> None:
         if self._debug is not None:
             self._debug(message)
+
+    def snapshots_for(self, plan_key: str) -> tuple[SourceSnapshot, ...]:
+        """Return the companion source proofs recorded for one plan."""
+        return self._plan_snapshots[plan_key]
 
     def assemble(
         self,
@@ -149,17 +159,20 @@ class ProjectAssembler:
             key=plan.key,
             artifact=artifact,
         )
-        graphics_path, graphics = self._companion_loader(
+        graphics_path, graphics, graphics_snapshot = self._companion_loader(
             artifact.code_path,
             name=name,
             program_name=program_name,
             dependency=dependency,
         )
-        distribution_path, distribution = self._load_distribution(
+        distribution_path, distribution, distribution_snapshot = self._load_distribution(
             artifact.code_path,
             name=name,
             program_name=program_name,
             dependency=dependency,
+        )
+        self._plan_snapshots[plan.key] = tuple(
+            snapshot for snapshot in (graphics_snapshot, distribution_snapshot) if snapshot is not None
         )
         self._registry[plan.key] = SattLineProgram(
             name=name,
@@ -192,7 +205,7 @@ class ProjectAssembler:
         name: str,
         program_name: str,
         dependency: str | None,
-    ) -> tuple[Path | None, GraphicsModel | None]:
+    ) -> tuple[Path | None, GraphicsModel | None, SourceSnapshot | None]:
         del program_name, dependency
         graphics_path = resolve_graphics_path(
             code_path,
@@ -203,11 +216,12 @@ class ProjectAssembler:
             diagnose=self._diagnose,
         )
         if graphics_path is None:
-            return None, None
+            return None, None, None
         if not self._load_graphics_contents:
-            return graphics_path, None
-        graphics = _load_graphics(self._dbg, graphics_path, name=name)
-        return graphics_path, graphics
+            return graphics_path, None, None
+        graphics, snapshot = _load_graphics(self._dbg, graphics_path, name=name)
+        self._count_companion_bytes(snapshot)
+        return graphics_path, graphics, snapshot
 
     def _load_distribution(
         self,
@@ -216,7 +230,7 @@ class ProjectAssembler:
         name: str,
         program_name: str,
         dependency: str | None,
-    ) -> tuple[Path | None, DistributionData | None]:
+    ) -> tuple[Path | None, DistributionData | None, SourceSnapshot | None]:
         """Read the distribution companion beside the selected body.
 
         A missing companion answers "unknown" and stays silent: distribution data
@@ -235,12 +249,12 @@ class ProjectAssembler:
             diagnose=self._diagnose,
         )
         if distribution_path is None:
-            return None, None
+            return None, None, None
         if not self._load_distribution_contents:
-            return distribution_path, None
+            return distribution_path, None, None
         self._dbg(f"Parsing distribution: {distribution_path}")
         try:
-            distribution = parse_distribution_file(distribution_path)
+            distribution, snapshot = parse_distribution_file_with_snapshot(distribution_path)
         except (OSError, UnicodeError, DistributionParseError) as exc:
             raise PlanFailureError(
                 "distribution",
@@ -249,11 +263,16 @@ class ProjectAssembler:
                 detail=str(exc),
                 cause=exc,
             ) from exc
-        return distribution_path, distribution
+        self._count_companion_bytes(snapshot)
+        return distribution_path, distribution, snapshot
+
+    def _count_companion_bytes(self, snapshot: SourceSnapshot) -> None:
+        self._stats.bytes_read += snapshot.size
+        self._stats.bytes_hashed += snapshot.size
 
 
 #: The companion callable the assembler uses: the loader's own method by default.
-CompanionLoader = Callable[..., tuple[Path | None, "GraphicsModel | None"]]
+CompanionLoader = Callable[..., tuple[Path | None, "GraphicsModel | None", SourceSnapshot | None]]
 
 
 def _set_origin(basepicture: BasePicture, *, file_name: str, library: str) -> None:
@@ -279,10 +298,10 @@ def _load_graphics(
     graphics_path: Path,
     *,
     name: str,
-) -> GraphicsModel:
+) -> tuple[GraphicsModel, SourceSnapshot]:
     debug(f"Parsing graphics: {graphics_path}")
     try:
-        return parse_graphics_file(graphics_path)
+        return parse_graphics_file_with_snapshot(graphics_path)
     except (OSError, UnicodeError, GraphicsParseError) as exc:
         raise PlanFailureError(
             "graphics",
