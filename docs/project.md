@@ -1040,10 +1040,22 @@ lifetime of the project. Unit-scoped accessors
 `accesses_for(unit)`, `module_tree(unit)`, `type_graph(unit)`,
 `scope_graph(unit)`, and the scoped storage, semantic, instantiation, and
 parameter-binding queries build only the unit contexts they need, including the
-dependency closure those facts resolve through. `ensure_family(family, unit=...)`
-uses the same unit scoping. The all-unit aggregates and `module_trees()` merge
-the same cached unit results when read, and a unit-scoped result equals the
-filtered all-unit projection. `ProjectIndex.programs_by_unit()` returns a
+dependency closure those facts resolve through. Query methods accept an optional
+`unit` to build only that unit's family data and an optional positive `limit` to
+return a sorted prefix after filtering. `ensure_family(family, unit=...)`
+uses the same cache entries that the unit-scoped queries use.
+`definitions_by_suffix` answers from a folded reverse suffix index with a cached
+result key for repeated folded queries. `definitions_at`, `references_at`, and
+`accesses_at` use sorted per-source location indexes with line bisection while
+preserving canonical order and multiplicity for spans sharing a line or source.
+Reference, call, and access queries collect from only the selected units, apply
+filters and limits while collecting, and keep unresolved entries, deduplication,
+ordering, and call signature data. Unit-scoped query methods do not force
+project-wide definitions, references, calls, or accesses finalization; calls
+without `unit` on `definition` and `defined_names` build the project-wide
+definitions and references families. The all-unit aggregates and `module_trees()`
+merge the same cached unit results when read, and a unit-scoped result equals
+the filtered all-unit projection. `ProjectIndex.programs_by_unit()` returns a
 read-only mapping from unit key to loaded program without building definitions,
 references, or any resolved family; fact and query commands use it as a
 lightweight unit catalog. Storage expansion resolves dependency type graphs
@@ -1120,20 +1132,39 @@ missing builtin.
 
 | Query | Result |
 | --- | --- |
-| `definitions_of(name, *, kind=None)` | declarations with that folded name |
-| `definitions_by_suffix(suffix, *, kind=None)` | declarations whose folded name or display path ends with the suffix |
-| `definitions_at(file_key, line, column=None)` | declarations whose span covers the position |
-| `references_to(key)` | references selected to the declaration key |
-| `references_at(file_key, line, column=None)` | references whose span covers the position |
-| `calls_by_name(name)` | calls whose written name matches the folded name |
-| `calls_by_file(file_key)` | calls in the source file |
-| `usages_of(name, *, kind=None)` | references whose written text matches the name |
-| `defined_names(*, kind=None)` | defined spellings, first spelling per folded key |
+| `definition(key, *, unit=None)` | declaration with the stable key, optionally only in one unit |
+| `definitions_of(name, *, kind=None, unit=None, limit=None)` | declarations with that folded name |
+| `definitions_by_suffix(suffix, *, kind=None, unit=None, limit=None)` | declarations whose folded name or display path ends with the suffix |
+| `definitions_at(file_key, line, column=None, *, unit=None, limit=None)` | declarations whose span covers the position |
+| `references_to(key, *, unit=None, limit=None)` | references selected to the declaration key |
+| `references_at(file_key, line, column=None, *, unit=None, limit=None)` | references whose span covers the position |
+| `calls_by_name(name, *, unit=None, limit=None)` | calls whose written name matches the folded name |
+| `calls_by_file(file_key, *, unit=None, limit=None)` | calls in the source file |
+| `usages_of(name, *, kind=None, unit=None, limit=None)` | references whose written text matches the name |
+| `defined_names(*, kind=None, unit=None, limit=None)` | defined spellings, first spelling per folded key |
+| `accesses_to(key, *, unit=None, limit=None)` | accesses whose selected target is the declaration key |
+| `accesses_by_role(role, *, unit=None, limit=None)` | accesses with the given role |
+| `accesses_by_file(file_key, *, unit=None, limit=None)` | accesses in the source file |
+| `accesses_at(file_key, line, column=None, *, unit=None, limit=None)` | accesses whose span covers the position |
+| `writes_for(key, *, unit=None, limit=None)` | accesses to the key that write or read-modify-write it |
+| `reads_for(key, *, unit=None, limit=None)` | accesses to the key that read or read-modify-write it |
 
 Results sort by unit key and source offset, then the stable declaration key, and
 are deduplicated. Position queries accept the library-qualified file key, a bare
 file name, a stem, or a unit name. `references_to` reads only the target key, so
-a consumer can answer usages without rescanning source text.
+a consumer can answer usages without rescanning source text. Every query with
+`unit` builds only that unit's context and the dependency contexts its
+resolution needs. A positive `limit` applies after filters and sorting, and a
+non-positive or non-integer limit raises `ValueError`. Unit-scoped query methods,
+including `definition(key, unit=...)` and `defined_names(unit=...)`, do not
+finalize project-wide families; `definition(key)` and `defined_names()` without
+`unit` build the project-wide definitions and references families. Reference
+queries retain unresolved entries, call queries retain unknown signatures and
+never drop unresolved calls, and repeated queries reuse cached unit families.
+`references_to` and `accesses_to` select the target owner unit and the units
+whose dependency lookup closure reaches that owner, including transitive owners
+reached by nested field chains; builtin targets may be referenced from any
+loaded unit.
 
 ### Target view and ordered merge
 
@@ -1186,9 +1217,13 @@ arguments of builtin `out` or `inout` parameters are output arguments, mapping
 targets and sources keep their binding role, a state-suffixed read is a state
 read, and authoritative graphics references are graphics references. Output
 arguments use write mode for `out` and read-write mode for `inout`. Queries are
-`accesses_for(unit)`, `accesses_to(key)`, `accesses_by_role(role)`,
-`accesses_by_file(file_key)`, `accesses_at(file_key, line, column=None)`,
-`writes_for(key)`, and `reads_for(key)`; results sort deterministically and
+`accesses_for(unit)`, `accesses_to(key, *, unit=None, limit=None)`,
+`accesses_by_role(role, *, unit=None, limit=None)`,
+`accesses_by_file(file_key, *, unit=None, limit=None)`,
+`accesses_at(file_key, line, column=None, *, unit=None, limit=None)`,
+`writes_for(key, *, unit=None, limit=None)`, and
+`reads_for(key, *, unit=None, limit=None)`; results sort deterministically,
+filters and positive limits apply before returning the sorted prefix, and
 unknown units raise `KeyError` like the other scoped queries.
 
 ### Module instantiation graphs and parameter bindings
@@ -2176,6 +2211,7 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | `tests/project/test_shallow_load.py` | Shallow single-target resolution, frontier unresolved facts, and partial invariants |
 | `tests/project/test_index.py` | Definitions and usages across a loaded project |
 | `tests/project/test_index_unit_laziness.py` | Unit-scoped lazy index families and lightweight unit catalog |
+| `tests/project/test_index_queries.py` | Indexed suffix and location queries, query-scoped collection, limits, and full-build parity |
 | `tests/project/test_module_selectors.py` | Canonical module path and module-type selector rules |
 | `tests/project/test_query_session.py` | Reusable project query session, batch requests, and selector errors |
 | `tests/project/test_deferred_binding.py` | Deferred per-unit type-reference binding and diagnostics order |
