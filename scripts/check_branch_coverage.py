@@ -116,8 +116,14 @@ def main() -> int:
         ],
         cwd=_REPO_ROOT,
         env=_scrubbed_env(),
+        capture_output=True,
+        text=True,
     )
     if result.returncode != 0:
+        if result.stdout:
+            sys.stderr.write(result.stdout)
+        if result.stderr:
+            sys.stderr.write(result.stderr)
         print("branch-coverage run failed (tests errored)", file=sys.stderr)
         return result.returncode
 
