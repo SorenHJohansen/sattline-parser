@@ -72,11 +72,13 @@ from sattline_parser._json_types import JsonObject, require_json_object
 from sattline_parser.grammar.resolved import grammar_fingerprint
 from sattline_parser.models.ast_model import BasePicture
 from sattline_parser.models.freeze import copy_frozen_ast
+from sattline_parser.source_io import private_cache_dir
 
 from ._atomic import TEMP_SUFFIX, PrivateDirectory
 from ._atomic import temp_file_is_abandoned as _temp_file_is_abandoned
 from .ast_codec import decode_payload, encode_payload
 from .load_stats import LoadStatsTracker
+from .models import CacheDisabledReason
 from .source_proof import SourceSnapshot
 
 FILE_AST_CACHE_VERSION = 19
@@ -185,6 +187,11 @@ def _runtime_identity() -> str:
     return f"lark={lark_version}\nregex={_REGEX_VERSION}\npython={_interpreter_version()}"
 
 
+def _identity_text_for(fingerprint: str) -> str:
+    """The full cache identity recorded in the marker and digested below."""
+    return f"{FILE_AST_CACHE_VERSION}\n{__version__}\n{grammar_fingerprint()}\n{_runtime_identity()}\n{fingerprint}\n"
+
+
 def _identity_digest(identity_text: str) -> str:
     """The digest that prefixes every entry file name.
 
@@ -193,6 +200,16 @@ def _identity_digest(identity_text: str) -> str:
     reading it.
     """
     return hashlib.sha256(identity_text.encode("utf-8")).hexdigest()
+
+
+def _current_identity() -> tuple[str, str] | None:
+    """The current ``(identity_digest, identity_text)``, or ``None`` when unavailable."""
+    try:
+        fingerprint = _code_fingerprint()
+    except OSError:
+        return None
+    identity_text = _identity_text_for(fingerprint)
+    return _identity_digest(identity_text), identity_text
 
 
 def _is_object_dict(value: object) -> TypeGuard[dict[object, object]]:
@@ -665,10 +682,7 @@ class FileASTCache:
 
     def _identity_text(self) -> str:
         """The full cache identity, recorded in the marker and digested below."""
-        return (
-            f"{FILE_AST_CACHE_VERSION}\n{__version__}\n{grammar_fingerprint()}\n"
-            f"{_runtime_identity()}\n{self._fingerprint}\n"
-        )
+        return _identity_text_for(self._fingerprint)
 
     def close(self) -> None:
         """Release this handle's descriptors; further operations are refused."""
@@ -1136,4 +1150,177 @@ class FileASTCache:
             return removed
 
 
-__all__ = ["FILE_AST_CACHE_VERSION", "MAX_AST_CACHE_ENTRIES", "FileASTCache"]
+@dataclass(frozen=True, slots=True)
+class ParserCacheStatus:
+    """Read-only snapshot of the parser-owned per-file AST cache.
+
+    ``enabled`` is true only when the cache root and its ``file_ast`` store
+    exist and are proven private to this user. ``identity_digest`` is the
+    digest the current parser would prefix its entries with, ``identity_matches``
+    says whether the on-disk marker records that exact identity, and
+    ``entry_count`` counts regular entries under that identity. ``cache_dir``
+    is the validated ``file_ast`` directory when enabled, while ``cache_root``
+    is the resolved directory the caller supplied. ``cache_version`` is
+    :data:`FILE_AST_CACHE_VERSION`. A disabled cache reports zero entries.
+    """
+
+    enabled: bool = False
+    disabled_reason: CacheDisabledReason | None = CacheDisabledReason.NOT_CONFIGURED
+    identity_digest: str | None = None
+    entry_count: int = 0
+    cache_root: Path | None = None
+    cache_dir: Path | None = None
+    identity_matches: bool = False
+    cache_version: int = FILE_AST_CACHE_VERSION
+
+
+def _unavailable_reason(path: Path) -> CacheDisabledReason:
+    """Classify a directory that failed the private-directory policy, without writing."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return CacheDisabledReason.UNAVAILABLE
+    if stat.S_ISLNK(info.st_mode):
+        try:
+            return CacheDisabledReason.PRIVACY if path.is_dir() else CacheDisabledReason.UNAVAILABLE
+        except OSError:
+            return CacheDisabledReason.UNAVAILABLE
+    if not stat.S_ISDIR(info.st_mode):
+        return CacheDisabledReason.UNAVAILABLE
+    return CacheDisabledReason.PRIVACY
+
+
+def _directory_failure_reason(path: Path) -> CacheDisabledReason:
+    """Classify a ``PrivateDirectory`` open or child failure for *path*.
+
+    A path that passes the privacy policy but still yields no handle failed at
+    descriptor or platform-handle open time, which is an availability failure,
+    not a privacy refusal.
+    """
+    try:
+        if private_cache_dir(path, create=False) is not None:
+            return CacheDisabledReason.UNAVAILABLE
+    except OSError:
+        return CacheDisabledReason.UNAVAILABLE
+    return _unavailable_reason(path)
+
+
+def _marker_matches(directory: PrivateDirectory, identity_text: str) -> bool:
+    """Whether the identity marker records *identity_text*, without writing."""
+    try:
+        marker = directory.read(_IDENTITY_MARKER_NAME)
+    except OSError:
+        return False
+    if marker is None:
+        return False
+    try:
+        return marker.decode("ascii") == identity_text
+    except UnicodeDecodeError:
+        return False
+
+
+def _count_entries(directory: PrivateDirectory, identity_digest: str) -> int:
+    """Count regular entries carrying *identity_digest* in their names."""
+    prefix = f"{identity_digest}-"
+    count = 0
+    for name in directory.names():
+        if not name.startswith(prefix) or not name.endswith(".pickle"):
+            continue
+        try:
+            info = directory.stat(name)
+        except OSError:
+            info = None
+        if info is not None and stat.S_ISREG(info.st_mode):
+            count += 1
+    return count
+
+
+def parser_cache_status(cache_dir: Path | None) -> ParserCacheStatus:
+    """Return a read-only status snapshot for the per-file AST cache.
+
+    The probe never creates a directory, writes or rewrites the identity
+    marker, prunes or touches an entry, or opens a writable cache handle.
+    Missing, unreadable, or non-regular directories and markers are reported
+    as disabled or unmatched instead of raising. ``None`` means no cache
+    directory was configured.
+    """
+    identity = _current_identity()
+    identity_digest = None if identity is None else identity[0]
+    if cache_dir is None:
+        return ParserCacheStatus(
+            disabled_reason=CacheDisabledReason.NOT_CONFIGURED,
+            identity_digest=identity_digest,
+            cache_version=FILE_AST_CACHE_VERSION,
+        )
+    raw = Path(cache_dir).expanduser()
+    try:
+        expanded = raw.resolve()
+    except (OSError, RuntimeError):
+        expanded = raw
+    if identity is None:
+        return ParserCacheStatus(
+            disabled_reason=CacheDisabledReason.UNAVAILABLE,
+            cache_root=expanded,
+            cache_version=FILE_AST_CACHE_VERSION,
+        )
+    current_digest = identity[0]
+    root: PrivateDirectory | None = None
+    directory: PrivateDirectory | None = None
+    try:
+        try:
+            root = PrivateDirectory.open(expanded, create=False)
+        except OSError:
+            return ParserCacheStatus(
+                disabled_reason=CacheDisabledReason.UNAVAILABLE,
+                identity_digest=current_digest,
+                cache_root=expanded,
+                cache_version=FILE_AST_CACHE_VERSION,
+            )
+        if root is None:
+            return ParserCacheStatus(
+                disabled_reason=_directory_failure_reason(expanded),
+                identity_digest=current_digest,
+                cache_root=expanded,
+                cache_version=FILE_AST_CACHE_VERSION,
+            )
+        try:
+            directory = PrivateDirectory.child(root, _KEY_DIR_NAME, create=False)
+        except OSError:
+            return ParserCacheStatus(
+                disabled_reason=CacheDisabledReason.UNAVAILABLE,
+                identity_digest=current_digest,
+                cache_root=root.path,
+                cache_version=FILE_AST_CACHE_VERSION,
+            )
+        if directory is None:
+            child_path = root.path / _KEY_DIR_NAME
+            return ParserCacheStatus(
+                disabled_reason=_directory_failure_reason(child_path),
+                identity_digest=current_digest,
+                cache_root=root.path,
+                cache_version=FILE_AST_CACHE_VERSION,
+            )
+        return ParserCacheStatus(
+            enabled=True,
+            disabled_reason=None,
+            identity_digest=current_digest,
+            entry_count=_count_entries(directory, current_digest),
+            cache_root=root.path,
+            cache_dir=directory.path,
+            identity_matches=_marker_matches(directory, identity[1]),
+            cache_version=FILE_AST_CACHE_VERSION,
+        )
+    finally:
+        if directory is not None:
+            directory.close()
+        if root is not None:
+            root.close()
+
+
+__all__ = [
+    "FILE_AST_CACHE_VERSION",
+    "MAX_AST_CACHE_ENTRIES",
+    "FileASTCache",
+    "ParserCacheStatus",
+    "parser_cache_status",
+]

@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from sattline_parser.models.ast_model import GraphicsPayloadPosition, GraphicsPayloadPositionMap
 
-from .ast_cache import FILE_AST_CACHE_VERSION, FileASTCache
+from .ast_cache import FILE_AST_CACHE_VERSION, FileASTCache, ParserCacheStatus, parser_cache_status
 from .contracts import (
     DEFAULT_UNRESOLVED_LIMIT,
     ContractAccessStatus,
@@ -593,6 +593,7 @@ __all__ = [
     "NameCollision",
     "OrderedMergeEntry",
     "OrderedMergeView",
+    "ParserCacheStatus",
     "PatternSyntaxError",
     "PlannedArtifact",
     "ProgramFormat",
@@ -703,6 +704,7 @@ __all__ = [
     "parse_query_requests",
     "parse_search_path",
     "parse_structural_pattern",
+    "parser_cache_status",
     "plan_project",
     "preferred_extension",
     "query_facts",
