@@ -38,7 +38,7 @@
 | `scripts/check_typing_ratchet.py` | Allowlisted escape-hatch and suppression ratchet for `src`, `tests`, `benchmarks`, `fuzzing`, and `scripts` |
 | `scripts/build_changelog.py` | Validate `changelog.d/` fragments, preview `[Unreleased]`, or cut a dated release |
 | `changelog.d/` | One fragment per user-visible change, named `<slug>.<type>.md` |
-| `opencode.json` | OpenCode LSP, formatter, edit-deny, and shell-permission guardrails |
+| `opencode.json` | OpenCode LSP, formatter, edit-deny, and destructive-deletion shell gates |
 | `.github/workflows/ci.yml` | Lint, typecheck, tests, coverage, fuzzing, security, docs, packaging, compatibility |
 | `.github/workflows/publish.yml` | Tag validation and PyPI trusted publishing |
 | `.github/workflows/docs.yml` | Docs CI: links, prose, and Mermaid rendering |
@@ -150,9 +150,9 @@ This repository is public. Describe behavior, not origin.
 - Widen to Ruff, Pyright, or pre-commit only after the local check passes.
 - Never commit directly to `main`. Always work on a feature branch and land
   changes through a pull request; `main` only ever receives merges.
-- Never commit, push, tag, merge, open a PR or delete a branch without explicit
-  permission for that specific action. Propose the command, then wait. Reading
-  files, running tests and inspecting git state need no permission.
+- Commits, pushes of feature branches, tags, merges, and PR creation or merge
+  may be performed as needed without asking first. Only commands that delete
+  data without a recovery path are approval-gated.
 
 ## Last Updated
 

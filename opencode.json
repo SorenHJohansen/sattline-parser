@@ -81,56 +81,6 @@
       "action": "edit",
       "resource": ".coverage.*",
       "effect": "deny"
-    },
-    {
-      "action": "shell",
-      "resource": "git push *",
-      "effect": "ask"
-    },
-    {
-      "action": "shell",
-      "resource": "gh pr merge *",
-      "effect": "ask"
-    },
-    {
-      "action": "shell",
-      "resource": "gh release create *",
-      "effect": "ask"
-    },
-    {
-      "action": "shell",
-      "resource": "twine upload *",
-      "effect": "ask"
-    },
-    {
-      "action": "shell",
-      "resource": "git tag *",
-      "effect": "ask"
-    },
-    {
-      "action": "shell",
-      "resource": "git commit *",
-      "effect": "ask"
-    },
-    {
-      "action": "shell",
-      "resource": "gh pr create *",
-      "effect": "ask"
-    },
-    {
-      "action": "shell",
-      "resource": "git merge *",
-      "effect": "ask"
-    },
-    {
-      "action": "shell",
-      "resource": "uv publish *",
-      "effect": "ask"
-    },
-    {
-      "action": "shell",
-      "resource": "python -m twine upload *",
-      "effect": "ask"
     }
   ]
 }
