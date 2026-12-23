@@ -1844,6 +1844,43 @@ in order, miss plans go to workers with `lookup_cache=False` so workers skip the
 duplicate lookup, and the snapshot covers the whole load rather than only the
 parent process.
 
+### Read-only cache status
+
+`parser_cache_status(cache_dir)` returns a `ParserCacheStatus` snapshot of the
+parser-owned per-file AST cache without opening a writable handle. A consumer
+that needs cache diagnostics does not construct a `ProjectLoadSession` or read
+the private cache layout: the probe reuses the same private-directory proof,
+identity digest computation, and `FILE_AST_CACHE_VERSION` as `FileASTCache`.
+Pass `None` to report an unconfigured cache.
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | The cache root and its `file_ast` directory exist and are proven private to this user |
+| `disabled_reason` | `CacheDisabledReason.NOT_CONFIGURED`, `PRIVACY`, or `UNAVAILABLE`, or `None` when enabled |
+| `identity_digest` | The exact digest the current parser prefixes its entry names with, or `None` when the package fingerprint cannot be computed |
+| `entry_count` | Regular `*.pickle` entries whose names carry the current identity digest; zero when disabled |
+| `cache_root` | The resolved cache directory supplied by the caller, or `None` when unconfigured |
+| `cache_dir` | The validated `file_ast` directory when enabled, otherwise `None` |
+| `identity_matches` | Whether the on-disk identity marker records the current identity exactly |
+| `cache_version` | `FILE_AST_CACHE_VERSION` used for the identity digest and entries |
+
+`NOT_CONFIGURED` means `cache_dir` was `None`. `PRIVACY` means the cache root or
+`file_ast` directory exists as a directory but cannot be proven private,
+including wrong owner, loose mode, a writable ancestor, or a `file_ast` symlink
+whose target is a directory. A symlinked cache root resolves to its canonical
+directory before validation, matching `FileASTCache`, so a link to a private
+cache is usable. `UNAVAILABLE` means the directory or its `file_ast` store is
+missing, is not a directory (including a broken symlink or a symlink whose
+target is not a directory), a descriptor or platform handle cannot be opened,
+or the package fingerprint cannot be computed.
+
+The probe never creates or tightens a directory, prunes or touches entries,
+writes an identity marker, or writes an entry. A missing, unreadable, or
+non-regular identity marker reports `identity_matches=False`; it does not raise
+or repair the marker. A missing directory likewise returns a disabled status
+without creating it. Entries from another identity are ignored by `entry_count`
+and are left untouched for a writable cache handle to prune.
+
 ### Load stats
 
 `SattLineProject.load_stats` returns a `LoadStats` snapshot for the load that
