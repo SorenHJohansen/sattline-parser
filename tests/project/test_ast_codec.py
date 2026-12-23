@@ -367,6 +367,33 @@ def test_round_trips_every_registered_model_class() -> None:
         assert type(restored) is type(value)
 
 
+def test_repeated_strings_roundtrip_shared_and_reference_table_is_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    restored = _roundtrip(["alpha", "alpha", {"alpha": "alpha"}, "beta"])
+    assert restored == ["alpha", "alpha", {"alpha": "alpha"}, "beta"]
+    if not _is_object_list(restored):
+        raise AssertionError("round-trip root is not a list")
+    alpha = restored[0]
+    assert isinstance(alpha, str)
+    assert restored[1] is alpha
+    mapping = restored[2]
+    if not _is_object_dict(mapping):
+        raise AssertionError("round-trip mapping is not a dict")
+    assert mapping["alpha"] is alpha
+    assert restored[3] == "beta"
+    repeated_payload = encode_payload(FILE_AST_CACHE_VERSION, ["alpha", "alpha"])
+    distinct_payload = encode_payload(FILE_AST_CACHE_VERSION, ["alpha", "beta"])
+    assert len(repeated_payload) <= len(distinct_payload) - 4
+
+    payload = _payload("alpha")
+    monkeypatch.setattr(codec, "MAX_AST_OBJECT_COUNT", 0)
+    with pytest.raises(AstCodecError, match="object bound"):
+        encode_payload(FILE_AST_CACHE_VERSION, "alpha")
+    with pytest.raises(AstCodecError, match="object bound"):
+        decode_payload(payload, expected_version=FILE_AST_CACHE_VERSION)
+
+
 def test_shared_identity_survives_roundtrip() -> None:
     span = m.SourceSpan(0, 1, 1, 1)
     segment = ident.IdentifierSegment("A", False)
@@ -640,7 +667,7 @@ def test_decode_rejects_malformed_headers_and_versions(monkeypatch: pytest.Monke
     with pytest.raises(AstCodecError, match="header"):
         decode_payload(b"X" * len(good), expected_version=FILE_AST_CACHE_VERSION)
     wrong_codec = bytearray(good)
-    wrong_codec[len(codec.AST_CODEC_MAGIC)] = 2
+    wrong_codec[len(codec.AST_CODEC_MAGIC)] = codec.AST_CODEC_VERSION + 1
     with pytest.raises(AstCodecError, match="header"):
         decode_payload(bytes(wrong_codec), expected_version=FILE_AST_CACHE_VERSION)
     with pytest.raises(AstCodecError, match="version mismatch"):
@@ -652,7 +679,16 @@ def test_decode_rejects_malformed_headers_and_versions(monkeypatch: pytest.Monke
         decode_payload(good, expected_version=FILE_AST_CACHE_VERSION)
 
 
+def test_decode_rejects_truncated_sequence_item_after_a_complete_first_item() -> None:
+    body = bytes([codec._TAG_LIST, 2, codec._TAG_INT, 0x00])
+    with pytest.raises(AstCodecError, match="truncated payload"):
+        decode_payload(_message(body), expected_version=FILE_AST_CACHE_VERSION)
+
+
 def test_decode_rejects_truncation_and_varint_faults() -> None:
+    variable_tag = codec._CLASS_BY_TYPE[m.Variable].tag
+    with pytest.raises(AstCodecError, match="truncated"):
+        decode_payload(_message(bytes([variable_tag, 0])), expected_version=FILE_AST_CACHE_VERSION)
     with pytest.raises(AstCodecError, match="truncated"):
         decode_payload(codec._HEADER_BYTES, expected_version=FILE_AST_CACHE_VERSION)
     with pytest.raises(AstCodecError, match="truncated"):

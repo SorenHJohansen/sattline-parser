@@ -116,6 +116,21 @@ def _read_all(descriptor: int) -> bytes | None:
         return None
 
 
+def _read_from(descriptor: int, offset: int) -> bytes | None:
+    """Read *descriptor* from *offset* to the end, refusing a non-regular entry."""
+    try:
+        info = os.fstat(descriptor)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ENTRY_BYTES or offset < 0 or offset > info.st_size:
+        return None
+    try:
+        os.lseek(descriptor, offset, os.SEEK_SET)
+    except OSError:
+        return None
+    return _read_all(descriptor)
+
+
 def _read_prefix(descriptor: int, limit: int) -> bytes | None:
     """Read at most *limit* bytes from *descriptor*."""
     chunks: list[bytes] = []
@@ -327,6 +342,46 @@ class PrivateDirectory:
             return None
         try:
             return _read_all(descriptor)
+        finally:
+            os.close(descriptor)
+
+    def read_from(self, name: str, offset: int) -> bytes | None:
+        """Read entry *name* from *offset* to the end without following a link.
+
+        Used to read a signed payload after its tiny header was validated, so
+        the full envelope never has to be materialized and sliced. On POSIX
+        every entry open is relative to the held directory descriptor with
+        ``O_NOFOLLOW``. Windows has no portable directory descriptor, so path
+        mode repeats the regular-file and size checks on the opened handle and
+        bounds the read, although a name swapped between the pre-open check and
+        the open cannot be excluded the way the descriptor form does.
+        """
+        if self._closed:
+            return None
+        if self._descriptor is None:
+            info = _lstat(self.path / name)
+            if info is None or not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ENTRY_BYTES:
+                return None
+            try:
+                with (self.path / name).open("rb") as handle:
+                    opened = os.fstat(handle.fileno())
+                    if not stat.S_ISREG(opened.st_mode) or opened.st_size > MAX_ENTRY_BYTES:
+                        return None
+                    if offset < 0 or offset > opened.st_size:
+                        return None
+                    handle.seek(offset)
+                    data = handle.read(MAX_ENTRY_BYTES - offset + 1)
+            except OSError:
+                return None
+            if len(data) > MAX_ENTRY_BYTES - offset:
+                return None
+            return data
+        try:
+            descriptor = os.open(name, _ENTRY_FLAGS, dir_fd=self._descriptor)
+        except OSError:
+            return None
+        try:
+            return _read_from(descriptor, offset)
         finally:
             os.close(descriptor)
 

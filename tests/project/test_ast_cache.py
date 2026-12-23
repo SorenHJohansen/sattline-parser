@@ -754,14 +754,14 @@ def test_load_rejects_version_mismatch(tmp_path: Path) -> None:
     assert cache.load(code_path, "draft") is None
 
 
-def test_ast_cache_version_is_18_and_version_17_entries_are_misses(tmp_path: Path) -> None:
+def test_ast_cache_version_is_19_and_version_18_entries_are_misses(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
     stat_result = code_path.stat()
     _save_pickle_payload(
         cache._path(code_path, "draft"),
         {
-            "version": 17,
+            "version": 18,
             "meta": {
                 "path": str(code_path),
                 "mode": "draft",
@@ -777,7 +777,7 @@ def test_ast_cache_version_is_18_and_version_17_entries_are_misses(tmp_path: Pat
         },
     )
 
-    assert FILE_AST_CACHE_VERSION == 18
+    assert FILE_AST_CACHE_VERSION == 19
     assert cache.load(code_path, "draft") is None
 
 
@@ -1579,12 +1579,81 @@ def test_a_stale_entry_is_rejected_without_reading_its_body(tmp_path: Path, monk
     code_path.write_bytes(original.replace(b"name: MinimalProgram", b"name: MinimalPrograx"))
     os.utime(code_path, ns=(snapshot.mtime_ns, snapshot.mtime_ns))
 
-    def _forbidden(self: PrivateDirectory, name: str) -> bytes | None:
-        del self, name
-        raise AssertionError("stale entry body must not be read")
+    read_from_calls: list[tuple[str, int]] = []
+    real_read_from = PrivateDirectory.read_from
 
-    monkeypatch.setattr(PrivateDirectory, "read", _forbidden)
+    def _recording_read_from(self: PrivateDirectory, name: str, offset: int) -> bytes | None:
+        read_from_calls.append((name, offset))
+        return real_read_from(self, name, offset)
+
+    monkeypatch.setattr(PrivateDirectory, "read_from", _recording_read_from)
     assert cache.load(code_path, "draft") is None
+    assert read_from_calls == []
+
+
+def test_warm_load_reads_payload_from_header_offset_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    code_path = _write_code(tmp_path)
+    writer = FileASTCache(tmp_path)
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+    writer.save(code_path, "draft", ast, snapshot=snapshot)
+    entry_path = writer._path(code_path, "draft")
+    raw = entry_path.read_bytes()
+    head = _split_head(raw)
+    assert head is not None
+    header = head[2]
+    expected_offset = len(_CACHE_MAGIC) + 64 + 1 + 64 + 1 + 8 + len(header)
+    writer.close()
+    reader = FileASTCache(tmp_path, read_only=True)
+    read_from_calls: list[tuple[str, int]] = []
+    read_calls: list[str] = []
+    real_read_from = PrivateDirectory.read_from
+    real_read = PrivateDirectory.read
+
+    def _recording_read_from(self: PrivateDirectory, name: str, offset: int) -> bytes | None:
+        read_from_calls.append((name, offset))
+        return real_read_from(self, name, offset)
+
+    def _recording_read(self: PrivateDirectory, name: str) -> bytes | None:
+        read_calls.append(name)
+        return real_read(self, name)
+
+    monkeypatch.setattr(PrivateDirectory, "read_from", _recording_read_from)
+    monkeypatch.setattr(PrivateDirectory, "read", _recording_read)
+    try:
+        assert reader.load(code_path, "draft") is not None
+    finally:
+        reader.close()
+    assert read_from_calls == [(entry_path.name, expected_offset)]
+    assert entry_path.name not in read_calls
+
+
+def test_load_rejects_a_valid_body_with_a_wrong_payload_signature(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code_path = _write_code(tmp_path)
+    cache = FileASTCache(tmp_path)
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+    cache.save(code_path, "draft", ast, snapshot=snapshot)
+    entry_path = cache._path(code_path, "draft")
+    raw = entry_path.read_bytes()
+    key = (cache.cache_dir / _HMAC_KEY_NAME).read_bytes()
+    head = _split_head(raw)
+    entry = _decode_entry(raw, key)
+    assert head is not None and entry is not None
+    forged = _envelope(
+        header_signature=head[0],
+        payload_signature=b"0" * 64,
+        length=f"{len(entry.header):08d}".encode("ascii"),
+        header=entry.header,
+        payload=entry.payload,
+    )
+    entry_path.write_bytes(forged)
+    with patch(f"{_AC_PATH}.decode_payload", side_effect=AssertionError("wrong signature must be rejected")):
+        assert cache.load(code_path, "draft") is None
 
 
 def test_a_read_only_handle_serializes_shared_reads_and_stat_binding(

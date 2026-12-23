@@ -23,6 +23,7 @@ from sattline_parser.project import (
     SourceIndex,
 )
 from sattline_parser.project import load_session as load_session_module
+from sattline_parser.project.ast_codec import AST_CODEC_VERSION
 from sattline_parser.project.executor import parse_code_file
 
 from ._support import write_file
@@ -520,7 +521,8 @@ def test_invalidate_root_index_after_workspace_edit_between_loads(tmp_path: Path
 
 
 def test_cache_format_versions_are_pinned() -> None:
-    assert FILE_AST_CACHE_VERSION == 18
+    assert AST_CODEC_VERSION == 2
+    assert FILE_AST_CACHE_VERSION == 19
     assert LOOKUP_CACHE_VERSION == 3
 
 

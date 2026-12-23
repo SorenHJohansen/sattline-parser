@@ -87,8 +87,8 @@ and query paths. `benchmarks/test_bench_synthetic.py`,
 parse, parse-and-validate, walk, isolated validation, large JSON memory, AST
 object and byte metrics, cache payload and encode/decode metrics, fresh-process
 parser cache and scanner probes, CLI startup and import counts, repeated
-instances, alias chains, serial and worker all-hit and mixed loads, and large
-graphics and distribution companion cases.
+instances, alias chains, serial and worker all-hit, mixed, and cold loads, and
+large graphics and distribution companion cases.
 
 The benchmark suite commits `benchmarks/baseline.json` with machine, Python,
 parser, Lark, regex, and plugin metadata plus per-entry budgets. Timing budgets

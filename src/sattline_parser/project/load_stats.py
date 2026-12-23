@@ -36,9 +36,15 @@ class LoadStats:
     ``lookup_remembered`` counts resolutions that changed the lookup cache.
 
     ``discovery_seconds``, ``parse_seconds``, ``assembly_seconds``, and
-    ``validation_seconds`` measure those load phases. ``decode_seconds`` is
-    the time spent decoding signed AST cache payloads, and ``freeze_seconds``
-    is the time spent freezing ASTs for cache entries and the project snapshot.
+    ``validation_seconds`` measure those load phases. ``ast_read_seconds`` is
+    signed AST envelope and source-revision validation time excluding signature
+    verification and payload decode, ``ast_signature_seconds`` is HMAC
+    verification time, ``decode_seconds`` is payload decode time,
+    ``ast_save_seconds`` is AST cache encode and write time, and ``ast_saves``
+    counts entries written. ``freeze_seconds`` is total AST freeze and copy time
+    for cache entries and the project snapshot, and ``copy_freeze_seconds`` is
+    the portion spent copying a frozen cache entry instead of freezing an owned
+    tree in place.
     """
 
     root_listings: int = 0
@@ -48,14 +54,19 @@ class LoadStats:
     bytes_hashed: int = 0
     ast_hits: int = 0
     ast_misses: int = 0
+    ast_saves: int = 0
     lookup_hits: int = 0
     lookup_misses: int = 0
     lookup_queries: int = 0
     lookup_remembered: int = 0
     discovery_seconds: float = 0.0
     parse_seconds: float = 0.0
+    ast_read_seconds: float = 0.0
+    ast_signature_seconds: float = 0.0
     decode_seconds: float = 0.0
+    ast_save_seconds: float = 0.0
     freeze_seconds: float = 0.0
+    copy_freeze_seconds: float = 0.0
     assembly_seconds: float = 0.0
     validation_seconds: float = 0.0
 
@@ -67,8 +78,13 @@ class LoadStatsTracker:
         "assembly_seconds",
         "ast_hits",
         "ast_misses",
+        "ast_read_seconds",
+        "ast_save_seconds",
+        "ast_saves",
+        "ast_signature_seconds",
         "bytes_hashed",
         "bytes_read",
+        "copy_freeze_seconds",
         "decode_seconds",
         "discovery_seconds",
         "files_stat_ed",
@@ -91,14 +107,19 @@ class LoadStatsTracker:
         self.bytes_hashed = 0
         self.ast_hits = 0
         self.ast_misses = 0
+        self.ast_saves = 0
         self.lookup_hits = 0
         self.lookup_misses = 0
         self.lookup_queries = 0
         self.lookup_remembered = 0
         self.discovery_seconds = 0.0
         self.parse_seconds = 0.0
+        self.ast_read_seconds = 0.0
+        self.ast_signature_seconds = 0.0
         self.decode_seconds = 0.0
+        self.ast_save_seconds = 0.0
         self.freeze_seconds = 0.0
+        self.copy_freeze_seconds = 0.0
         self.assembly_seconds = 0.0
         self.validation_seconds = 0.0
 
@@ -111,14 +132,19 @@ class LoadStatsTracker:
         self.bytes_hashed = 0
         self.ast_hits = 0
         self.ast_misses = 0
+        self.ast_saves = 0
         self.lookup_hits = 0
         self.lookup_misses = 0
         self.lookup_queries = 0
         self.lookup_remembered = 0
         self.discovery_seconds = 0.0
         self.parse_seconds = 0.0
+        self.ast_read_seconds = 0.0
+        self.ast_signature_seconds = 0.0
         self.decode_seconds = 0.0
+        self.ast_save_seconds = 0.0
         self.freeze_seconds = 0.0
+        self.copy_freeze_seconds = 0.0
         self.assembly_seconds = 0.0
         self.validation_seconds = 0.0
 
@@ -149,14 +175,19 @@ class LoadStatsTracker:
             bytes_hashed=self.bytes_hashed,
             ast_hits=self.ast_hits,
             ast_misses=self.ast_misses,
+            ast_saves=self.ast_saves,
             lookup_hits=self.lookup_hits,
             lookup_misses=self.lookup_misses,
             lookup_queries=self.lookup_queries,
             lookup_remembered=self.lookup_remembered,
             discovery_seconds=self.discovery_seconds,
             parse_seconds=self.parse_seconds,
+            ast_read_seconds=self.ast_read_seconds,
+            ast_signature_seconds=self.ast_signature_seconds,
             decode_seconds=self.decode_seconds,
+            ast_save_seconds=self.ast_save_seconds,
             freeze_seconds=self.freeze_seconds,
+            copy_freeze_seconds=self.copy_freeze_seconds,
             assembly_seconds=self.assembly_seconds,
             validation_seconds=self.validation_seconds,
         )
@@ -170,13 +201,18 @@ class LoadStatsTracker:
         self.bytes_hashed += stats.bytes_hashed
         self.ast_hits += stats.ast_hits
         self.ast_misses += stats.ast_misses
+        self.ast_saves += stats.ast_saves
         self.lookup_hits += stats.lookup_hits
         self.lookup_misses += stats.lookup_misses
         self.lookup_queries += stats.lookup_queries
         self.lookup_remembered += stats.lookup_remembered
         self.discovery_seconds += stats.discovery_seconds
         self.parse_seconds += stats.parse_seconds
+        self.ast_read_seconds += stats.ast_read_seconds
+        self.ast_signature_seconds += stats.ast_signature_seconds
         self.decode_seconds += stats.decode_seconds
+        self.ast_save_seconds += stats.ast_save_seconds
         self.freeze_seconds += stats.freeze_seconds
+        self.copy_freeze_seconds += stats.copy_freeze_seconds
         self.assembly_seconds += stats.assembly_seconds
         self.validation_seconds += stats.validation_seconds

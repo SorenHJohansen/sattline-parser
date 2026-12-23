@@ -6,8 +6,9 @@ import pytest
 
 from sattline_parser.api import parse_source_file
 from sattline_parser.models.freeze import freeze_ast
-from sattline_parser.project import FileASTCache
+from sattline_parser.project import FileASTCache, LoadMode, SattLineProject
 from sattline_parser.project import ast_cache as ast_cache_module
+from sattline_parser.project.load_stats import LoadStatsTracker
 from sattline_parser.project.source_proof import source_snapshot
 
 from .._typing_support import invalid_value
@@ -68,3 +69,47 @@ def test_save_frozen_rejects_a_root_that_is_not_a_picture(tmp_path: Path) -> Non
     with pytest.raises(TypeError, match="AST cache root must be a BasePicture"):
         cache.save_frozen(source, "draft", invalid_value(object()), snapshot=snapshot)
     assert not list(cache.cache_dir.glob("*.pickle"))
+
+
+def test_cold_load_freezes_in_place_and_reports_split_cache_timings(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    root.mkdir()
+    source = root / "WarmFreeze.s"
+    source.write_text(_SOURCE, encoding="cp1252")
+    cache_dir = tmp_path / "cache"
+
+    cold = SattLineProject.load([root], LoadMode.DRAFT, ["WarmFreeze"], cache_dir=cache_dir, workers=1)
+    cold_stats = cold.load_stats
+    assert cold_stats.ast_saves == 1
+    assert cold_stats.ast_save_seconds > 0.0
+    assert cold_stats.freeze_seconds > 0.0
+    assert cold_stats.copy_freeze_seconds == 0.0
+    assert cold_stats.decode_seconds == 0.0
+    assert freeze_ast(cold.get("WarmFreeze").code) is cold.get("WarmFreeze").code
+
+    warm = SattLineProject.load([root], LoadMode.DRAFT, ["WarmFreeze"], cache_dir=cache_dir, workers=1)
+    warm_stats = warm.load_stats
+    assert warm_stats.ast_saves == 0
+    assert warm_stats.ast_save_seconds == 0.0
+    assert 0.0 < warm_stats.decode_seconds <= warm_stats.parse_seconds
+    assert 0.0 < warm_stats.ast_read_seconds <= warm_stats.parse_seconds
+    assert 0.0 < warm_stats.ast_signature_seconds <= warm_stats.parse_seconds
+    assert warm_stats.freeze_seconds < cold_stats.freeze_seconds
+
+
+def test_save_frozen_records_copy_freeze_and_save_timings(tmp_path: Path) -> None:
+    source = tmp_path / "WarmFreeze.s"
+    source.write_text(_SOURCE, encoding="cp1252")
+    cache = FileASTCache(tmp_path / "cache")
+    tracker = LoadStatsTracker()
+    cache.bind_stats(tracker)
+    snapshot = source_snapshot(source, source.read_bytes())
+    assert snapshot is not None
+
+    cache.save_frozen(source, "draft", parse_source_file(source, log_failures=False), snapshot=snapshot)
+
+    stats = tracker.snapshot()
+    assert stats.ast_saves == 1
+    assert stats.ast_save_seconds > 0.0
+    assert stats.copy_freeze_seconds > 0.0
+    assert stats.freeze_seconds >= stats.copy_freeze_seconds

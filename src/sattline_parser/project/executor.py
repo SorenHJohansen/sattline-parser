@@ -28,6 +28,7 @@ from lark.exceptions import UnexpectedCharacters, UnexpectedEOF, UnexpectedInput
 from sattline_parser._lark_errors import parse_error_fields, set_parse_error_position
 from sattline_parser.errors import PARSE_FAILURES, SourceTooDeepError, source_line_at
 from sattline_parser.models.ast_model import BasePicture
+from sattline_parser.models.freeze import freeze_ast
 from sattline_parser.preprocessing.compressed import PreprocessError
 from sattline_parser.source_io import decode_source_bytes, parse_source_bytes, warm_default_parser
 
@@ -700,12 +701,25 @@ class ParseExecutor:
         if outcome.snapshot is None:
             return
         code_path = plan.artifact.code_path
+        self._freeze_owned(outcome.ast)
         try:
-            cache.save_frozen(code_path, self._mode.value, outcome.ast, snapshot=outcome.snapshot)
+            cache.save(code_path, self._mode.value, outcome.ast, snapshot=outcome.snapshot)
         except OSError as exc:
             # The cache is an optimisation: a failed write must not turn a
             # successful parse into a load failure.
             self._dbg(f"Cache write failed for {code_path}: {exc}")
+
+    def _freeze_owned(self, ast: BasePicture) -> None:
+        """Freeze one load-owned tree in place and account for the time.
+
+        The tree belongs to this load, so freezing it once before the cache
+        write lets the encoder store the frozen shape and makes the project
+        snapshot's later ``freeze_ast`` a no-op. A copied freeze is only needed
+        by the public ``save_frozen`` path, where the caller keeps its tree.
+        """
+        started = time.perf_counter()
+        freeze_ast(ast)
+        self._stats.freeze_seconds += time.perf_counter() - started
 
     def _load_ast(
         self,
@@ -773,8 +787,9 @@ class ParseExecutor:
         if snapshot is not None:
             self._stats.bytes_hashed += len(raw_bytes)
         if cache is not None and cache.enabled:
+            self._freeze_owned(basepicture)
             try:
-                cache.save_frozen(code_path, self._mode.value, basepicture, snapshot=snapshot)
+                cache.save(code_path, self._mode.value, basepicture, snapshot=snapshot)
             except OSError as exc:
                 # The cache is an optimisation: a failed write must not turn a
                 # successful parse into a load failure.

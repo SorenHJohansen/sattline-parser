@@ -849,11 +849,21 @@ classDiagram
         bytes_hashed: int
         ast_hits: int
         ast_misses: int
+        ast_saves: int
         lookup_hits: int
         lookup_misses: int
         lookup_queries: int
         lookup_remembered: int
-        phase timings
+        discovery_seconds: float
+        parse_seconds: float
+        ast_read_seconds: float
+        ast_signature_seconds: float
+        decode_seconds: float
+        ast_save_seconds: float
+        freeze_seconds: float
+        copy_freeze_seconds: float
+        assembly_seconds: float
+        validation_seconds: float
     }
     class ProjectLoadSession {
         roots
@@ -1841,10 +1851,11 @@ built the project. `ProjectLoader.load_stats`, `LoadedTarget.load_stats`, and
 `LoadedShallowTarget.load_stats` expose the same typed value, and a shallow
 result forwards its project's stats. A `from_programs` project reports zero
 stats. `load_many` target projects share the whole shared load's stats, and
-each project adds its own snapshot freeze time. Freeze time from the cache write
-copy is included, and warm cache decode time is included when the AST cache
+each project adds its own snapshot freeze time. AST cache read validation,
+signature verification, payload decode, cache save, and AST freeze time are
+reported separately, and warm cache decode time is included when the AST cache
 answers a read. A parallel load includes worker source reads, hashes, and cache
-validation counts in the parent's snapshot.
+validation counts and timings in the parent's snapshot.
 
 | Field | Meaning |
 | --- | --- |
@@ -1854,13 +1865,18 @@ validation counts in the parent's snapshot.
 | `bytes_read` | Workspace bytes read from sidecars, source bodies, companions, and cache source verification |
 | `bytes_hashed` | Source bytes hashed for load source proof, snapshots, and cache validation |
 | `ast_hits`, `ast_misses` | Body parses served from or attempted against the AST cache |
+| `ast_saves` | AST cache entries written |
 | `lookup_hits`, `lookup_misses` | Lookup cache reads served from or attempted against the lookup cache |
 | `lookup_queries` | Ordered resolution requests |
 | `lookup_remembered` | Successful resolutions that changed the lookup cache |
 | `discovery_seconds` | Discovery phase duration |
 | `parse_seconds` | Parse phase duration |
+| `ast_read_seconds` | Signed AST envelope and source-revision validation time, excluding signature verification and payload decode |
+| `ast_signature_seconds` | HMAC verification time for signed AST headers and payloads |
 | `decode_seconds` | Signed AST cache payload decode time |
-| `freeze_seconds` | AST freeze time for cache writes and the project snapshot |
+| `ast_save_seconds` | AST cache encode and write time |
+| `freeze_seconds` | Total AST freeze and copy time for cache entries and the project snapshot |
+| `copy_freeze_seconds` | Portion of `freeze_seconds` spent copying a frozen cache entry instead of freezing an owned tree in place |
 | `assembly_seconds` | Assembly phase duration |
 | `validation_seconds` | Validation phase duration |
 
@@ -1912,8 +1928,8 @@ temporary sibling, `fsync`, then `os.replace`.
 `FileASTCache` stores each parsed `BasePicture` in an HMAC-signed envelope: a
 small signed JSON metadata header followed by a compact typed AST codec
 payload. The envelope magic is `SATTLINE-PARSER-AST-V2`; the codec payload
-magic is `SATTLINE-AST-CODEC`, followed by the codec version and
-`FILE_AST_CACHE_VERSION` 18. The key includes:
+magic is `SATTLINE-AST-CODEC`, followed by codec version 2 and
+`FILE_AST_CACHE_VERSION` 19. The key includes:
 
 - the code path;
 - the load mode;
@@ -1938,15 +1954,23 @@ the source read.
 The payload is a small self-describing binary stream, not a pickle. It uses a
 static registry of model class tags, exact type tags, field-order encoding
 without repeated field names, a bounded object reference table that preserves
-shared spans, segments, literals, containers, and nodes, and canonical slots for
-model nodes so derived views and private caches are omitted. Decoding validates
-every tag, length, count, enum member, reference index, canonical shape, and
-model field type against fixed byte and object bounds, and reconstructs only
-registered model classes. Malformed, truncated, forged, old pickle envelopes, and older payload
-versions are cache misses, never decoding errors or arbitrary reconstruction.
-The signed JSON header and HMAC layout, private directory trust boundary,
-source digest checks, pruning, parent-only writes, and miss behavior are
-unchanged.
+shared spans, segments, literals, containers, nodes, and repeated string values,
+and canonical slots for model nodes so derived views and private caches are
+omitted. Decoding validates every tag, length, count, enum member, reference
+index, canonical shape, and model field type against fixed byte and object
+bounds, and reconstructs only registered model classes. Malformed, truncated,
+forged, old pickle envelopes, and older payload versions are cache misses,
+never decoding errors or arbitrary reconstruction. The signed JSON header and
+HMAC layout, private directory trust boundary, source digest checks, pruning,
+parent-only writes, and miss behavior are unchanged.
+
+The load path reads and verifies the signed header first, validates the source
+revision, then reads the payload directly from the header offset and verifies
+its HMAC incrementally over the header and payload views. It never materializes
+a full envelope slice or joins the header and payload into one copy before
+verification. The payload decoder shares equal string values through the
+reference table, and the cache key still includes the load mode, so official and
+draft entries stay separate.
 
 Decoding, span remapping, and identifier folding all change the parsed AST, so
 they are part of the fingerprint: a fix there invalidates a cached body through
@@ -1989,12 +2013,15 @@ real boundary is a directory proven private to this user:
   non-blocking, and an entry that is not a regular file is refused after the
   open, so a FIFO named like an entry answers a miss instead of waiting for a
   writer. Windows has no portable directory descriptor: each entry is opened by
-  path after the revalidation, and the privacy check refuses a reparse point.
+  path after the revalidation, the privacy check refuses a reparse point, and
+  path-mode reads repeat the regular-file and size checks on the opened handle
+  and bound the read. Windows path-based checks cannot hold a directory or entry
+  name stable across an operation, so a swap between the path check and the open
+  is not excluded the way the POSIX descriptor form excludes it.
 - Every load and every save revalidates the directory against the recorded
   identity, the name that still resolves to it, and the owner and mode (through
   the held descriptor on POSIX, and by comparing the path's recorded device and
-  inode and checking its security descriptor on Windows). Windows path-based
-  checks cannot hold a directory stable across an operation. A cache root or
+  inode and checking its security descriptor on Windows). A cache root or
   `file_ast` directory that is renamed, replaced,
   symlinked, or widened after construction disables the handle instead of being
   written into. A removed cache directory is not recreated during that run; the
@@ -2256,16 +2283,17 @@ re-parsing the body.
   process with effective-terminal-set deduplication.
 - The lookup cache skips repeated ordered scans for a stable layout.
 - The AST cache skips re-parsing an unchanged file, and every successful source
-  read is hashed once for the load source proof and cache validation. New
-  entries are written from a frozen copy, so a warm decode arrives with its node
-  locks already set. The
-  loader no longer traverses the tree to freeze it again; older entries still
-  decode and are frozen once on first load. Entries that pass the signed
-  envelope check skip per-node type validation during decode; direct codec use
-  keeps validation enabled. The decoder uses recursive, state-local value
-  decoding with precomputed class tables, fast short-varint paths and direct
-  slot reconstruction. Nesting beyond the Python recursion limit is reported as
-  a codec depth error.
+  read is hashed once for the load source proof and cache validation. A cold
+  load freezes its owned tree once in place before writing the cache entry, so
+  the encoder stores the frozen shape and the project attachment freeze is a
+  no-op; `copy_frozen_ast` remains for caller-owned trees and the public
+  `save_frozen` path. A warm decode arrives with its node locks already set.
+  Entries that pass the signed envelope check skip per-node type validation
+  during decode; direct codec use keeps validation enabled. The decoder uses
+  recursive, state-local value decoding with precomputed class tables, fast
+  short-varint paths, direct slot reconstruction, and inlined checks for common
+  scalar, class, source-span, identifier-segment, and literal tags. Nesting
+  beyond the Python recursion limit is reported as a codec depth error.
 - Declaration type-reference binding is deferred per unit during assembly. A
   load that never reads a unit's `diagnostics` skips that binding work, and the
   first read computes and caches the same ordered diagnostics tuple.
@@ -2342,6 +2370,15 @@ on the worker count: discovery fixes the plan order before any parse runs.
 - An all-hit warm load with `workers > 1` starts no pool and matches serial
   order, outcomes, and `CacheInfo`. A mixed load sends only miss plans to the
   pool; a cold load pays pool startup plus parsing for every plan.
+
+The committed cold-load benchmarks compare serial and `workers=2` over a
+five-body synthetic closure. In local pytest runs, serial measured about 0.3 s
+and `workers=2` about 0.8 s because each worker pays parser warm-up and a tiny
+closure does not repay it. Reusable workers are therefore not kept: the
+one-shot pool startup is measurable against a tiny closure, warm all-hit loads
+already start no pool, and larger callers choose `workers` explicitly. The
+public `workers` parameter stays the caller's lever and its default `1` is
+unchanged.
 
 ## Tests that pin the project layer
 

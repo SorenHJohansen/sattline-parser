@@ -79,7 +79,7 @@ from .ast_codec import decode_payload, encode_payload
 from .load_stats import LoadStatsTracker
 from .source_proof import SourceSnapshot
 
-FILE_AST_CACHE_VERSION = 18
+FILE_AST_CACHE_VERSION = 19
 
 _CACHE_MAGIC = b"SATTLINE-PARSER-AST-V2\n"
 _HMAC_KEY_NAME = ".pickle-hmac-key"
@@ -383,6 +383,15 @@ def _signature_matches(signature: bytes, key: bytes, data: bytes) -> bool:
     return hmac.compare_digest(signature, expected)
 
 
+def _payload_signature_matches(signature: bytes, key: bytes, header: bytes, payload: bytes) -> bool:
+    """Verify a payload signature without joining the header and payload in memory."""
+    mac = hmac.new(key, header, hashlib.sha256)
+    mac.update(b"\n")
+    mac.update(payload)
+    expected = mac.hexdigest().encode("ascii")
+    return hmac.compare_digest(signature, expected)
+
+
 def _decode_entry(raw: bytes, key: bytes) -> _SignedEntry | None:
     """Verify both signatures of *raw*, returning the entry or ``None``."""
     entry = _split_entry(raw)
@@ -390,7 +399,7 @@ def _decode_entry(raw: bytes, key: bytes) -> _SignedEntry | None:
         return None
     if not _signature_matches(entry.header_signature, key, entry.header):
         return None
-    if not _signature_matches(entry.payload_signature, key, entry.header + b"\n" + entry.payload):
+    if not _payload_signature_matches(entry.payload_signature, key, entry.header, entry.payload):
         return None
     return entry
 
@@ -912,6 +921,26 @@ class FileASTCache:
     def _load_entry(
         self, code_path: Path, mode: str, *, touch: bool = True
     ) -> tuple[BasePicture, SourceSnapshot] | None:
+        """Load one entry and attribute read, signature, and decode time separately.
+
+        The whole call is counted as read validation, minus the nested
+        signature-verification and payload-decode intervals those helpers add to
+        their own fields, so the public counters never overlap.
+        """
+        started = time.perf_counter()
+        signatures_before = self._stats.ast_signature_seconds
+        decode_before = self._stats.decode_seconds
+        try:
+            return self._load_entry_validated(code_path, mode, touch=touch)
+        finally:
+            elapsed = time.perf_counter() - started
+            nested = self._stats.ast_signature_seconds - signatures_before
+            nested += self._stats.decode_seconds - decode_before
+            self._stats.ast_read_seconds += max(0.0, elapsed - nested)
+
+    def _load_entry_validated(
+        self, code_path: Path, mode: str, *, touch: bool = True
+    ) -> tuple[BasePicture, SourceSnapshot] | None:
         directory = self._ready_directory()
         if directory is None:
             return None
@@ -928,8 +957,11 @@ class FileASTCache:
         head = _split_head(prefix)
         if head is None:
             return None
-        header_signature, _payload_signature, header_bytes = head
-        if not _signature_matches(header_signature, key, header_bytes):
+        header_signature, payload_signature, header_bytes = head
+        started = time.perf_counter()
+        header_valid = _signature_matches(header_signature, key, header_bytes)
+        self._stats.ast_signature_seconds += time.perf_counter() - started
+        if not header_valid:
             return None
         try:
             header_value: object = json.loads(header_bytes)
@@ -941,18 +973,24 @@ class FileASTCache:
         snapshot = self._meta_snapshot(header, code_path, mode)
         if snapshot is None:
             return None
-        raw = directory.read(name)
-        if raw is None:
+        payload_offset = (
+            len(_CACHE_MAGIC) + _SIGNATURE_SIZE + 1 + _SIGNATURE_SIZE + 1 + _HEADER_LENGTH_WIDTH + len(header_bytes)
+        )
+        payload = directory.read_from(name, payload_offset)
+        if payload is None:
             return None
-        entry = _decode_entry(raw, key)
-        if entry is None or entry.header != header_bytes:
+        started = time.perf_counter()
+        payload_valid = _payload_signature_matches(payload_signature, key, header_bytes, payload)
+        self._stats.ast_signature_seconds += time.perf_counter() - started
+        if not payload_valid:
             return None
         try:
             started = time.perf_counter()
-            ast = decode_payload(entry.payload, expected_version=FILE_AST_CACHE_VERSION, validate=False)
+            ast = decode_payload(payload, expected_version=FILE_AST_CACHE_VERSION, validate=False)
         except Exception:  # noqa: BLE001 - a bad cache entry is a miss, never a load failure
             return None
-        self._stats.decode_seconds += time.perf_counter() - started
+        finally:
+            self._stats.decode_seconds += time.perf_counter() - started
         if not isinstance(ast, BasePicture):
             return None
         if touch and not self._read_only:
@@ -974,7 +1012,9 @@ class FileASTCache:
         with self._lock:
             started = time.perf_counter()
             frozen = copy_frozen_ast(ast)
-            self._stats.freeze_seconds += time.perf_counter() - started
+            elapsed = time.perf_counter() - started
+            self._stats.freeze_seconds += elapsed
+            self._stats.copy_freeze_seconds += elapsed
             if not isinstance(frozen, BasePicture):
                 raise TypeError("AST cache root must be a BasePicture")
             self.save(code_path, mode, frozen, snapshot=snapshot)
@@ -1034,13 +1074,17 @@ class FileASTCache:
             },
             "ast": saved_ast,
         }
+        started = time.perf_counter()
         try:
             key = self._directory_key(directory, create=True)
             if key is None:
                 return
             _write_entry(directory, self._entry_name(code_path, mode), payload, key=key)
+            self._stats.ast_saves += 1
         except Exception:  # noqa: BLE001 - a cache write failure must not fail a load
             return
+        finally:
+            self._stats.ast_save_seconds += time.perf_counter() - started
         self._writes_since_cap += 1
         if self._writes_since_cap >= self._cap_check_interval():
             self._writes_since_cap = 0
