@@ -34,7 +34,7 @@ Draft is `.s`, `.l`, `.g`, `.p`; official is `.x`, `.z`, `.y`, `.q`. See
 | Scalar type facts and literal inference | `validation/typing.py`, `types.py` | `sattline_parser.types` |
 | Cell rendering and whole-file formatting | `formatting/` | `format_expr`, `format_source` |
 | JSON-friendly model data | `serialization.py` | `to_jsonable`, `to_json` |
-| Resolved project introspection: lazy fact families, definitions, references, calls, access roles, target views, module trees, instantiation graphs, parameter bindings, instance-aware calls, expanded storage inventory | `project/index.py`, `project/introspection.py`, `project/instantiation.py`, `project/semantic_facts.py`, `project/storage.py`, `project/instance_semantics.py` | `SattLineProject.index` |
+| Resolved project introspection: lazy fact families, definitions, references, calls, access roles, target views, module trees, instantiation graphs, parameter bindings, instance-aware calls, expanded storage inventory, concrete instance scopes and occurrences | `project/index.py`, `project/introspection.py`, `project/instantiation.py`, `project/semantic_facts.py`, `project/storage.py`, `project/instance_semantics.py`, `project/instance_scope.py`, `project/occurrence.py` | `SattLineProject.index` |
 | Policy-free project fact, contract, shallow-load, and structural-search projections | `project/facts.py`, `project/contracts.py`, `project/shallow.py`, `project/search.py` | `query_facts`, `module_contract`, `SattLineProject.load_shallow`, `search_structural` |
 | Generic parser and project introspection | `cli/` | the `sattline` command |
 

@@ -1468,6 +1468,52 @@ keep manual sibling-path disambiguation and budget accounting; conformance tests
 compare public scope resolution against parameter bindings and expanded storage
 sequences.
 
+### Concrete instance scopes and occurrences
+
+`ConcreteInstanceScopes` projects one immutable `StorageExpansion` into
+read-only concrete runtime scopes. Reach it through
+`instance_scopes(project_or_index, *, unit=None, budget=None, scope=None)`, a
+`SattLineProject` or `ProjectIndex` `instance_scopes(...)` method, or
+`ConcreteInstanceScopes.from_expansion(expansion)` for a parser-built
+expansion. The projection adds no second resolver: each concrete scope wraps
+the expanded runtime lexical scope, its record graph, and its caller chain
+created by storage expansion.
+
+| Query | Result |
+| --- | --- |
+| `scopes`, `scope_at(instance_path)` | Concrete scopes in expansion order, or an explicit `InstanceScopeResolution` with a resolved scope or the unresolved instance status |
+| `resolve_variable(instance_path, reference)`, `resolve_global(instance_path, source)` | `InstanceVariableResolution` with the selected declaration key and owner, effective storage identity, folded and source-spelled field path, datatype, mapping and `GLOBAL` provenance, alias chain and depth, literal value, owning unit, display path, and qualified reference path |
+| `resolve_mapping(instance_path, formal, occurrence_index=None)` | `InstanceBindingResolution` with the formal declaration, effective source storage and display path, written mapping source text, literal value, target and source field paths, owning unit, and matching `ResolvedParameterBinding` |
+| `occurrences(instance_path=None, *, unit=None)` | Ordered `InstanceOccurrences` over expanded code blocks, with separate reference, assignment, and call projections |
+
+`ConcreteInstanceScope` exposes the concrete lexical scope, declarations,
+parameters, mappings, record graph, and parameter bindings, plus the same
+resolution methods for its own instance. Instance paths accept a string with
+slash or dot separators or a segment sequence and match under the language
+fold. `instance_path` filters select a path prefix.
+
+Resolution results preserve shared `ResolutionOutcome` kinds and reasons,
+unresolved facts from the expansion, mapping display paths, literal source
+text, `GLOBAL` climbs through concrete caller scopes, and frame and module
+boundary behavior. Occurrence calls and assignments are the exact expansion
+nodes admitted by `StorageBudget` call and assignment limits, ordered by code
+block expansion order and AST walk order; references walk the expanded code
+blocks in that same order. Recursive module-type cycles and budget limits stay
+explicit unresolved facts and produce no invented scopes or occurrences.
+
+Frame scopes resolve their own declarations through the expansion's frame
+storage and mapping rules, including frame-local storage identities and mapped
+frame parameters; `GLOBAL` resolution continues to climb concrete caller scopes
+and skip frames as the language rule requires. Parameter bindings are populated
+for scoped support ancestors as well as subject instances.
+
+Default and scoped expansions and their wrappers are cached on the owning
+`ProjectIndex` for that index lifetime and are never shared across projects.
+An explicit `StorageBudget` always builds a fresh expansion and wrapper. A
+wrapper built directly from an expansion lives for the wrapper and cache
+results are per wrapper; a manually assembled expansion without parser-captured
+runtime scope data raises `ValueError` instead of falling back to partial data.
+
 ### Journal identity, event storage, and assignment control flow
 
 Journal layout comparisons keep calls associated with a resolved journal
@@ -2288,5 +2334,6 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | `tests/project/test_facts.py` | Policy-free fact query projections, selectors, outcomes, storage limits, and journal and event rows |
 | `tests/project/test_search.py` | Conservative structural pattern matching, evidence, and refusals |
 | `tests/project/test_contracts.py` | Module contract formals, access, mappings, child effects, limits, and errors |
+| `tests/project/test_instance_scopes.py` | Concrete instance scopes, frame and nested resolution, mapping and `GLOBAL` provenance, budget and unresolved parity, ordered occurrences, and cache lifetime |
 | `tests/parser/test_public_scopes.py` | Typed public lexical scopes, mapping results, aliases, and `GLOBAL` resolution |
 | `tests/project/test_release_audit_graphics.py` | Authoritative cursor bindings, uncertain inspection candidates, and no graphics reference from display text or lost positioning |

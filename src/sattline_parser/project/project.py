@@ -26,6 +26,7 @@ from .errors import ProjectLoadError, clone_load_error
 from .formats import CompanionIndex
 from .identity import UnitIdentity
 from .index import ProjectIndex
+from .instance_scope import ConcreteInstanceScopes
 from .instantiation import ModuleInstantiationGraph
 from .load_session import ProjectLoadSession
 from .load_stats import LoadStats
@@ -45,7 +46,7 @@ from .reachability import invoked_moduletypes as _invoked_moduletypes
 from .resolution import dependency_entries_from_programs, lookup_dependencies_from_programs, moduletype_resolver
 from .semantic_facts import SemanticFacts
 from .shallow import ShallowLoadResult
-from .storage import ResolvedParameterBinding, StorageBudget
+from .storage import ResolvedParameterBinding, StorageBudget, StorageExpansionScope
 from .targets import DefaultTargetSet, SourceDiscoveryScope, discover_targets, source_discovery_scope
 
 
@@ -746,6 +747,16 @@ class SattLineProject:
             unresolved_only=unresolved_only,
             budget=budget,
         )
+
+    def instance_scopes(
+        self,
+        unit: str | None = None,
+        *,
+        budget: StorageBudget | None = None,
+        scope: StorageExpansionScope | None = None,
+    ) -> ConcreteInstanceScopes:
+        """Concrete instance scopes over this project's cached expansion."""
+        return self.index.instance_scopes(unit, budget=budget, scope=scope)
 
 
 __all__ = ["SattLineProject"]

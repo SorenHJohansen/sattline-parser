@@ -124,6 +124,14 @@ from .graphics_paths import (
 )
 from .identity import ArtifactIdentity, UnitIdentity
 from .index import IndexFamily, ProjectIndex, TargetView
+from .instance_scope import (
+    ConcreteInstanceScope,
+    ConcreteInstanceScopes,
+    InstanceBindingResolution,
+    InstanceScopeResolution,
+    InstanceVariableResolution,
+    instance_scopes,
+)
 from .instantiation import (
     InstantiationNodeKind,
     InstantiationStatus,
@@ -222,6 +230,13 @@ from .models import (
     SattLineProgram,
     SidecarState,
     TargetLoadResult,
+)
+from .occurrence import (
+    InstanceAssignmentOccurrence,
+    InstanceCallOccurrence,
+    InstanceOccurrence,
+    InstanceOccurrences,
+    InstanceReferenceOccurrence,
 )
 from .planning import PlannedArtifact, ProjectPlan
 from .project import SattLineProject
@@ -392,6 +407,8 @@ __all__ = [
     "CallArgumentFact",
     "CallKind",
     "CompanionIndex",
+    "ConcreteInstanceScope",
+    "ConcreteInstanceScopes",
     "ContractAccessStatus",
     "ContractBinding",
     "ContractCall",
@@ -510,6 +527,14 @@ __all__ = [
     "GraphicsSelectorEntry",
     "GraphicsStringSelectorRecord",
     "IndexFamily",
+    "InstanceAssignmentOccurrence",
+    "InstanceBindingResolution",
+    "InstanceCallOccurrence",
+    "InstanceOccurrence",
+    "InstanceOccurrences",
+    "InstanceReferenceOccurrence",
+    "InstanceScopeResolution",
+    "InstanceVariableResolution",
     "InstantiationNodeKind",
     "InstantiationStatus",
     "InteractorEventPropertiesFact",
@@ -657,6 +682,7 @@ __all__ = [
     "find_related",
     "graphics_ext",
     "graphics_ext_candidates",
+    "instance_scopes",
     "invoked_moduletypes",
     "journal_tag_identity",
     "lookup_dependencies_from_programs",

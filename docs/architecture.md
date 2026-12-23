@@ -165,10 +165,12 @@ The important import-direction rules:
   lazily by family from the immutable snapshot using that shared resolver and
   the `ScopeBuilder`; `introspection.py` holds the resolved fact, access-role,
   and module-tree value types, `storage.py` expands concrete module instances
-  and recursive storage under target scopes and budgets, `instantiation.py`
-  builds static and concrete instantiation graphs, and `instance_semantics.py`
-  specializes module-type call facts. The package imports parser-core modules
-  such as `source_io.parse_source_bytes` and
+  and recursive storage under target scopes and budgets, `instance_scope.py`
+  resolves concrete instance scopes and bindings over that expansion,
+  `occurrence.py` holds ordered expanded-code occurrence values,
+  `instantiation.py` builds static and concrete instantiation graphs, and
+  `instance_semantics.py` specializes module-type call facts. The package
+  imports parser-core modules such as `source_io.parse_source_bytes` and
   `validation.validate_basepicture`. It never imports `api`.
 - `api.py` re-exports `source_io`, `diff`, `errors`, `preprocessing`, and
   `validation`, and owns `parse_and_validate`, the one entry point that composes
@@ -309,7 +311,9 @@ The important import-direction rules:
 | `src/sattline_parser/project/index.py` | Lazy resolved project index families, definitions, references, calls, access roles, target views, ordered merge view, module trees, instantiation graphs, parameter bindings | You answer a project introspection query |
 | `src/sattline_parser/project/introspection.py` | Resolved index fact and module-tree value types | You consume resolved definitions, references, calls, or module nodes |
 | `src/sattline_parser/project/semantic_facts.py` | Journal and event semantic call relationships over resolved records, offsets, aliases, and journal identities | You change journal or event facts |
-| `src/sattline_parser/project/storage.py` | Expanded module instances, recursive record storage, effective storage identities and modifiers, aliases, and unresolved coverage | You change storage expansion or OpSave inventory facts |
+| `src/sattline_parser/project/storage.py` | Expanded module instances, recursive record storage, effective storage identities and modifiers, aliases, unresolved coverage, and concrete runtime scope snapshots | You change storage expansion or OpSave inventory facts |
+| `src/sattline_parser/project/instance_scope.py` | Read-only concrete-instance scopes, variable, mapping, and `GLOBAL` resolution over one expansion | You change concrete instance scope resolution |
+| `src/sattline_parser/project/occurrence.py` | Ordered expanded-code reference, assignment, and call occurrence values | You change expanded occurrence views |
 | `src/sattline_parser/project/instance_semantics.py` | Instance-aware specialization of calls through module-type parameter mappings | You change instance call facts or module-type specialization |
 | `src/sattline_parser/cli/` | The `sattline` command | You change the interface |
 | `src/sattline_parser/cli/_metadata.py` | Static command names, help lines, schema ids, and subparser protocol before command modules load | You change command registration metadata |
