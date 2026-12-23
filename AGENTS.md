@@ -115,6 +115,14 @@
 
 ## AI Workspace Tooling
 
+- Use Semble for codebase discovery before broad reading or grepping: where a
+  symbol lives, who calls it, which code implements a behavior, which tests
+  cover a seam, or what similar code already exists. Call
+  `tools.semble.search({ query, repo: "<active checkout or worktree path>", content: "all" })`
+  through `execute` once with a focused query, then navigate to returned paths
+  and use `find_related` only when callers, tests, or similar code are needed.
+  Keep `read`, `grep`, `rg`, and `glob` for known files, exact literals, config
+  keys, or a Semble miss.
 - Load the `sattline-parser` skill before an unfamiliar subsystem. It holds the
   map, recipes, and verification ladder.
 - Use `/verify` for the full check ladder, `/review` for a read-only review, and
