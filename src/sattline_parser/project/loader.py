@@ -201,6 +201,7 @@ class ProjectLoader:
             debug=debug,
             diagnose=self._diagnose,
             companions=self._companions,
+            sidecar_cache=self._session.sidecar_cache,
             strict=strict,
             stats=self._stats,
         )

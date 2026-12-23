@@ -14,7 +14,6 @@ import ntpath
 import os
 import stat
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 
 from sattline_parser.names import fold_identifier
@@ -28,6 +27,7 @@ from .formats import (
     deps_extensions_for_code,
 )
 from .identity import ArtifactIdentity, UnitIdentity
+from .inventory import FileMetadata, InventoryFile, NameCollision, RootInventory, classify_extension
 from .load_stats import LoadStatsTracker
 from .lookup_cache import FileLookupCache
 from .models import LoadMode
@@ -103,8 +103,8 @@ def _stat_is_absent(exc: OSError) -> bool:
     return exc.errno in _ABSENT_STAT_ERRNOS or getattr(exc, "winerror", None) in _ABSENT_WINERRORS
 
 
-def _is_regular_file(path: Path, *, base: Path | None = None) -> bool:
-    """Whether *path* is a regular file inside *base*, treating absence as a miss.
+def _regular_metadata(path: Path, *, base: Path | None = None) -> FileMetadata | None:
+    """The metadata of *path* when it is a regular file inside *base*.
 
     ``stat`` is called directly rather than through ``Path.is_file`` so a
     permission or I/O error can be distinguished from absence. With *base*, a
@@ -114,11 +114,18 @@ def _is_regular_file(path: Path, *, base: Path | None = None) -> bool:
         status = path.stat()
     except OSError as exc:
         if _stat_is_absent(exc):
-            return False
+            return None
         raise
     if not stat.S_ISREG(status.st_mode):
-        return False
-    return base is None or _is_relative_to(path, base)
+        return None
+    if base is not None and not _is_relative_to(path, base):
+        return None
+    return FileMetadata.from_stat(status)
+
+
+def _is_regular_file(path: Path, *, base: Path | None = None) -> bool:
+    """Whether *path* is a regular file inside *base*, treating absence as a miss."""
+    return _regular_metadata(path, base=base) is not None
 
 
 def _regular_or_root_error(
@@ -181,27 +188,6 @@ def is_unit_name(name: str) -> bool:
     return _is_unit_name(name, windows=_IS_WINDOWS)
 
 
-@dataclass(frozen=True, slots=True)
-class NameCollision:
-    """Two or more files in one root that the language considers one unit.
-
-    A collision means the filesystem holds more than one artifact for one unit
-    name and extension. ``paths`` is in the index's deterministic order, so
-    ``paths[0]`` is the file that resolves and the rest are unreachable through
-    the index.
-    """
-
-    base: Path
-    folded: str
-    extension: str
-    paths: tuple[Path, ...]
-
-    @property
-    def winner(self) -> Path:
-        """The file the index resolves for this name."""
-        return self.paths[0]
-
-
 class SourceIndex:
     """Per-root artifact index of ``fold_identifier(stem) -> {ext -> Path}``.
 
@@ -219,10 +205,11 @@ class SourceIndex:
     INDEXED_EXTENSIONS = ALL_CODE_EXTENSIONS | ALL_DEPS_EXTENSIONS
 
     def __init__(self, roots: Sequence[Path], *, stats: LoadStatsTracker | None = None) -> None:
-        self._roots = tuple(Path(root) for root in roots)
+        self._roots = ordered_lookup_bases(roots)
         self._indexes: dict[Path, dict[str, dict[str, Path]]] = {}
         self._collisions: dict[Path, dict[tuple[str, str], NameCollision]] = {}
         self._unusable: dict[Path, tuple[Path, ...]] = {}
+        self._root_files: dict[Path, tuple[tuple[Path, FileMetadata], ...]] = {}
         self._stats = LoadStatsTracker() if stats is None else stats
 
     def bind_stats(self, stats: LoadStatsTracker) -> None:
@@ -238,6 +225,7 @@ class SourceIndex:
         self._indexes.clear()
         self._collisions.clear()
         self._unusable.clear()
+        self._root_files.clear()
 
     @property
     def roots(self) -> tuple[Path, ...]:
@@ -256,6 +244,7 @@ class SourceIndex:
         index: dict[str, dict[str, Path]] = {}
         collisions: dict[tuple[str, str], NameCollision] = {}
         unusable: list[Path] = []
+        root_files: list[tuple[Path, FileMetadata]] = []
         try:
             status = base.stat()
             present = stat.S_ISDIR(status.st_mode)
@@ -279,14 +268,15 @@ class SourceIndex:
         for entry in entries:
             self._stats.files_stat_ed += 1
             try:
-                regular = _is_regular_file(entry, base=base)
+                metadata = _regular_metadata(entry, base=base)
             except OSError as exc:
                 raise ProjectLoadError(
                     base.name or str(base),
                     f"cannot read {base}: {exc.strerror or exc}",
                 ) from exc
-            if not regular:
+            if metadata is None:
                 continue
+            root_files.append((entry, metadata))
             ext = entry.suffix.lower()
             if ext not in self.INDEXED_EXTENSIONS:
                 continue
@@ -307,6 +297,7 @@ class SourceIndex:
         self._indexes[base] = index
         self._collisions[base] = collisions
         self._unusable[base] = tuple(unusable)
+        self._root_files[base] = tuple(root_files)
         return index
 
     def find_in_index(self, *, base: Path, name: str, extensions: Sequence[str]) -> Path | None:
@@ -349,6 +340,44 @@ class SourceIndex:
         self._get_base_index(base)
         return self._unusable.get(base, ())
 
+    def inventory(self) -> RootInventory:
+        """Build a read-only inventory of every regular file under the roots.
+
+        The listing is taken from the cached per-root directory snapshot built
+        by the source index, so building an inventory never opens a file and
+        never performs a second directory scan. Files appear in effective root
+        order and by name within each root; name collisions recorded by the
+        index are included in the same deterministic order. Roots are validated
+        with the same rule a project load applies. A late file discovered by
+        lookup before invalidation does not change an already built snapshot;
+        the next scan after invalidation includes it and its collisions.
+        """
+        validate_roots(self._roots)
+        files: list[InventoryFile] = []
+        collisions: list[NameCollision] = []
+        for base in self._roots:
+            self._get_base_index(base)
+            for path, metadata in self._root_files.get(base, ()):
+                extension = path.suffix.lower()
+                artifact_kind, family = classify_extension(extension)
+                files.append(
+                    InventoryFile(
+                        root=base,
+                        path=path,
+                        name=path.name,
+                        extension=extension,
+                        artifact_kind=artifact_kind,
+                        family=family,
+                        unit_identity=UnitIdentity.of(path.stem),
+                        unit_name_valid=is_unit_name(path.stem),
+                        metadata=metadata,
+                    )
+                )
+            base_collisions = self._collisions.get(base, {})
+            for key in sorted(base_collisions):
+                collisions.append(base_collisions[key])
+        return RootInventory(roots=self._roots, files=tuple(files), collisions=tuple(collisions))
+
     def add(self, *, base: Path, name: str, path: Path) -> None:
         index = self._get_base_index(base)
         index.setdefault(UnitIdentity.of(name).key, {})[path.suffix.lower()] = path
@@ -383,6 +412,33 @@ def ordered_lookup_bases(roots: Sequence[Path]) -> tuple[Path, ...]:
         seen_paths.add(key)
         ordered.append(resolved)
     return tuple(ordered)
+
+
+def validate_roots(roots: Sequence[Path]) -> None:
+    """Reject a configured root that is not a readable directory.
+
+    A root that is a regular file, missing, or under a denied ancestor is an
+    input problem about that root, not an empty root: ``Path.is_dir`` answers
+    ``False`` for all three, so the message names the root and the failure
+    happens before any target is resolved. Checking the effective roots keeps a
+    shadowed root, which is not on the loading path, out of the question.
+    """
+    for root in ordered_lookup_bases(roots):
+        try:
+            is_directory = root.is_dir()
+        except OSError as exc:
+            # A denied ancestor makes stat fail; that is the same input problem
+            # as a root that is not a directory, so name the root either way.
+            raise ProjectLoadError(
+                root.name or str(root),
+                f"root is not a readable directory: {root} ({exc.strerror or exc})",
+            ) from exc
+        if is_directory:
+            continue
+        raise ProjectLoadError(
+            root.name or str(root),
+            f"root is not a readable directory: {root}",
+        )
 
 
 def parse_search_path(text: str, *, base: Path | None = None) -> tuple[Path, ...]:
@@ -487,9 +543,19 @@ class ProjectLookup:
         return self._mode
 
     @property
+    def index(self) -> SourceIndex:
+        """The per-root source index shared by this lookup."""
+        return self._index
+
+    @property
     def cache(self) -> FileLookupCache | None:
         """The lookup cache handle attached to this lookup, when any."""
         return self._cache
+
+    def inventory(self) -> RootInventory:
+        """Return the read-only inventory of the effective roots."""
+        validate_roots(self._roots)
+        return self._index.inventory()
 
     def set_cache(self, cache: FileLookupCache | None) -> None:
         """Attach *cache* to this lookup for subsequent resolutions."""
@@ -687,4 +753,5 @@ __all__ = [
     "is_unit_name",
     "ordered_lookup_bases",
     "parse_search_path",
+    "validate_roots",
 ]

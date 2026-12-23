@@ -154,9 +154,14 @@ The important import-direction rules:
   `unit_names.py` holds the shared bare unit-name rule, and `resolution.py`
   provides the ordered definition selector used by `scope.py`, `reachability.py`,
   `index.py`, and the project view. `load_session.py` owns the reusable ordered
-  lookup, companion index, and cache-handle lifecycle for one run;
-  `load_stats.py` defines the public immutable load counters and phase timings
-  and the internal accumulator shared by the loading phases. `index.py` builds the resolved project index
+  lookup, companion index, sidecar declaration cache, and cache-handle lifecycle
+  for one run; `inventory.py` defines the read-only root inventory value types
+  built from the source index, `sidecar_cache.py` owns the metadata-validated
+  sidecar declaration cache, `companion_resolution.py` shares path-only
+  companion resolution between assembly and planning, and `planning.py` builds
+  the discovery-only `ProjectPlan` without parsing; `load_stats.py` defines the
+  public immutable load counters and phase timings and the internal accumulator
+  shared by the loading phases. `index.py` builds the resolved project index
   lazily by family from the immutable snapshot using that shared resolver and
   the `ScopeBuilder`; `introspection.py` holds the resolved fact, access-role,
   and module-tree value types, `storage.py` expands concrete module instances
@@ -262,7 +267,11 @@ The important import-direction rules:
 | `src/sattline_parser/project/project.py` | `SattLineProject` registry, graph, lazy index, and project-level entry points | You change the loaded project view |
 | `src/sattline_parser/project/models.py` | Project value models: `SattLineProgram`, `DependencyGraph`, `ProgramFormat`, distribution models | You change a project model |
 | `src/sattline_parser/project/discovery.py` | Ordered roots, `ProjectLookup`, `SourceIndex`, and path resolution | You change discovery |
-| `src/sattline_parser/project/load_session.py` | Shared per-run lookup, companion index, cache handles, lifecycle, and invalidation | You change session reuse or cache ownership |
+| `src/sattline_parser/project/inventory.py` | Read-only `RootInventory`, `InventoryFile`, `FileMetadata`, `NameCollision`, and extension classification | You change root inventory values |
+| `src/sattline_parser/project/sidecar_cache.py` | Metadata-validated sidecar declaration cache and workspace sidecar enumeration | You change sidecar declaration caching or enumeration |
+| `src/sattline_parser/project/planning.py` | Discovery-only `plan_project` and `ProjectPlan` over the shared session | You change public planning results or diagnostics |
+| `src/sattline_parser/project/companion_resolution.py` | Shared path-only graphics and companion resolution diagnostics | You change companion path probing |
+| `src/sattline_parser/project/load_session.py` | Shared per-run lookup, companion index, sidecar cache, cache handles, lifecycle, invalidation, and session planning | You change session reuse or cache ownership |
 | `src/sattline_parser/project/load_stats.py` | Immutable `LoadStats` snapshot and internal load-work accumulator | You change load counters or phase timing fields |
 | `src/sattline_parser/project/formats.py` | Extension tables, mode selection, and companion index | You change artifact format rules |
 | `src/sattline_parser/project/errors.py` | Structured project load errors | You change load failure types |

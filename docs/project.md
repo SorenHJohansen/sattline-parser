@@ -399,6 +399,54 @@ bound stat tracker updates. A read-write `FileASTCache` handle, a
 Cross-process cache correctness comes from atomic writes, signed entries, and
 source validation, not from process-local locks.
 
+### Root inventory, discovery plan, and sidecar cache
+
+`SourceIndex.inventory()`, `ProjectLookup.inventory()`, and
+`ProjectLoadSession.inventory()` return a read-only `RootInventory`. It lists
+every regular file directly under each effective root in lookup order and by
+name inside each root, with the `FileMetadata` stat size and metadata recorded
+while the root listing was built. Each `InventoryFile` carries its extension,
+its `ArtifactKind` and draft or official family when the extension is a
+SattLine artifact extension, its `UnitIdentity`, and whether its stem is a
+valid unit name. Folded-name collisions are exposed as `NameCollision` values
+in the same deterministic order. Building an inventory never opens a file and
+never performs a second directory scan. A missing or non-directory root is
+rejected with the same `ProjectLoadError` a load raises, and `SourceIndex`
+normalizes its roots through `ordered_lookup_bases`, so shadowed roots are not
+inventoried. An inventory is a snapshot of the root listing: files discovered
+later through lookup before `ProjectLoadSession.invalidate()` do not change it,
+and they and their collisions appear on the next scan after invalidation.
+
+`ProjectLoadSession.plan_project(targets)` and the module-level `plan_project`
+function return a discovery-only `ProjectPlan` without parsing any body or
+companion content. `ProjectPlan` carries `artifacts` in post-order,
+`targets` from every requested spelling to its artifact key, `diagnostics`,
+`load_stats`, `closure`, `dependency_edges`, and `artifact(key)`.
+Each `PlannedArtifact` carries the resolved code path, base, library, family,
+`ProgramFormat`, dependency sidecar path and `SidecarState`, parsed dependency
+declarations, resolved graphics and distribution companion paths, and the
+resolved direct dependency plan keys in lookup order. Companion diagnostics and
+sidecar diagnostics match `SattLineProject.load`; planning reads sidecars but
+never bodies or companion contents. Discovery failures raise the same
+`ProjectLoadError` subclasses as `SattLineProject.load`, and default target
+discovery raises the same `TargetDiscoveryError`; an unparseable body or
+companion does not fail planning by itself. `plan_project` accepts a matching
+`session=` or optional `lookup=`, `companions=`, `lookup_cache=`, and `debug=`
+arguments, and closes only a temporary session it created.
+
+A session owns one metadata-validated `SidecarDeclarationCache` exposed as
+`session.sidecar_cache`. Its `read(path)` returns parsed `DependencyDeclarations`
+through the session and validates the file's current stat metadata on every
+read; a changed size, timestamp, mode, or identity, a vanished file, or an
+invalidation is a miss that reads the sidecar again, while a hit reads no bytes.
+`workspace_sidecars()` enumerates every configured-workspace sidecar file
+(`.l` and `.z`) as `InventoryFile` values from the source index's cached root
+listing, so reverse-consumer discovery can find sidecars without another
+`iterdir` pass. The cache reports cumulative `hits` and `misses`, and
+`ProjectLoadSession.invalidate()` clears it together with the root and companion
+directory listings. Byte limits, reverse-consumer selection, warning wording,
+skip targets, and ICF inputs remain consumer policy.
+
 ## Dependencies and direct visibility
 
 A dependency sidecar is parsed into a `DependencyDeclarations` model on
