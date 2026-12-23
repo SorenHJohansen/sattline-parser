@@ -27,9 +27,9 @@ Draft is `.s`, `.l`, `.g`, `.p`; official is `.x`, `.z`, `.y`, `.q`. See
 | Shared record graph, lexical scopes, and leaf expansion | `semantics.py`, `validation/type_graph.py`, `validation/leaf_expansion.py`, `validation/public_scope.py` | `sattline_parser.semantics` |
 | Source-preserving review rows | `review.py` | `review_source_text`, `review_source_picture`, `review_source_file` |
 | Graphics and distribution companion parsing and data models | `project/graphics_*.py`, `project/distribution.py`, `project/models.py` | `parse_graphics_file`, `parse_distribution_file` |
-| SattLine project discovery | `project/discovery.py`, `project/formats.py` | `ProjectLookup` |
+| SattLine project discovery and root inventory | `project/discovery.py`, `project/inventory.py`, `project/formats.py` | `ProjectLookup`, `SourceIndex.inventory` |
 | Draft/official resolution | `project/formats.py` | `LoadMode` |
-| Dependency resolution and project loading | `project/planner.py`, `project/executor.py`, `project/assembler.py`, `project/scope.py`, `project/loader.py`, `project/load_session.py`, `project/load_stats.py`, `project/project.py` | `SattLineProject.load` |
+| Dependency resolution, discovery planning, and project loading | `project/planner.py`, `project/planning.py`, `project/sidecar_cache.py`, `project/companion_resolution.py`, `project/executor.py`, `project/assembler.py`, `project/scope.py`, `project/loader.py`, `project/load_session.py`, `project/load_stats.py`, `project/project.py` | `SattLineProject.load`, `plan_project` |
 | Language-level structural validation | `validation/` | `validate_basepicture` |
 | Scalar type facts and literal inference | `validation/typing.py`, `types.py` | `sattline_parser.types` |
 | Cell rendering and whole-file formatting | `formatting/` | `format_expr`, `format_source` |

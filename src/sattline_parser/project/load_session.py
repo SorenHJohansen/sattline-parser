@@ -24,14 +24,17 @@ from types import TracebackType
 from sattline_parser.source_io import private_cache_dir
 
 from .ast_cache import FileASTCache
-from .discovery import ProjectLookup, ordered_lookup_bases
-from .errors import ProjectLoadError
+from .discovery import ProjectLookup, ordered_lookup_bases, validate_roots
 from .formats import CompanionDiagnose, CompanionIndex
+from .inventory import RootInventory
 from .load_stats import LoadStatsTracker
 from .lookup_cache import FileLookupCache
 from .models import CacheDisabledReason, LoadMode
+from .planning import ProjectPlan, build_project_plan
+from .sidecar_cache import SidecarDeclarationCache
+from .targets import discover_targets
 
-__all__ = ["ProjectLoadSession", "validate_roots"]
+__all__ = ["ProjectLoadSession", "plan_project", "validate_roots"]
 
 
 class ProjectLoadSession:
@@ -104,6 +107,8 @@ class ProjectLoadSession:
         self._companions = companions if companions is not None else CompanionIndex()
         self._lookup_cache = lookup_cache
         self._ast_cache = ast_cache
+        self._sidecar_cache = SidecarDeclarationCache(self._lookup.index)
+        self._debug = debug
         self._closed = False
 
     @property
@@ -125,6 +130,16 @@ class ProjectLoadSession:
     def ast_cache(self) -> FileASTCache | None:
         """The attached AST cache handle, when any."""
         return self._ast_cache
+
+    @property
+    def sidecar_cache(self) -> SidecarDeclarationCache:
+        """The metadata-validated sidecar declaration cache for this session."""
+        return self._sidecar_cache
+
+    @property
+    def debug(self) -> Callable[[str], None] | None:
+        """The debug sink configured for this session, when any."""
+        return self._debug
 
     @property
     def roots(self) -> tuple[Path, ...]:
@@ -185,8 +200,27 @@ class ProjectLoadSession:
         self.require_open()
         self._lookup.bind_stats(stats)
         self._companions.begin_load(diagnose, stats)
+        self._sidecar_cache.bind_stats(stats)
         if self._ast_cache is not None:
             self._ast_cache.bind_stats(stats)
+
+    def inventory(self) -> RootInventory:
+        """Return the read-only inventory of the effective roots."""
+        self.require_open()
+        return self._lookup.inventory()
+
+    def plan_project(self, targets: Sequence[str] | None = None) -> ProjectPlan:
+        """Plan discovery for *targets* without parsing bodies or companions.
+
+        When ``targets`` is omitted the default direct-root target set is
+        discovered from the same roots, mode, and strictness a load uses. The
+        plan shares this session's lookup index, companion index, and sidecar
+        declaration cache; the session stays open for later loads or plans.
+        """
+        selected = discover_targets(self.roots, mode=self.mode, strict=self.strict) if targets is None else targets
+        validate_roots(self.roots)
+        self.require_open()
+        return build_project_plan(self, selected)
 
     @property
     def cache_dir(self) -> Path | None:
@@ -234,6 +268,7 @@ class ProjectLoadSession:
         self.require_open()
         self._lookup.invalidate()
         self._companions.invalidate()
+        self._sidecar_cache.invalidate()
 
     def __enter__(self) -> ProjectLoadSession:
         self.require_open()
@@ -249,28 +284,47 @@ class ProjectLoadSession:
         self.close()
 
 
-def validate_roots(roots: Sequence[Path]) -> None:
-    """Reject a configured root that is not a readable directory.
+def plan_project(
+    roots: Sequence[Path],
+    mode: LoadMode,
+    targets: Sequence[str] | None = None,
+    *,
+    strict: bool = True,
+    session: ProjectLoadSession | None = None,
+    lookup: ProjectLookup | None = None,
+    companions: CompanionIndex | None = None,
+    lookup_cache: FileLookupCache | None = None,
+    debug: Callable[[str], None] | None = None,
+) -> ProjectPlan:
+    """Plan a project's discovery without parsing bodies or companion contents.
 
-    A root that is a regular file, missing, or under a denied ancestor is an
-    input problem about that root, not an empty root: ``Path.is_dir`` answers
-    ``False`` for all three, so the message names the root and the failure
-    happens before any target is resolved. Checking the effective roots keeps a
-    shadowed root, which is not on the loading path, out of the question.
+    ``targets`` defaults to the default direct-root target set with the same
+    mode and strictness as :meth:`SattLineProject.load`. A supplied ``session``
+    must match ``roots``, ``mode``, and ``strict`` and is neither closed nor
+    owned by this call. When no session is supplied, the plan uses a temporary
+    session with the optional lookup, companion index, and lookup cache handles;
+    the temporary session is closed after planning while injected handles stay
+    open for their owner.
     """
-    for root in ordered_lookup_bases(roots):
-        try:
-            is_directory = root.is_dir()
-        except OSError as exc:
-            # A denied ancestor makes stat fail; that is the same input problem
-            # as a root that is not a directory, so name the root either way.
-            raise ProjectLoadError(
-                root.name or str(root),
-                f"root is not a readable directory: {root} ({exc.strerror or exc})",
-            ) from exc
-        if is_directory:
-            continue
-        raise ProjectLoadError(
-            root.name or str(root),
-            f"root is not a readable directory: {root}",
-        )
+    selected = discover_targets(roots, mode=mode, strict=strict) if targets is None else targets
+    validate_roots(roots)
+    if session is not None:
+        if lookup is not None or companions is not None or lookup_cache is not None:
+            raise ValueError("session cannot be combined with lookup, companions, or lookup_cache arguments")
+        session.require_open()
+        if ordered_lookup_bases(roots) != session.roots or mode is not session.mode or strict != session.strict:
+            raise ValueError("session configuration does not match planned roots, mode, and strict")
+        return build_project_plan(session, selected, debug=debug)
+    owned = ProjectLoadSession(
+        roots,
+        mode,
+        strict=strict,
+        lookup=lookup,
+        companions=companions,
+        lookup_cache=lookup_cache,
+        debug=debug,
+    )
+    try:
+        return owned.plan_project(selected)
+    finally:
+        owned.close()

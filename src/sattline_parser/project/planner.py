@@ -28,10 +28,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from sattline_parser.names import fold_identifier
-from sattline_parser.source_io import read_text_cp1252
 
 from ._cycles import canonical_cycle
-from .dependencies import DependencyDeclarations, DependencyEntry, parse_dependency_text
+from .dependencies import DependencyDeclarations, DependencyEntry
 from .discovery import ProjectLookup
 from .errors import (
     DependencyCycleError,
@@ -45,27 +44,9 @@ from .identity import ArtifactIdentity
 from .load_stats import LoadStatsTracker
 from .models import LoadDiagnosticKind, LoadMode, SidecarState
 from .plan import Plan, ResolvedArtifact
+from .sidecar_cache import SidecarDeclarationCache, read_dependency_declarations, read_dependency_names
 
 __all__ = ["ProjectPlanner", "UnresolvedPlanDependency", "read_dependency_declarations", "read_dependency_names"]
-
-
-def read_dependency_declarations(deps_path: Path) -> DependencyDeclarations:
-    """Read a ``.l`` / ``.z`` dependency file into raw entries and lookup order.
-
-    Each non-blank line is one dependency name; lines are trimmed, blank lines
-    are ignored, and declaration order is preserved. Raw entries retain source
-    positions, duplicates, and normalization facts.
-    """
-    return parse_dependency_text(read_text_cp1252(deps_path))
-
-
-def read_dependency_names(deps_path: Path) -> tuple[str, ...]:
-    """Read a ``.l`` / ``.z`` dependency file into declared dependency names.
-
-    Each non-blank line is one dependency name; lines are trimmed, blank lines
-    are ignored, and declaration order is preserved, including duplicates.
-    """
-    return read_dependency_declarations(deps_path).spellings
 
 
 @dataclass(slots=True)
@@ -134,6 +115,7 @@ class ProjectPlanner:
         diagnose: Callable[..., None],
         artifact_resolver: ArtifactResolver | None = None,
         companions: CompanionIndex | None = None,
+        sidecar_cache: SidecarDeclarationCache | None = None,
         strict: bool = True,
         stats: LoadStatsTracker | None = None,
     ) -> None:
@@ -144,6 +126,9 @@ class ProjectPlanner:
         self._diagnose = diagnose
         self._artifact_resolver = artifact_resolver or self.resolve_artifact
         self._stats = LoadStatsTracker() if stats is None else stats
+        self._sidecar_cache = (
+            sidecar_cache if sidecar_cache is not None else SidecarDeclarationCache(lookup.index, stats=self._stats)
+        )
         #: The per-load companion directory index, shared with the assembler so
         #: the sidecar family probe and the two companion roles cost one scan per
         #: directory.
@@ -158,6 +143,8 @@ class ProjectPlanner:
         self.dependency_entries: dict[str, dict[str, DependencyEntry]] = {}
         #: The plan keys of the explicitly requested units.
         self.target_plan_keys: set[str] = set()
+        #: Requested target spelling -> plan key, for every successful target.
+        self.target_keys: dict[str, str] = {}
         #: Every spelling that reached a plan, folded view key -> (spelling, plan
         #: key). One body can be reached under several names (an alias or a
         #: symlink), and every spelling is kept so a declared dependency name can
@@ -188,7 +175,9 @@ class ProjectPlanner:
         """Plan every target and its transitive dependencies, in post-order."""
         self._report_unusable_names()
         for target in targets:
-            self.target_plan_keys.add(self._plan(target, declared_by=None))
+            key = self._plan(target, declared_by=None)
+            self.target_plan_keys.add(key)
+            self.target_keys[target] = key
 
     def resolve_shallow(self, target: str) -> str:
         """Plan *target* plus its direct dependencies only.
@@ -201,6 +190,7 @@ class ProjectPlanner:
         self._report_unusable_names()
         key = self._plan(target, declared_by=None, shallow=True)
         self.target_plan_keys.add(key)
+        self.target_keys[target] = key
         return key
 
     def resolve_many(self, targets: Sequence[str]) -> tuple[dict[str, str], dict[str, ProjectLoadError]]:
@@ -227,6 +217,7 @@ class ProjectPlanner:
             else:
                 successes[target] = key
                 self.target_plan_keys.add(key)
+                self.target_keys[target] = key
         return successes, failures
 
     def _report_unusable_names(self) -> None:
@@ -584,8 +575,7 @@ class ProjectPlanner:
         if deps_path is None:
             return DependencyDeclarations.empty()
         try:
-            size = deps_path.stat().st_size
-            declarations = read_dependency_declarations(deps_path)
+            return self._sidecar_cache.read(deps_path, reader=read_dependency_declarations)
         except (OSError, UnicodeError) as exc:
             raise DependencyParseError(
                 program_name,
@@ -593,10 +583,6 @@ class ProjectPlanner:
                 dependency=dependency,
                 path=deps_path,
             ) from exc
-        self._stats.files_stat_ed += 1
-        self._stats.sidecar_reads += 1
-        self._stats.bytes_read += size
-        return declarations
 
 
 #: The artifact resolver the planner uses: the loader's own method by default.

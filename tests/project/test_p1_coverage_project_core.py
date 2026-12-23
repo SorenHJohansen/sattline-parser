@@ -165,13 +165,13 @@ def test_discovery_surfaces_non_absent_stat_errors(tmp_path: Path, monkeypatch: 
     base = tmp_path / "root"
     base.mkdir()
     with monkeypatch.context() as context:
-        context.setattr(discovery_module, "_is_regular_file", raise_oserror)
+        context.setattr(discovery_module, "_regular_metadata", raise_oserror)
         with pytest.raises(ProjectLoadError, match="cannot read"):
             _regular_or_root_error(base / "Main.s", base=base)
 
     write_file(base, "Main.s", _CODE)
     with monkeypatch.context() as context:
-        context.setattr(discovery_module, "_is_regular_file", raise_oserror)
+        context.setattr(discovery_module, "_regular_metadata", raise_oserror)
         index = SourceIndex([base])
         with pytest.raises(ProjectLoadError, match="cannot read"):
             index.find_in_index(base=base, name="Main", extensions=(".s",))

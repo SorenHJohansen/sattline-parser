@@ -19,26 +19,12 @@ from pathlib import Path
 from sattline_parser.models.ast_model import BasePicture
 from sattline_parser.models.walk import unit_declarations
 
-from .distribution import (
-    DistributionParseError,
-    parse_distribution_file,
-    resolve_distribution_companion_path,
-)
+from .companion_resolution import resolve_distribution_path, resolve_graphics_path
+from .distribution import DistributionParseError, parse_distribution_file
 from .errors import PlanFailureError, ProjectLoadError
 from .executor import ParseOutcome, rebuild_parse_failure
-from .formats import (
-    ALL_DISTRIBUTION_EXTENSIONS,
-    ALL_GRAPHICS_EXTENSIONS,
-    CompanionIndex,
-    body_mode,
-    companion_extensions_for_code,
-    distribution_extensions_for_code,
-)
-from .graphics_parsing import (
-    GraphicsParseError,
-    parse_graphics_file,
-    resolve_graphics_companion_path,
-)
+from .formats import CompanionIndex, body_mode
+from .graphics_parsing import GraphicsParseError, parse_graphics_file
 from .models import (
     DistributionData,
     GraphicsModel,
@@ -208,52 +194,20 @@ class ProjectAssembler:
         dependency: str | None,
     ) -> tuple[Path | None, GraphicsModel | None]:
         del program_name, dependency
-        graphics_path = resolve_graphics_companion_path(code_path, mode=self._mode, index=self._companions)
+        graphics_path = resolve_graphics_path(
+            code_path,
+            name=name,
+            mode=self._mode,
+            strict=self._strict,
+            companions=self._companions,
+            diagnose=self._diagnose,
+        )
         if graphics_path is None:
-            self._report_family_mismatch(
-                code_path,
-                name=name,
-                wanted=companion_extensions_for_code(code_path.suffix, self._mode),
-                family=ALL_GRAPHICS_EXTENSIONS,
-            )
-            if self._strict:
-                self._diagnose(
-                    LoadDiagnosticKind.GRAPHICS_MISSING,
-                    name,
-                    f"no graphics companion beside {code_path.name!r}; source loaded without graphics",
-                    code_path,
-                )
             return None, None
         if not self._load_graphics_contents:
             return graphics_path, None
         graphics = _load_graphics(self._dbg, graphics_path, name=name)
         return graphics_path, graphics
-
-    def _report_family_mismatch(
-        self,
-        code_path: Path,
-        *,
-        name: str,
-        wanted: Sequence[str],
-        family: frozenset[str],
-    ) -> None:
-        """Report a companion that sits at the body prefix in the other family.
-
-        The body's suffix decides the artifact family for the whole unit, so the
-        companion is not paired. Saying so keeps the missing answer visible: a
-        silent ignore would leave ``has_executing_system`` unknown with no
-        explanation when a ``.q`` beside a ``.s`` body states the answer.
-        """
-        other = tuple(sorted(family - set(wanted)))
-        stray = self._companions.find(code_path, other)
-        if stray is None:
-            return
-        self._diagnose(
-            LoadDiagnosticKind.COMPANION_FAMILY_MISMATCH,
-            name,
-            f"companion {stray.name!r} does not match the artifact family of body {code_path.name!r}; not paired",
-            stray,
-        )
 
     def _load_distribution(
         self,
@@ -273,14 +227,14 @@ class ProjectAssembler:
         unknown.
         """
         del program_name, dependency
-        distribution_path = resolve_distribution_companion_path(code_path, mode=self._mode, index=self._companions)
+        distribution_path = resolve_distribution_path(
+            code_path,
+            name=name,
+            mode=self._mode,
+            companions=self._companions,
+            diagnose=self._diagnose,
+        )
         if distribution_path is None:
-            self._report_family_mismatch(
-                code_path,
-                name=name,
-                wanted=distribution_extensions_for_code(code_path.suffix, self._mode),
-                family=ALL_DISTRIBUTION_EXTENSIONS,
-            )
             return None, None
         if not self._load_distribution_contents:
             return distribution_path, None

@@ -151,7 +151,8 @@ from .introspection import (
     SymbolKind,
     UnresolvedReason,
 )
-from .load_session import ProjectLoadSession
+from .inventory import FileMetadata, InventoryFile, NameCollision, RootInventory, classify_extension
+from .load_session import ProjectLoadSession, plan_project
 from .load_stats import LoadStats, LoadStatsTracker
 from .loader import (
     LoadedShallowTarget,
@@ -222,6 +223,7 @@ from .models import (
     SidecarState,
     TargetLoadResult,
 )
+from .planning import PlannedArtifact, ProjectPlan
 from .project import SattLineProject
 from .query_session import (
     ProjectQueryError,
@@ -341,6 +343,7 @@ from .semantic_facts import (
 )
 from .session import Freshness, ProjectSession, StaleProjectError
 from .shallow import ProjectResolution, ProjectUnresolvedFact, ShallowLoadResult
+from .sidecar_cache import SidecarDeclarationCache
 from .storage import (
     DEFAULT_STORAGE_BUDGET,
     ExpandedModuleInstance,
@@ -463,6 +466,7 @@ __all__ = [
     "FallbackPolicy",
     "FileASTCache",
     "FileLookupCache",
+    "FileMetadata",
     "Freshness",
     "GraphicsAlarmListRecord",
     "GraphicsBar",
@@ -510,6 +514,7 @@ __all__ = [
     "InstantiationStatus",
     "InteractorEventPropertiesFact",
     "InteractorEventPropertyFact",
+    "InventoryFile",
     "JournalAction",
     "JournalActionFact",
     "JournalAssociation",
@@ -559,15 +564,18 @@ __all__ = [
     "ModuleNodeKind",
     "ModuleTree",
     "ModuleTypeCycleError",
+    "NameCollision",
     "OrderedMergeEntry",
     "OrderedMergeView",
     "PatternSyntaxError",
+    "PlannedArtifact",
     "ProgramFormat",
     "ProjectIndex",
     "ProjectLoadError",
     "ProjectLoadSession",
     "ProjectLoader",
     "ProjectLookup",
+    "ProjectPlan",
     "ProjectQueryError",
     "ProjectQueryOutcome",
     "ProjectQueryRequest",
@@ -587,6 +595,7 @@ __all__ = [
     "ResolvedDefinition",
     "ResolvedParameterBinding",
     "ResolvedReference",
+    "RootInventory",
     "SattLineProgram",
     "SattLineProject",
     "SelectionStatus",
@@ -598,6 +607,7 @@ __all__ = [
     "SequenceItems",
     "SequenceLength",
     "ShallowLoadResult",
+    "SidecarDeclarationCache",
     "SidecarState",
     "SourceIndex",
     "SourceSpanAnchor",
@@ -626,6 +636,7 @@ __all__ = [
     "build_semantic_facts",
     "candidate_extensions",
     "classify_event_condition_name",
+    "classify_extension",
     "classify_journal_tag_index",
     "code_ext",
     "code_ext_candidates",
@@ -664,6 +675,7 @@ __all__ = [
     "parse_query_requests",
     "parse_search_path",
     "parse_structural_pattern",
+    "plan_project",
     "preferred_extension",
     "query_facts",
     "read_dependency_declarations",
