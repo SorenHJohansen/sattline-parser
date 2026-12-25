@@ -9,6 +9,32 @@ policy are documented in the README.
 
 ## [Unreleased]
 
+## [2026.12.2] - 2026-12-25
+
+### Added
+
+- **Add an AST cache cost profiler.** `scripts/profile_cache.py` loads a project cold and warm and reports `LoadStats` phases and counters, signed cache-entry sizes, per-class decode cost including leaf classes such as `SourceSpan`, `IdentifierSegment`, literals, and strings, and cache-manifest/source-proof timing. `FileASTCache.profile_entries` returns a read-only `ASTCacheProfile` with `DecodeProfile` and `DecodeClassCost` rows through the validated cache handle, counting malformed entries as skipped. The signed payload loading path and cache format are unchanged.
+
+- **Combined project snapshots.** `SattLineProject.combine` builds one project snapshot over several loaded projects without copying frozen ASTs.
+
+- **Concrete instance scopes and occurrences.** `instance_scopes` and `ProjectIndex.instance_scopes` / `SattLineProject.instance_scopes` expose read-only `ConcreteInstanceScopes` over one storage expansion, with `scope_at`, variable, `GLOBAL`, and mapping resolution carrying declaration keys, effective storage identities, field paths, datatypes, mapping provenance, owning units, display and module paths, and parameter bindings. `occurrences` returns ordered `InstanceOccurrences` over expanded code blocks for references, assignments, and calls with concrete instance paths and scope resolutions, preserving storage budget limits, recursion outcomes, and unresolved facts; default and scoped views are cached per project index lifetime without cross-project sharing.
+
+- **Indexed and query-scoped project queries.** `ProjectIndex` queries accept optional `unit` and positive `limit` filters, suffix lookup uses a folded reverse suffix index, position lookup uses sorted per-source location indexes, and reference, call, and access collection builds only selected units and transitive dependency owners while preserving order, deduplication, unresolved entries, and call signatures.
+
+- **Batch companion options.** `SattLineProject.load_many` accepts `load_graphics` and `load_distribution` like `SattLineProject.load`.
+
+- **Read-only parser cache status.** `parser_cache_status` and `ParserCacheStatus` publish whether the parser-owned per-file AST cache is enabled, why it is disabled, the exact identity digest and cache version, marker match, entry count for the current identity, and resolved cache paths. The probe reuses the private-directory proof and identity semantics without creating directories, writing markers, pruning, or touching entries.
+
+- **Root inventory, discovery planning, and sidecar cache.** `SourceIndex.inventory()`, `ProjectLookup.inventory()`, and `ProjectLoadSession.inventory()` return a read-only `RootInventory` with stat metadata, extension classification, unit identities, and folded-name collisions without reading file bodies. `ProjectPlan` and `plan_project` (also available as `ProjectLoadSession.plan_project`) produce resolved artifact paths, families, companion paths, sidecar declarations, dependency edges, closure, diagnostics, and discovery failures without parsing bodies or companion contents. Sessions share a metadata-validated `SidecarDeclarationCache` that also enumerates configured-workspace sidecar files for reverse-consumer discovery from the cached root listing.
+
+- **Shared load session and load stats.** `SattLineProject.load`, `load_many`, `load_shallow`, and `ProjectLoader` accept a reusable `ProjectLoadSession` or direct lookup, companion, and cache handles. `LoadStats` reports root listings, stat calls, sidecar reads, bytes read and hashed, cache activity, and measured phase times, including failed phase durations, and `LoadStatsTracker` is the exposed mutable accumulator used by session and loader bindings; cache handles gain explicit flush and close lifecycle handling. Sessions also expose `invalidate()` for workspace edits between loads, reuse their ordered lookup and companion directory index across loads, and document the read-only `FileASTCache` thread-safety contract. `ProjectLookup` exposes `set_cache()`, `invalidate()`, and reusable path queries, and `CompanionIndex` exposes `invalidate()`.
+
+- **Load source proof and public snapshot helpers.** `SourceSnapshot` and `source_snapshot` publish path, size, modification and status-change metadata, and the exact SHA-256 of loaded bytes. `SattLineProject.source_snapshots`, `ProjectLoader.source_snapshots`, `LoadedTarget.source_snapshots`, `LoadedShallowTarget.source_snapshots`, `ShallowLoadResult.source_snapshots`, `TargetLoadResult.source_snapshots`, and `ProjectSession.source_snapshots` expose the proof for code bodies, dependency sidecars, graphics companions, and distribution companions read by a load; `ProjectSession` seeds freshness from the load proof and `LoadStats` includes companion bytes read and hashed. The top-level package publishes the cached `fold_identifier` key, and no process-local source digest memo is kept.
+
+### Changed
+
+- **Lower AST cache load cost.** A cold load freezes its owned tree once in place before writing the cache entry, warm decoded trees arrive frozen without a second traversal, and signed payload verification reads the payload from its header offset with incremental HMAC updates instead of whole-envelope copies. `LoadStats` now reports `ast_read_seconds`, `ast_signature_seconds`, `ast_save_seconds`, `copy_freeze_seconds`, and `ast_saves` alongside the existing decode and freeze timings. The AST codec shares repeated strings through its reference table, bumping `AST_CODEC_VERSION` to 2 and `FILE_AST_CACHE_VERSION` to 19; older entries are discarded.
+
 ## [2026.12.1] - 2026-12-20
 
 ### Added
