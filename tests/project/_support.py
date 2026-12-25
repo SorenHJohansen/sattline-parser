@@ -9,5 +9,5 @@ def write_file(root: Path, rel: str, content: str = "") -> Path:
     """Write *content* to ``root / rel``, creating parent directories."""
     path = root / rel
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
+    path.write_text(content, encoding="utf-8", newline="\n")
     return path

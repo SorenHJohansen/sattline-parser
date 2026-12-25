@@ -395,10 +395,11 @@ def test_status_never_mutates_the_cache_across_missing_enabled_untrusted_and_for
         writer.close()
 
     assert [status.enabled for status in statuses] == [False, True, False, True]
+    untrusted_reason = CacheDisabledReason.UNAVAILABLE if os.name == "nt" else CacheDisabledReason.PRIVACY
     assert [status.disabled_reason for status in statuses] == [
         CacheDisabledReason.UNAVAILABLE,
         None,
-        CacheDisabledReason.PRIVACY,
+        untrusted_reason,
         None,
     ]
     assert calls and not any(calls)
@@ -572,8 +573,14 @@ def test_descriptor_open_failure_after_policy_is_unavailable(tmp_path: Path, mon
     def descriptor_exhausted(*_args: object, **_kwargs: object) -> int:
         raise OSError("too many open files")
 
+    def windows_handle_failure(_path: Path) -> int | None:
+        return None
+
     with monkeypatch.context() as context:
-        context.setattr(atomic_module.os, "open", descriptor_exhausted)
+        if os.name == "nt":
+            context.setattr(atomic_module, "open_windows_directory_handle", windows_handle_failure)
+        else:
+            context.setattr(atomic_module.os, "open", descriptor_exhausted)
         status = parser_cache_status(cache_dir)
 
     assert status.enabled is False
