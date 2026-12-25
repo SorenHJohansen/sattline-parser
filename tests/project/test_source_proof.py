@@ -192,7 +192,12 @@ def test_target_load_proves_every_artifact_it_read(tmp_path: Path) -> None:
     assert set(project.source_snapshots) == set(files.values())
     for path in files.values():
         snapshot = project.source_snapshots[path]
-        assert snapshot == source_snapshot(path)
+        fresh = source_snapshot(path)
+        assert fresh is not None
+        if os.name == "nt":
+            snapshot = replace(snapshot, ctime_ns=0)
+            fresh = replace(fresh, ctime_ns=0)
+        assert snapshot == fresh
         assert snapshot.path == path
         assert snapshot.sha256 == _digest(path)
     assert project.load_stats.bytes_hashed >= sum(path.stat().st_size for path in files.values())
