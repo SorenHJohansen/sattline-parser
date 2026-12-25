@@ -47,6 +47,7 @@ from sattline_parser.project.ast_cache import (
     _verified_source_snapshot,
     _write_entry,
 )
+from sattline_parser.project.ast_codec import AstCodecError
 from sattline_parser.project.load_stats import LoadStatsTracker
 from sattline_parser.project.source_proof import SourceSnapshot, source_snapshot
 
@@ -1667,6 +1668,10 @@ def test_profile_entries_reports_sizes_classes_and_skips_invalid_entries(tmp_pat
             payload=valid_raw[payload_offset:],
         )
     )
+    wrong_header_signature = cache.cache_dir / f"{cache._identity}-{'4' * 64}.pickle"
+    corrupted_header = bytearray(valid_raw)
+    corrupted_header[len(_CACHE_MAGIC)] ^= 0xFF
+    wrong_header_signature.write_bytes(bytes(corrupted_header))
     header_only = cache.cache_dir / f"{cache._identity}-{'3' * 64}.pickle"
     header_only.write_bytes(valid_raw[:payload_offset])
     unrelated = cache.cache_dir / "foreign-identity.pickle"
@@ -1674,7 +1679,7 @@ def test_profile_entries_reports_sizes_classes_and_skips_invalid_entries(tmp_pat
 
     profile = cache.profile_entries(repeats=1)
     assert profile.entries == 1
-    assert profile.skipped_entries == 4
+    assert profile.skipped_entries == 5
     assert profile.entry_bytes == valid_size
     assert profile.payload_bytes == expected_payload
     costs = {cost.name: cost for cost in profile.decode.classes}
@@ -1693,6 +1698,53 @@ def test_profile_entries_returns_empty_profile_for_disabled_cache(tmp_path: Path
     assert profile.entry_bytes == 0
     assert profile.payload_bytes == 0
     assert profile.decode.classes == ()
+
+
+def test_profile_entries_handles_missing_key_and_unreadable_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code_path = _write_code(tmp_path)
+    cache = FileASTCache(tmp_path)
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+    cache.save(code_path, "draft", ast, snapshot=snapshot)
+
+    def _missing_key(self: FileASTCache, directory: PrivateDirectory, *, create: bool = False) -> bytes | None:
+        del self, directory, create
+        return None
+
+    def _missing_prefix(self: PrivateDirectory, name: str, limit: int) -> bytes | None:
+        del self, name, limit
+        return None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FileASTCache, "_directory_key", _missing_key)
+        assert cache.profile_entries().entries == 0
+    with monkeypatch.context() as patch:
+        patch.setattr(PrivateDirectory, "read_prefix", _missing_prefix)
+        profile = cache.profile_entries()
+    assert profile.entries == 0
+    assert profile.skipped_entries == 1
+    cache.close()
+
+
+def test_profile_entries_skips_undecodable_signed_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    code_path = _write_code(tmp_path)
+    cache = FileASTCache(tmp_path)
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+    cache.save(code_path, "draft", ast, snapshot=snapshot)
+
+    def _fail_decode(*_args: object, **_kwargs: object) -> object:
+        raise AstCodecError("corrupt payload")
+
+    monkeypatch.setattr(ast_cache_module, "decode_payload", _fail_decode)
+    profile = cache.profile_entries()
+    assert profile.entries == 0
+    assert profile.skipped_entries == 1
+    cache.close()
 
 
 def test_load_rejects_a_valid_body_with_a_wrong_payload_signature(

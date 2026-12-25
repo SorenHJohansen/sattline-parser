@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import os
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from enum import Enum
 from fractions import Fraction
 from pathlib import Path
@@ -154,12 +155,25 @@ def test_profile_decode_reports_model_and_leaf_classes() -> None:
     span = m.SourceSpan(0, 1, 1, 1)
     segment = ident.IdentifierSegment("Rec", False)
     literal = m.IntLiteral(3, span, True, "3")
+    layer_info = m.LayerInfo(2, span, False, "2")
+    float_literal = m.FloatLiteral(1.5, span, True, "1.5")
     ref = e.VarRef(
         "Rec.Field",
         span=span,
         segments=(segment, ident.IdentifierSegment("Field", False)),
     )
-    payload = _payload(["hello", "world", ref, literal])
+    payload = _payload(
+        [
+            "hello",
+            "world",
+            ref,
+            literal,
+            layer_info,
+            float_literal,
+            {"a": 1, "b": [True]},
+            FrozenMapping({"k": (1.0, 2.0)}),
+        ]
+    )
     profile = codec.profile_decode_payloads(
         [payload],
         expected_version=FILE_AST_CACHE_VERSION,
@@ -168,13 +182,57 @@ def test_profile_decode_reports_model_and_leaf_classes() -> None:
     )
     costs = {cost.name: cost for cost in profile.classes}
     assert profile.total_seconds > 0.0
-    assert costs["list"].count == 1
+    assert costs["list"].count == 2
+    assert costs["tuple"].count == 2
+    assert costs["dict"].count == 1
+    assert costs["FrozenMapping"].count == 1
     assert costs["VarRef"].count == 1
     assert costs["SourceSpan"].count == 1
     assert costs["IdentifierSegment"].count == 2
     assert costs["IntLiteral"].count == 1
-    assert costs["str"].count == 2
+    assert costs["FloatLiteral"].count == 1
+    assert costs["LayerInfo"].count == 1
+    assert costs["str"].count == 5
     assert all(cost.exclusive_seconds >= 0.0 for cost in profile.classes)
+
+
+def test_profile_decode_delegates_other_threads_while_profiler_installed() -> None:
+    span = m.SourceSpan(0, 1, 1, 1)
+    segment = ident.IdentifierSegment("Rec", False)
+    literal = m.IntLiteral(3, span, True, "3")
+    layer_info = m.LayerInfo(2, span, False, "2")
+    float_literal = m.FloatLiteral(1.5, span, True, "1.5")
+    ref = e.VarRef(
+        "Rec.Field",
+        span=span,
+        segments=(segment, ident.IdentifierSegment("Field", False)),
+    )
+    payload = _payload(
+        [
+            "text",
+            {"a": [1, 2]},
+            FrozenMapping({"k": (1.0, 2.0)}),
+            ref,
+            literal,
+            layer_info,
+            float_literal,
+            m.ScalarDatatype.INTEGER,
+        ]
+    )
+    collector = codec._DecodeProfileCollector()
+    profiler = codec._DecodeProfiler(collector)
+    profiler.install()
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            restored = pool.submit(
+                decode_payload,
+                payload,
+                expected_version=FILE_AST_CACHE_VERSION,
+            ).result()
+    finally:
+        profiler.restore()
+    assert isinstance(restored, list)
+    assert collector.counts == {}
 
 
 def test_profile_decode_validates_repeats_and_restores_decoder_after_errors() -> None:
