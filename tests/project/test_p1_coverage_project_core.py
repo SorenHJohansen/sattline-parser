@@ -27,7 +27,7 @@ from sattline_parser.project import (
 from sattline_parser.project import discovery as discovery_module
 from sattline_parser.project import distribution as distribution_module
 from sattline_parser.project import formats as formats_module
-from sattline_parser.project import loader as loader_module
+from sattline_parser.project import load_session as loader_module
 from sattline_parser.project.assembler import ProjectAssembler
 from sattline_parser.project.discovery import _is_regular_file, _regular_or_root_error
 from sattline_parser.project.errors import PlanFailureError, clone_load_error
@@ -165,13 +165,13 @@ def test_discovery_surfaces_non_absent_stat_errors(tmp_path: Path, monkeypatch: 
     base = tmp_path / "root"
     base.mkdir()
     with monkeypatch.context() as context:
-        context.setattr(discovery_module, "_is_regular_file", raise_oserror)
+        context.setattr(discovery_module, "_regular_metadata", raise_oserror)
         with pytest.raises(ProjectLoadError, match="cannot read"):
             _regular_or_root_error(base / "Main.s", base=base)
 
     write_file(base, "Main.s", _CODE)
     with monkeypatch.context() as context:
-        context.setattr(discovery_module, "_is_regular_file", raise_oserror)
+        context.setattr(discovery_module, "_regular_metadata", raise_oserror)
         index = SourceIndex([base])
         with pytest.raises(ProjectLoadError, match="cannot read"):
             index.find_in_index(base=base, name="Main", extensions=(".s",))
@@ -243,7 +243,7 @@ def test_read_bounded_companion_rejects_growth_and_scan_race(tmp_path: Path, mon
     with monkeypatch.context() as context:
         context.setattr(formats_module.os, "read", growing_read)
         with pytest.raises(CompanionReadError, match="over the 0 byte limit"):
-            formats_module.read_bounded_companion_bytes(path, limit=0)
+            formats_module.read_bounded_companion_file(path, limit=0)
 
     body = write_file(tmp_path, "Main.s", _CODE)
     exact = write_file(tmp_path, "Main.g", "")

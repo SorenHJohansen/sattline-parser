@@ -18,7 +18,6 @@ from sattline_parser.models.ast_model import BasePicture
 from sattline_parser.project import FileASTCache, LoadMode
 from sattline_parser.project import executor as executor_module
 from sattline_parser.project import parallel as parallel_module
-from sattline_parser.project.ast_cache import source_snapshot
 from sattline_parser.project.executor import (
     MAX_FAILURE_MESSAGE,
     MAX_FAILURE_TOKEN_VALUE,
@@ -28,6 +27,7 @@ from sattline_parser.project.executor import (
 )
 from sattline_parser.project.models import SidecarState
 from sattline_parser.project.plan import Plan, ResolvedArtifact
+from sattline_parser.project.source_proof import SourceSnapshot, source_snapshot
 
 from .._typing_support import invalid_value
 
@@ -125,7 +125,7 @@ def test_worker_cache_table_is_bounded(tmp_path: Path, monkeypatch: pytest.Monke
 
 def test_worker_outcomes_report_cache_attempts(tmp_path: Path) -> None:
     code = tmp_path / "Main.s"
-    code.write_text(_CODE, encoding="utf-8")
+    code.write_text(_CODE, encoding="utf-8", newline="\n")
     cache_root = tmp_path / "cache"
     assert FileASTCache(cache_root).enabled
     cold = parse_code_file((str(code), LoadMode.DRAFT.value, str(cache_root), False, False, True))
@@ -142,6 +142,28 @@ def test_worker_outcomes_report_cache_attempts(tmp_path: Path) -> None:
     warm = parse_code_file(task)
     assert warm.cache_attempted
     assert warm.cached
+
+
+def test_worker_outcome_without_a_snapshot_reports_no_hash(tmp_path: Path) -> None:
+    code = tmp_path / "Main.s"
+    code.write_text(_CODE, encoding="utf-8", newline="\n")
+    cache_root = tmp_path / "cache"
+    assert FileASTCache(cache_root).enabled
+
+    def missing_snapshot(path: Path, raw_bytes: bytes | None = None) -> SourceSnapshot | None:
+        del path, raw_bytes
+        return None
+
+    outcome = parse_code_file(
+        (str(code), LoadMode.DRAFT.value, str(cache_root), False, False, True),
+        snapshot=missing_snapshot,
+    )
+
+    assert outcome.ast is not None
+    assert outcome.snapshot is None
+    assert outcome.stats.bytes_read == len(_CODE.encode("utf-8"))
+    assert outcome.stats.files_stat_ed >= 1
+    assert outcome.stats.bytes_hashed == 0
 
 
 _Task = tuple[str, str, str | None, bool, bool]
@@ -177,7 +199,7 @@ def _pool_factory_for(pool: object) -> Callable[[int], ProcessPoolExecutor]:
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
 def test_a_disabled_parent_cache_is_not_passed_to_workers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     code = tmp_path / "Main.s"
-    code.write_text(_CODE, encoding="utf-8")
+    code.write_text(_CODE, encoding="utf-8", newline="\n")
     bad_root = tmp_path / "bad"
     bad_root.mkdir()
     os.chmod(bad_root, 0o755)
@@ -202,7 +224,7 @@ def test_a_disabled_parent_cache_is_not_passed_to_workers(tmp_path: Path, monkey
 
 def test_an_enabled_parent_cache_is_passed_to_workers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     code = tmp_path / "Main.s"
-    code.write_text(_CODE, encoding="utf-8")
+    code.write_text(_CODE, encoding="utf-8", newline="\n")
     good_root = tmp_path / "cache"
     cache = FileASTCache(good_root)
     assert cache.enabled
@@ -225,7 +247,7 @@ def test_an_enabled_parent_cache_is_passed_to_workers(tmp_path: Path, monkeypatc
 
 def test_failure_records_bound_messages_and_token_values(tmp_path: Path) -> None:
     code = tmp_path / "Main.s"
-    code.write_text(_CODE, encoding="utf-8")
+    code.write_text(_CODE, encoding="utf-8", newline="\n")
 
     def _boom(*args: object, **kwargs: object) -> BasePicture:
         del args, kwargs
@@ -307,7 +329,7 @@ def test_a_worker_bootstrap_failure_warns_about_the_main_guard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     code = tmp_path / "Main.s"
-    code.write_text(_CODE, encoding="utf-8")
+    code.write_text(_CODE, encoding="utf-8", newline="\n")
     monkeypatch.setattr(executor_module, "warm_default_parser", lambda: None)
     executor = executor_module.ParseExecutor(
         mode=LoadMode.DRAFT,

@@ -8,7 +8,7 @@ behavior in :mod:`sattline_parser.project.loader`.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
 from pathlib import Path
@@ -28,6 +28,7 @@ from .dependencies import DependencyDeclarations, DependencyEntry, DependencyNam
 from .errors import ProjectLoadError
 from .graphics_paths import GraphicsModuleDependency, GraphicsModulePath
 from .identity import ArtifactIdentity, UnitIdentity
+from .source_proof import SourceSnapshot
 
 if TYPE_CHECKING:
     from .project import SattLineProject
@@ -69,12 +70,17 @@ class LoadValidation(StrEnum):
 
 
 class CacheDisabledReason(StrEnum):
-    """Why a project cache is not usable for this load.
+    """Why a project cache is not usable for a load or read-only status.
 
-    ``NOT_CONFIGURED`` means the caller passed no ``cache_dir``.
-    ``PRIVACY`` means the supplied directory could not be proven private to
-    this user. ``UNAVAILABLE`` means it could not be created or opened, or a
-    cache handle was disabled after construction.
+    ``NOT_CONFIGURED`` means no ``cache_dir`` or injected cache handle was
+    supplied; for ``parser_cache_status`` it means ``cache_dir`` was ``None``.
+    ``PRIVACY`` means the supplied cache directory or a cache level exists but
+    could not be proven private to this user, including wrong owner or mode,
+    a writable ancestor, or a rejected link. ``UNAVAILABLE`` means a directory
+    or the ``file_ast`` store is missing or not a directory, a directory
+    descriptor or platform handle could not be opened, the package fingerprint
+    cannot be computed, a cache handle was disabled after construction, or
+    injected handles do not provide both enabled caches.
     """
 
     NOT_CONFIGURED = "not-configured"
@@ -675,6 +681,11 @@ class TargetLoadResult:
     def ok(self) -> bool:
         """Whether this target loaded completely."""
         return self.project is not None
+
+    @property
+    def source_snapshots(self) -> Mapping[Path, SourceSnapshot]:
+        """Exact source proof for this target's artifacts, or an empty mapping."""
+        return {} if self.project is None else self.project.source_snapshots
 
 
 class DistributionVersionFamily(StrEnum):

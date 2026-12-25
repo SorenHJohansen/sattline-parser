@@ -35,6 +35,7 @@ if TYPE_CHECKING:
         semantic_fingerprint,
         statement_kind,
     )
+    from sattline_parser.names import fold_identifier
     from sattline_parser.preprocessing import (
         is_compressed,
         preprocess_sl_text,
@@ -65,6 +66,7 @@ if TYPE_CHECKING:
     )
     from .grammar import constants
     from .project import (
+        SourceSnapshot,
         parse_distribution_file,
         parse_distribution_syntax,
         parse_distribution_text,
@@ -72,6 +74,7 @@ if TYPE_CHECKING:
         parse_graphics_text,
         resolve_distribution_companion_path,
         resolve_graphics_companion_path,
+        source_snapshot,
     )
     from .schemas import SCHEMA_IDS, SCHEMA_REGISTRY, SCHEMAS, schema_document, schema_ids
     from .serialization import to_json, to_jsonable
@@ -116,6 +119,7 @@ _EXPORT_MODULES: dict[str, str] = {
     "describe_parse_error": "sattline_parser.api",
     "expression_kind": "sattline_parser.models.semantics",
     "field_role": "sattline_parser.models.semantics",
+    "fold_identifier": "sattline_parser.names",
     "is_compressed": "sattline_parser.preprocessing",
     "iter_child_nodes": "sattline_parser.models",
     "module_fingerprints": "sattline_parser.api",
@@ -148,9 +152,11 @@ _PROJECT_EXPORTS = frozenset(
         "parse_distribution_syntax",
         "parse_distribution_text",
         "parse_graphics_file",
+        "SourceSnapshot",
         "parse_graphics_text",
         "resolve_distribution_companion_path",
         "resolve_graphics_companion_path",
+        "source_snapshot",
     }
 )
 
@@ -197,6 +203,7 @@ __all__ = [
     "SLExpression",
     "SLStmt",
     "SLTransformer",
+    "SourceSnapshot",
     "SourceSpan",
     "SourceTooDeepError",
     "StatementKind",
@@ -210,6 +217,7 @@ __all__ = [
     "describe_parse_error",
     "expression_kind",
     "field_role",
+    "fold_identifier",
     "is_compressed",
     "iter_child_nodes",
     "module_fingerprints",
@@ -233,6 +241,7 @@ __all__ = [
     "schema_ids",
     "semantic_diff",
     "semantic_fingerprint",
+    "source_snapshot",
     "split_source_lines",
     "statement_kind",
     "to_json",

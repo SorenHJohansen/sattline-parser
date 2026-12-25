@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import os
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from enum import Enum
 from fractions import Fraction
 from pathlib import Path
@@ -29,8 +30,9 @@ from sattline_parser.project import FILE_AST_CACHE_VERSION, FileASTCache
 from sattline_parser.project import ast_cache as ast_cache_module
 from sattline_parser.project import ast_codec as codec
 from sattline_parser.project._atomic import PrivateDirectory
-from sattline_parser.project.ast_cache import _CACHE_MAGIC, _HMAC_KEY_NAME, source_snapshot
+from sattline_parser.project.ast_cache import _CACHE_MAGIC, _HMAC_KEY_NAME
 from sattline_parser.project.ast_codec import AstCodecError, decode_payload, encode_payload
+from sattline_parser.project.source_proof import source_snapshot
 
 from .._typing_support import assert_isinstance, invalid_value
 
@@ -147,6 +149,102 @@ def test_round_trips_primitives_containers_and_enums() -> None:
         assert type(restored) is type(value)
         assert restored == value
         assert isinstance(restored, type(value))
+
+
+def test_profile_decode_reports_model_and_leaf_classes() -> None:
+    span = m.SourceSpan(0, 1, 1, 1)
+    segment = ident.IdentifierSegment("Rec", False)
+    literal = m.IntLiteral(3, span, True, "3")
+    layer_info = m.LayerInfo(2, span, False, "2")
+    float_literal = m.FloatLiteral(1.5, span, True, "1.5")
+    ref = e.VarRef(
+        "Rec.Field",
+        span=span,
+        segments=(segment, ident.IdentifierSegment("Field", False)),
+    )
+    payload = _payload(
+        [
+            "hello",
+            "world",
+            ref,
+            literal,
+            layer_info,
+            float_literal,
+            {"a": 1, "b": [True]},
+            FrozenMapping({"k": (1.0, 2.0)}),
+        ]
+    )
+    profile = codec.profile_decode_payloads(
+        [payload],
+        expected_version=FILE_AST_CACHE_VERSION,
+        validate=True,
+        repeats=2,
+    )
+    costs = {cost.name: cost for cost in profile.classes}
+    assert profile.total_seconds > 0.0
+    assert costs["list"].count == 2
+    assert costs["tuple"].count == 2
+    assert costs["dict"].count == 1
+    assert costs["FrozenMapping"].count == 1
+    assert costs["VarRef"].count == 1
+    assert costs["SourceSpan"].count == 1
+    assert costs["IdentifierSegment"].count == 2
+    assert costs["IntLiteral"].count == 1
+    assert costs["FloatLiteral"].count == 1
+    assert costs["LayerInfo"].count == 1
+    assert costs["str"].count == 5
+    assert all(cost.exclusive_seconds >= 0.0 for cost in profile.classes)
+
+
+def test_profile_decode_delegates_other_threads_while_profiler_installed() -> None:
+    span = m.SourceSpan(0, 1, 1, 1)
+    segment = ident.IdentifierSegment("Rec", False)
+    literal = m.IntLiteral(3, span, True, "3")
+    layer_info = m.LayerInfo(2, span, False, "2")
+    float_literal = m.FloatLiteral(1.5, span, True, "1.5")
+    ref = e.VarRef(
+        "Rec.Field",
+        span=span,
+        segments=(segment, ident.IdentifierSegment("Field", False)),
+    )
+    payload = _payload(
+        [
+            "text",
+            {"a": [1, 2]},
+            FrozenMapping({"k": (1.0, 2.0)}),
+            ref,
+            literal,
+            layer_info,
+            float_literal,
+            m.ScalarDatatype.INTEGER,
+        ]
+    )
+    collector = codec._DecodeProfileCollector()
+    profiler = codec._DecodeProfiler(collector)
+    profiler.install()
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            restored = pool.submit(
+                decode_payload,
+                payload,
+                expected_version=FILE_AST_CACHE_VERSION,
+            ).result()
+    finally:
+        profiler.restore()
+    assert isinstance(restored, list)
+    assert collector.counts == {}
+
+
+def test_profile_decode_validates_repeats_and_restores_decoder_after_errors() -> None:
+    payload = _payload("ok")
+    with pytest.raises(ValueError, match="repeats"):
+        codec.profile_decode_payloads([payload], expected_version=FILE_AST_CACHE_VERSION, repeats=0)
+    empty = codec.profile_decode_payloads((), expected_version=FILE_AST_CACHE_VERSION)
+    assert empty.total_seconds == 0.0
+    assert empty.classes == ()
+    with pytest.raises(AstCodecError):
+        codec.profile_decode_payloads([b"bad"], expected_version=FILE_AST_CACHE_VERSION)
+    assert decode_payload(payload, expected_version=FILE_AST_CACHE_VERSION) == "ok"
 
 
 def test_round_trips_every_registered_model_class() -> None:
@@ -364,6 +462,33 @@ def test_round_trips_every_registered_model_class() -> None:
         restored = _roundtrip(value)
         assert restored == value
         assert type(restored) is type(value)
+
+
+def test_repeated_strings_roundtrip_shared_and_reference_table_is_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    restored = _roundtrip(["alpha", "alpha", {"alpha": "alpha"}, "beta"])
+    assert restored == ["alpha", "alpha", {"alpha": "alpha"}, "beta"]
+    if not _is_object_list(restored):
+        raise AssertionError("round-trip root is not a list")
+    alpha = restored[0]
+    assert isinstance(alpha, str)
+    assert restored[1] is alpha
+    mapping = restored[2]
+    if not _is_object_dict(mapping):
+        raise AssertionError("round-trip mapping is not a dict")
+    assert mapping["alpha"] is alpha
+    assert restored[3] == "beta"
+    repeated_payload = encode_payload(FILE_AST_CACHE_VERSION, ["alpha", "alpha"])
+    distinct_payload = encode_payload(FILE_AST_CACHE_VERSION, ["alpha", "beta"])
+    assert len(repeated_payload) <= len(distinct_payload) - 4
+
+    payload = _payload("alpha")
+    monkeypatch.setattr(codec, "MAX_AST_OBJECT_COUNT", 0)
+    with pytest.raises(AstCodecError, match="object bound"):
+        encode_payload(FILE_AST_CACHE_VERSION, "alpha")
+    with pytest.raises(AstCodecError, match="object bound"):
+        decode_payload(payload, expected_version=FILE_AST_CACHE_VERSION)
 
 
 def test_shared_identity_survives_roundtrip() -> None:
@@ -639,7 +764,7 @@ def test_decode_rejects_malformed_headers_and_versions(monkeypatch: pytest.Monke
     with pytest.raises(AstCodecError, match="header"):
         decode_payload(b"X" * len(good), expected_version=FILE_AST_CACHE_VERSION)
     wrong_codec = bytearray(good)
-    wrong_codec[len(codec.AST_CODEC_MAGIC)] = 2
+    wrong_codec[len(codec.AST_CODEC_MAGIC)] = codec.AST_CODEC_VERSION + 1
     with pytest.raises(AstCodecError, match="header"):
         decode_payload(bytes(wrong_codec), expected_version=FILE_AST_CACHE_VERSION)
     with pytest.raises(AstCodecError, match="version mismatch"):
@@ -651,7 +776,16 @@ def test_decode_rejects_malformed_headers_and_versions(monkeypatch: pytest.Monke
         decode_payload(good, expected_version=FILE_AST_CACHE_VERSION)
 
 
+def test_decode_rejects_truncated_sequence_item_after_a_complete_first_item() -> None:
+    body = bytes([codec._TAG_LIST, 2, codec._TAG_INT, 0x00])
+    with pytest.raises(AstCodecError, match="truncated payload"):
+        decode_payload(_message(body), expected_version=FILE_AST_CACHE_VERSION)
+
+
 def test_decode_rejects_truncation_and_varint_faults() -> None:
+    variable_tag = codec._CLASS_BY_TYPE[m.Variable].tag
+    with pytest.raises(AstCodecError, match="truncated"):
+        decode_payload(_message(bytes([variable_tag, 0])), expected_version=FILE_AST_CACHE_VERSION)
     with pytest.raises(AstCodecError, match="truncated"):
         decode_payload(codec._HEADER_BYTES, expected_version=FILE_AST_CACHE_VERSION)
     with pytest.raises(AstCodecError, match="truncated"):

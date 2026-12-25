@@ -8,7 +8,9 @@ import os
 import pickle
 import shutil
 import stat
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -26,7 +28,6 @@ from sattline_parser.project._atomic import PrivateDirectory, temp_path_for
 from sattline_parser.project.ast_cache import (
     _CACHE_MAGIC,
     _HMAC_KEY_NAME,
-    SourceSnapshot,
     _as_data_dict,
     _code_fingerprint,
     _code_path_key,
@@ -37,16 +38,18 @@ from sattline_parser.project.ast_cache import (
     _identity_digest,
     _install_key,
     _load_or_create_key,
-    _matches_source_identity,
     _read_entry,
     _runtime_identity,
     _safe_stat,
     _split_entry,
     _split_head,
     _temp_file_is_abandoned,
+    _verified_source_snapshot,
     _write_entry,
-    source_snapshot,
 )
+from sattline_parser.project.ast_codec import AstCodecError
+from sattline_parser.project.load_stats import LoadStatsTracker
+from sattline_parser.project.source_proof import SourceSnapshot, source_snapshot
 
 _AC_PATH = "sattline_parser.project.ast_cache"
 
@@ -287,7 +290,7 @@ def test_matches_source_identity_is_false_when_the_read_fails(tmp_path: Path) ->
     stat_result = path.stat()
 
     with patch(f"{_AC_PATH}.Path.read_bytes", side_effect=OSError("boom")):
-        assert not _matches_source_identity(
+        assert not _verified_source_snapshot(
             path,
             mtime_ns=stat_result.st_mtime_ns,
             size=stat_result.st_size,
@@ -303,22 +306,24 @@ def test_source_snapshot_is_none_when_the_read_fails(tmp_path: Path) -> None:
         assert source_snapshot(path) is None
 
 
-def test_matches_source_identity(tmp_path: Path) -> None:
+def test_verified_source_snapshot(tmp_path: Path) -> None:
     path = tmp_path / "f"
     path.write_text("abc", encoding="utf-8")
     stat_result = path.stat()
     digest = hashlib.sha256(b"abc").hexdigest()
-    assert _matches_source_identity(path, mtime_ns=stat_result.st_mtime_ns, size=stat_result.st_size, digest=digest)
-    assert not _matches_source_identity(
+    assert _verified_source_snapshot(path, mtime_ns=stat_result.st_mtime_ns, size=stat_result.st_size, digest=digest)
+    assert not _verified_source_snapshot(
         path, mtime_ns=stat_result.st_mtime_ns, size=stat_result.st_size, digest=hashlib.sha256(b"abd").hexdigest()
     )
-    assert not _matches_source_identity(
+    assert not _verified_source_snapshot(
         path, mtime_ns=stat_result.st_mtime_ns, size=stat_result.st_size + 1, digest=digest
     )
     path.unlink()
-    assert not _matches_source_identity(path, mtime_ns=stat_result.st_mtime_ns, size=stat_result.st_size, digest=digest)
-    assert not _matches_source_identity(path, mtime_ns="x", size=stat_result.st_size, digest=digest)
-    assert not _matches_source_identity(path, mtime_ns=stat_result.st_mtime_ns, size=stat_result.st_size, digest=1)
+    assert not _verified_source_snapshot(
+        path, mtime_ns=stat_result.st_mtime_ns, size=stat_result.st_size, digest=digest
+    )
+    assert not _verified_source_snapshot(path, mtime_ns="x", size=stat_result.st_size, digest=digest)
+    assert not _verified_source_snapshot(path, mtime_ns=stat_result.st_mtime_ns, size=stat_result.st_size, digest=1)
 
 
 def test_read_pickle_hmac_key(tmp_path: Path) -> None:
@@ -750,14 +755,14 @@ def test_load_rejects_version_mismatch(tmp_path: Path) -> None:
     assert cache.load(code_path, "draft") is None
 
 
-def test_ast_cache_version_is_18_and_version_17_entries_are_misses(tmp_path: Path) -> None:
+def test_ast_cache_version_is_19_and_version_18_entries_are_misses(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
     stat_result = code_path.stat()
     _save_pickle_payload(
         cache._path(code_path, "draft"),
         {
-            "version": 17,
+            "version": 18,
             "meta": {
                 "path": str(code_path),
                 "mode": "draft",
@@ -773,7 +778,7 @@ def test_ast_cache_version_is_18_and_version_17_entries_are_misses(tmp_path: Pat
         },
     )
 
-    assert FILE_AST_CACHE_VERSION == 18
+    assert FILE_AST_CACHE_VERSION == 19
     assert cache.load(code_path, "draft") is None
 
 
@@ -973,7 +978,12 @@ def test_save_refuses_a_snapshot_the_source_no_longer_matches(tmp_path: Path) ->
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
 
-    cache.save(code_path, "draft", _picture(code_path), snapshot=SourceSnapshot(mtime_ns=0, size=0, sha256="0" * 64))
+    cache.save(
+        code_path,
+        "draft",
+        _picture(code_path),
+        snapshot=SourceSnapshot(path=code_path, size=0, mtime_ns=0, ctime_ns=0, sha256="0" * 64),
+    )
 
     assert cache.load(code_path, "draft") is None
 
@@ -1007,6 +1017,19 @@ def test_code_path_key_resolve_failure(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     with patch(f"{_AC_PATH}.Path.resolve", side_effect=OSError("boom")):
         assert _code_path_key(code_path) == str(code_path)
+
+
+def test_load_rejects_a_header_that_is_not_a_json_object(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    code_path = _write_code(tmp_path)
+    cache = FileASTCache(tmp_path)
+
+    def list_header(_payload: object) -> bytes:
+        return b"[]"
+
+    monkeypatch.setattr(ast_cache_module, "_entry_header", list_header)
+    cache.save(code_path, "draft", _picture(code_path), snapshot=source_snapshot(code_path))
+
+    assert cache.load(code_path, "draft") is None
 
 
 def test_load_rejects_tampered_and_garbage_envelope(tmp_path: Path) -> None:
@@ -1557,9 +1580,259 @@ def test_a_stale_entry_is_rejected_without_reading_its_body(tmp_path: Path, monk
     code_path.write_bytes(original.replace(b"name: MinimalProgram", b"name: MinimalPrograx"))
     os.utime(code_path, ns=(snapshot.mtime_ns, snapshot.mtime_ns))
 
-    def _forbidden(self: PrivateDirectory, name: str) -> bytes | None:
-        del self, name
-        raise AssertionError("stale entry body must not be read")
+    read_from_calls: list[tuple[str, int]] = []
+    real_read_from = PrivateDirectory.read_from
 
-    monkeypatch.setattr(PrivateDirectory, "read", _forbidden)
+    def _recording_read_from(self: PrivateDirectory, name: str, offset: int) -> bytes | None:
+        read_from_calls.append((name, offset))
+        return real_read_from(self, name, offset)
+
+    monkeypatch.setattr(PrivateDirectory, "read_from", _recording_read_from)
     assert cache.load(code_path, "draft") is None
+    assert read_from_calls == []
+
+
+def test_warm_load_reads_payload_from_header_offset_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    code_path = _write_code(tmp_path)
+    writer = FileASTCache(tmp_path)
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+    writer.save(code_path, "draft", ast, snapshot=snapshot)
+    entry_path = writer._path(code_path, "draft")
+    raw = entry_path.read_bytes()
+    head = _split_head(raw)
+    assert head is not None
+    header = head[2]
+    expected_offset = len(_CACHE_MAGIC) + 64 + 1 + 64 + 1 + 8 + len(header)
+    writer.close()
+    reader = FileASTCache(tmp_path, read_only=True)
+    read_from_calls: list[tuple[str, int]] = []
+    read_calls: list[str] = []
+    real_read_from = PrivateDirectory.read_from
+    real_read = PrivateDirectory.read
+
+    def _recording_read_from(self: PrivateDirectory, name: str, offset: int) -> bytes | None:
+        read_from_calls.append((name, offset))
+        return real_read_from(self, name, offset)
+
+    def _recording_read(self: PrivateDirectory, name: str) -> bytes | None:
+        read_calls.append(name)
+        return real_read(self, name)
+
+    monkeypatch.setattr(PrivateDirectory, "read_from", _recording_read_from)
+    monkeypatch.setattr(PrivateDirectory, "read", _recording_read)
+    try:
+        assert reader.load(code_path, "draft") is not None
+    finally:
+        reader.close()
+    assert read_from_calls == [(entry_path.name, expected_offset)]
+    assert entry_path.name not in read_calls
+
+
+def test_profile_entries_reports_sizes_classes_and_skips_invalid_entries(tmp_path: Path) -> None:
+    code_path = _write_code(tmp_path)
+    code_path.write_bytes(
+        _MINIMAL_SOURCE.replace(
+            "ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n",
+            "ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+            "ModuleCode\n"
+            "   EQUATIONBLOCK Main COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :\n"
+            "      A = Abs(A);\n",
+        ).encode("utf-8")
+    )
+    cache = FileASTCache(tmp_path)
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+    cache.save(code_path, "draft", ast, snapshot=snapshot)
+    entry_path = cache._path(code_path, "draft")
+    valid_raw = entry_path.read_bytes()
+    valid_size = len(valid_raw)
+    head = _split_head(valid_raw)
+    assert head is not None
+    expected_payload = valid_size - (len(_CACHE_MAGIC) + 64 + 1 + 64 + 1 + 8 + len(head[2]))
+
+    malformed = cache.cache_dir / f"{cache._identity}-{'0' * 64}.pickle"
+    malformed.write_bytes(b"not an envelope")
+    truncated = cache.cache_dir / f"{cache._identity}-{'1' * 64}.pickle"
+    truncated.write_bytes(valid_raw[: len(valid_raw) // 2])
+    wrong_signature = cache.cache_dir / f"{cache._identity}-{'2' * 64}.pickle"
+    payload_offset = len(_CACHE_MAGIC) + 64 + 1 + 64 + 1 + 8 + len(head[2])
+    wrong_signature.write_bytes(
+        _envelope(
+            header_signature=head[0],
+            payload_signature=b"0" * 64,
+            length=f"{len(head[2]):08d}".encode("ascii"),
+            header=head[2],
+            payload=valid_raw[payload_offset:],
+        )
+    )
+    wrong_header_signature = cache.cache_dir / f"{cache._identity}-{'4' * 64}.pickle"
+    corrupted_header = bytearray(valid_raw)
+    corrupted_header[len(_CACHE_MAGIC)] ^= 0xFF
+    wrong_header_signature.write_bytes(bytes(corrupted_header))
+    header_only = cache.cache_dir / f"{cache._identity}-{'3' * 64}.pickle"
+    header_only.write_bytes(valid_raw[:payload_offset])
+    unrelated = cache.cache_dir / "foreign-identity.pickle"
+    unrelated.write_bytes(valid_raw)
+
+    profile = cache.profile_entries(repeats=1)
+    assert profile.entries == 1
+    assert profile.skipped_entries == 5
+    assert profile.entry_bytes == valid_size
+    assert profile.payload_bytes == expected_payload
+    costs = {cost.name: cost for cost in profile.decode.classes}
+    assert costs["BasePicture"].count == 1
+    assert costs["SourceSpan"].count >= 1
+    assert costs["IdentifierSegment"].count >= 1
+    assert costs["str"].count >= 1
+    cache.close()
+
+
+def test_profile_entries_returns_empty_profile_for_disabled_cache(tmp_path: Path) -> None:
+    cache = FileASTCache(tmp_path / "missing", read_only=True)
+    profile = cache.profile_entries()
+    assert profile.entries == 0
+    assert profile.skipped_entries == 0
+    assert profile.entry_bytes == 0
+    assert profile.payload_bytes == 0
+    assert profile.decode.classes == ()
+
+
+def test_profile_entries_handles_missing_key_and_unreadable_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code_path = _write_code(tmp_path)
+    cache = FileASTCache(tmp_path)
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+    cache.save(code_path, "draft", ast, snapshot=snapshot)
+
+    def _missing_key(self: FileASTCache, directory: PrivateDirectory, *, create: bool = False) -> bytes | None:
+        del self, directory, create
+        return None
+
+    def _missing_prefix(self: PrivateDirectory, name: str, limit: int) -> bytes | None:
+        del self, name, limit
+        return None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FileASTCache, "_directory_key", _missing_key)
+        assert cache.profile_entries().entries == 0
+    with monkeypatch.context() as patch:
+        patch.setattr(PrivateDirectory, "read_prefix", _missing_prefix)
+        profile = cache.profile_entries()
+    assert profile.entries == 0
+    assert profile.skipped_entries == 1
+    cache.close()
+
+
+def test_profile_entries_skips_undecodable_signed_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    code_path = _write_code(tmp_path)
+    cache = FileASTCache(tmp_path)
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+    cache.save(code_path, "draft", ast, snapshot=snapshot)
+
+    def _fail_decode(*_args: object, **_kwargs: object) -> object:
+        raise AstCodecError("corrupt payload")
+
+    monkeypatch.setattr(ast_cache_module, "decode_payload", _fail_decode)
+    profile = cache.profile_entries()
+    assert profile.entries == 0
+    assert profile.skipped_entries == 1
+    cache.close()
+
+
+def test_load_rejects_a_valid_body_with_a_wrong_payload_signature(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code_path = _write_code(tmp_path)
+    cache = FileASTCache(tmp_path)
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+    cache.save(code_path, "draft", ast, snapshot=snapshot)
+    entry_path = cache._path(code_path, "draft")
+    raw = entry_path.read_bytes()
+    key = (cache.cache_dir / _HMAC_KEY_NAME).read_bytes()
+    head = _split_head(raw)
+    entry = _decode_entry(raw, key)
+    assert head is not None and entry is not None
+    forged = _envelope(
+        header_signature=head[0],
+        payload_signature=b"0" * 64,
+        length=f"{len(entry.header):08d}".encode("ascii"),
+        header=entry.header,
+        payload=entry.payload,
+    )
+    entry_path.write_bytes(forged)
+    with patch(f"{_AC_PATH}.decode_payload", side_effect=AssertionError("wrong signature must be rejected")):
+        assert cache.load(code_path, "draft") is None
+
+
+def test_a_read_only_handle_serializes_shared_reads_and_stat_binding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code_path = _write_code(tmp_path)
+    writer = FileASTCache(tmp_path / "cache")
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+    writer.save(code_path, "draft", ast, snapshot=snapshot)
+    writer.close()
+    reader = FileASTCache(tmp_path / "cache", read_only=True)
+    real_load_entry = FileASTCache._load_entry
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocking_load_entry(
+        self: FileASTCache, code_path: Path, mode: str, *, touch: bool = True
+    ) -> tuple[BasePicture, object] | None:
+        entered.set()
+        assert release.wait(timeout=5)
+        return real_load_entry(self, code_path, mode, touch=touch)
+
+    try:
+        monkeypatch.setattr(FileASTCache, "_load_entry", blocking_load_entry)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            loading = pool.submit(reader.load_read_only, code_path, "draft")
+            assert entered.wait(timeout=5)
+            binding = pool.submit(reader.bind_stats, LoadStatsTracker())
+            with pytest.raises(TimeoutError):
+                binding.result(timeout=0.05)
+            release.set()
+            assert loading.result(timeout=5) is not None
+            binding.result(timeout=5)
+        assert reader.hits == 1
+        assert reader.misses == 0
+    finally:
+        release.set()
+        reader.close()
+
+
+def test_read_only_cache_counts_concurrent_reads(tmp_path: Path) -> None:
+    code_path = _write_code(tmp_path)
+    writer = FileASTCache(tmp_path / "cache")
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+    writer.save(code_path, "draft", ast, snapshot=snapshot)
+    writer.close()
+    reader = FileASTCache(tmp_path / "cache", read_only=True)
+    try:
+
+        def read_once(index: int) -> BasePicture | None:
+            del index
+            return reader.load_read_only(code_path, "draft")
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(read_once, range(32)))
+        assert all(result is not None for result in results)
+        assert reader.hits == 32
+        assert reader.misses == 0
+    finally:
+        reader.close()

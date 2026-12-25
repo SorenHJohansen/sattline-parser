@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import pickle
@@ -38,11 +39,12 @@ from sattline_parser.project import (
     read_dependency_names,
 )
 from sattline_parser.project import executor as executor_module
+from sattline_parser.project import load_session as project_load_session
 from sattline_parser.project import loader as project_loader
 from sattline_parser.project import parallel as project_loader_parallel
 from sattline_parser.project import plan as plan_module
 from sattline_parser.project.assembler import ProjectAssembler
-from sattline_parser.project.ast_cache import FileASTCache, SourceSnapshot, source_snapshot
+from sattline_parser.project.ast_cache import FileASTCache
 from sattline_parser.project.executor import (
     MAX_FAILURE_SOURCE_LINE,
     MAX_UNICODE_ERROR_BYTES,
@@ -57,6 +59,7 @@ from sattline_parser.project.models import LoadDiagnosticKind, ProgramFormat, Si
 from sattline_parser.project.parallel import load_in_progress, loads_in_progress, pool_allowed, start_method
 from sattline_parser.project.plan import Plan, ResolvedArtifact
 from sattline_parser.project.planner import ProjectPlanner
+from sattline_parser.project.source_proof import SourceSnapshot, source_snapshot
 from sattline_parser.transformer.sl_transformer import SLTransformer
 
 from ._support import write_file
@@ -1799,8 +1802,8 @@ def test_a_warm_parallel_load_does_not_rewrite_cached_bodies(tmp_path: Path, mon
 def test_a_body_that_changes_during_the_parse_is_not_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     write_file(tmp_path, "Main.s", _CODE)
 
-    def stale_snapshot(_path: Path, _raw_bytes: bytes | None = None) -> SourceSnapshot:
-        return SourceSnapshot(mtime_ns=0, size=0, sha256="0" * 64)
+    def stale_snapshot(path: Path, _raw_bytes: bytes | None = None) -> SourceSnapshot:
+        return SourceSnapshot(path=path, size=0, mtime_ns=0, ctime_ns=0, sha256="0" * 64)
 
     monkeypatch.setattr(executor_module, "source_snapshot", stale_snapshot)
 
@@ -1810,20 +1813,23 @@ def test_a_body_that_changes_during_the_parse_is_not_cached(tmp_path: Path, monk
     assert FileASTCache(tmp_path / "cache").load(tmp_path / "Main.s", LoadMode.DRAFT.value) is None
 
 
-def _refuse_snapshot(_path: Path, _raw_bytes: bytes | None = None) -> SourceSnapshot:
-    raise AssertionError("the source must not be hashed when no cache can store the AST")
+def _forbid_hash(_path: Path, _raw_bytes: bytes | None = None) -> SourceSnapshot:
+    raise AssertionError("a failed parse must not hash the source")
 
 
-def test_an_uncached_load_never_hashes_the_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_uncached_load_proves_the_source(tmp_path: Path) -> None:
     write_file(tmp_path, "Main.s", _CODE)
-    monkeypatch.setattr(executor_module, "source_snapshot", _refuse_snapshot)
 
     project = _load(tmp_path, cache_dir=None)
 
     assert tuple(project.programs()) == ("main",)
+    snapshot = project.source_snapshots[tmp_path / "Main.s"]
+    assert snapshot.sha256 == hashlib.sha256(_CODE.encode("utf-8")).hexdigest()
+    assert snapshot.size == len(_CODE.encode("utf-8"))
+    assert project.load_stats.bytes_hashed == len(_CODE.encode("utf-8"))
 
 
-def test_a_disabled_ast_cache_never_hashes_the_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_disabled_ast_cache_still_proves_the_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     write_file(tmp_path, "Main.s", _CODE)
     cache_dir = tmp_path / "cache"
     cache = FileASTCache(cache_dir)
@@ -1833,44 +1839,40 @@ def test_a_disabled_ast_cache_never_hashes_the_source(tmp_path: Path, monkeypatc
     def disabled(_cache_dir: Path) -> FileASTCache:
         return cache
 
-    monkeypatch.setattr(project_loader, "FileASTCache", disabled)
-    monkeypatch.setattr(executor_module, "source_snapshot", _refuse_snapshot)
+    monkeypatch.setattr(project_load_session, "FileASTCache", disabled)
 
     project = _load(tmp_path, cache_dir=cache_dir)
 
     assert tuple(project.programs()) == ("main",)
+    assert project.source_snapshots[tmp_path / "Main.s"].sha256 == hashlib.sha256(_CODE.encode("utf-8")).hexdigest()
 
 
-def test_a_failed_parse_is_not_hashed_for_the_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_failed_parse_is_not_hashed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     write_file(tmp_path, "Broken.s", _BROKEN)
-    monkeypatch.setattr(executor_module, "source_snapshot", _refuse_snapshot)
+    monkeypatch.setattr(executor_module, "source_snapshot", _forbid_hash)
 
     with pytest.raises(ArtifactLoadError):
         _load(tmp_path, targets=("Broken",), cache_dir=tmp_path / "cache")
 
 
-def test_a_worker_without_a_cache_never_hashes_the_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_worker_without_a_cache_still_proves_the_source(tmp_path: Path) -> None:
     code = write_file(tmp_path, "Main.s", _CODE)
-    monkeypatch.setattr(executor_module, "source_snapshot", _refuse_snapshot)
 
     outcome = parse_code_file((str(code), LoadMode.DRAFT.value, None, False, False, True))
 
     assert outcome.ast is not None
-    assert outcome.snapshot is None
+    assert outcome.snapshot == source_snapshot(code)
 
 
-def test_a_worker_with_a_disabled_cache_never_hashes_the_source(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_worker_with_a_disabled_cache_still_proves_the_source(tmp_path: Path) -> None:
     code = write_file(tmp_path, "Main.s", _CODE)
     blocker = tmp_path / "cache"
     blocker.write_text("not a directory", encoding="utf-8")
-    monkeypatch.setattr(executor_module, "source_snapshot", _refuse_snapshot)
 
     outcome = parse_code_file((str(code), LoadMode.DRAFT.value, str(blocker), False, False, True))
 
     assert outcome.ast is not None
-    assert outcome.snapshot is None
+    assert outcome.snapshot == source_snapshot(code)
 
 
 class _InterruptedPool:
@@ -2209,6 +2211,23 @@ def test_two_units_that_casefold_together_both_stay_in_the_view(tmp_path: Path, 
     # ``strasse`` is the language identity of the lowercase spelling, not a view key.
     assert project.get("strasse").source_path == tmp_path / "STRASSE.s"
     assert project.get("STRASSE").source_path == tmp_path / "STRASSE.s"
+
+
+def test_combine_keeps_language_distinct_units_that_share_casefold_key(tmp_path: Path, case_sensitive_fs: None) -> None:
+    sharp_root = tmp_path / "sharp"
+    upper_root = tmp_path / "upper"
+    write_file(sharp_root, "Straße.s", _source("Sharp"))
+    write_file(upper_root, "STRASSE.s", _source("Upper"))
+    sharp = _load(sharp_root, targets=("Straße",))
+    upper = _load(upper_root, targets=("STRASSE",))
+
+    combined = SattLineProject.combine((sharp, upper))
+
+    assert combined.get("Straße").source_path == sharp_root / "Straße.s"
+    assert combined.get("STRAßE").source_path == sharp_root / "Straße.s"
+    assert combined.get("STRASSE").source_path == upper_root / "STRASSE.s"
+    assert combined.get("strasse").source_path == upper_root / "STRASSE.s"
+    assert len(combined.programs()) == 2
 
 
 def test_a_folded_name_collision_round_trips_and_never_retargets_an_edge(

@@ -31,7 +31,7 @@ from sattline_parser.project import (
     parse_distribution_file,
     parse_graphics_file,
 )
-from sattline_parser.project.ast_cache import source_snapshot
+from sattline_parser.project.source_proof import source_snapshot
 
 _REPEATED_COUNT = 48
 _ALIAS_DEPTH = 24
@@ -196,6 +196,68 @@ def test_bench_project_worker_mixed_load(
         project = _load(root, targets, cache_dir=cache_dir, workers=2)
         if project.cache_info.ast_hits != 2 or project.cache_info.ast_misses != unit_count - 2:
             raise RuntimeError(f"unexpected mixed cache info: {project.cache_info}")
+        return project
+
+    project = benchmark.pedantic(load, setup=setup, rounds=3, warmup_rounds=1)
+    assert len(project.programs()) == unit_count
+
+
+@pytest.fixture(scope="session")
+def cold_worker_project(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, tuple[str, ...], int]:
+    root = tmp_path_factory.mktemp("bench-cold-workers")
+    sources, dependencies = flat_project_sources(library_count=4, variable_count=120, equation_count=240)
+    write_tree(root, sources, dependencies)
+    return root, ("Main",), len(sources)
+
+
+def test_bench_project_cold_serial_load(
+    benchmark: Benchmark,
+    tmp_path: Path,
+    cold_worker_project: tuple[Path, tuple[str, ...], int],
+) -> None:
+    root, targets, unit_count = cold_worker_project
+    run_base = tmp_path / "serial-cold"
+    run_base.mkdir(mode=0o700)
+    rounds = count()
+
+    def setup() -> object:
+        arguments: tuple[object, ...] = (run_base / f"run-{next(rounds)}",)
+        kwargs: dict[str, object] = {}
+        return (arguments, kwargs)
+
+    def load(cache_dir: object) -> SattLineProject:
+        if not isinstance(cache_dir, Path):
+            raise RuntimeError("setup did not provide a cache path")
+        project = _load(root, targets, cache_dir=cache_dir, workers=1)
+        if project.cache_info.ast_misses != unit_count or project.cache_info.ast_hits != 0:
+            raise RuntimeError(f"unexpected cold cache info: {project.cache_info}")
+        return project
+
+    project = benchmark.pedantic(load, setup=setup, rounds=3, warmup_rounds=1)
+    assert len(project.programs()) == unit_count
+
+
+def test_bench_project_cold_worker_load(
+    benchmark: Benchmark,
+    tmp_path: Path,
+    cold_worker_project: tuple[Path, tuple[str, ...], int],
+) -> None:
+    root, targets, unit_count = cold_worker_project
+    run_base = tmp_path / "worker-cold"
+    run_base.mkdir(mode=0o700)
+    rounds = count()
+
+    def setup() -> object:
+        arguments: tuple[object, ...] = (run_base / f"run-{next(rounds)}",)
+        kwargs: dict[str, object] = {}
+        return (arguments, kwargs)
+
+    def load(cache_dir: object) -> SattLineProject:
+        if not isinstance(cache_dir, Path):
+            raise RuntimeError("setup did not provide a cache path")
+        project = _load(root, targets, cache_dir=cache_dir, workers=2)
+        if project.cache_info.ast_misses != unit_count or project.cache_info.ast_hits != 0:
+            raise RuntimeError(f"unexpected cold cache info: {project.cache_info}")
         return project
 
     project = benchmark.pedantic(load, setup=setup, rounds=3, warmup_rounds=1)

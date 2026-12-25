@@ -24,9 +24,9 @@ from sattline_parser.project.ast_cache import (
     _read_entry,
     _read_entry_header,
     _write_entry,
-    source_snapshot,
 )
 from sattline_parser.project.ast_codec import encode_payload
+from sattline_parser.project.source_proof import source_snapshot
 
 _AC_PATH = "sattline_parser.project.ast_cache"
 
@@ -300,14 +300,14 @@ def test_load_rejects_a_signed_header_that_is_not_valid_json(tmp_path: Path) -> 
 def test_load_rejects_an_entry_whose_body_read_returns_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cache, code_path, _ast = _cache_with_entry(tmp_path)
     entry_name = cache._path(code_path, "draft").name
-    real_read = PrivateDirectory.read
+    real_read = PrivateDirectory.read_from
 
-    def _read(self: PrivateDirectory, name: str) -> bytes | None:
+    def _read(self: PrivateDirectory, name: str, offset: int) -> bytes | None:
         if name == entry_name:
             return None
-        return real_read(self, name)
+        return real_read(self, name, offset)
 
-    monkeypatch.setattr(PrivateDirectory, "read", _read)
+    monkeypatch.setattr(PrivateDirectory, "read_from", _read)
     assert cache.load(code_path, "draft") is None
 
 

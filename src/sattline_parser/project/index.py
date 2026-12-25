@@ -14,6 +14,7 @@ to keep for the lifetime of the project.
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
@@ -73,6 +74,7 @@ from sattline_parser.validation.type_graph import (
 from sattline_parser.validation.typing import format_datatype, infer_expression_datatype
 
 from .identity import UnitIdentity
+from .instance_scope import ConcreteInstanceScopes
 from .instance_semantics import build_instance_call_sites
 from .instantiation import (
     ModuleInstantiationGraph,
@@ -150,6 +152,8 @@ _MODULE_CONTAINERS = (BasePicture, SingleModule, FrameModule, ModuleTypeDef)
 _STRUCTURAL_CONTAINERS = (BasePicture, SingleModule, FrameModule, ModuleTypeDef, DataType, ModuleTypeInstance)
 _DECLARATION_WALK_CONTAINERS = (BasePicture, SingleModule, FrameModule, ModuleTypeDef, DataType, ModuleSection)
 _BUILTIN_DEFINITION_OWNER = "<builtin>"
+_WRITE_ACCESS_MODES = frozenset({AccessMode.WRITE, AccessMode.READ_WRITE})
+_READ_ACCESS_MODES = frozenset({AccessMode.READ, AccessMode.READ_WRITE})
 
 
 def _prune_declaration_walk(node: object) -> bool:
@@ -293,13 +297,155 @@ def _parse_access_role(value: AccessRole | str) -> AccessRole:
         raise ValueError(f"unknown access role {value!r}") from None
 
 
-def _span_contains(span: SourceSpan | None, line: int, column: int | None) -> bool:
-    if span is None or line != span.line:
-        return False
-    if column is None:
-        return True
+def _column_in_span(span: SourceSpan, column: int) -> bool:
     length = max(1, span.end - span.start)
     return span.column <= column < span.column + length
+
+
+def _parse_query_limit(limit: int | None) -> int | None:
+    if limit is None:
+        return None
+    if type(limit) is not int or limit < 1:
+        raise ValueError("limit must be a positive integer")
+    return limit
+
+
+@dataclass(frozen=True, slots=True)
+class _SpanEntry[T]:
+    item: T
+    span: SourceSpan
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceLocationIndex[T]:
+    lines: tuple[int, ...]
+    by_line: Mapping[int, tuple[_SpanEntry[T], ...]]
+
+    def at(
+        self,
+        line: int,
+        column: int | None,
+        limit: int | None,
+    ) -> tuple[T, ...]:
+        position = bisect_left(self.lines, line)
+        if position >= len(self.lines) or self.lines[position] != line:
+            return ()
+        entries = self.by_line[line]
+        if column is None:
+            matches = tuple(entry.item for entry in entries)
+        else:
+            matches = tuple(entry.item for entry in entries if _column_in_span(entry.span, column))
+        return matches if limit is None else matches[:limit]
+
+
+class _LocationIndex[T]:
+    __slots__ = ("_by_source",)
+
+    def __init__(self, by_source: Mapping[str, _SourceLocationIndex[T]] | None = None) -> None:
+        self._by_source = MappingProxyType({} if by_source is None else dict(by_source))
+
+    def at(
+        self,
+        source: str,
+        line: int,
+        column: int | None,
+        limit: int | None,
+    ) -> tuple[T, ...]:
+        index = self._by_source.get(source)
+        if index is None:
+            return ()
+        return index.at(line, column, limit)
+
+
+def _build_location_index[T](
+    items: Sequence[T],
+    *,
+    source_of: Callable[[T], str],
+    span_of: Callable[[T], SourceSpan | None],
+) -> _LocationIndex[T]:
+    grouped: dict[str, dict[int, list[_SpanEntry[T]]]] = {}
+    for item in items:
+        span = span_of(item)
+        if span is None:
+            continue
+        grouped.setdefault(source_of(item), {}).setdefault(span.line, []).append(_SpanEntry(item, span))
+    by_source: dict[str, _SourceLocationIndex[T]] = {}
+    for source, lines in grouped.items():
+        by_source[source] = _SourceLocationIndex(
+            lines=tuple(sorted(lines)),
+            by_line={line: tuple(entries) for line, entries in lines.items()},
+        )
+    return _LocationIndex(by_source)
+
+
+@dataclass(frozen=True, slots=True)
+class _DefinitionSuffixIndex:
+    definitions: tuple[ResolvedDefinition, ...]
+    name_keys: tuple[str, ...]
+    name_entries: Mapping[str, tuple[int, ...]]
+    path_keys: tuple[str, ...]
+    path_entries: Mapping[str, tuple[int, ...]]
+
+    @classmethod
+    def build(cls, definitions: Sequence[ResolvedDefinition]) -> _DefinitionSuffixIndex:
+        ordered = tuple(definitions)
+        names: dict[str, list[int]] = {}
+        paths: dict[str, list[int]] = {}
+        for position, definition in enumerate(ordered):
+            names.setdefault(fold_identifier(definition.name)[::-1], []).append(position)
+            paths.setdefault(fold_identifier(definition.display_path)[::-1], []).append(position)
+        return cls(
+            definitions=ordered,
+            name_keys=tuple(sorted(names)),
+            name_entries={key: tuple(value) for key, value in names.items()},
+            path_keys=tuple(sorted(paths)),
+            path_entries={key: tuple(value) for key, value in paths.items()},
+        )
+
+    def matching(
+        self,
+        folded_suffix: str,
+        kind: SymbolKind | None,
+        limit: int | None,
+    ) -> tuple[ResolvedDefinition, ...]:
+        prefix = folded_suffix[::-1]
+        matched: set[int] = set()
+        for keys, entries in ((self.name_keys, self.name_entries), (self.path_keys, self.path_entries)):
+            position = bisect_left(keys, prefix)
+            while position < len(keys) and keys[position].startswith(prefix):
+                matched.update(entries[keys[position]])
+                position += 1
+        result = tuple(
+            self.definitions[position]
+            for position in sorted(matched)
+            if kind is None or self.definitions[position].kind is kind
+        )
+        return result if limit is None else result[:limit]
+
+
+@dataclass(frozen=True, slots=True)
+class _DefinitionQueryIndex:
+    definitions: tuple[ResolvedDefinition, ...]
+    by_name: Mapping[str, tuple[ResolvedDefinition, ...]]
+    suffix: _DefinitionSuffixIndex
+    locations: _LocationIndex[ResolvedDefinition]
+
+    @classmethod
+    def build(cls, definitions: Sequence[ResolvedDefinition]) -> _DefinitionQueryIndex:
+        ordered = tuple(definitions)
+        grouped: dict[str, list[ResolvedDefinition]] = {}
+        for definition in ordered:
+            grouped.setdefault(fold_identifier(definition.name), []).append(definition)
+        return cls(
+            definitions=ordered,
+            by_name={key: tuple(value) for key, value in grouped.items()},
+            suffix=_DefinitionSuffixIndex.build(ordered),
+            locations=_build_location_index(
+                ordered,
+                source_of=lambda definition: definition.source,
+                span_of=lambda definition: definition.span,
+            ),
+        )
 
 
 def _new_record_children() -> list[_TreeRecord]:
@@ -756,36 +902,17 @@ class ProjectIndex:
             )
         self._contexts: dict[str, _UnitContext] = {}
         self._scoped_storage_cache: dict[tuple[str | None, StorageExpansionScope], StorageExpansion] = {}
+        self._instance_scopes_cache: dict[
+            tuple[str | None, StorageExpansionScope | None],
+            ConcreteInstanceScopes,
+        ] = {}
         self._init_type_graph_caches()
         self._ordered_unit_keys: tuple[str, ...] = tuple(
             self._unit_by_mapping[mapping_key] for mapping_key, _program in ordered
         )
         self._init_per_unit_state()
-        self._definitions_by_key: dict[str, ResolvedDefinition] = {}
-        self._definitions_by_node_id: dict[int, str] = {}
-        self._definitions_by_location: dict[tuple[str, tuple[str, ...], str], str] = {}
-        self._definitions_list: list[ResolvedDefinition] = []
-        self._definitions: tuple[ResolvedDefinition, ...] = ()
-        self._definitions_by_name: dict[str, tuple[ResolvedDefinition, ...]] = {}
-        self._definitions_by_owner: dict[str, tuple[ResolvedDefinition, ...]] = {}
-        self._definitions_by_source: dict[str, tuple[ResolvedDefinition, ...]] = {}
-        self._folded_definitions: tuple[tuple[ResolvedDefinition, str, str], ...] = ()
-        self._reference_map: dict[str, tuple[ResolvedReference, ...]] = {}
-        self._references: tuple[ResolvedReference, ...] = ()
-        self._references_by_source: dict[str, tuple[ResolvedReference, ...]] = {}
-        self._references_by_text: dict[str, list[ResolvedReference]] = {}
-        self._calls: tuple[ResolvedCall, ...] = ()
-        self._calls_by_source: dict[str, tuple[ResolvedCall, ...]] = {}
-        self._calls_by_folded_name: dict[str, tuple[ResolvedCall, ...]] = {}
-        self._accesses: tuple[ResolvedAccess, ...] = ()
-        self._accesses_by_target: dict[str, tuple[ResolvedAccess, ...]] = {}
-        self._accesses_by_source: dict[str, tuple[ResolvedAccess, ...]] = {}
-        self._accesses_by_role: dict[AccessRole, tuple[ResolvedAccess, ...]] = {}
-        self._source_aliases: dict[str, str] = {}
-        self._canonical_sources: dict[str, str] = {}
+        self._init_family_state()
         self._module_trees: dict[str, ModuleTree] = {}
-        self._references_list: list[ResolvedReference] = []
-        self._calls_list: list[ResolvedCall] = []
         self._semantic_sites: list[SemanticCallSite] = []
         self._semantic_units: dict[str, SemanticUnitContext] = {}
         self._semantic_facts = SemanticFacts()
@@ -799,16 +926,62 @@ class ProjectIndex:
         self._module_trees_built = False
         self._accesses_built = False
         self._semantic_facts_built = False
+        self._initialize_source_state(ordered)
+
+    def _init_family_state(self) -> None:
+        self._definitions_by_key: dict[str, ResolvedDefinition] = {}
+        self._definitions_by_node_id: dict[int, str] = {}
+        self._definitions_by_location: dict[tuple[str, tuple[str, ...], str], str] = {}
+        self._definitions_list: list[ResolvedDefinition] = []
+        self._definitions: tuple[ResolvedDefinition, ...] = ()
+        self._definition_query_index = _DefinitionQueryIndex.build(())
+        self._references: tuple[ResolvedReference, ...] = ()
+        self._calls: tuple[ResolvedCall, ...] = ()
+        self._accesses: tuple[ResolvedAccess, ...] = ()
+
+    def _initialize_source_state(self, ordered: Sequence[tuple[str, SattLineProgram]]) -> None:
+        self._source_aliases: dict[str, str] = {}
+        self._canonical_sources: dict[str, str] = {}
+        self._source_units: dict[str, tuple[str, ...]] = {}
+        self._reverse_dependency_units: dict[str, tuple[str, ...]] = {}
+        self._reference_candidate_units_cache: dict[str, tuple[str, ...]] = {}
         for mapping_key, program in ordered:
             self._register_program_aliases(mapping_key, program)
         for source in self._source_aliases.values():
             self._canonical_sources.setdefault(_normalize_file_key(source), source)
+        self._initialize_source_unit_maps()
+
+    def _initialize_source_unit_maps(self) -> None:
+        source_groups: dict[str, list[str]] = {}
+        for unit_key in self._ordered_unit_keys:
+            program = self._program_by_unit[unit_key]
+            source = program_ownership(program)[2]
+            sources = {source}
+            if program.graphics is not None:
+                origin = self._graphics_origin(program)
+                if origin is not None:
+                    sources.add(origin[0])
+            for candidate in sources:
+                source_groups.setdefault(candidate, []).append(unit_key)
+        self._source_units = {source: tuple(sorted(units)) for source, units in source_groups.items()}
+        reverse_dependencies: dict[str, set[str]] = {}
+        for mapping_key, dependency_mappings in self._lookup_dependencies.items():
+            unit_key = self._unit_by_mapping[mapping_key]
+            for dependency_mapping in dependency_mappings:
+                dependency_unit = self._unit_by_mapping[dependency_mapping]
+                reverse_dependencies.setdefault(dependency_unit, set()).add(unit_key)
+        self._reverse_dependency_units = {
+            unit_key: tuple(sorted(dependents)) for unit_key, dependents in reverse_dependencies.items()
+        }
 
     def _init_per_unit_state(self) -> None:
         self._unit_definitions: dict[str, tuple[ResolvedDefinition, ...]] = {}
         self._unit_references: dict[str, tuple[ResolvedReference, ...]] = {}
         self._unit_calls: dict[str, tuple[ResolvedCall, ...]] = {}
         self._unit_accesses: dict[str, tuple[ResolvedAccess, ...]] = {}
+        self._unit_definition_query_indexes: dict[str, _DefinitionQueryIndex] = {}
+        self._unit_reference_location_indexes: dict[str, _LocationIndex[ResolvedReference]] = {}
+        self._unit_access_location_indexes: dict[str, _LocationIndex[ResolvedAccess]] = {}
         self._declaration_owner_by_node_id: dict[int, str] = {}
         self._definition_node_keys = _LazyDefinitionNodeKeys(
             lookup=self._lookup_definition_node_key,
@@ -1036,14 +1209,18 @@ class ProjectIndex:
             sorted(ctx.definitions, key=lambda definition: (definition.owner, definition.offset, definition.key))
         )
         self._unit_definitions[unit_key] = result
+        self._unit_definition_query_indexes.pop(unit_key, None)
         return result
+
+    def _unit_definition_query_index(self, unit_key: str) -> _DefinitionQueryIndex:
+        cached = self._unit_definition_query_indexes.get(unit_key)
+        if cached is None:
+            cached = _DefinitionQueryIndex.build(self._unit_definitions_for(unit_key))
+            self._unit_definition_query_indexes[unit_key] = cached
+        return cached
 
     def _finalize_definitions(self) -> None:
         self._definitions = self._sorted_definitions()
-        defs_by_name: dict[str, list[ResolvedDefinition]] = {}
-        for definition in self._definitions:
-            defs_by_name.setdefault(fold_identifier(definition.name), []).append(definition)
-        self._definitions_by_name = {key: tuple(value) for key, value in defs_by_name.items()}
         self._finalize_definition_indexes()
         self._definitions_finalized = True
         self._definition_suffix_cache.clear()
@@ -1181,6 +1358,136 @@ class ProjectIndex:
         self._unit_accesses[unit_key] = accesses
         return accesses
 
+    def _unit_reference_location_index(self, unit_key: str) -> _LocationIndex[ResolvedReference]:
+        cached = self._unit_reference_location_indexes.get(unit_key)
+        if cached is None:
+            cached = _build_location_index(
+                self._ensure_unit_references(unit_key),
+                source_of=lambda reference: reference.source,
+                span_of=lambda reference: reference.span,
+            )
+            self._unit_reference_location_indexes[unit_key] = cached
+        return cached
+
+    def _unit_access_location_index(self, unit_key: str) -> _LocationIndex[ResolvedAccess]:
+        cached = self._unit_access_location_indexes.get(unit_key)
+        if cached is None:
+            cached = _build_location_index(
+                self._ensure_unit_accesses(unit_key),
+                source_of=lambda access: access.source,
+                span_of=lambda access: access.span,
+            )
+            self._unit_access_location_indexes[unit_key] = cached
+        return cached
+
+    def _reference_candidate_units(self, key: str) -> tuple[str, ...]:
+        cached = self._reference_candidate_units_cache.get(key)
+        if cached is not None:
+            return cached
+        owner, separator, _rest = key.partition("|")
+        if not separator:
+            result: tuple[str, ...] = ()
+        elif owner == _BUILTIN_DEFINITION_OWNER:
+            result = tuple(sorted(self._ordered_unit_keys))
+        elif owner not in self._program_by_unit:
+            result = ()
+        else:
+            candidates = {owner}
+            pending = [owner]
+            while pending:
+                current = pending.pop()
+                new_dependents = set(self._reverse_dependency_units.get(current, ())) - candidates
+                candidates.update(new_dependents)
+                pending.extend(new_dependents)
+            result = tuple(sorted(candidates))
+        self._reference_candidate_units_cache[key] = result
+        return result
+
+    def _collect_references(
+        self,
+        unit_keys: Sequence[str],
+        *,
+        predicate: Callable[[ResolvedReference], bool],
+        limit: int | None = None,
+    ) -> tuple[ResolvedReference, ...]:
+        collected: list[ResolvedReference] = []
+        for unit_key in unit_keys:
+            for reference in self._ensure_unit_references(unit_key):
+                if not predicate(reference):
+                    continue
+                collected.append(reference)
+                if limit is not None and len(collected) >= limit:
+                    return tuple(collected)
+        return tuple(collected)
+
+    def _collect_calls(
+        self,
+        unit_keys: Sequence[str],
+        *,
+        predicate: Callable[[ResolvedCall], bool],
+        limit: int | None = None,
+    ) -> tuple[ResolvedCall, ...]:
+        collected: list[ResolvedCall] = []
+        for unit_key in unit_keys:
+            for call in self._ensure_unit_calls(unit_key):
+                if not predicate(call):
+                    continue
+                collected.append(call)
+                if limit is not None and len(collected) >= limit:
+                    return tuple(collected)
+        return tuple(collected)
+
+    def _collect_accesses(
+        self,
+        unit_keys: Sequence[str],
+        *,
+        predicate: Callable[[ResolvedAccess], bool],
+        limit: int | None = None,
+    ) -> tuple[ResolvedAccess, ...]:
+        collected: list[ResolvedAccess] = []
+        for unit_key in unit_keys:
+            for access in self._ensure_unit_accesses(unit_key):
+                if not predicate(access):
+                    continue
+                collected.append(access)
+                if limit is not None and len(collected) >= limit:
+                    return tuple(collected)
+        return tuple(collected)
+
+    def _collect_reference_locations(
+        self,
+        unit_keys: Sequence[str],
+        source: str,
+        line: int,
+        column: int | None,
+        limit: int | None,
+    ) -> tuple[ResolvedReference, ...]:
+        collected: list[ResolvedReference] = []
+        for unit_key in unit_keys:
+            remaining = None if limit is None else limit - len(collected)
+            matches = self._unit_reference_location_index(unit_key).at(source, line, column, remaining)
+            collected.extend(matches)
+            if limit is not None and len(collected) >= limit:
+                break
+        return tuple(collected)
+
+    def _collect_access_locations(
+        self,
+        unit_keys: Sequence[str],
+        source: str,
+        line: int,
+        column: int | None,
+        limit: int | None,
+    ) -> tuple[ResolvedAccess, ...]:
+        collected: list[ResolvedAccess] = []
+        for unit_key in unit_keys:
+            remaining = None if limit is None else limit - len(collected)
+            matches = self._unit_access_location_index(unit_key).at(source, line, column, remaining)
+            collected.extend(matches)
+            if limit is not None and len(collected) >= limit:
+                break
+        return tuple(collected)
+
     def _finalize_accesses(self) -> None:
         unique_accesses: dict[tuple[object, ...], ResolvedAccess] = {}
         for unit_key in self._ordered_unit_keys:
@@ -1215,17 +1522,6 @@ class ProjectIndex:
                 ),
             )
         )
-        by_target: dict[str, list[ResolvedAccess]] = {}
-        by_source: dict[str, list[ResolvedAccess]] = {}
-        by_role: dict[AccessRole, list[ResolvedAccess]] = {}
-        for access in self._accesses:
-            if access.target_key is not None:
-                by_target.setdefault(access.target_key, []).append(access)
-            by_source.setdefault(access.source, []).append(access)
-            by_role.setdefault(access.role, []).append(access)
-        self._accesses_by_target = {key: tuple(value) for key, value in by_target.items()}
-        self._accesses_by_source = {key: tuple(value) for key, value in by_source.items()}
-        self._accesses_by_role = {key: tuple(value) for key, value in by_role.items()}
 
     def _ensure_accesses(self) -> None:
         if self._accesses_built:
@@ -1365,20 +1661,6 @@ class ProjectIndex:
         for unit_key in self._ordered_unit_keys:
             combined.extend(self._unit_references.get(unit_key, ()))
         self._references = self._finalize_unit_references(combined)
-        self._references_list = list(self._references)
-        refs_by_target: dict[str, list[ResolvedReference]] = {}
-        refs_by_source: dict[str, list[ResolvedReference]] = {}
-        for reference in self._references:
-            if reference.target_key is not None:
-                refs_by_target.setdefault(reference.target_key, []).append(reference)
-            refs_by_source.setdefault(reference.source, []).append(reference)
-        self._reference_map = {key: tuple(value) for key, value in refs_by_target.items()}
-        self._references_by_source: dict[str, tuple[ResolvedReference, ...]] = {
-            key: tuple(value) for key, value in refs_by_source.items()
-        }
-        self._references_by_text: dict[str, list[ResolvedReference]] = {}
-        for reference in self._references:
-            self._references_by_text.setdefault(fold_identifier(reference.text), []).append(reference)
 
     @staticmethod
     def _finalize_unit_calls(calls: Sequence[ResolvedCall]) -> tuple[ResolvedCall, ...]:
@@ -1406,36 +1688,9 @@ class ProjectIndex:
         for unit_key in self._ordered_unit_keys:
             combined.extend(self._unit_calls.get(unit_key, ()))
         self._calls = self._finalize_unit_calls(combined)
-        self._calls_list = list(self._calls)
-        calls_by_source: dict[str, list[ResolvedCall]] = {}
-        calls_by_name: dict[str, list[ResolvedCall]] = {}
-        for call in self._calls:
-            calls_by_source.setdefault(call.source, []).append(call)
-            calls_by_name.setdefault(fold_identifier(call.name), []).append(call)
-        self._calls_by_source: dict[str, tuple[ResolvedCall, ...]] = {
-            key: tuple(value) for key, value in calls_by_source.items()
-        }
-        self._calls_by_folded_name: dict[str, tuple[ResolvedCall, ...]] = {
-            key: tuple(value) for key, value in calls_by_name.items()
-        }
 
     def _finalize_definition_indexes(self) -> None:
-        defs_by_owner: dict[str, list[ResolvedDefinition]] = {}
-        defs_by_source: dict[str, list[ResolvedDefinition]] = {}
-        folded_definitions: list[tuple[ResolvedDefinition, str, str]] = []
-        for definition in self._definitions:
-            defs_by_owner.setdefault(definition.owner, []).append(definition)
-            defs_by_source.setdefault(definition.source, []).append(definition)
-            folded_definitions.append(
-                (definition, fold_identifier(definition.name), fold_identifier(definition.display_path))
-            )
-        self._definitions_by_owner: dict[str, tuple[ResolvedDefinition, ...]] = {
-            key: tuple(value) for key, value in defs_by_owner.items()
-        }
-        self._definitions_by_source: dict[str, tuple[ResolvedDefinition, ...]] = {
-            key: tuple(value) for key, value in defs_by_source.items()
-        }
-        self._folded_definitions = tuple(folded_definitions)
+        self._definition_query_index = _DefinitionQueryIndex.build(self._definitions)
 
     def _init_type_graph_caches(self) -> None:
         self._type_graphs: dict[str, TypeGraph] = {}
@@ -1674,6 +1929,7 @@ class ProjectIndex:
         self._definitions_by_key[key] = definition
         ctx.definitions.append(definition)
         self._unit_definitions.pop(ctx.unit_key, None)
+        self._unit_definition_query_indexes.pop(ctx.unit_key, None)
         if node_id is not None:
             self._definitions_by_node_id.setdefault(node_id, key)
         if location_name is not None:
@@ -2214,7 +2470,6 @@ class ProjectIndex:
                 mapping_target=raw.mapping_target,
             )
         reference = self._make_reference(ctx, raw, target_key, reason)
-        self._references_list.append(reference)
         if raw.kind is SymbolKind.MODULETYPE and raw.tree_record is not None:
             raw.tree_record.target_key = target_key
         return reference
@@ -2463,7 +2718,6 @@ class ProjectIndex:
             unresolved_reason=unresolved,
             origin=raw_call.origin,
         )
-        self._calls_list.append(resolved_call)
         self._semantic_sites.append(
             SemanticCallSite(
                 call=resolved_call,
@@ -2631,50 +2885,118 @@ class ProjectIndex:
             return self._accesses
         return self._ensure_unit_accesses(unit_key)
 
-    def accesses_to(self, key: str) -> tuple[ResolvedAccess, ...]:
+    def accesses_to(
+        self,
+        key: str,
+        *,
+        unit: str | None = None,
+        limit: int | None = None,
+    ) -> tuple[ResolvedAccess, ...]:
         """Every access whose selected target is declaration *key*."""
-        self._ensure_accesses()
-        return self._accesses_by_target.get(key, ())
+        resolved_limit = _parse_query_limit(limit)
+        unit_key = self._optional_unit_key(unit)
+        unit_keys = (unit_key,) if unit_key is not None else self._reference_candidate_units(key)
+        return self._collect_accesses(
+            unit_keys,
+            predicate=lambda access: access.target_key == key,
+            limit=resolved_limit,
+        )
 
-    def accesses_by_role(self, role: AccessRole | str) -> tuple[ResolvedAccess, ...]:
+    def accesses_by_role(
+        self,
+        role: AccessRole | str,
+        *,
+        unit: str | None = None,
+        limit: int | None = None,
+    ) -> tuple[ResolvedAccess, ...]:
         """Every access with the given role, by value or enum name."""
-        self._ensure_accesses()
+        resolved_limit = _parse_query_limit(limit)
         resolved_role = _parse_access_role(role)
-        return self._accesses_by_role.get(resolved_role, ())
+        unit_key = self._optional_unit_key(unit)
+        unit_keys = (unit_key,) if unit_key is not None else tuple(sorted(self._ordered_unit_keys))
+        return self._collect_accesses(
+            unit_keys,
+            predicate=lambda access: access.role is resolved_role,
+            limit=resolved_limit,
+        )
 
-    def accesses_by_file(self, file_key: str) -> tuple[ResolvedAccess, ...]:
+    def accesses_by_file(
+        self,
+        file_key: str,
+        *,
+        unit: str | None = None,
+        limit: int | None = None,
+    ) -> tuple[ResolvedAccess, ...]:
         """Accesses whose source file matches *file_key*."""
-        self._ensure_accesses()
+        resolved_limit = _parse_query_limit(limit)
+        unit_key = self._optional_unit_key(unit)
         source = self._resolve_file_key(file_key)
         if source is None:
             return ()
-        return self._accesses_by_source.get(source, ())
+        unit_keys = (unit_key,) if unit_key is not None else self._source_units.get(source, ())
+        return self._collect_accesses(
+            unit_keys,
+            predicate=lambda access: access.source == source,
+            limit=resolved_limit,
+        )
 
     def accesses_at(
         self,
         file_key: str,
         line: int,
         column: int | None = None,
+        *,
+        unit: str | None = None,
+        limit: int | None = None,
     ) -> tuple[ResolvedAccess, ...]:
         """Accesses whose span covers *line* and optional *column* in a file."""
-        self._ensure_accesses()
+        resolved_limit = _parse_query_limit(limit)
+        unit_key = self._optional_unit_key(unit)
         source = self._resolve_file_key(file_key)
         if source is None:
             return ()
-        return tuple(
-            access for access in self._accesses_by_source.get(source, ()) if _span_contains(access.span, line, column)
+        if unit_key is not None:
+            return self._unit_access_location_index(unit_key).at(source, line, column, resolved_limit)
+        return self._collect_access_locations(
+            self._source_units.get(source, ()),
+            source,
+            line,
+            column,
+            resolved_limit,
         )
 
-    def writes_for(self, key: str) -> tuple[ResolvedAccess, ...]:
+    def writes_for(
+        self,
+        key: str,
+        *,
+        unit: str | None = None,
+        limit: int | None = None,
+    ) -> tuple[ResolvedAccess, ...]:
         """Accesses to *key* that write or read-modify-write the target."""
-        return tuple(
-            access for access in self.accesses_to(key) if access.mode in {AccessMode.WRITE, AccessMode.READ_WRITE}
+        resolved_limit = _parse_query_limit(limit)
+        unit_key = self._optional_unit_key(unit)
+        unit_keys = (unit_key,) if unit_key is not None else self._reference_candidate_units(key)
+        return self._collect_accesses(
+            unit_keys,
+            predicate=lambda access: access.target_key == key and access.mode in _WRITE_ACCESS_MODES,
+            limit=resolved_limit,
         )
 
-    def reads_for(self, key: str) -> tuple[ResolvedAccess, ...]:
+    def reads_for(
+        self,
+        key: str,
+        *,
+        unit: str | None = None,
+        limit: int | None = None,
+    ) -> tuple[ResolvedAccess, ...]:
         """Accesses to *key* that read or read-modify-write the target."""
-        return tuple(
-            access for access in self.accesses_to(key) if access.mode in {AccessMode.READ, AccessMode.READ_WRITE}
+        resolved_limit = _parse_query_limit(limit)
+        unit_key = self._optional_unit_key(unit)
+        unit_keys = (unit_key,) if unit_key is not None else self._reference_candidate_units(key)
+        return self._collect_accesses(
+            unit_keys,
+            predicate=lambda access: access.target_key == key and access.mode in _READ_ACCESS_MODES,
+            limit=resolved_limit,
         )
 
     @property
@@ -2718,8 +3040,18 @@ class ProjectIndex:
         """Flattened read, write, registration, containment, resolution, and constraint facts."""
         return self.semantic_facts.relationships
 
-    def definition(self, key: str) -> ResolvedDefinition | None:
-        """The definition with declaration *key*, or ``None``."""
+    def definition(self, key: str, *, unit: str | None = None) -> ResolvedDefinition | None:
+        """The definition with declaration *key*, or ``None``.
+
+        With *unit*, look only in that loaded unit's declarations and do not
+        finalize the project-wide definitions family.
+        """
+        unit_key = self._optional_unit_key(unit)
+        if unit_key is not None:
+            for definition in self._unit_definitions_for(unit_key):
+                if definition.key == key:
+                    return definition
+            return None
         self._ensure_definitions()
         self._ensure_references()
         return self._definitions_by_key.get(key)
@@ -2729,89 +3061,132 @@ class ProjectIndex:
         name: str,
         *,
         kind: SymbolKind | None = None,
+        unit: str | None = None,
+        limit: int | None = None,
     ) -> tuple[ResolvedDefinition, ...]:
         """Every loaded declaration that writes *name*, in project order.
 
         Pass ``kind`` to select one declaration kind, such as only module-type
-        definitions. Names compare using the language identifier fold.
+        definitions. Names compare using the language identifier fold. With
+        *unit*, only that unit's declarations are built and searched.
         """
-        self._ensure_definitions()
-        self._ensure_references()
-        sites = self._definitions_by_name.get(fold_identifier(name), ())
-        if kind is None:
-            return sites
-        return tuple(site for site in sites if site.kind is kind)
+        resolved_limit = _parse_query_limit(limit)
+        unit_key = self._optional_unit_key(unit)
+        if unit_key is None:
+            self._ensure_definitions()
+            self._ensure_references()
+            query_index = self._definition_query_index
+        else:
+            query_index = self._unit_definition_query_index(unit_key)
+        sites = query_index.by_name.get(fold_identifier(name), ())
+        if kind is not None:
+            sites = tuple(site for site in sites if site.kind is kind)
+        return sites if resolved_limit is None else sites[:resolved_limit]
 
     def definitions_by_suffix(
         self,
         suffix: str,
         *,
         kind: SymbolKind | None = None,
+        unit: str | None = None,
+        limit: int | None = None,
     ) -> tuple[ResolvedDefinition, ...]:
         """Definitions whose name or display path ends with *suffix*.
 
         Matching uses the language identifier fold. A suffix without a period
         matches declaration names and path segments; a dotted suffix matches the
-        end of the display path.
+        end of the display path. The suffix index answers queries without
+        scanning unrelated declarations, and an exact folded query is served
+        from the result cache.
         """
+        resolved_limit = _parse_query_limit(limit)
+        unit_key = self._optional_unit_key(unit)
+        folded_suffix = fold_identifier(suffix)
+        if unit_key is not None:
+            return self._unit_definition_query_index(unit_key).suffix.matching(
+                folded_suffix,
+                kind,
+                resolved_limit,
+            )
         self._ensure_definitions()
         self._ensure_references()
-        folded_suffix = fold_identifier(suffix)
         cache_key = (folded_suffix, kind)
         cached = self._definition_suffix_cache.get(cache_key)
-        if cached is not None:
-            return cached
-        matches = tuple(
-            definition
-            for definition, folded_name, folded_path in self._folded_definitions
-            if (kind is None or definition.kind is kind)
-            and (folded_name.endswith(folded_suffix) or folded_path.endswith(folded_suffix))
-        )
-        self._definition_suffix_cache[cache_key] = matches
-        return matches
+        if cached is None:
+            cached = self._definition_query_index.suffix.matching(folded_suffix, kind, None)
+            self._definition_suffix_cache[cache_key] = cached
+        return cached if resolved_limit is None else cached[:resolved_limit]
 
     def definitions_at(
         self,
         file_key: str,
         line: int,
         column: int | None = None,
+        *,
+        unit: str | None = None,
+        limit: int | None = None,
     ) -> tuple[ResolvedDefinition, ...]:
         """Definitions whose span covers *line* and optional *column* in a file.
 
         ``file_key`` accepts the library-qualified file key, a bare file name,
         a stem, or the loaded unit name.
         """
-        self._ensure_definitions()
-        self._ensure_references()
+        resolved_limit = _parse_query_limit(limit)
+        unit_key = self._optional_unit_key(unit)
         source = self._resolve_file_key(file_key)
         if source is None:
             return ()
-        return tuple(
-            definition
-            for definition in self._definitions_by_source.get(source, ())
-            if _span_contains(definition.span, line, column)
-        )
-
-    def references_to(self, key: str) -> tuple[ResolvedReference, ...]:
-        """Every reference whose selected target is declaration *key*."""
+        if unit_key is not None:
+            return self._unit_definition_query_index(unit_key).locations.at(
+                source,
+                line,
+                column,
+                resolved_limit,
+            )
+        self._ensure_definitions()
         self._ensure_references()
-        return self._reference_map.get(key, ())
+        return self._definition_query_index.locations.at(source, line, column, resolved_limit)
+
+    def references_to(
+        self,
+        key: str,
+        *,
+        unit: str | None = None,
+        limit: int | None = None,
+    ) -> tuple[ResolvedReference, ...]:
+        """Every reference whose selected target is declaration *key*."""
+        resolved_limit = _parse_query_limit(limit)
+        unit_key = self._optional_unit_key(unit)
+        unit_keys = (unit_key,) if unit_key is not None else self._reference_candidate_units(key)
+        return self._collect_references(
+            unit_keys,
+            predicate=lambda reference: reference.target_key == key,
+            limit=resolved_limit,
+        )
 
     def references_at(
         self,
         file_key: str,
         line: int,
         column: int | None = None,
+        *,
+        unit: str | None = None,
+        limit: int | None = None,
     ) -> tuple[ResolvedReference, ...]:
         """References whose span covers *line* and optional *column* in a file."""
-        self._ensure_references()
+        resolved_limit = _parse_query_limit(limit)
+        unit_key = self._optional_unit_key(unit)
         source = self._resolve_file_key(file_key)
         if source is None:
             return ()
-        return tuple(
-            reference
-            for reference in self._references_by_source.get(source, ())
-            if _span_contains(reference.span, line, column)
+        if unit_key is not None:
+            return self._unit_reference_location_index(unit_key).at(source, line, column, resolved_limit)
+        return self._collect_reference_locations(
+            self._source_units.get(source, ()),
+            source,
+            line,
+            column,
+            resolved_limit,
         )
 
     def usages_of(
@@ -2819,44 +3194,90 @@ class ProjectIndex:
         name: str,
         *,
         kind: SymbolKind | None = None,
+        unit: str | None = None,
+        limit: int | None = None,
     ) -> tuple[ResolvedReference, ...]:
         """References whose written text matches *name*.
 
         This answers by spelling, independent of resolution. Use
         :meth:`references_to` for references selected to one declaration key.
         """
-        self._ensure_references()
-        references = self._references_by_text.get(fold_identifier(name), ())
-        if kind is None:
-            return tuple(references)
-        return tuple(reference for reference in references if reference.kind is kind)
+        resolved_limit = _parse_query_limit(limit)
+        unit_key = self._optional_unit_key(unit)
+        folded = fold_identifier(name)
+        unit_keys = (unit_key,) if unit_key is not None else tuple(sorted(self._ordered_unit_keys))
+        return self._collect_references(
+            unit_keys,
+            predicate=lambda reference: (
+                fold_identifier(reference.text) == folded and (kind is None or reference.kind is kind)
+            ),
+            limit=resolved_limit,
+        )
 
-    def calls_by_name(self, name: str) -> tuple[ResolvedCall, ...]:
+    def calls_by_name(
+        self,
+        name: str,
+        *,
+        unit: str | None = None,
+        limit: int | None = None,
+    ) -> tuple[ResolvedCall, ...]:
         """Calls whose written name matches *name* under the language fold."""
-        self._ensure_calls()
-        return self._calls_by_folded_name.get(fold_identifier(name), ())
+        resolved_limit = _parse_query_limit(limit)
+        unit_key = self._optional_unit_key(unit)
+        folded = fold_identifier(name)
+        unit_keys = (unit_key,) if unit_key is not None else tuple(sorted(self._ordered_unit_keys))
+        return self._collect_calls(
+            unit_keys,
+            predicate=lambda call: fold_identifier(call.name) == folded,
+            limit=resolved_limit,
+        )
 
-    def calls_by_file(self, file_key: str) -> tuple[ResolvedCall, ...]:
+    def calls_by_file(
+        self,
+        file_key: str,
+        *,
+        unit: str | None = None,
+        limit: int | None = None,
+    ) -> tuple[ResolvedCall, ...]:
         """Calls whose source file matches *file_key*."""
-        self._ensure_calls()
+        resolved_limit = _parse_query_limit(limit)
+        unit_key = self._optional_unit_key(unit)
         source = self._resolve_file_key(file_key)
         if source is None:
             return ()
-        return self._calls_by_source.get(source, ())
+        unit_keys = (unit_key,) if unit_key is not None else self._source_units.get(source, ())
+        return self._collect_calls(
+            unit_keys,
+            predicate=lambda call: call.source == source,
+            limit=resolved_limit,
+        )
 
-    def defined_names(self, *, kind: SymbolKind | None = None) -> tuple[str, ...]:
+    def defined_names(
+        self,
+        *,
+        kind: SymbolKind | None = None,
+        unit: str | None = None,
+        limit: int | None = None,
+    ) -> tuple[str, ...]:
         """Every defined spelling that has at least one declaration site."""
-        self._ensure_definitions()
-        self._ensure_references()
+        resolved_limit = _parse_query_limit(limit)
+        unit_key = self._optional_unit_key(unit)
+        if unit_key is None:
+            self._ensure_definitions()
+            self._ensure_references()
+            definitions = self._definition_query_index.definitions
+        else:
+            definitions = self._unit_definition_query_index(unit_key).definitions
         spellings: dict[str, str] = {}
-        for definition in self._definitions:
+        for definition in definitions:
             if kind is not None and definition.kind is not kind:
                 continue
             key = fold_identifier(definition.name)
             current = spellings.get(key)
             if current is None or definition.name < current:
                 spellings[key] = definition.name
-        return tuple(spellings[key] for key in sorted(spellings))
+        names = tuple(spellings[key] for key in sorted(spellings))
+        return names if resolved_limit is None else names[:resolved_limit]
 
     def _resolve_file_key(self, file_key: str) -> str | None:
         normalized = _normalize_file_key(file_key)
@@ -2946,6 +3367,33 @@ class ProjectIndex:
         if unit is None:
             return None
         return self._required_unit_key(unit)
+
+    def instance_scopes(
+        self,
+        unit: str | None = None,
+        *,
+        budget: StorageBudget | None = None,
+        scope: StorageExpansionScope | None = None,
+    ) -> ConcreteInstanceScopes:
+        """Concrete instance scopes over this index's storage expansion.
+
+        Without an explicit budget, the wrapper and its expansion are cached for
+        the index lifetime, keyed by the resolved unit and optional expansion
+        scope, and never shared across projects. An explicit budget always
+        builds a fresh expansion and a fresh wrapper.
+        """
+        unit_key = self._optional_unit_key(unit)
+        cache_key = (unit_key, scope)
+        if budget is None:
+            cached = self._instance_scopes_cache.get(cache_key)
+            if cached is not None:
+                return cached
+            expansion = self.storage_expansion(unit_key, scope=scope)
+            view = ConcreteInstanceScopes(expansion, index=self)
+            self._instance_scopes_cache[cache_key] = view
+            return view
+        expansion = self.storage_expansion(unit_key, budget=budget, scope=scope)
+        return ConcreteInstanceScopes(expansion, index=self)
 
     def storage_expansion(
         self,

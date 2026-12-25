@@ -146,7 +146,7 @@ def test_bench_project_load_moduletype_graph(
 
 
 def test_bench_project_load_uncached(benchmark: _Benchmark, diamond_project: tuple[Path, tuple[str, ...]]) -> None:
-    """The baseline: no cache directory, so no source is hashed."""
+    """The baseline: no cache directory, with source proof hashing on every read."""
     root, targets = diamond_project
     project = benchmark(lambda: _load(root, targets, cache_dir=None))
     assert len(project.programs()) == 4

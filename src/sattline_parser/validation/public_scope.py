@@ -176,6 +176,18 @@ class ScopeMapping:
             return self.target_datatype.value
         return str(self.target_datatype)
 
+    @property
+    def source_text(self) -> str | None:
+        """The written mapping source, preserving ``GLOBAL`` and literals."""
+        if self.source_kind is MappingSourceKind.LITERAL:
+            return None if self.source_literal is None else repr(self.source_literal)
+        if not self.source_path:
+            return None
+        text = ".".join(self.source_path)
+        if self.source_kind is MappingSourceKind.GLOBAL:
+            return f"GLOBAL {text}"
+        return text
+
 
 @dataclass(frozen=True, slots=True)
 class ScopeDeclarationResolution:

@@ -19,6 +19,7 @@ from typing import Protocol, runtime_checkable
 import pytest
 
 from sattline_parser._json_types import JsonObject, load_json_object
+from sattline_parser.project import ASTCacheProfile, DecodeClassCost, DecodeProfile, LoadStats
 
 from ._typing_support import assert_isinstance
 
@@ -70,6 +71,25 @@ class _ProfileParseModule(Protocol):
 
 
 @runtime_checkable
+class _ProfileCacheModule(Protocol):
+    def main(self, argv: list[str] | None = None) -> int: ...
+
+    def _report(
+        self,
+        cold: LoadStats,
+        warm: dict[str, float],
+        cold_counters: dict[str, int],
+        warm_counters: dict[str, int],
+        profile: ASTCacheProfile,
+        *,
+        repeats: int,
+        decode_repeats: int,
+        cache_status_seconds: float,
+        source_proof: tuple[float, int, int],
+    ) -> None: ...
+
+
+@runtime_checkable
 class _SmokeInstalledModule(Protocol):
     def _check_installed_outside_checkout(self, package_file: Path, checkout: Path) -> None: ...
 
@@ -105,6 +125,7 @@ gen_builtin_catalogue: _BuiltinCatalogueModule = assert_isinstance(
     _BuiltinCatalogueModule,
 )
 profile_parse: _ProfileParseModule = assert_isinstance(_load("profile_parse"), _ProfileParseModule)
+profile_cache: _ProfileCacheModule = assert_isinstance(_load("profile_cache"), _ProfileCacheModule)
 smoke_installed: _SmokeInstalledModule = assert_isinstance(_load("smoke_installed"), _SmokeInstalledModule)
 check_sdist: _CheckSdistModule = assert_isinstance(_load("check_sdist"), _CheckSdistModule)
 
@@ -398,6 +419,153 @@ def test_profile_parse_report_uses_loaded_size_without_rereading(
 
     output = capsys.readouterr().out
     assert "2.0 MB" in output
+
+
+def test_profile_cache_validates_arguments_and_missing_roots(tmp_path: Path) -> None:
+    for arguments in (
+        ["--repeat", "0", str(tmp_path)],
+        ["--decode-repeats", "0", str(tmp_path)],
+        ["--workers", "0", str(tmp_path)],
+        ["--fixture", str(tmp_path)],
+        [],
+    ):
+        with pytest.raises(SystemExit) as error:
+            profile_cache.main(arguments)
+        assert error.value.code == 2
+    assert profile_cache.main([str(tmp_path / "missing")]) == 1
+
+
+def test_profile_cache_report_prints_sizes_counters_and_class_shares(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cold = LoadStats(ast_hits=0, ast_misses=2, ast_saves=2, discovery_seconds=0.01, parse_seconds=0.2)
+    warm = {
+        "discovery_seconds": 0.002,
+        "parse_seconds": 0.003,
+        "ast_read_seconds": 0.0004,
+        "ast_signature_seconds": 0.0001,
+        "decode_seconds": 0.0025,
+        "ast_save_seconds": 0.0,
+        "freeze_seconds": 0.0001,
+        "copy_freeze_seconds": 0.0,
+        "assembly_seconds": 0.0002,
+        "validation_seconds": 0.0005,
+    }
+    cold_counters = {
+        "root_listings": 3,
+        "files_stat_ed": 4,
+        "bytes_read": 500,
+        "bytes_hashed": 500,
+        "ast_hits": 0,
+        "ast_misses": 2,
+        "ast_saves": 2,
+        "lookup_hits": 1,
+        "lookup_misses": 2,
+    }
+    warm_counters = {
+        "root_listings": 1,
+        "files_stat_ed": 4,
+        "bytes_read": 500,
+        "bytes_hashed": 500,
+        "ast_hits": 2,
+        "ast_misses": 0,
+        "ast_saves": 0,
+        "lookup_hits": 2,
+        "lookup_misses": 1,
+    }
+    profile = ASTCacheProfile(
+        entries=2,
+        skipped_entries=1,
+        entry_bytes=1234,
+        payload_bytes=1000,
+        decode=DecodeProfile(
+            total_seconds=0.5,
+            classes=(
+                DecodeClassCost("str", count=2, exclusive_seconds=0.75),
+                DecodeClassCost("SourceSpan", count=3, exclusive_seconds=0.25),
+            ),
+        ),
+    )
+    profile_cache._report(
+        cold,
+        warm,
+        cold_counters,
+        warm_counters,
+        profile,
+        repeats=2,
+        decode_repeats=3,
+        cache_status_seconds=0.0002,
+        source_proof=(0.0003, 2, 400),
+    )
+    output = capsys.readouterr().out
+    assert "counters cold root_listings=3 files_stat_ed=4 bytes_read=500 bytes_hashed=500" in output
+    assert "ast_hits=2 ast_misses=0 ast_saves=0" in output
+    assert "cache entries=2 skipped_entries=1 entry_bytes=1234 payload_bytes=1000" in output
+    assert "decode profile wall=500.000 ms over 3 pass(es)" in output
+    assert re.search(r"^  SourceSpan\s+3\s+250\.000\s+25\.0%$", output, re.MULTILINE) is not None
+    assert re.search(r"^  str\s+2\s+750\.000\s+75\.0%$", output, re.MULTILINE) is not None
+    assert "source proof build 0.300 ms (files=2, bytes=400)" in output
+
+
+def test_profile_cache_reports_fixture_phases_counters_and_leaf_classes(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert profile_cache.main(["--fixture", "--repeat", "1", "--decode-repeats", "1"]) == 0
+    output = capsys.readouterr().out
+    assert "environment: python=" in output
+    assert "fixture: five-unit synthetic project (40 variables, 80 equations per unit)" in output
+    assert "cold (ast_hits=0, ast_misses=5, ast_saves=5)" in output
+    assert "warm median over 1 load(s)" in output
+    assert "cache entries=5 skipped_entries=0 " in output
+    entry_match = re.search(r"entry_bytes=(\d+) payload_bytes=(\d+)", output)
+    assert entry_match is not None
+    entry_bytes = int(entry_match.group(1))
+    payload_bytes = int(entry_match.group(2))
+    assert entry_bytes > payload_bytes > 0
+    assert "counters cold root_listings=" in output
+    assert "counters warm median root_listings=" in output
+    warm_counters = output.split("counters warm median ", 1)[1].splitlines()[0]
+    assert "ast_hits=5" in warm_counters
+    assert "ast_misses=0" in warm_counters
+    assert "ast_saves=0" in warm_counters
+    for name in ("SourceSpan", "IdentifierSegment", "IntLiteral", "str", "VarRef"):
+        assert f"  {name} " in output
+    assert "manifest and source proof (median over 1)" in output
+    assert "source proof build " in output
+    assert "(files=5, bytes=" in output
+
+
+def test_profile_cache_reports_custom_root_leaf_classes(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = tmp_path / "ProfileRoot"
+    root.mkdir()
+    (root / "ProfileMain.s").write_bytes(
+        (
+            '"Syntax version 2.23, date: 2026-04-23-12:00:00.000 N"\n'
+            '"Original file date: ---"\n'
+            '"Program date: 2026-04-23-12:00:00.000, name: ProfileMain"\n'
+            "BasePicture Invocation\n"
+            "   ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0\n"
+            "    ) : MODULEDEFINITION DateCode_ 1\n"
+            "LOCALVARIABLES\n"
+            "   A: integer := 0;\n"
+            "ModuleDef\n"
+            "ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+            "ModuleCode\n"
+            "   EQUATIONBLOCK Main COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :\n"
+            "      A = Abs(A);\n"
+            "ENDDEF (*BasePicture*);\n"
+        ).encode("cp1252")
+    )
+    assert profile_cache.main([str(root), "--repeat", "1", "--decode-repeats", "1"]) == 0
+    output = capsys.readouterr().out
+    assert "cold (ast_hits=0, ast_misses=1, ast_saves=1)" in output
+    assert "cache entries=1 skipped_entries=0 " in output
+    assert "ast_hits=1" in output
+    for name in ("SourceSpan", "IdentifierSegment", "IntLiteral", "str", "VarRef", "FuncCall"):
+        assert f"  {name} " in output
 
 
 def test_smoke_installed_requires_package_outside_checkout_and_scrubs_child_env(tmp_path: Path) -> None:

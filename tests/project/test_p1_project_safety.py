@@ -24,7 +24,7 @@ from sattline_parser.project import (
     parse_graphics_text,
 )
 from sattline_parser.project import graphics_bindings as bindings
-from sattline_parser.project import loader as loader_module
+from sattline_parser.project import load_session as loader_module
 from sattline_parser.project import parallel as parallel_module
 from sattline_parser.project.dependencies import parse_dependency_text
 from sattline_parser.project.errors import DependencyParseError

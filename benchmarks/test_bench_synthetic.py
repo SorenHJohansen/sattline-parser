@@ -22,7 +22,7 @@ from sattline_parser import parse_and_validate, parse_source_text, to_json, vali
 from sattline_parser.cli import main as cli_main
 from sattline_parser.models.ast_model import BasePicture
 from sattline_parser.project import FileASTCache
-from sattline_parser.project.ast_cache import SourceSnapshot, source_snapshot
+from sattline_parser.project.source_proof import SourceSnapshot, source_snapshot
 
 _SOURCE = synthetic_source("Synthetic", variable_count=32, equation_count=32)
 _METRIC_SOURCE = synthetic_source("AstMetric", variable_count=32, equation_count=32)

@@ -154,6 +154,7 @@ class FileLookupCache:
         self._last_changed_key: str | None = None
         self._data: dict[str, object] = {"version": LOOKUP_CACHE_VERSION, "entries": {}}
         self._dirty = False
+        self._closed = False
         self._hits = 0
         self._misses = 0
         self._startup_pruned_entries = 0
@@ -426,6 +427,8 @@ class FileLookupCache:
 
     def get(self, kind: str, name: str, mode: str) -> dict[str, str] | None:
         with self._lock:
+            if self._closed:
+                return None
             entries = self._entries_map()
             if entries is None:
                 self._misses += 1
@@ -437,15 +440,18 @@ class FileLookupCache:
                 self._hits += 1
             return entry
 
-    def set(self, kind: str, name: str, mode: str, base_dir: Path, ext: str) -> None:
+    def set(self, kind: str, name: str, mode: str, base_dir: Path, ext: str) -> bool:
+        """Record one resolution, returning whether the cache changed."""
         with self._lock:
+            if self._closed:
+                return False
             entries = self._entries_map()
             if entries is None:
-                return
+                return False
             payload: dict[str, str] = {"base_dir": _normalize_base_dir(base_dir), "ext": ext}
             key = self._key(kind, name, mode)
             if entries.get(key) == payload:
-                return
+                return False
             entries[key] = payload
             removed = self._enforce_entry_cap(entries, key)
             for victim in removed:
@@ -453,9 +459,12 @@ class FileLookupCache:
             self._record_mutation(key, payload)
             if key in removed:
                 self._pending_changes[key] = None
+            return True
 
     def forget(self, kind: str, name: str, mode: str) -> None:
         with self._lock:
+            if self._closed:
+                return
             key = self._key(kind, name, mode)
             entries = self._entries_map()
             if entries is None:
@@ -464,8 +473,28 @@ class FileLookupCache:
                 entries.pop(key, None)
                 self._record_mutation(key, None)
 
+    def close(self) -> None:
+        """Flush pending mutations and release the directory handle.
+
+        Closing is idempotent. A closed handle behaves as a disabled cache:
+        reads return ``None`` and writes are ignored. This releases the
+        directory descriptor without changing the bytes already published.
+        """
+        if self._closed:
+            return
+        self.flush()
+        with self._lock:
+            self._disable()
+            self._data = {"version": LOOKUP_CACHE_VERSION, "entries": {}}
+            self._pending_changes.clear()
+            self._pending_mutations = 0
+            self._dirty = False
+            self._closed = True
+
     def flush(self) -> None:
         with self._lock:
+            if self._closed:
+                return
             if not self._dirty or not self._root_valid:
                 return
             directory = self._directory

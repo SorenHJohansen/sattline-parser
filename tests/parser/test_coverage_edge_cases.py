@@ -5,6 +5,7 @@ import pickle
 import runpy
 import sys
 from collections.abc import Callable
+from importlib.util import find_spec
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Protocol, runtime_checkable
@@ -74,6 +75,30 @@ from .test_parser_core_provenance import _COMPRESSED
 @runtime_checkable
 class _FuzzerTarget(Protocol):
     def test_one_input(self, data: bytes) -> None: ...
+
+
+def _silent_instrument_all() -> None:
+    return None
+
+
+def _silent_setup(argv: list[str], fn: Callable[[bytes], None]) -> None:
+    del argv, fn
+
+
+def _silent_fuzz() -> None:
+    return None
+
+
+@pytest.fixture(autouse=True)
+def _fake_atheris_when_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    if find_spec("atheris") is not None:
+        return
+    fake = SimpleNamespace(
+        instrument_all=_silent_instrument_all,
+        Setup=_silent_setup,
+        Fuzz=_silent_fuzz,
+    )
+    monkeypatch.setitem(sys.modules, "atheris", fake)
 
 
 def _load_fuzzer(name: str) -> _FuzzerTarget:

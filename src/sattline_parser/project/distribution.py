@@ -39,7 +39,7 @@ from .formats import (
     decode_companion_bytes,
     distribution_extensions_for_code,
     find_companion_beside,
-    read_bounded_companion_bytes,
+    read_bounded_companion_file,
 )
 from .identity import resolved_is_within
 from .models import (
@@ -58,6 +58,7 @@ from .models import (
     DistributionVersionFamily,
     LoadMode,
 )
+from .source_proof import SourceSnapshot
 
 #: A distribution companion is a small configuration blob, not data. A larger
 #: file is refused before it is read, so a pathological companion cannot become
@@ -768,6 +769,22 @@ def parse_distribution_text(
     )
 
 
+def parse_distribution_file_with_snapshot(
+    path: Path | str,
+    *,
+    version_family: DistributionVersionFamily | str | None = None,
+) -> tuple[DistributionData, SourceSnapshot]:
+    """Parse one distribution companion, returning its exact source proof."""
+    file_path = Path(path)
+    if not resolved_is_within(file_path, file_path.parent):
+        raise DistributionParseError("companion path escapes its directory", line=1, column=1)
+    try:
+        raw, snapshot = read_bounded_companion_file(file_path, limit=MAX_DISTRIBUTION_COMPANION_BYTES)
+    except CompanionReadError as exc:
+        raise DistributionParseError(str(exc), line=1, column=1) from exc
+    return parse_distribution_text(decode_companion_bytes(raw), version_family=version_family), snapshot
+
+
 def parse_distribution_file(
     path: Path | str,
     *,
@@ -779,14 +796,8 @@ def parse_distribution_file(
     as a parse error instead of being read into memory. The file is opened once,
     checked through its descriptor, and read with a hard byte bound.
     """
-    file_path = Path(path)
-    if not resolved_is_within(file_path, file_path.parent):
-        raise DistributionParseError("companion path escapes its directory", line=1, column=1)
-    try:
-        raw = read_bounded_companion_bytes(file_path, limit=MAX_DISTRIBUTION_COMPANION_BYTES)
-    except CompanionReadError as exc:
-        raise DistributionParseError(str(exc), line=1, column=1) from exc
-    return parse_distribution_text(decode_companion_bytes(raw), version_family=version_family)
+    distribution, _snapshot = parse_distribution_file_with_snapshot(path, version_family=version_family)
+    return distribution
 
 
 def resolve_distribution_companion_path(

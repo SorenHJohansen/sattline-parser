@@ -24,7 +24,6 @@ from sattline_parser.project import (
 )
 from sattline_parser.project import executor as executor_module
 from sattline_parser.project import parallel as parallel_module
-from sattline_parser.project.ast_cache import SourceSnapshot, source_snapshot
 from sattline_parser.project.executor import (
     ParseExecutor,
     ParseOutcome,
@@ -33,6 +32,7 @@ from sattline_parser.project.executor import (
 )
 from sattline_parser.project.models import SidecarState
 from sattline_parser.project.plan import Plan, ResolvedArtifact
+from sattline_parser.project.source_proof import SourceSnapshot, source_snapshot
 
 from .._typing_support import invalid_value
 from ._support import write_file
@@ -191,19 +191,21 @@ def test_worker_receives_only_misses_and_skips_a_duplicate_lookup(
 
     load_calls: list[Path] = []
     read_only_calls: list[Path] = []
-    real_load = FileASTCache.load
-    real_load_read_only = FileASTCache.load_read_only
+    real_load = FileASTCache.load_with_snapshot
+    real_load_read_only = FileASTCache.load_read_only_with_snapshot
 
-    def recording_load(self: FileASTCache, code_path: Path, mode: str) -> BasePicture | None:
+    def recording_load(self: FileASTCache, code_path: Path, mode: str) -> tuple[BasePicture, SourceSnapshot] | None:
         load_calls.append(code_path)
         return real_load(self, code_path, mode)
 
-    def recording_load_read_only(self: FileASTCache, code_path: Path, mode: str) -> BasePicture | None:
+    def recording_load_read_only(
+        self: FileASTCache, code_path: Path, mode: str
+    ) -> tuple[BasePicture, SourceSnapshot] | None:
         read_only_calls.append(code_path)
         return real_load_read_only(self, code_path, mode)
 
-    monkeypatch.setattr(FileASTCache, "load", recording_load)
-    monkeypatch.setattr(FileASTCache, "load_read_only", recording_load_read_only)
+    monkeypatch.setattr(FileASTCache, "load_with_snapshot", recording_load)
+    monkeypatch.setattr(FileASTCache, "load_read_only_with_snapshot", recording_load_read_only)
     pool = _InlinePool()
     monkeypatch.setattr(parallel_module, "process_pool", _inline_factory(pool))
 

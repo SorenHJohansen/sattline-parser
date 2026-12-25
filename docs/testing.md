@@ -87,8 +87,8 @@ and query paths. `benchmarks/test_bench_synthetic.py`,
 parse, parse-and-validate, walk, isolated validation, large JSON memory, AST
 object and byte metrics, cache payload and encode/decode metrics, fresh-process
 parser cache and scanner probes, CLI startup and import counts, repeated
-instances, alias chains, serial and worker all-hit and mixed loads, and large
-graphics and distribution companion cases.
+instances, alias chains, serial and worker all-hit, mixed, and cold loads, and
+large graphics and distribution companion cases.
 
 The benchmark suite commits `benchmarks/baseline.json` with machine, Python,
 parser, Lark, regex, and plugin metadata plus per-entry budgets. Timing budgets
@@ -355,6 +355,7 @@ it.
 | `scripts/gen_builtin_catalogue.py` | Generate or check `builtins/catalogue.json` |
 | `scripts/gen_rule_table.py` | Generate or check the validation rule table |
 | `scripts/export_validation_expectations.py` | Export validation expectations |
+| `scripts/profile_cache.py` | Profile parser AST cache phases, source proofs, and decoded class costs |
 | `scripts/profile_parse.py` | Profile the parse path |
 | `scripts/smoke_installed.py` | Smoke-test an installed artifact |
 

@@ -38,7 +38,7 @@
 | `scripts/check_typing_ratchet.py` | Allowlisted escape-hatch and suppression ratchet for `src`, `tests`, `benchmarks`, `fuzzing`, and `scripts` |
 | `scripts/build_changelog.py` | Validate `changelog.d/` fragments, preview `[Unreleased]`, or cut a dated release |
 | `changelog.d/` | One fragment per user-visible change, named `<slug>.<type>.md` |
-| `opencode.json` | OpenCode LSP, formatter, edit-deny, and shell-permission guardrails |
+| `opencode.json` | OpenCode LSP, formatter, edit-deny, and destructive-deletion shell gates |
 | `.github/workflows/ci.yml` | Lint, typecheck, tests, coverage, fuzzing, security, docs, packaging, compatibility |
 | `.github/workflows/publish.yml` | Tag validation and PyPI trusted publishing |
 | `.github/workflows/docs.yml` | Docs CI: links, prose, and Mermaid rendering |
@@ -60,9 +60,12 @@
 | `fuzzing/fuzz_harness.py` | Standalone fuzz harness |
 | `src/sattline_parser/cli/` | `sattline` command line (never edits a source tree): one module per subcommand in `cli/cmds/` |
 | `src/sattline_parser/project/` | Project layer: discovery, resolution, `.g`/`.y` graphics and `.p`/`.q` distribution companions, per-program validation, provenance, caches, resolved index, semantic facts, `SattLineProject` |
+| `src/sattline_parser/project/{inventory,sidecar_cache,planning,companion_resolution}.py` | Root inventory, metadata-validated sidecar declaration cache, discovery-only project planning, and shared companion path resolution |
 | `src/sattline_parser/project/storage.py` | Expanded module instances, recursive record storage, effective storage identities/modifiers, aliases, unresolved storage, target scopes and `StorageBudget` |
 | `src/sattline_parser/project/instantiation.py` | Static module-type and concrete expanded instantiation graph types and builders |
 | `src/sattline_parser/project/instance_semantics.py` | Instance-aware call specialization through module-type parameter mappings |
+| `src/sattline_parser/project/instance_scope.py` | Read-only concrete-instance scopes, resolutions, parameter bindings, and `GLOBAL` climbing over one expansion |
+| `src/sattline_parser/project/occurrence.py` | Ordered expanded-code reference, assignment, and call occurrence values |
 | `src/sattline_parser/builtins/` | Builtin function signatures, record field specs, and native string operation facts |
 | `src/sattline_parser/validation/` | Validator rules, diagnostics, immutable scopes, public scope facade, mapping storage, type graph, leaf expansion, builtin call checks |
 | `src/sattline_parser/source_document.py` | Source provenance: original/normalized text + source map, span remapping |
@@ -112,6 +115,14 @@
 
 ## AI Workspace Tooling
 
+- Use Semble for codebase discovery before broad reading or grepping: where a
+  symbol lives, who calls it, which code implements a behavior, which tests
+  cover a seam, or what similar code already exists. Call
+  `tools.semble.search({ query, repo: "<active checkout or worktree path>", content: "all" })`
+  through `execute` once with a focused query, then navigate to returned paths
+  and use `find_related` only when callers, tests, or similar code are needed.
+  Keep `read`, `grep`, `rg`, and `glob` for known files, exact literals, config
+  keys, or a Semble miss.
 - Load the `sattline-parser` skill before an unfamiliar subsystem. It holds the
   map, recipes, and verification ladder.
 - Use `/verify` for the full check ladder, `/review` for a read-only review, and
@@ -150,9 +161,9 @@ This repository is public. Describe behavior, not origin.
 - Widen to Ruff, Pyright, or pre-commit only after the local check passes.
 - Never commit directly to `main`. Always work on a feature branch and land
   changes through a pull request; `main` only ever receives merges.
-- Never commit, push, tag, merge, open a PR or delete a branch without explicit
-  permission for that specific action. Propose the command, then wait. Reading
-  files, running tests and inspecting git state need no permission.
+- Commits, pushes of feature branches, tags, merges, and PR creation or merge
+  may be performed as needed without asking first. Only commands that delete
+  data without a recovery path are approval-gated.
 
 ## Last Updated
 

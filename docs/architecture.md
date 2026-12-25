@@ -153,14 +153,24 @@ The important import-direction rules:
   `dependencies.py` holds the raw and effective dependency model,
   `unit_names.py` holds the shared bare unit-name rule, and `resolution.py`
   provides the ordered definition selector used by `scope.py`, `reachability.py`,
-  `index.py`, and the project view. `index.py` builds the resolved project index
+  `index.py`, and the project view. `load_session.py` owns the reusable ordered
+  lookup, companion index, sidecar declaration cache, and cache-handle lifecycle
+  for one run; `inventory.py` defines the read-only root inventory value types
+  built from the source index, `sidecar_cache.py` owns the metadata-validated
+  sidecar declaration cache, `companion_resolution.py` shares path-only
+  companion resolution between assembly and planning, and `planning.py` builds
+  the discovery-only `ProjectPlan` without parsing; `load_stats.py` defines the
+  public immutable load counters and phase timings and the internal accumulator
+  shared by the loading phases. `index.py` builds the resolved project index
   lazily by family from the immutable snapshot using that shared resolver and
   the `ScopeBuilder`; `introspection.py` holds the resolved fact, access-role,
   and module-tree value types, `storage.py` expands concrete module instances
-  and recursive storage under target scopes and budgets, `instantiation.py`
-  builds static and concrete instantiation graphs, and `instance_semantics.py`
-  specializes module-type call facts. The package imports parser-core modules
-  such as `source_io.parse_source_bytes` and
+  and recursive storage under target scopes and budgets, `instance_scope.py`
+  resolves concrete instance scopes and bindings over that expansion,
+  `occurrence.py` holds ordered expanded-code occurrence values,
+  `instantiation.py` builds static and concrete instantiation graphs, and
+  `instance_semantics.py` specializes module-type call facts. The package
+  imports parser-core modules such as `source_io.parse_source_bytes` and
   `validation.validate_basepicture`. It never imports `api`.
 - `api.py` re-exports `source_io`, `diff`, `errors`, `preprocessing`, and
   `validation`, and owns `parse_and_validate`, the one entry point that composes
@@ -259,9 +269,16 @@ The important import-direction rules:
 | `src/sattline_parser/project/project.py` | `SattLineProject` registry, graph, lazy index, and project-level entry points | You change the loaded project view |
 | `src/sattline_parser/project/models.py` | Project value models: `SattLineProgram`, `DependencyGraph`, `ProgramFormat`, distribution models | You change a project model |
 | `src/sattline_parser/project/discovery.py` | Ordered roots, `ProjectLookup`, `SourceIndex`, and path resolution | You change discovery |
+| `src/sattline_parser/project/inventory.py` | Read-only `RootInventory`, `InventoryFile`, `FileMetadata`, `NameCollision`, and extension classification | You change root inventory values |
+| `src/sattline_parser/project/sidecar_cache.py` | Metadata-validated sidecar declaration cache, source proof capture, and workspace sidecar enumeration | You change sidecar declaration caching, proof, or enumeration |
+| `src/sattline_parser/project/source_proof.py` | Immutable `SourceSnapshot` proof of path, metadata, and exact SHA-256 for loaded artifact bytes | You change source proof fields or hashing |
+| `src/sattline_parser/project/planning.py` | Discovery-only `plan_project` and `ProjectPlan` over the shared session | You change public planning results or diagnostics |
+| `src/sattline_parser/project/companion_resolution.py` | Shared path-only graphics and companion resolution diagnostics | You change companion path probing |
+| `src/sattline_parser/project/load_session.py` | Shared per-run lookup, companion index, sidecar cache, cache handles, lifecycle, invalidation, and session planning | You change session reuse or cache ownership |
+| `src/sattline_parser/project/load_stats.py` | Immutable `LoadStats` snapshot and internal load-work accumulator | You change load counters or phase timing fields |
 | `src/sattline_parser/project/formats.py` | Extension tables, mode selection, and companion index | You change artifact format rules |
 | `src/sattline_parser/project/errors.py` | Structured project load errors | You change load failure types |
-| `src/sattline_parser/project/ast_cache.py` | HMAC-signed per-file AST cache | You change AST cache format, keys, or pruning |
+| `src/sattline_parser/project/ast_cache.py` | HMAC-signed per-file AST cache and read-only cache status probe | You change AST cache format, keys, pruning, or status |
 | `src/sattline_parser/project/ast_codec.py` | Compact typed AST cache payload codec with a static class registry and bounded validation | You change AST cache payload encoding or decoding |
 | `src/sattline_parser/project/lookup_cache.py` | JSON lookup cache for ordered artifact resolutions | You change lookup cache behavior |
 | `src/sattline_parser/project/parallel.py` | Worker pool start-method selection and nested-load detection | You change parallel loading |
@@ -295,7 +312,9 @@ The important import-direction rules:
 | `src/sattline_parser/project/index.py` | Lazy resolved project index families, definitions, references, calls, access roles, target views, ordered merge view, module trees, instantiation graphs, parameter bindings | You answer a project introspection query |
 | `src/sattline_parser/project/introspection.py` | Resolved index fact and module-tree value types | You consume resolved definitions, references, calls, or module nodes |
 | `src/sattline_parser/project/semantic_facts.py` | Journal and event semantic call relationships over resolved records, offsets, aliases, and journal identities | You change journal or event facts |
-| `src/sattline_parser/project/storage.py` | Expanded module instances, recursive record storage, effective storage identities and modifiers, aliases, and unresolved coverage | You change storage expansion or OpSave inventory facts |
+| `src/sattline_parser/project/storage.py` | Expanded module instances, recursive record storage, effective storage identities and modifiers, aliases, unresolved coverage, and concrete runtime scope snapshots | You change storage expansion or OpSave inventory facts |
+| `src/sattline_parser/project/instance_scope.py` | Read-only concrete-instance scopes, variable, mapping, and `GLOBAL` resolution over one expansion | You change concrete instance scope resolution |
+| `src/sattline_parser/project/occurrence.py` | Ordered expanded-code reference, assignment, and call occurrence values | You change expanded occurrence views |
 | `src/sattline_parser/project/instance_semantics.py` | Instance-aware specialization of calls through module-type parameter mappings | You change instance call facts or module-type specialization |
 | `src/sattline_parser/cli/` | The `sattline` command | You change the interface |
 | `src/sattline_parser/cli/_metadata.py` | Static command names, help lines, schema ids, and subparser protocol before command modules load | You change command registration metadata |

@@ -28,7 +28,7 @@ from .formats import (
     companion_extensions_for_code,
     decode_companion_bytes,
     find_companion_beside,
-    read_bounded_companion_bytes,
+    read_bounded_companion_file,
 )
 from .graphics_bindings import (
     _coerce_graphics_literal,
@@ -77,6 +77,7 @@ from .models import (
     GraphicsStringSelectorRecord,
     LoadMode,
 )
+from .source_proof import SourceSnapshot
 
 _RECORD_FAMILY_CODE = "5"
 _PICTURE_DISPLAY_SUBTYPE = "2"
@@ -1528,6 +1529,22 @@ def parse_graphics_text(text: str, *, mode: GraphicsParseMode = GraphicsParseMod
     )
 
 
+def parse_graphics_file_with_snapshot(
+    file_path: Path | str,
+    *,
+    mode: GraphicsParseMode = GraphicsParseMode.STRICT,
+) -> tuple[GraphicsModel, SourceSnapshot]:
+    """Read and parse one graphics companion, returning its exact source proof."""
+    path = Path(file_path)
+    if not resolved_is_within(path, path.parent):
+        raise GraphicsParseError("companion path escapes its directory")
+    try:
+        raw, snapshot = read_bounded_companion_file(path, limit=MAX_GRAPHICS_COMPANION_BYTES)
+    except CompanionReadError as exc:
+        raise GraphicsParseError(str(exc)) from exc
+    return parse_graphics_text(decode_companion_bytes(raw), mode=mode), snapshot
+
+
 def parse_graphics_file(
     file_path: Path | str,
     *,
@@ -1542,14 +1559,8 @@ def parse_graphics_file(
     companion larger than :data:`MAX_GRAPHICS_COMPANION_BYTES` raises
     :class:`GraphicsParseError`, which the loader also maps onto a load error.
     """
-    path = Path(file_path)
-    if not resolved_is_within(path, path.parent):
-        raise GraphicsParseError("companion path escapes its directory")
-    try:
-        raw = read_bounded_companion_bytes(path, limit=MAX_GRAPHICS_COMPANION_BYTES)
-    except CompanionReadError as exc:
-        raise GraphicsParseError(str(exc)) from exc
-    return parse_graphics_text(decode_companion_bytes(raw), mode=mode)
+    model, _snapshot = parse_graphics_file_with_snapshot(file_path, mode=mode)
+    return model
 
 
 __all__ = [

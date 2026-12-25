@@ -16,7 +16,9 @@ from enum import Enum
 from pathlib import Path
 
 from .identity import UnitIdentity, resolved_is_within
+from .load_stats import LoadStatsTracker
 from .models import FallbackPolicy, LoadDiagnosticKind, LoadMode
+from .source_proof import SourceSnapshot, snapshot_from_bytes
 
 
 class ArtifactKind(Enum):
@@ -156,11 +158,11 @@ def find_companion_beside(
     ordered by preference.
 
     The exact stem and extension are checked first, which is one ``stat`` and
-    needs no directory scan. A case-variant file is found through *index*, a
-    per-load :class:`CompanionIndex`; without one, a local index scans this
-    directory once for the call. A directory that holds two case variants of one
-    companion is ambiguous: the alphabetically first file wins and the index
-    reports the collision when it has somewhere to report it.
+    needs no directory scan. A case-variant file is found through *index*, the
+    :class:`CompanionIndex` shared by a load or session; without one, a local
+    index scans this directory once for the call. A directory that holds two
+    case variants of one companion is ambiguous: the alphabetically first file
+    wins and the index reports the collision when it has somewhere to report it.
     """
     scanner = index if index is not None else CompanionIndex()
     return scanner.find(code_path, extensions)
@@ -176,8 +178,8 @@ class CompanionReadError(ValueError):
     """A companion file is not a bounded regular file that can be read safely."""
 
 
-def read_bounded_companion_bytes(path: Path, *, limit: int) -> bytes:
-    """Read at most ``limit`` bytes from one already-opened descriptor.
+def read_bounded_companion_file(path: Path, *, limit: int) -> tuple[bytes, SourceSnapshot]:
+    """Read at most ``limit`` bytes and their exact source proof.
 
     The descriptor is opened once, checked with ``fstat`` for regularity and
     size, and read only up to ``limit + 1`` bytes so a file growing during the
@@ -204,7 +206,13 @@ def read_bounded_companion_bytes(path: Path, *, limit: int) -> bytes:
         raw = b"".join(chunks)
         if len(raw) > limit:
             raise CompanionReadError(f"companion is over the {limit} byte limit")
-        return raw
+        snapshot = snapshot_from_bytes(
+            path,
+            raw,
+            mtime_ns=status.st_mtime_ns,
+            ctime_ns=status.st_ctime_ns,
+        )
+        return raw, snapshot
     finally:
         os.close(descriptor)
 
@@ -215,8 +223,13 @@ def decode_companion_bytes(raw: bytes) -> str:
     return (raw[len(bom) :] if raw.startswith(bom) else raw).decode("cp1252")
 
 
-def _companion_is_file(path: Path, base: Path) -> bool:
+#: Tracker used by standalone companion resolution outside a measured load.
+_DISCARD_STATS = LoadStatsTracker()
+
+
+def _companion_is_file(path: Path, base: Path, *, stats: LoadStatsTracker = _DISCARD_STATS) -> bool:
     """Whether *path* is a regular file that resolves inside *base*."""
+    stats.files_stat_ed += 1
     try:
         status = path.stat()
     except OSError:
@@ -252,25 +265,48 @@ class CompanionCollision:
 
 
 class CompanionIndex:
-    """Lazy per-directory companion lookup for one load.
+    """Lazy per-directory companion lookup shared by loads in one session.
 
     One directory is listed once, in sorted file-name order, and indexed by
     language identity and extension. Graphics, distribution, and the sidecar
     family probe share the index, so a tree of units in one directory costs one
-    scan rather than one scan per unit per role. The index belongs to a load, so
-    a second load sees a changed directory instead of a stale one.
+    scan rather than one scan per unit per role. A session or loader carries one
+    index across its loads until :meth:`invalidate` clears the cached listings
+    after a workspace edit; a new session starts with an empty index.
     """
 
-    def __init__(self, diagnose: CompanionDiagnose | None = None) -> None:
+    def __init__(
+        self,
+        diagnose: CompanionDiagnose | None = None,
+        *,
+        stats: LoadStatsTracker | None = None,
+    ) -> None:
         self._diagnose = diagnose
         self._entries: dict[Path, dict[tuple[str, str], tuple[Path, ...]]] = {}
         self._reported: set[tuple[Path, str, str]] = set()
+        self._stats = LoadStatsTracker() if stats is None else stats
+
+    def begin_load(self, diagnose: CompanionDiagnose | None, stats: LoadStatsTracker) -> None:
+        """Bind the active load's diagnostic sink and counters.
+
+        The directory index stays shared across loads in a session. Collision
+        reports are per load, so the reported set starts empty for each load.
+        """
+        self._diagnose = diagnose
+        self._stats = stats
+        self._reported.clear()
+
+    def invalidate(self) -> None:
+        """Forget cached directory listings and reported collisions."""
+        self._entries.clear()
+        self._reported.clear()
 
     def _scan(self, base: Path) -> dict[tuple[str, str], tuple[Path, ...]]:
         cached = self._entries.get(base)
         if cached is not None:
             return cached
         entries: dict[tuple[str, str], tuple[Path, ...]] = {}
+        self._stats.root_listings += 1
         try:
             candidates = sorted(base.iterdir(), key=lambda entry: entry.name)
         except OSError:
@@ -279,7 +315,7 @@ class CompanionIndex:
             extension = entry.suffix.lower()
             if extension not in _COMPANION_EXTENSIONS:
                 continue
-            if not _companion_is_file(entry, base):
+            if not _companion_is_file(entry, base, stats=self._stats):
                 continue
             key = (UnitIdentity.of(entry.stem).key, extension)
             entries[key] = (*entries.get(key, ()), entry)
@@ -300,7 +336,7 @@ class CompanionIndex:
         folded = UnitIdentity.of(code_path.stem).key
         for extension in wanted:
             exact = code_path.with_suffix(extension)
-            if _companion_is_file(exact, base):
+            if _companion_is_file(exact, base, stats=self._stats):
                 entries = self._scan(base)
                 paths = entries.get((folded, extension))
                 if paths:

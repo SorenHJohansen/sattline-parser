@@ -31,8 +31,8 @@ from sattline_parser.project.ast_cache import (
     _HMAC_KEY_NAME,
     _is_regular_file,
     _read_entry_header,
-    source_snapshot,
 )
+from sattline_parser.project.source_proof import source_snapshot
 
 from .._typing_support import assert_isinstance
 

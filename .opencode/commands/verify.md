@@ -2,6 +2,8 @@
 description: Run the sattline-parser verification ladder
 ---
 
+This is an integration gate, not a per-package worktree check. Redirect verbose command output under `/tmp/opencode/logs/` and report only the summary or result lines. Show full output only for failures that need diagnosis.
+
 Verify the current change in `sattline-parser`. Treat `$ARGUMENTS` as an
 optional scope hint (a file, a test path, or a subsystem).
 

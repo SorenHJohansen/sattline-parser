@@ -304,7 +304,12 @@ for target, result in results.items():
 ```
 
 The result is keyed by the target spelling the caller supplied, and each value
-is a `TargetLoadResult`. Exactly one of `project` and `error` is set. A target
+is a `TargetLoadResult`. `SattLineProject.combine(projects)` builds one snapshot
+over several already loaded projects, sharing their frozen ASTs without copying
+them. Units with the same folded language identity keep the earliest project in
+the sequence; language-distinct units that share a `str.casefold` key remain
+separate and are keyed by their language identities, matching a single loaded
+project. Exactly one of `project` and `error` is set. A target
 whose own closure fails, whether during discovery, parsing, assembly, or
 module-type cycle checking, reports that error without stopping the other
 targets.
@@ -316,6 +321,9 @@ project over its own closure only. Scoped validation, module-type cycle
 checking, and unit-specific load diagnostics are applied against that target
 alone, so one consumer's findings never appear in another consumer's project.
 A skipped-file finding belongs to no loaded unit, so every target reports it.
+
+`load_many` accepts the same `load_graphics` and `load_distribution` options as
+`load`, applying them to every target in the shared pass.
 
 A plan that never finished because its target failed is rolled back before the
 next target is planned, so a later target can plan the same artifact cleanly. A
@@ -351,6 +359,134 @@ record shapes, including records declared in a partial unit itself, still report
 definite missing fields. The same distinction reaches the standalone
 `validate_basepicture` and `validate_moduletype_definitions` entry points
 through their `partial_unit_keys` parameter.
+
+### Shared load session and injectable handles
+
+`SattLineProject.load`, `SattLineProject.load_many`,
+`SattLineProject.load_shallow`, and `ProjectLoader` accept `session=` for a
+`ProjectLoadSession`. A session holds one ordered `ProjectLookup` with its
+`SourceIndex`, one `CompanionIndex`, and optional lookup and AST cache handles,
+so several target loads in one run share directory listings, ordered
+resolutions, companion scans, and open cache handles. The entry points also
+accept direct `lookup=`, `companions=`, `lookup_cache=`, and `ast_cache=`
+arguments. `cache_dir` cannot be combined with injected cache handles, and a
+supplied lookup must match the session roots, mode, and strictness. A `session=`
+cannot be combined with direct handles or `cache_dir`.
+
+A session's `close()` is idempotent: it flushes the lookup cache and closes cache
+handles the session created from `cache_dir=`. Injected cache handles are
+borrowed and stay open for their owner, although `close()` and the end of a
+loader still flush lookup cache mutations. Flush or close failures in
+session cleanup are suppressed because caches are optimizations, and every
+cleanup step is attempted even when one fails; the end of a loader likewise
+never turns a cache flush failure into a load failure. `flush()` writes pending
+lookup cache mutations. A closed session rejects further loads, flushes,
+invalidations, and context-manager entry with `RuntimeError`. Cache handle
+construction failures and privacy refusals disable that handle fail closed, as
+`CacheInfo` reports. `session.invalidate()` clears the cached root index and
+companion directory index so a workspace edit between loads on the same session
+is visible; a new session reopens the persisted cache entries.
+`session.lookup` is available for dependency path queries between loads.
+
+The thread-safety contract is explicit: one session and one `ProjectLoader` are
+single-threaded. Callers must serialize use of one session, and mutable session
+lookup, companion index, and per-load stat bindings take no locks. A read-only
+`FileASTCache` handle (`read_only=True`) may be shared with background threads
+or workers for reads: it never writes, prunes, or touches entries, and the
+handle lock serializes its reads, cached-key state, hit and miss counters, and
+bound stat tracker updates. A read-write `FileASTCache` handle, a
+`FileLookupCache` handle, and all session loads stay on the owning call path.
+Cross-process cache correctness comes from atomic writes, signed entries, and
+source validation, not from process-local locks.
+
+### Root inventory, discovery plan, and sidecar cache
+
+`SourceIndex.inventory()`, `ProjectLookup.inventory()`, and
+`ProjectLoadSession.inventory()` return a read-only `RootInventory`. It lists
+every regular file directly under each effective root in lookup order and by
+name inside each root, with the `FileMetadata` stat size and metadata recorded
+while the root listing was built. Each `InventoryFile` carries its extension,
+its `ArtifactKind` and draft or official family when the extension is a
+SattLine artifact extension, its `UnitIdentity`, and whether its stem is a
+valid unit name. Folded-name collisions are exposed as `NameCollision` values
+in the same deterministic order. Building an inventory never opens a file and
+never performs a second directory scan. A missing or non-directory root is
+rejected with the same `ProjectLoadError` a load raises, and `SourceIndex`
+normalizes its roots through `ordered_lookup_bases`, so shadowed roots are not
+inventoried. An inventory is a snapshot of the root listing: files discovered
+later through lookup before `ProjectLoadSession.invalidate()` do not change it,
+and they and their collisions appear on the next scan after invalidation.
+
+`ProjectLoadSession.plan_project(targets)` and the module-level `plan_project`
+function return a discovery-only `ProjectPlan` without parsing any body or
+companion content. `ProjectPlan` carries `artifacts` in post-order,
+`targets` from every requested spelling to its artifact key, `diagnostics`,
+`load_stats`, `closure`, `dependency_edges`, and `artifact(key)`.
+Each `PlannedArtifact` carries the resolved code path, base, library, family,
+`ProgramFormat`, dependency sidecar path and `SidecarState`, parsed dependency
+declarations, resolved graphics and distribution companion paths, and the
+resolved direct dependency plan keys in lookup order. Companion diagnostics and
+sidecar diagnostics match `SattLineProject.load`; planning reads sidecars but
+never bodies or companion contents. Discovery failures raise the same
+`ProjectLoadError` subclasses as `SattLineProject.load`, and default target
+discovery raises the same `TargetDiscoveryError`; an unparseable body or
+companion does not fail planning by itself. `plan_project` accepts a matching
+`session=` or optional `lookup=`, `companions=`, `lookup_cache=`, and `debug=`
+arguments, and closes only a temporary session it created.
+
+A session owns one metadata-validated `SidecarDeclarationCache` exposed as
+`session.sidecar_cache`. Its `read(path)` returns parsed `DependencyDeclarations`
+through the session and validates the file's current stat metadata on every
+read; a changed size, timestamp, mode, or identity, a vanished file, or an
+invalidation is a miss that reads the sidecar again, while a hit reads no bytes.
+`workspace_sidecars()` enumerates every configured-workspace sidecar file
+(`.l` and `.z`) as `InventoryFile` values from the source index's cached root
+listing, so reverse-consumer discovery can find sidecars without another
+`iterdir` pass. The cache reports cumulative `hits` and `misses`, and
+`ProjectLoadSession.invalidate()` clears it together with the root and companion
+directory listings. Byte limits, reverse-consumer selection, warning wording,
+skip targets, and ICF inputs remain consumer policy.
+
+## Load source proof
+
+Every successful load records the source proof for every artifact whose
+contents it read: code bodies, dependency sidecars, graphics companions, and
+distribution companions. `SourceSnapshot` carries `path`, `size`, `mtime_ns`,
+`ctime_ns`, and the lowercase hexadecimal `sha256` digest of the exact bytes
+read. `source_snapshot(path, raw_bytes=None)` returns that proof for a path, or
+`None` when the path is missing or unreadable; passing already-read `raw_bytes`
+makes the digest describe exactly those bytes and only stats the file for
+metadata.
+
+The digest is always computed from the bytes, on every platform, so a same-size
+edit with a restored modification instant still changes the proof. On POSIX the
+status-change instant also changes; on Windows `ctime_ns` is the creation
+instant, so consumers keep full digest comparison there instead of treating a
+matching stat as proof of unchanged content. AST cache hits return the proof
+their signed source validation read, and metadata-validated sidecar cache hits
+return the proof captured when the sidecar was read. Companions are read during
+assembly on every load, so their proof covers those reads; a companion whose
+contents were skipped with `load_graphics=False` or `load_distribution=False`
+was not read and has no proof entry.
+
+A source that cannot be stat-ed after its bytes were read has no fabricated
+snapshot entry; a normal successful read has one. `SattLineProject.source_snapshots`
+is a read-only mapping of artifact path to `SourceSnapshot` for a load. `ProjectLoader.source_snapshots`,
+`LoadedTarget.source_snapshots`, `LoadedShallowTarget.source_snapshots`,
+`ShallowLoadResult.source_snapshots`, and `TargetLoadResult.source_snapshots`
+expose the same proof scoped to the loader or target that produced it.
+`ProjectSession` seeds its freshness snapshots from the loaded project's proof
+and exposes `ProjectSession.source_snapshots`; `SattLineProject.combine` merges
+the proof maps of its source projects, and a project built with `from_programs`
+has no load proof.
+
+The parser keeps no process-local source digest memo. A load already hashes
+each artifact's exact bytes once for its proof and for cache validation, while a
+status-keyed memo would still rely on platform stat metadata and would return a
+digest not proven by the current load's bytes. The measured decision was that
+the memo would not justify that weaker proof, so a consumer keeps its own
+bounded manifest digest memo for non-source inputs and uses parser source proof
+for source artifacts.
 
 ## Dependencies and direct visibility
 
@@ -426,8 +562,9 @@ resolves it and lets the platform decide, so `/lib` and `/Lib` are two roots on
 a case-sensitive filesystem and one directory on Windows.
 
 `UnitIdentity.of(name)` and `ArtifactIdentity.of(path)` are exported for a
-consumer that needs the same comparisons. Equality and hashing use the key, so
-two spellings of one identity are equal.
+consumer that needs the same comparisons, and the top-level package exports the
+cached `fold_identifier` key directly. Equality and hashing use the key, so two
+spellings of one identity are equal.
 
 The loaded models expose those identities directly: `SattLineProgram.identity`
 is the unit's `UnitIdentity`, `SattLineProgram.artifact_identity` is the
@@ -655,6 +792,8 @@ classDiagram
         load(roots, mode, targets)
         load_many(roots, mode, targets)
         load_shallow(roots, mode, target)
+        load_stats
+        source_snapshots
         get(name)
         programs()
         diagnostics()
@@ -692,6 +831,7 @@ classDiagram
         project: SattLineProject | None
         error: ProjectLoadError | None
         ok: bool
+        source_snapshots: Mapping[Path, SourceSnapshot]
     }
     class CacheInfo {
         enabled: bool
@@ -700,6 +840,43 @@ classDiagram
         ast_misses: int
         lookup_hits: int
         lookup_misses: int
+    }
+    class LoadStats {
+        root_listings: int
+        files_stat_ed: int
+        sidecar_reads: int
+        bytes_read: int
+        bytes_hashed: int
+        ast_hits: int
+        ast_misses: int
+        ast_saves: int
+        lookup_hits: int
+        lookup_misses: int
+        lookup_queries: int
+        lookup_remembered: int
+        discovery_seconds: float
+        parse_seconds: float
+        ast_read_seconds: float
+        ast_signature_seconds: float
+        decode_seconds: float
+        ast_save_seconds: float
+        freeze_seconds: float
+        copy_freeze_seconds: float
+        assembly_seconds: float
+        validation_seconds: float
+    }
+    class ProjectLoadSession {
+        roots
+        mode
+        strict
+        lookup
+        companions
+        lookup_cache
+        ast_cache
+        closed
+        flush()
+        close()
+        invalidate()
     }
     class DistributionData {
         version: str
@@ -884,6 +1061,8 @@ classDiagram
     SattLineProject --> DependencyGraph
     SattLineProject --> ProjectIndex
     SattLineProject --> CacheInfo
+    SattLineProject --> LoadStats
+    SattLineProject --> ProjectLoadSession
     ProjectIndex --> ResolvedDefinition
     ProjectIndex --> ResolvedReference
     ProjectIndex --> ResolvedCall
@@ -963,10 +1142,22 @@ lifetime of the project. Unit-scoped accessors
 `accesses_for(unit)`, `module_tree(unit)`, `type_graph(unit)`,
 `scope_graph(unit)`, and the scoped storage, semantic, instantiation, and
 parameter-binding queries build only the unit contexts they need, including the
-dependency closure those facts resolve through. `ensure_family(family, unit=...)`
-uses the same unit scoping. The all-unit aggregates and `module_trees()` merge
-the same cached unit results when read, and a unit-scoped result equals the
-filtered all-unit projection. `ProjectIndex.programs_by_unit()` returns a
+dependency closure those facts resolve through. Query methods accept an optional
+`unit` to build only that unit's family data and an optional positive `limit` to
+return a sorted prefix after filtering. `ensure_family(family, unit=...)`
+uses the same cache entries that the unit-scoped queries use.
+`definitions_by_suffix` answers from a folded reverse suffix index with a cached
+result key for repeated folded queries. `definitions_at`, `references_at`, and
+`accesses_at` use sorted per-source location indexes with line bisection while
+preserving canonical order and multiplicity for spans sharing a line or source.
+Reference, call, and access queries collect from only the selected units, apply
+filters and limits while collecting, and keep unresolved entries, deduplication,
+ordering, and call signature data. Unit-scoped query methods do not force
+project-wide definitions, references, calls, or accesses finalization; calls
+without `unit` on `definition` and `defined_names` build the project-wide
+definitions and references families. The all-unit aggregates and `module_trees()`
+merge the same cached unit results when read, and a unit-scoped result equals
+the filtered all-unit projection. `ProjectIndex.programs_by_unit()` returns a
 read-only mapping from unit key to loaded program without building definitions,
 references, or any resolved family; fact and query commands use it as a
 lightweight unit catalog. Storage expansion resolves dependency type graphs
@@ -1043,20 +1234,39 @@ missing builtin.
 
 | Query | Result |
 | --- | --- |
-| `definitions_of(name, *, kind=None)` | declarations with that folded name |
-| `definitions_by_suffix(suffix, *, kind=None)` | declarations whose folded name or display path ends with the suffix |
-| `definitions_at(file_key, line, column=None)` | declarations whose span covers the position |
-| `references_to(key)` | references selected to the declaration key |
-| `references_at(file_key, line, column=None)` | references whose span covers the position |
-| `calls_by_name(name)` | calls whose written name matches the folded name |
-| `calls_by_file(file_key)` | calls in the source file |
-| `usages_of(name, *, kind=None)` | references whose written text matches the name |
-| `defined_names(*, kind=None)` | defined spellings, first spelling per folded key |
+| `definition(key, *, unit=None)` | declaration with the stable key, optionally only in one unit |
+| `definitions_of(name, *, kind=None, unit=None, limit=None)` | declarations with that folded name |
+| `definitions_by_suffix(suffix, *, kind=None, unit=None, limit=None)` | declarations whose folded name or display path ends with the suffix |
+| `definitions_at(file_key, line, column=None, *, unit=None, limit=None)` | declarations whose span covers the position |
+| `references_to(key, *, unit=None, limit=None)` | references selected to the declaration key |
+| `references_at(file_key, line, column=None, *, unit=None, limit=None)` | references whose span covers the position |
+| `calls_by_name(name, *, unit=None, limit=None)` | calls whose written name matches the folded name |
+| `calls_by_file(file_key, *, unit=None, limit=None)` | calls in the source file |
+| `usages_of(name, *, kind=None, unit=None, limit=None)` | references whose written text matches the name |
+| `defined_names(*, kind=None, unit=None, limit=None)` | defined spellings, first spelling per folded key |
+| `accesses_to(key, *, unit=None, limit=None)` | accesses whose selected target is the declaration key |
+| `accesses_by_role(role, *, unit=None, limit=None)` | accesses with the given role |
+| `accesses_by_file(file_key, *, unit=None, limit=None)` | accesses in the source file |
+| `accesses_at(file_key, line, column=None, *, unit=None, limit=None)` | accesses whose span covers the position |
+| `writes_for(key, *, unit=None, limit=None)` | accesses to the key that write or read-modify-write it |
+| `reads_for(key, *, unit=None, limit=None)` | accesses to the key that read or read-modify-write it |
 
 Results sort by unit key and source offset, then the stable declaration key, and
 are deduplicated. Position queries accept the library-qualified file key, a bare
 file name, a stem, or a unit name. `references_to` reads only the target key, so
-a consumer can answer usages without rescanning source text.
+a consumer can answer usages without rescanning source text. Every query with
+`unit` builds only that unit's context and the dependency contexts its
+resolution needs. A positive `limit` applies after filters and sorting, and a
+non-positive or non-integer limit raises `ValueError`. Unit-scoped query methods,
+including `definition(key, unit=...)` and `defined_names(unit=...)`, do not
+finalize project-wide families; `definition(key)` and `defined_names()` without
+`unit` build the project-wide definitions and references families. Reference
+queries retain unresolved entries, call queries retain unknown signatures and
+never drop unresolved calls, and repeated queries reuse cached unit families.
+`references_to` and `accesses_to` select the target owner unit and the units
+whose dependency lookup closure reaches that owner, including transitive owners
+reached by nested field chains; builtin targets may be referenced from any
+loaded unit.
 
 ### Target view and ordered merge
 
@@ -1109,9 +1319,13 @@ arguments of builtin `out` or `inout` parameters are output arguments, mapping
 targets and sources keep their binding role, a state-suffixed read is a state
 read, and authoritative graphics references are graphics references. Output
 arguments use write mode for `out` and read-write mode for `inout`. Queries are
-`accesses_for(unit)`, `accesses_to(key)`, `accesses_by_role(role)`,
-`accesses_by_file(file_key)`, `accesses_at(file_key, line, column=None)`,
-`writes_for(key)`, and `reads_for(key)`; results sort deterministically and
+`accesses_for(unit)`, `accesses_to(key, *, unit=None, limit=None)`,
+`accesses_by_role(role, *, unit=None, limit=None)`,
+`accesses_by_file(file_key, *, unit=None, limit=None)`,
+`accesses_at(file_key, line, column=None, *, unit=None, limit=None)`,
+`writes_for(key, *, unit=None, limit=None)`, and
+`reads_for(key, *, unit=None, limit=None)`; results sort deterministically,
+filters and positive limits apply before returning the sorted prefix, and
 unknown units raise `KeyError` like the other scoped queries.
 
 ### Module instantiation graphs and parameter bindings
@@ -1308,6 +1522,52 @@ keep manual sibling-path disambiguation and budget accounting; conformance tests
 compare public scope resolution against parameter bindings and expanded storage
 sequences.
 
+### Concrete instance scopes and occurrences
+
+`ConcreteInstanceScopes` projects one immutable `StorageExpansion` into
+read-only concrete runtime scopes. Reach it through
+`instance_scopes(project_or_index, *, unit=None, budget=None, scope=None)`, a
+`SattLineProject` or `ProjectIndex` `instance_scopes(...)` method, or
+`ConcreteInstanceScopes.from_expansion(expansion)` for a parser-built
+expansion. The projection adds no second resolver: each concrete scope wraps
+the expanded runtime lexical scope, its record graph, and its caller chain
+created by storage expansion.
+
+| Query | Result |
+| --- | --- |
+| `scopes`, `scope_at(instance_path)` | Concrete scopes in expansion order, or an explicit `InstanceScopeResolution` with a resolved scope or the unresolved instance status |
+| `resolve_variable(instance_path, reference)`, `resolve_global(instance_path, source)` | `InstanceVariableResolution` with the selected declaration key and owner, effective storage identity, folded and source-spelled field path, datatype, mapping and `GLOBAL` provenance, alias chain and depth, literal value, owning unit, display path, and qualified reference path |
+| `resolve_mapping(instance_path, formal, occurrence_index=None)` | `InstanceBindingResolution` with the formal declaration, effective source storage and display path, written mapping source text, literal value, target and source field paths, owning unit, and matching `ResolvedParameterBinding` |
+| `occurrences(instance_path=None, *, unit=None)` | Ordered `InstanceOccurrences` over expanded code blocks, with separate reference, assignment, and call projections |
+
+`ConcreteInstanceScope` exposes the concrete lexical scope, declarations,
+parameters, mappings, record graph, and parameter bindings, plus the same
+resolution methods for its own instance. Instance paths accept a string with
+slash or dot separators or a segment sequence and match under the language
+fold. `instance_path` filters select a path prefix.
+
+Resolution results preserve shared `ResolutionOutcome` kinds and reasons,
+unresolved facts from the expansion, mapping display paths, literal source
+text, `GLOBAL` climbs through concrete caller scopes, and frame and module
+boundary behavior. Occurrence calls and assignments are the exact expansion
+nodes admitted by `StorageBudget` call and assignment limits, ordered by code
+block expansion order and AST walk order; references walk the expanded code
+blocks in that same order. Recursive module-type cycles and budget limits stay
+explicit unresolved facts and produce no invented scopes or occurrences.
+
+Frame scopes resolve their own declarations through the expansion's frame
+storage and mapping rules, including frame-local storage identities and mapped
+frame parameters; `GLOBAL` resolution continues to climb concrete caller scopes
+and skip frames as the language rule requires. Parameter bindings are populated
+for scoped support ancestors as well as subject instances.
+
+Default and scoped expansions and their wrappers are cached on the owning
+`ProjectIndex` for that index lifetime and are never shared across projects.
+An explicit `StorageBudget` always builds a fresh expansion and wrapper. A
+wrapper built directly from an expansion lives for the wrapper and cache
+results are per wrapper; a manually assembled expansion without parser-captured
+runtime scope data raises `ValueError` instead of falling back to partial data.
+
 ### Journal identity, event storage, and assignment control flow
 
 Journal layout comparisons keep calls associated with a resolved journal
@@ -1491,9 +1751,11 @@ projection, so equality, evidence digests, ordering, and self-exclusion are
 unchanged.
 
 `ProjectSession.freshness()` compares the current source snapshots with those
-held when the session was built. It uses the same content digest as the AST
-cache, so an edit that preserves size and modification time still makes the
-session stale. A project loaded from files retains its source discovery scope:
+held when the session was built. The initial snapshots come from the loaded
+project's source proof when present, and the check uses the same content digest
+as the AST cache, so an edit that preserves size and modification time still
+makes the session stale. `ProjectSession.source_snapshots` exposes the held load
+proof. A project loaded from files retains its source discovery scope:
 the ordered roots, load mode, strictness, and the requested target set or the
 default target set discovered under those roots. `freshness()` also discovers
 the direct-root unit names under that same scope and reports newly selected
@@ -1518,15 +1780,30 @@ presentation into the project layer.
 
 ## Caches
 
-Both project caches are opt-in through `cache_dir=`. When it is `None`, the
-project layer reads and writes neither project cache and shares no project cache
-state; the separate compiled Lark grammar cache is described below. A supplied
-`cache_dir` must be a directory this user owns privately: the level itself and
-every directory above it, so no other user can rename the tree and replace it.
-A root-owned sticky directory such as the system temporary directory is an
-acceptable ancestor, because another user cannot rename an entry they do not
-own there. Never point `cache_dir` at a shared location; a location that cannot
-be proven private disables both caches instead of being tightened or followed.
+Both project caches are opt-in: supply `cache_dir=` to create and own both
+handles, or inject `lookup_cache=` and `ast_cache=` handles directly or through
+a `ProjectLoadSession`. With no `cache_dir` and no injected handles, the project
+layer reads and writes neither project cache and shares no project cache state;
+the separate compiled Lark grammar cache is described below. Injected handles
+act without a `cache_dir`; `cache_dir` cannot be combined with injected cache
+handles. A supplied `cache_dir` must be a directory this user owns privately:
+the level itself and every directory above it, so no other user can rename the
+tree and replace it. A root-owned sticky directory such as the system temporary
+directory is an acceptable ancestor, because another user cannot rename an
+entry they do not own there. Never point `cache_dir` at a shared location; a
+location that cannot be proven private disables both caches instead of being
+tightened or followed.
+
+`FileLookupCache.close()` flushes pending mutations and releases the directory
+descriptor; a closed or disabled handle behaves as a cache miss and ignores
+writes. `FileASTCache.close()` releases its descriptors and disables the
+handle. Cache read, decode, validation, and write failures stay misses or
+no-ops and never fail a load. `FileASTCache.profile_entries(repeats=1,
+validate=False)` returns a read-only `ASTCacheProfile` with valid and skipped
+entry counts, signed entry and payload byte totals, and a `DecodeProfile` of
+per-class counts and exclusive decode time. It uses the validated directory
+handle and entry signatures, never touches or mutates entries, and supports
+cache-cost profiling without exposing the private envelope layout.
 
 The compiled Lark grammar cache is separate: it lives under the temporary
 directory and may still be written on the first parse, as
@@ -1534,9 +1811,11 @@ directory and may still be written on the first parse, as
 root unless `--no-cache` is given, so a repeated load of the same tree skips
 parsing.
 
-The companion directory index is not one of those caches. It lives only for one
-load, so a second load lists its directories again and sees a file that changed
-in between; nothing about a companion scan outlives the load that made it.
+The companion directory index is not one of those caches. It lives on the load
+session or loader that owns it: loads sharing a session reuse its cached
+directory listings, and a fresh session lists directories again. Call
+`session.invalidate()` after a workspace edit that must be seen by a later load
+on the same session; nothing about a companion scan outlives the session.
 
 ### Cache diagnostics
 
@@ -1552,20 +1831,102 @@ built the project:
 | `lookup_hits` | Ordered resolutions served from the lookup cache |
 | `lookup_misses` | Ordered resolutions that found no usable lookup entry |
 
-`NOT_CONFIGURED` means the caller passed no `cache_dir`. `PRIVACY` means the
-supplied directory could not be proven private to this user. `UNAVAILABLE`
-means the directory could not be created or opened, or a cache handle was
-disabled after construction. A project built by `from_programs` reports
+`NOT_CONFIGURED` means the caller supplied neither a `cache_dir` nor any
+injected cache handles. `PRIVACY` means the supplied directory could not be
+proven private to this user. `UNAVAILABLE` means the directory could not be
+created or opened, a cache handle was disabled after construction, or injected
+handles do not provide both enabled caches (for example only one handle was
+supplied or one is disabled). A project built by `from_programs` reports
 `NOT_CONFIGURED` and zero counters.
 
-The counters describe this load. A cold load reports AST misses; a warm load of
-an unchanged tree reports AST hits and no misses. They let a consumer report
+The counters describe this load, using deltas from a shared handle's starting
+values when a load session is reused. A cold load reports AST misses; a warm
+load of an unchanged tree reports AST hits and no misses. They let a consumer report
 real loading performance and verify cache integration without inspecting the
 private cache directory. A parallel load performs the AST cache prelookup in the
 parent before any pool starts. Each plan is counted once: parent hits are served
 in order, miss plans go to workers with `lookup_cache=False` so workers skip the
 duplicate lookup, and the snapshot covers the whole load rather than only the
 parent process.
+
+### Read-only cache status
+
+`parser_cache_status(cache_dir)` returns a `ParserCacheStatus` snapshot of the
+parser-owned per-file AST cache without opening a writable handle. A consumer
+that needs cache diagnostics does not construct a `ProjectLoadSession` or read
+the private cache layout: the probe reuses the same private-directory proof,
+identity digest computation, and `FILE_AST_CACHE_VERSION` as `FileASTCache`.
+Pass `None` to report an unconfigured cache.
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | The cache root and its `file_ast` directory exist and are proven private to this user |
+| `disabled_reason` | `CacheDisabledReason.NOT_CONFIGURED`, `PRIVACY`, or `UNAVAILABLE`, or `None` when enabled |
+| `identity_digest` | The exact digest the current parser prefixes its entry names with, or `None` when the package fingerprint cannot be computed |
+| `entry_count` | Regular `*.pickle` entries whose names carry the current identity digest; zero when disabled |
+| `cache_root` | The resolved cache directory supplied by the caller, or `None` when unconfigured |
+| `cache_dir` | The validated `file_ast` directory when enabled, otherwise `None` |
+| `identity_matches` | Whether the on-disk identity marker records the current identity exactly |
+| `cache_version` | `FILE_AST_CACHE_VERSION` used for the identity digest and entries |
+
+`NOT_CONFIGURED` means `cache_dir` was `None`. `PRIVACY` means the cache root or
+`file_ast` directory exists as a directory but cannot be proven private,
+including wrong owner, loose mode, a writable ancestor, or a `file_ast` symlink
+whose target is a directory. A symlinked cache root resolves to its canonical
+directory before validation, matching `FileASTCache`, so a link to a private
+cache is usable. `UNAVAILABLE` means the directory or its `file_ast` store is
+missing, is not a directory (including a broken symlink or a symlink whose
+target is not a directory), a descriptor or platform handle cannot be opened,
+or the package fingerprint cannot be computed.
+
+The probe never creates or tightens a directory, prunes or touches entries,
+writes an identity marker, or writes an entry. A missing, unreadable, or
+non-regular identity marker reports `identity_matches=False`; it does not raise
+or repair the marker. A missing directory likewise returns a disabled status
+without creating it. Entries from another identity are ignored by `entry_count`
+and are left untouched for a writable cache handle to prune.
+
+### Load stats
+
+`SattLineProject.load_stats` returns a `LoadStats` snapshot for the load that
+built the project. `ProjectLoader.load_stats`, `LoadedTarget.load_stats`, and
+`LoadedShallowTarget.load_stats` expose the same typed value, and a shallow
+result forwards its project's stats. A `from_programs` project reports zero
+stats. `load_many` target projects share the whole shared load's stats, and
+each project adds its own snapshot freeze time. AST cache read validation,
+signature verification, payload decode, cache save, and AST freeze time are
+reported separately, and warm cache decode time is included when the AST cache
+answers a read. A parallel load includes worker source reads, hashes, and cache
+validation counts and timings in the parent's snapshot.
+
+| Field | Meaning |
+| --- | --- |
+| `root_listings` | Directory listings performed by the root index and companion index |
+| `files_stat_ed` | Stat calls made by candidate checks, sidecar reads, and source cache revision checks |
+| `sidecar_reads` | Dependency sidecars read |
+| `bytes_read` | Workspace bytes read from sidecars, source bodies, companions, and cache source verification |
+| `bytes_hashed` | Source bytes hashed for load source proof, snapshots, and cache validation |
+| `ast_hits`, `ast_misses` | Body parses served from or attempted against the AST cache |
+| `ast_saves` | AST cache entries written |
+| `lookup_hits`, `lookup_misses` | Lookup cache reads served from or attempted against the lookup cache |
+| `lookup_queries` | Ordered resolution requests |
+| `lookup_remembered` | Successful resolutions that changed the lookup cache |
+| `discovery_seconds` | Discovery phase duration |
+| `parse_seconds` | Parse phase duration |
+| `ast_read_seconds` | Signed AST envelope and source-revision validation time, excluding signature verification and payload decode |
+| `ast_signature_seconds` | HMAC verification time for signed AST headers and payloads |
+| `decode_seconds` | Signed AST cache payload decode time |
+| `ast_save_seconds` | AST cache encode and write time |
+| `freeze_seconds` | Total AST freeze and copy time for cache entries and the project snapshot |
+| `copy_freeze_seconds` | Portion of `freeze_seconds` spent copying a frozen cache entry instead of freezing an owned tree in place |
+| `assembly_seconds` | Assembly phase duration |
+| `validation_seconds` | Validation phase duration |
+
+Counter semantics stay per load even when a session shares cache handles across
+loads: `CacheInfo` and `LoadStats` report the deltas from the load's start, not
+raw handle lifetime totals. `LoadStatsTracker` is the mutable accumulator shared
+by the loader and session bindings; normal callers consume the immutable
+`LoadStats` snapshot.
 
 ### Lookup cache
 
@@ -1609,8 +1970,8 @@ temporary sibling, `fsync`, then `os.replace`.
 `FileASTCache` stores each parsed `BasePicture` in an HMAC-signed envelope: a
 small signed JSON metadata header followed by a compact typed AST codec
 payload. The envelope magic is `SATTLINE-PARSER-AST-V2`; the codec payload
-magic is `SATTLINE-AST-CODEC`, followed by the codec version and
-`FILE_AST_CACHE_VERSION` 18. The key includes:
+magic is `SATTLINE-AST-CODEC`, followed by codec version 2 and
+`FILE_AST_CACHE_VERSION` 19. The key includes:
 
 - the code path;
 - the load mode;
@@ -1628,21 +1989,30 @@ A `mtime_ns` and `size` stat snapshot is the cheap first filter; on a match the
 cached digest is confirmed against the bytes on disk, so the bytes decide. An
 edit that keeps the file size and lands inside the filesystem's mtime
 granularity, or a restore that puts an old mtime back, is a miss and the body is
-reparsed. A cache hit still reads the source to verify the digest, so a warm
-load avoids parsing but not the source read.
+reparsed. A cache hit still reads the source to verify the digest, and returns
+that verified proof on the loaded project, so a warm load avoids parsing but not
+the source read.
 
 The payload is a small self-describing binary stream, not a pickle. It uses a
 static registry of model class tags, exact type tags, field-order encoding
 without repeated field names, a bounded object reference table that preserves
-shared spans, segments, literals, containers, and nodes, and canonical slots for
-model nodes so derived views and private caches are omitted. Decoding validates
-every tag, length, count, enum member, reference index, canonical shape, and
-model field type against fixed byte and object bounds, and reconstructs only
-registered model classes. Malformed, truncated, forged, old pickle envelopes, and older payload
-versions are cache misses, never decoding errors or arbitrary reconstruction.
-The signed JSON header and HMAC layout, private directory trust boundary,
-source digest checks, pruning, parent-only writes, and miss behavior are
-unchanged.
+shared spans, segments, literals, containers, nodes, and repeated string values,
+and canonical slots for model nodes so derived views and private caches are
+omitted. Decoding validates every tag, length, count, enum member, reference
+index, canonical shape, and model field type against fixed byte and object
+bounds, and reconstructs only registered model classes. Malformed, truncated,
+forged, old pickle envelopes, and older payload versions are cache misses,
+never decoding errors or arbitrary reconstruction. The signed JSON header and
+HMAC layout, private directory trust boundary, source digest checks, pruning,
+parent-only writes, and miss behavior are unchanged.
+
+The load path reads and verifies the signed header first, validates the source
+revision, then reads the payload directly from the header offset and verifies
+its HMAC incrementally over the header and payload views. It never materializes
+a full envelope slice or joins the header and payload into one copy before
+verification. The payload decoder shares equal string values through the
+reference table, and the cache key still includes the load mode, so official and
+draft entries stay separate.
 
 Decoding, span remapping, and identifier folding all change the parsed AST, so
 they are part of the fingerprint: a fix there invalidates a cached body through
@@ -1654,9 +2024,14 @@ The snapshot is taken from the exact bytes that are parsed, and the entry
 records those bytes' digest, so an entry can never claim a source revision it
 was not parsed from. A body whose source changed while a worker was reading it
 is left uncached: the next load reparses it instead of trusting a stale AST.
-Hashing is only paid when it can be used: a load with `cache_dir=None`, or one
-whose cache could not be proven private, reads every source without taking a
-snapshot, and a body that fails to parse is never hashed.
+Every successful body parse hashes its exact bytes once for the load source
+proof, even when the AST cache is absent or disabled, including a load with
+`cache_dir=None` and no injected AST handle. The same snapshot is stored with
+the cache entry when the cache is enabled, so an uncached load still returns
+proof and a body that fails to parse is never hashed. `FileASTCache.load` and
+`load_read_only` return only the AST, while `load_with_snapshot` and
+`load_read_only_with_snapshot` return the AST with the source proof that
+validation read.
 
 The namespace and file-format magic belong to `sattline-parser`
 (`FILE_AST_CACHE_VERSION`), so another tool's cache never cross-reads.
@@ -1680,12 +2055,15 @@ real boundary is a directory proven private to this user:
   non-blocking, and an entry that is not a regular file is refused after the
   open, so a FIFO named like an entry answers a miss instead of waiting for a
   writer. Windows has no portable directory descriptor: each entry is opened by
-  path after the revalidation, and the privacy check refuses a reparse point.
+  path after the revalidation, the privacy check refuses a reparse point, and
+  path-mode reads repeat the regular-file and size checks on the opened handle
+  and bound the read. Windows path-based checks cannot hold a directory or entry
+  name stable across an operation, so a swap between the path check and the open
+  is not excluded the way the POSIX descriptor form excludes it.
 - Every load and every save revalidates the directory against the recorded
   identity, the name that still resolves to it, and the owner and mode (through
   the held descriptor on POSIX, and by comparing the path's recorded device and
-  inode and checking its security descriptor on Windows). Windows path-based
-  checks cannot hold a directory stable across an operation. A cache root or
+  inode and checking its security descriptor on Windows). A cache root or
   `file_ast` directory that is renamed, replaced,
   symlinked, or widened after construction disables the handle instead of being
   written into. A removed cache directory is not recreated during that run; the
@@ -1946,16 +2324,18 @@ re-parsing the body.
 - The parser is shared across files, and lexer scanners compile lazily per
   process with effective-terminal-set deduplication.
 - The lookup cache skips repeated ordered scans for a stable layout.
-- The AST cache skips re-parsing an unchanged file, and a source is hashed only
-  when an enabled cache can store the result. New entries are written from a
-  frozen copy, so a warm decode arrives with its node locks already set. The
-  loader no longer traverses the tree to freeze it again; older entries still
-  decode and are frozen once on first load. Entries that pass the signed
-  envelope check skip per-node type validation during decode; direct codec use
-  keeps validation enabled. The decoder uses recursive, state-local value
-  decoding with precomputed class tables, fast short-varint paths and direct
-  slot reconstruction. Nesting beyond the Python recursion limit is reported as
-  a codec depth error.
+- The AST cache skips re-parsing an unchanged file, and every successful source
+  read is hashed once for the load source proof and cache validation. A cold
+  load freezes its owned tree once in place before writing the cache entry, so
+  the encoder stores the frozen shape and the project attachment freeze is a
+  no-op; `copy_frozen_ast` remains for caller-owned trees and the public
+  `save_frozen` path. A warm decode arrives with its node locks already set.
+  Entries that pass the signed envelope check skip per-node type validation
+  during decode; direct codec use keeps validation enabled. The decoder uses
+  recursive, state-local value decoding with precomputed class tables, fast
+  short-varint paths, direct slot reconstruction, and inlined checks for common
+  scalar, class, source-span, identifier-segment, and literal tags. Nesting
+  beyond the Python recursion limit is reported as a codec depth error.
 - Declaration type-reference binding is deferred per unit during assembly. A
   load that never reads a unit's `diagnostics` skips that binding work, and the
   first read computes and caches the same ordered diagnostics tuple.
@@ -1969,10 +2349,10 @@ re-parsing the body.
   that only supply datatypes or module-type declarations.
 - `INVOKED` scope skips additional validation of a library's unused module
   types, while still checking their type bindings.
-- Companion resolution lists each directory once per load and indexes it by
-  language identity and extension. Graphics, distribution, and the sidecar
-  family probe share that one scan, so the non-parse phase stays flat as a
-  directory fills with units instead of growing with unit count times roles.
+- Companion resolution lists each directory once per load session and indexes
+  it by language identity and extension. Graphics, distribution, and the
+  sidecar family probe share that one scan, so the non-parse phase stays flat as
+  a directory fills with units instead of growing with unit count times roles.
 
 Measured with `sattline project` over a 268-program library tree (315 MB of
 `.x` bodies, `validate=invoked`) on a 6-core machine:
@@ -1989,6 +2369,97 @@ is why `workers` is the only lever with a large factor.
 `benchmarks/test_bench_project.py` measures generated deep, wide, diamond, and
 module-type graphs, plus uncached, cold-cache, and warm-cache loads. See
 [testing.md](testing.md).
+
+### AST cache cost profile
+
+`scripts/profile_cache.py` loads a project cold and warm through
+`SattLineProject.load`, then reports `LoadStats` phases and counters, signed
+cache entry sizes, per-class decode cost through `FileASTCache.profile_entries`,
+and cache-manifest/source-proof probing. `--fixture` generates a deterministic
+five-unit synthetic project with 40 variables and 80 equations per unit in a
+private temporary directory, so the evidence is reproducible from this
+repository:
+
+```bash
+PYTHONPATH=src python scripts/profile_cache.py --fixture --repeat 5 --decode-repeats 20
+```
+
+Output on CPython 3.12.16, Linux 7.3.10-6-omarchy, x86_64, 12 CPUs:
+
+```text
+cold (ast_hits=0, ast_misses=5, ast_saves=5)
+  discovery_seconds            1.945 ms
+  parse_seconds              291.855 ms
+  ast_read_seconds             0.236 ms
+  ast_signature_seconds        0.000 ms
+  decode_seconds               0.000 ms
+  ast_save_seconds             9.190 ms
+  freeze_seconds               3.228 ms
+  copy_freeze_seconds          0.000 ms
+  assembly_seconds             0.465 ms
+  validation_seconds           4.739 ms
+counters cold root_listings=2 files_stat_ed=82 bytes_read=18915 bytes_hashed=18915 ast_hits=0 ast_misses=5 ast_saves=5 lookup_hits=0 lookup_misses=9
+warm median over 5 load(s)
+  discovery_seconds            1.784 ms
+  parse_seconds                7.223 ms
+  ast_read_seconds             0.578 ms
+  ast_signature_seconds        0.054 ms
+  decode_seconds               6.526 ms
+  ast_save_seconds             0.000 ms
+  freeze_seconds               0.031 ms
+  copy_freeze_seconds          0.000 ms
+  assembly_seconds             0.376 ms
+  validation_seconds           3.575 ms
+counters warm median root_listings=2 files_stat_ed=77 bytes_read=18915 bytes_hashed=18915 ast_hits=5 ast_misses=0 ast_saves=0 lookup_hits=5 lookup_misses=4
+cache entries=5 skipped_entries=0 entry_bytes=37716 payload_bytes=34746
+decode profile wall=12.039 ms over 20 pass(es)
+  class                    count   exclusive_ms   share
+  VarRef                       800          3.120    26.2%
+  SourceSpan                  2100          2.360    19.8%
+  tuple                       1280          1.934    16.2%
+  FuncCall                     400          1.186    10.0%
+  Variable                     200          1.091     9.1%
+  Assignment                   400          1.023     8.6%
+  IntLiteral                   200          0.357     3.0%
+  str                          259          0.150     1.3%
+  IdentifierSegment            200          0.148     1.2%
+  ScalarDatatype               200          0.134     1.1%
+  FloatLiteral                  65          0.127     1.1%
+  ModuleSection                 15          0.079     0.7%
+  ModuleHeader                   5          0.040     0.3%
+  BasePicture                    5          0.040     0.3%
+  Equation                       5          0.031     0.3%
+  ClippingClause                 5          0.028     0.2%
+  ModuleDef                      5          0.020     0.2%
+  ModuleArguments                5          0.016     0.1%
+  HeaderInfo                     5          0.015     0.1%
+  CodeComment                    5          0.012     0.1%
+  ModuleCode                     5          0.010     0.1%
+manifest and source proof (median over 5)
+  cache metadata/source revision (ast_read_seconds) 0.578 ms
+  cache identity status probe 0.111 ms
+  source proof build 0.084 ms (files=5, bytes=18895)
+```
+
+`FileASTCache.profile_entries` verifies each signed entry through the validated
+private directory handle and reports malformed or truncated entries as
+`skipped_entries` instead of reading the private envelope layout itself. Its
+decode profile wraps codec dispatch only during the profiling call, so the
+normal decode path has no instrumentation overhead. The timed categories cover
+all decoded object and leaf classes the codec constructs, including
+`SourceSpan`, `IdentifierSegment`, literal classes, strings, containers,
+mappings, enums, and model dataclasses.
+
+Decode dominates the warm cache read (about 90 percent of the warm parse phase
+and half of the warm load on this fixture), so a compact projection or split
+cache was evaluated. The AST cache format stays at the typed codec and envelope
+layout unchanged: compact projection or split caching would not remove
+validation or assembly work, would add a second payload contract to verify and
+version, and would risk the exact full-model parity that review and analysis
+loads depend on. The cache read already verifies the header and source revision
+before reading the payload, reads the payload from the header offset without
+materializing the full envelope, and verifies the payload HMAC incrementally
+over the header and payload views.
 
 A `ProjectLoader` resolves one load. Discovery plans, parse outcomes, and the
 registry are per-load state, so a second `resolve()` call raises rather than
@@ -2017,9 +2488,9 @@ on the worker count: discovery fixes the plan order before any parse runs.
   for every plan. An all-hit load serves the ASTs in the parent, starts no pool,
   and transfers no AST over a pipe. A mixed load sends only the miss plans to
   workers, and each worker sets `lookup_cache=False` so it skips a duplicate
-  lookup while still computing the source snapshot from the parsed bytes when
-  caching is enabled. The parent owns every write, so the per-user key and entry
-  signatures stay single-process.
+  lookup while still computing the source snapshot from the parsed bytes for the
+  load proof and any cache write. The parent owns every write, so the per-user
+  key and entry signatures stay single-process.
 - If a pool cannot be created (a restricted sandbox, a bootstrap failure), the
   load logs and parses the missed plans in this process, retaining any
   parent-served hits and counters rather than failing.
@@ -2032,6 +2503,15 @@ on the worker count: discovery fixes the plan order before any parse runs.
 - An all-hit warm load with `workers > 1` starts no pool and matches serial
   order, outcomes, and `CacheInfo`. A mixed load sends only miss plans to the
   pool; a cold load pays pool startup plus parsing for every plan.
+
+The committed cold-load benchmarks compare serial and `workers=2` over a
+five-body synthetic closure. In local pytest runs, serial measured about
+0.25 s and `workers=2` about 0.79 s (3.1 times slower) because each worker pays
+parser warm-up and a tiny closure does not repay it. Reusable workers are
+therefore not kept: the one-shot pool startup is measurable against a tiny
+closure, warm all-hit loads already start no pool, and larger callers choose
+`workers` explicitly. The public `workers` parameter stays the caller's lever
+and its default `1` is unchanged.
 
 ## Tests that pin the project layer
 
@@ -2047,6 +2527,7 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | `tests/project/test_shallow_load.py` | Shallow single-target resolution, frontier unresolved facts, and partial invariants |
 | `tests/project/test_index.py` | Definitions and usages across a loaded project |
 | `tests/project/test_index_unit_laziness.py` | Unit-scoped lazy index families and lightweight unit catalog |
+| `tests/project/test_index_queries.py` | Indexed suffix and location queries, query-scoped collection, limits, and full-build parity |
 | `tests/project/test_module_selectors.py` | Canonical module path and module-type selector rules |
 | `tests/project/test_query_session.py` | Reusable project query session, batch requests, and selector errors |
 | `tests/project/test_deferred_binding.py` | Deferred per-unit type-reference binding and diagnostics order |
@@ -2054,6 +2535,8 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | `tests/project/test_project_layer_branches.py` | Defensive project-layer branch paths |
 | `tests/project/test_project_layer.py` | `SattLineProject` views and graph |
 | `tests/project/test_cache_info.py` | Cache configuration and hit/miss diagnostics |
+| `tests/project/test_load_session.py` | Shared session reuse, injectable handles, cache lifecycle, index invalidation, lookup reuse, and load stats |
+| `tests/project/test_source_proof.py` | Load source proof, cached identifier fold, changed bytes, same-size restored-mtime edits, Windows fallback hashing, missing and unreadable files, and proof handoff |
 | `tests/project/test_project_validation.py` | Scopes and datecodes |
 | `tests/project/test_reachability.py` | Invoked module-type walk |
 | `tests/project/test_lookup_cache.py` | Cache trust, invalidation, and a prune that never stats a recorded base |
@@ -2074,5 +2557,6 @@ on the worker count: discovery fixes the plan order before any parse runs.
 | `tests/project/test_facts.py` | Policy-free fact query projections, selectors, outcomes, storage limits, and journal and event rows |
 | `tests/project/test_search.py` | Conservative structural pattern matching, evidence, and refusals |
 | `tests/project/test_contracts.py` | Module contract formals, access, mappings, child effects, limits, and errors |
+| `tests/project/test_instance_scopes.py` | Concrete instance scopes, frame and nested resolution, mapping and `GLOBAL` provenance, budget and unresolved parity, ordered occurrences, and cache lifetime |
 | `tests/parser/test_public_scopes.py` | Typed public lexical scopes, mapping results, aliases, and `GLOBAL` resolution |
 | `tests/project/test_release_audit_graphics.py` | Authoritative cursor bindings, uncertain inspection candidates, and no graphics reference from display text or lost positioning |

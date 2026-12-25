@@ -15,13 +15,14 @@ module:
 :mod:`~sattline_parser.project.scope`
     Validation scope and diagnostic aggregation over the assembled registry.
 
-``ProjectLoader`` wires them together, owns the non-fatal load diagnostics and
-the two caches, and runs the three cross-phase invariants: registry post-order,
-module-type recursion, and validation. ``resolve`` is all or nothing: a missing
-or unparseable artifact raises, and the two structural errors (a recursive
-sidecar chain and a self-instantiating module type) are fatal in the same way.
-``resolve_many`` shares the planning and parse pass, then reports each target's
-failure separately so healthy targets still load.
+``ProjectLoader`` wires them together, owns the non-fatal load diagnostics, and
+runs the three cross-phase invariants: registry post-order, module-type
+recursion, and validation. Cache handles come from the shared or loader-created
+load session. ``resolve`` is all or nothing: a missing or unparseable artifact
+raises, and the two structural errors (a recursive sidecar chain and a
+self-instantiating module type) are fatal in the same way. ``resolve_many``
+shares the planning and parse pass, then reports each target's failure
+separately so healthy targets still load.
 
 A ``ProjectLoader`` resolves one load. Discovery plans, parse outcomes, and the
 registry are per-load state, so a second ``resolve()`` call raises rather than
@@ -30,11 +31,13 @@ doubling the plans over an existing registry. Construct another loader.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+import contextlib
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
+from types import MappingProxyType
 
-from sattline_parser.source_io import private_cache_dir
 from sattline_parser.validation.context import ValidationLoadContext
 
 from . import parallel as _parallel
@@ -45,9 +48,10 @@ from .errors import PlanFailureError, ProjectLoadError, clone_load_error
 from .executor import ParseExecutor
 from .formats import CompanionIndex
 from .identity import UnitIdentity
+from .load_session import ProjectLoadSession, validate_roots
+from .load_stats import LoadStats, LoadStatsTracker
 from .lookup_cache import FileLookupCache
 from .models import (
-    CacheDisabledReason,
     CacheInfo,
     LoadDiagnostic,
     LoadDiagnosticKind,
@@ -55,9 +59,11 @@ from .models import (
     LoadValidation,
     SattLineProgram,
 )
+from .plan import Plan
 from .planner import ProjectPlanner, UnresolvedPlanDependency, read_dependency_declarations, read_dependency_names
 from .scope import ProjectValidator
 from .shallow import ProjectUnresolvedFact, unresolved_fact_for_entry
+from .source_proof import SourceSnapshot
 
 __all__ = [
     "LoadedShallowTarget",
@@ -66,6 +72,9 @@ __all__ = [
     "read_dependency_declarations",
     "read_dependency_names",
 ]
+
+
+_EMPTY_SOURCE_SNAPSHOTS: Mapping[Path, SourceSnapshot] = MappingProxyType({})
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +90,9 @@ class LoadedTarget:
     identity_views: Mapping[str, str]
     diagnostics: tuple[LoadDiagnostic, ...]
     cache_info: CacheInfo
+    load_stats: LoadStats
+    #: Exact source proof of every artifact read for this target's closure.
+    source_snapshots: Mapping[Path, SourceSnapshot] = _EMPTY_SOURCE_SNAPSHOTS
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +110,9 @@ class LoadedShallowTarget:
     unresolved: tuple[ProjectUnresolvedFact, ...]
     diagnostics: tuple[LoadDiagnostic, ...]
     cache_info: CacheInfo
+    load_stats: LoadStats
+    #: Exact source proof of every artifact read for the shallow subset.
+    source_snapshots: Mapping[Path, SourceSnapshot] = _EMPTY_SOURCE_SNAPSHOTS
 
 
 class ProjectLoader:
@@ -116,33 +131,50 @@ class ProjectLoader:
         strict: bool = True,
         load_graphics: bool = True,
         load_distribution: bool = True,
+        session: ProjectLoadSession | None = None,
+        lookup: ProjectLookup | None = None,
+        companions: CompanionIndex | None = None,
+        lookup_cache: FileLookupCache | None = None,
+        ast_cache: FileASTCache | None = None,
     ) -> None:
         # Validate the roots before constructing either cache, so a bad root is
         # reported as a root error instead of a cache side effect.
-        _assert_roots_are_directories(roots)
-        # The whole cache root has to be private: the AST cache stores pickles,
-        # and the lookup cache shares the same directory. Fail closed by
-        # disabling both caches when the directory is not ours or a cache handle
-        # cannot be constructed.
-        try:
-            secure_cache_dir = private_cache_dir(cache_dir) if cache_dir is not None else None
-        except OSError:
-            secure_cache_dir = None
-        self._cache_dir = cache_dir
-        self._secure_cache_dir = secure_cache_dir
+        validate_roots(roots)
+        if session is not None:
+            if (
+                lookup is not None
+                or companions is not None
+                or lookup_cache is not None
+                or ast_cache is not None
+                or cache_dir is not None
+            ):
+                raise ValueError(
+                    "session cannot be combined with lookup, companions, cache handle, or cache_dir arguments"
+                )
+            session.require_open()
+            if ordered_lookup_bases(roots) != session.roots or mode is not session.mode or strict != session.strict:
+                raise ValueError("session configuration does not match loader roots, mode, and strict")
+            self._session = session
+            self._owns_session = False
+        else:
+            self._session = ProjectLoadSession(
+                roots,
+                mode,
+                strict=strict,
+                cache_dir=cache_dir,
+                lookup=lookup,
+                companions=companions,
+                lookup_cache=lookup_cache,
+                ast_cache=ast_cache,
+                debug=debug,
+            )
+            self._owns_session = True
+        self._cache_dir = self._session.cache_dir
+        self._secure_cache_dir = self._session.secure_cache_dir
+        self._lookup_cache = self._session.lookup_cache
+        self._ast_cache = self._session.ast_cache
         self._defer_validation = defer_validation
-        self._lookup_cache: FileLookupCache | None = None
-        self._ast_cache: FileASTCache | None = None
-        if secure_cache_dir is not None:
-            try:
-                self._lookup_cache = FileLookupCache(secure_cache_dir)
-            except OSError:
-                self._lookup_cache = None
-            try:
-                self._ast_cache = FileASTCache(secure_cache_dir)
-            except OSError:
-                self._ast_cache = None
-        lookup = ProjectLookup(roots, mode, cache=self._lookup_cache, debug=debug, strict=strict)
+        lookup = self._session.lookup
         #: The parser logs a failure with its traceback. A plain load reports the
         #: problem once as a structured finding, so only a debug run asks for the
         #: parser's own log line and stack.
@@ -159,22 +191,30 @@ class ProjectLoader:
         #: body can be named twice, for example through a symlink, and every
         #: spelling a sidecar used must resolve back to the unit it named.
         self._identity_views: dict[str, str] = {}
-        #: One lazy companion directory index for this load. The planner's
-        #: sidecar probe and the assembler's graphics and distribution roles
-        #: share it, so a directory is listed once per load.
-        self._companions = CompanionIndex(diagnose=self._diagnose)
+        #: One lazy companion directory index shared by the planner's sidecar
+        #: probe and the assembler's graphics and distribution roles.
+        self._companions = self._session.companions
         #: Whether this loader was constructed while another load was resolving.
         #: A nested load parses in this process rather than starting a second pool.
         self._construction_depth = _parallel.loads_in_progress()
         self._nested = self._construction_depth > 0
 
+        self._stats = LoadStatsTracker()
+        self._final_cache_info: CacheInfo | None = None
+        self._final_load_stats: LoadStats | None = None
+        self._source_snapshots: Mapping[Path, SourceSnapshot] = MappingProxyType({})
+        self._lookup_cache_baseline = (
+            (self._lookup_cache.hits, self._lookup_cache.misses) if self._lookup_cache is not None else (0, 0)
+        )
         self._planner = ProjectPlanner(
             lookup=lookup,
             mode=mode,
             debug=debug,
             diagnose=self._diagnose,
             companions=self._companions,
+            sidecar_cache=self._session.sidecar_cache,
             strict=strict,
+            stats=self._stats,
         )
         #: Plan key -> the assembled unit. The public view keeps one unit per
         #: folded name; this registry keeps every resolved body.
@@ -215,6 +255,7 @@ class ProjectLoader:
             strict=strict,
             load_graphics=load_graphics,
             load_distribution=load_distribution,
+            stats=self._stats,
         )
         self._executor_mode = mode
         self._executor_workers = workers
@@ -228,9 +269,15 @@ class ProjectLoader:
         A disabled parent AST cache must not hand its directory to workers: the
         workers build a fresh read-only handle, which could be enabled even when
         the parent handle was disabled, so serial and parallel loads would
-        disagree about cache reads.
+        disagree about cache reads. An injected AST cache handle has no
+        ``cache_dir`` on the session, so its validated private root (the parent
+        of its ``file_ast`` store) is handed to workers instead.
         """
-        worker_cache_dir = self._secure_cache_dir if self._ast_cache is not None and self._ast_cache.enabled else None
+        worker_cache_dir: Path | None = None
+        if self._ast_cache is not None and self._ast_cache.enabled:
+            worker_cache_dir = self._secure_cache_dir
+            if worker_cache_dir is None:
+                worker_cache_dir = self._ast_cache.cache_dir.parent
         return ParseExecutor(
             mode=self._executor_mode,
             workers=self._executor_workers,
@@ -240,7 +287,64 @@ class ProjectLoader:
             secure_cache_dir=worker_cache_dir,
             pool_factory=_parallel.process_pool,
             nested=nested,
+            stats=self._stats,
         )
+
+    def _begin_load(self) -> None:
+        """Reset per-load counters and bind the session's lookup and caches."""
+        self._stats.reset()
+        if self._lookup_cache is not None:
+            self._lookup_cache_baseline = (self._lookup_cache.hits, self._lookup_cache.misses)
+        else:
+            self._lookup_cache_baseline = (0, 0)
+        self._session.bind_load(self._stats, self._diagnose)
+
+    def _lookup_cache_counts(self) -> tuple[int, int]:
+        if self._lookup_cache is None:
+            return 0, 0
+        baseline_hits, baseline_misses = self._lookup_cache_baseline
+        return (self._lookup_cache.hits - baseline_hits, self._lookup_cache.misses - baseline_misses)
+
+    def _current_load_stats(self) -> LoadStats:
+        lookup_hits, lookup_misses = self._lookup_cache_counts()
+        self._stats.lookup_hits = lookup_hits
+        self._stats.lookup_misses = lookup_misses
+        return self._stats.snapshot()
+
+    def _release_session(self) -> None:
+        """Close an owned session or flush a borrowed one without failing cleanup.
+
+        Cache cleanup is an optimisation: a handle flush or close failure must
+        not turn a completed load into a load failure.
+        """
+        if self._owns_session:
+            with contextlib.suppress(Exception):
+                self._session.close()
+        else:
+            with contextlib.suppress(Exception):
+                self._session.flush()
+
+    def _finish_load(self) -> None:
+        """Snapshot the load results, then close owned or flush borrowed caches."""
+        self._final_cache_info = CacheInfo(
+            enabled=self._session.cache_enabled,
+            disabled_reason=self._session.disabled_cache_reason(),
+            ast_hits=self._executor.ast_hits,
+            ast_misses=self._executor.ast_misses,
+            lookup_hits=self._lookup_cache_counts()[0],
+            lookup_misses=self._lookup_cache_counts()[1],
+        )
+        self._final_load_stats = self._current_load_stats()
+        self._release_session()
+
+    def close(self) -> None:
+        """Close owned cache handles or flush borrowed ones."""
+        self._release_session()
+
+    @property
+    def session(self) -> ProjectLoadSession:
+        """The shared or loader-owned load session."""
+        return self._session
 
     def _reset_for_resolve(self) -> None:
         """Refresh per-resolve executor state before planning or parsing starts.
@@ -275,36 +379,51 @@ class ProjectLoader:
     @property
     def cache_info(self) -> CacheInfo:
         """The cache configuration and the work this load did against it."""
-        lookup_enabled = self._lookup_cache is not None and self._lookup_cache.enabled
-        ast_enabled = self._ast_cache is not None and self._ast_cache.enabled
-        enabled = lookup_enabled and ast_enabled
-        reason: CacheDisabledReason | None = None
-        if not enabled:
-            reason = self._disabled_cache_reason()
-        lookup_hits = self._lookup_cache.hits if self._lookup_cache is not None else 0
-        lookup_misses = self._lookup_cache.misses if self._lookup_cache is not None else 0
+        if self._final_cache_info is not None:
+            return self._final_cache_info
+        lookup_hits, lookup_misses = self._lookup_cache_counts()
         return CacheInfo(
-            enabled=enabled,
-            disabled_reason=reason,
+            enabled=self._session.cache_enabled,
+            disabled_reason=self._session.disabled_cache_reason(),
             ast_hits=self._executor.ast_hits,
             ast_misses=self._executor.ast_misses,
             lookup_hits=lookup_hits,
             lookup_misses=lookup_misses,
         )
 
-    def _disabled_cache_reason(self) -> CacheDisabledReason:
-        """Why the caches are off, as far as the loader can tell.
+    @property
+    def load_stats(self) -> LoadStats:
+        """Work counters and phase timings for this load."""
+        if self._final_load_stats is not None:
+            return self._final_load_stats
+        return self._current_load_stats()
 
-        No configured directory is intentional. A directory that exists but
-        failed the privacy proof is a privacy refusal. A missing directory that
-        could not be created, or a cache handle disabled after construction, is
-        unavailable.
-        """
-        if self._cache_dir is None:
-            return CacheDisabledReason.NOT_CONFIGURED
-        if self._secure_cache_dir is None:
-            return CacheDisabledReason.PRIVACY if self._cache_dir.is_dir() else CacheDisabledReason.UNAVAILABLE
-        return CacheDisabledReason.UNAVAILABLE
+    @property
+    def source_snapshots(self) -> Mapping[Path, SourceSnapshot]:
+        """Exact source proof of every artifact read by the completed load."""
+        return self._source_snapshots
+
+    def _plan_source_snapshots(self, plan: Plan) -> tuple[SourceSnapshot, ...]:
+        """Source proofs one planned unit contributed to the load."""
+        snapshots: list[SourceSnapshot] = []
+        outcome_snapshot = self._executor.outcomes[plan.key].snapshot
+        if outcome_snapshot is not None:
+            snapshots.append(outcome_snapshot)
+        if plan.artifact.deps_snapshot is not None:
+            snapshots.append(plan.artifact.deps_snapshot)
+        snapshots.extend(self._assembler.snapshots_for(plan.key))
+        return tuple(snapshots)
+
+    def _proof_for(self, plan_keys: Iterable[str]) -> Mapping[Path, SourceSnapshot]:
+        """Union the source proofs of the given plans, keyed by artifact path."""
+        selected = set(plan_keys)
+        proofs: dict[Path, SourceSnapshot] = {}
+        for plan in self._planner.plans:
+            if plan.key not in selected:
+                continue
+            for snapshot in self._plan_source_snapshots(plan):
+                proofs[snapshot.path] = snapshot
+        return MappingProxyType(proofs)
 
     def _diagnose(self, kind: LoadDiagnosticKind, program: str, detail: str, path: Path | None = None) -> None:
         diagnostic = LoadDiagnostic(kind=kind, program=program, detail=detail, path=path)
@@ -322,23 +441,28 @@ class ProjectLoader:
             raise RuntimeError("this ProjectLoader defers validation; use resolve_many for a batch load")
         self._resolved = True
         self._reset_for_resolve()
+        self._begin_load()
         try:
             with _parallel.load_in_progress():
                 self._phase = "discovery"
-                self._planner.resolve(targets)
+                with self._stats.timed_phase("discovery"):
+                    self._planner.resolve(targets)
                 self._phase = "assembly"
-                outcomes = self._executor.parse(self._planner.plans)
-                self._assembler.assemble(self._planner.plans, outcomes=outcomes)
-                self._assert_registry_post_order()
-                self._validator.assert_no_moduletype_cycles()
-                if self._validate is LoadValidation.INVOKED:
-                    self._validator.validate_invoked()
+                with self._stats.timed_phase("parse"):
+                    outcomes = self._executor.parse(self._planner.plans)
+                with self._stats.timed_phase("assembly"):
+                    self._assembler.assemble(self._planner.plans, outcomes=outcomes)
+                    self._assert_registry_post_order()
+                with self._stats.timed_phase("validation"):
+                    self._validator.assert_no_moduletype_cycles()
+                    if self._validate is LoadValidation.INVOKED:
+                        self._validator.validate_invoked()
                 programs, view_of_plan = self._name_registry(self._registry)
                 self._identity_views = self._identity_view_registry(self._registry, view_of_plan)
+                self._source_snapshots = self._proof_for(plan.key for plan in self._planner.plans)
                 return programs
         finally:
-            if self._lookup_cache is not None:
-                self._lookup_cache.flush()
+            self._finish_load()
 
     def resolve_shallow(self, target: str) -> LoadedShallowTarget:
         """Load *target* and its direct dependencies only.
@@ -357,22 +481,29 @@ class ProjectLoader:
             raise RuntimeError("this ProjectLoader defers validation; use resolve_many for a batch load")
         self._resolved = True
         self._reset_for_resolve()
+        self._begin_load()
         try:
             with _parallel.load_in_progress():
                 self._phase = "discovery"
-                self._planner.resolve_shallow(target)
+                with self._stats.timed_phase("discovery"):
+                    self._planner.resolve_shallow(target)
                 partial_keys = frozenset(item.owner_key for item in self._planner.unresolved_dependencies)
                 self._validator.set_partial_plan_keys(partial_keys)
                 self._phase = "assembly"
-                outcomes = self._executor.parse(self._planner.plans)
-                self._assembler.assemble(self._planner.plans, outcomes=outcomes)
-                self._assert_registry_post_order()
-                self._validator.assert_no_moduletype_cycles()
-                if self._validate is LoadValidation.INVOKED:
-                    self._validator.validate_invoked()
+                with self._stats.timed_phase("parse"):
+                    outcomes = self._executor.parse(self._planner.plans)
+                with self._stats.timed_phase("assembly"):
+                    self._assembler.assemble(self._planner.plans, outcomes=outcomes)
+                    self._assert_registry_post_order()
+                with self._stats.timed_phase("validation"):
+                    self._validator.assert_no_moduletype_cycles()
+                    if self._validate is LoadValidation.INVOKED:
+                        self._validator.validate_invoked()
                 programs, view_of_plan = self._name_registry(self._registry)
                 identity_views = self._identity_view_registry(self._registry, view_of_plan)
                 unresolved = tuple(self._build_unresolved(item) for item in self._planner.unresolved_dependencies)
+                source_snapshots = self._proof_for(plan.key for plan in self._planner.plans)
+                self._source_snapshots = source_snapshots
                 return LoadedShallowTarget(
                     target=target,
                     programs=programs,
@@ -380,10 +511,11 @@ class ProjectLoader:
                     unresolved=unresolved,
                     diagnostics=self.diagnostics,
                     cache_info=self.cache_info,
+                    load_stats=self._current_load_stats(),
+                    source_snapshots=source_snapshots,
                 )
         finally:
-            if self._lookup_cache is not None:
-                self._lookup_cache.flush()
+            self._finish_load()
 
     def _build_unresolved(self, item: UnresolvedPlanDependency) -> ProjectUnresolvedFact:
         """Build one unresolved fact against its loaded owning program."""
@@ -408,20 +540,24 @@ class ProjectLoader:
             raise RuntimeError("resolve_many requires a loader constructed with defer_validation=True")
         self._resolved = True
         self._reset_for_resolve()
+        self._begin_load()
         loaded: dict[str, LoadedTarget] = {}
         failures: dict[str, ProjectLoadError] = {}
         try:
             with _parallel.load_in_progress():
                 self._phase = "discovery"
-                try:
-                    successes, planning_failures = self._planner.resolve_many(targets)
-                except ProjectLoadError as exc:
-                    return loaded, {target: clone_load_error(exc) for target in targets}
+                with self._stats.timed_phase("discovery"):
+                    try:
+                        successes, planning_failures = self._planner.resolve_many(targets)
+                    except ProjectLoadError as exc:
+                        return loaded, {target: clone_load_error(exc) for target in targets}
                 failures.update(planning_failures)
                 self._phase = "assembly"
-                outcomes = self._executor.parse(self._planner.plans)
-                assembly_failures = self._assembler.assemble_collecting(self._planner.plans, outcomes=outcomes)
-                self._assert_registry_post_order()
+                with self._stats.timed_phase("parse"):
+                    outcomes = self._executor.parse(self._planner.plans)
+                with self._stats.timed_phase("assembly"):
+                    assembly_failures = self._assembler.assemble_collecting(self._planner.plans, outcomes=outcomes)
+                    self._assert_registry_post_order()
                 for target, target_key in successes.items():
                     closure = self._closure(target_key)
                     failure = self._closure_failure(target, target_key, closure, assembly_failures)
@@ -433,10 +569,15 @@ class ProjectLoader:
                         failures[target] = success
                     else:
                         loaded[target] = success
+                final_stats = self._current_load_stats()
+                loaded = {target: replace(item, load_stats=final_stats) for target, item in loaded.items()}
+                combined: dict[Path, SourceSnapshot] = {}
+                for item in loaded.values():
+                    combined.update(item.source_snapshots)
+                self._source_snapshots = MappingProxyType(combined)
                 return loaded, failures
         finally:
-            if self._lookup_cache is not None:
-                self._lookup_cache.flush()
+            self._finish_load()
 
     def _closure(self, key: str) -> frozenset[str]:
         """Plan keys of *key* and every unit it reaches through resolved deps."""
@@ -531,17 +672,22 @@ class ProjectLoader:
             target_plan_keys={target_key},
             validation_context=self._validation_context,
         )
+        started = time.perf_counter()
         try:
             validator.assert_no_moduletype_cycles()
             validator.apply_scope()
         except ProjectLoadError as exc:
             return exc
+        finally:
+            self._stats.validation_seconds += time.perf_counter() - started
         programs, view_of_plan = self._name_registry(registry)
         return LoadedTarget(
             programs=programs,
             identity_views=self._identity_view_registry(registry, view_of_plan),
             diagnostics=self._diagnostics_for(closure, target_key),
             cache_info=self.cache_info,
+            load_stats=self._current_load_stats(),
+            source_snapshots=self._proof_for(closure),
         )
 
     def _diagnostics_for(self, closure: frozenset[str], target_key: str) -> tuple[LoadDiagnostic, ...]:
@@ -642,30 +788,3 @@ class ProjectLoader:
                         f"loader registry is not in post-order: {program.name!r} precedes dependency {dependency_name!r}"
                     )
             seen.add(key)
-
-
-def _assert_roots_are_directories(roots: Sequence[Path]) -> None:
-    """Reject a configured root that is not a readable directory.
-
-    A root that is a regular file, missing, or under a denied ancestor is an
-    input problem about that root, not an empty root: ``Path.is_dir`` answers
-    ``False`` for all three, so the message names the root and the failure
-    happens before any target is resolved. Checking the effective roots keeps a
-    shadowed root, which is not on the loading path, out of the question.
-    """
-    for root in ordered_lookup_bases(roots):
-        try:
-            is_directory = root.is_dir()
-        except OSError as exc:
-            # A denied ancestor makes stat fail; that is the same input problem
-            # as a root that is not a directory, so name the root either way.
-            raise ProjectLoadError(
-                root.name or str(root),
-                f"root is not a readable directory: {root} ({exc.strerror or exc})",
-            ) from exc
-        if is_directory:
-            continue
-        raise ProjectLoadError(
-            root.name or str(root),
-            f"root is not a readable directory: {root}",
-        )

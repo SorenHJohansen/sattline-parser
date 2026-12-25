@@ -22,7 +22,14 @@ from __future__ import annotations
 
 from sattline_parser.models.ast_model import GraphicsPayloadPosition, GraphicsPayloadPositionMap
 
-from .ast_cache import FILE_AST_CACHE_VERSION, FileASTCache
+from .ast_cache import (
+    FILE_AST_CACHE_VERSION,
+    ASTCacheProfile,
+    FileASTCache,
+    ParserCacheStatus,
+    parser_cache_status,
+)
+from .ast_codec import DecodeClassCost, DecodeProfile
 from .contracts import (
     DEFAULT_UNRESOLVED_LIMIT,
     ContractAccessStatus,
@@ -72,6 +79,7 @@ from .errors import (
 from .facts import FACT_FAMILIES, FactFamily, FactQueryError, FactQueryResult, FactRow, query_facts
 from .formats import (
     ArtifactKind,
+    CompanionIndex,
     body_mode,
     candidate_extensions,
     code_ext,
@@ -123,6 +131,14 @@ from .graphics_paths import (
 )
 from .identity import ArtifactIdentity, UnitIdentity
 from .index import IndexFamily, ProjectIndex, TargetView
+from .instance_scope import (
+    ConcreteInstanceScope,
+    ConcreteInstanceScopes,
+    InstanceBindingResolution,
+    InstanceScopeResolution,
+    InstanceVariableResolution,
+    instance_scopes,
+)
 from .instantiation import (
     InstantiationNodeKind,
     InstantiationStatus,
@@ -150,6 +166,9 @@ from .introspection import (
     SymbolKind,
     UnresolvedReason,
 )
+from .inventory import FileMetadata, InventoryFile, NameCollision, RootInventory, classify_extension
+from .load_session import ProjectLoadSession, plan_project
+from .load_stats import LoadStats, LoadStatsTracker
 from .loader import (
     LoadedShallowTarget,
     LoadedTarget,
@@ -219,6 +238,14 @@ from .models import (
     SidecarState,
     TargetLoadResult,
 )
+from .occurrence import (
+    InstanceAssignmentOccurrence,
+    InstanceCallOccurrence,
+    InstanceOccurrence,
+    InstanceOccurrences,
+    InstanceReferenceOccurrence,
+)
+from .planning import PlannedArtifact, ProjectPlan
 from .project import SattLineProject
 from .query_session import (
     ProjectQueryError,
@@ -338,6 +365,8 @@ from .semantic_facts import (
 )
 from .session import Freshness, ProjectSession, StaleProjectError
 from .shallow import ProjectResolution, ProjectUnresolvedFact, ShallowLoadResult
+from .sidecar_cache import SidecarDeclarationCache
+from .source_proof import SourceSnapshot, source_snapshot
 from .storage import (
     DEFAULT_STORAGE_BUDGET,
     ExpandedModuleInstance,
@@ -375,6 +404,7 @@ __all__ = [
     "MAX_GRAPHICS_BINDING_TEXT_BYTES",
     "MAX_GRAPHICS_COMPANION_BYTES",
     "MAX_SYSTEM_NAME_BYTES",
+    "ASTCacheProfile",
     "AccessMode",
     "AccessRole",
     "ArgumentKind",
@@ -385,6 +415,9 @@ __all__ = [
     "CacheInfo",
     "CallArgumentFact",
     "CallKind",
+    "CompanionIndex",
+    "ConcreteInstanceScope",
+    "ConcreteInstanceScopes",
     "ContractAccessStatus",
     "ContractBinding",
     "ContractCall",
@@ -401,6 +434,8 @@ __all__ = [
     "ContractUnresolvedGroup",
     "ContractVariable",
     "CursorMark",
+    "DecodeClassCost",
+    "DecodeProfile",
     "DefinitionNamespace",
     "DefinitionResolver",
     "DefinitionSelection",
@@ -459,6 +494,7 @@ __all__ = [
     "FallbackPolicy",
     "FileASTCache",
     "FileLookupCache",
+    "FileMetadata",
     "Freshness",
     "GraphicsAlarmListRecord",
     "GraphicsBar",
@@ -502,10 +538,19 @@ __all__ = [
     "GraphicsSelectorEntry",
     "GraphicsStringSelectorRecord",
     "IndexFamily",
+    "InstanceAssignmentOccurrence",
+    "InstanceBindingResolution",
+    "InstanceCallOccurrence",
+    "InstanceOccurrence",
+    "InstanceOccurrences",
+    "InstanceReferenceOccurrence",
+    "InstanceScopeResolution",
+    "InstanceVariableResolution",
     "InstantiationNodeKind",
     "InstantiationStatus",
     "InteractorEventPropertiesFact",
     "InteractorEventPropertyFact",
+    "InventoryFile",
     "JournalAction",
     "JournalActionFact",
     "JournalAssociation",
@@ -534,6 +579,8 @@ __all__ = [
     "LoadDiagnostic",
     "LoadDiagnosticKind",
     "LoadMode",
+    "LoadStats",
+    "LoadStatsTracker",
     "LoadValidation",
     "LoadedShallowTarget",
     "LoadedTarget",
@@ -553,14 +600,19 @@ __all__ = [
     "ModuleNodeKind",
     "ModuleTree",
     "ModuleTypeCycleError",
+    "NameCollision",
     "OrderedMergeEntry",
     "OrderedMergeView",
+    "ParserCacheStatus",
     "PatternSyntaxError",
+    "PlannedArtifact",
     "ProgramFormat",
     "ProjectIndex",
     "ProjectLoadError",
+    "ProjectLoadSession",
     "ProjectLoader",
     "ProjectLookup",
+    "ProjectPlan",
     "ProjectQueryError",
     "ProjectQueryOutcome",
     "ProjectQueryRequest",
@@ -580,6 +632,7 @@ __all__ = [
     "ResolvedDefinition",
     "ResolvedParameterBinding",
     "ResolvedReference",
+    "RootInventory",
     "SattLineProgram",
     "SattLineProject",
     "SelectionStatus",
@@ -591,8 +644,10 @@ __all__ = [
     "SequenceItems",
     "SequenceLength",
     "ShallowLoadResult",
+    "SidecarDeclarationCache",
     "SidecarState",
     "SourceIndex",
+    "SourceSnapshot",
     "SourceSpanAnchor",
     "StaleProjectError",
     "StorageBudget",
@@ -619,6 +674,7 @@ __all__ = [
     "build_semantic_facts",
     "candidate_extensions",
     "classify_event_condition_name",
+    "classify_extension",
     "classify_journal_tag_index",
     "code_ext",
     "code_ext_candidates",
@@ -639,6 +695,7 @@ __all__ = [
     "find_related",
     "graphics_ext",
     "graphics_ext_candidates",
+    "instance_scopes",
     "invoked_moduletypes",
     "journal_tag_identity",
     "lookup_dependencies_from_programs",
@@ -657,6 +714,8 @@ __all__ = [
     "parse_query_requests",
     "parse_search_path",
     "parse_structural_pattern",
+    "parser_cache_status",
+    "plan_project",
     "preferred_extension",
     "query_facts",
     "read_dependency_declarations",
@@ -665,6 +724,7 @@ __all__ = [
     "resolve_graphics_companion_path",
     "resolve_program_key",
     "search_structural",
+    "source_snapshot",
     "structural_node_catalog",
     "tokenize",
 ]

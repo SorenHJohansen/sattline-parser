@@ -1,0 +1,1 @@
+- **Combined project snapshots.** `SattLineProject.combine` builds one project snapshot over several loaded projects without copying frozen ASTs.

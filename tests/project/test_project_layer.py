@@ -277,3 +277,24 @@ def test_project_load_error_subclasses() -> None:
     assert DependencyNotFoundError("P", "not found", dependency="D").program == "P"
     assert DependencyParseError("P", "bad").dependency is None
     assert ArtifactLoadError("P", "missing .g").program == "P"
+
+
+def test_combine_shares_frozen_programs_without_copying() -> None:
+    first = SattLineProject.from_programs({"A": SattLineProgram(name="A", code=_code())})
+    second = SattLineProject.from_programs({"B": SattLineProgram(name="B", code=_code())})
+    combined = SattLineProject.combine((first, second))
+
+    assert set(combined.programs()) == {"a", "b"}
+    assert combined.get("A").code is first.get("A").code
+    assert combined.get("B").code is second.get("B").code
+
+
+def test_combine_keeps_the_first_program_for_a_folded_name() -> None:
+    first = SattLineProject.from_programs({"Main": SattLineProgram(name="Main", code=_code())})
+    duplicate = SattLineProject.from_programs({"MAIN": SattLineProgram(name="MAIN", code=_code())})
+
+    combined = SattLineProject.combine((first, duplicate))
+
+    assert combined.get("Main").name == "Main"
+    assert combined.get("Main").code is first.get("Main").code
+    assert combined.get("main").name == "Main"

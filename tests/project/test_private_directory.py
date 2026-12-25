@@ -23,6 +23,7 @@ from sattline_parser.project._atomic import (
     _fstat,
     _lstat,
     _read_all,
+    _read_from,
     _read_prefix,
     _write_all,
     temp_file_is_abandoned,
@@ -127,10 +128,12 @@ def test_path_mode_never_follows_a_symlink(path_mode: None, tmp_path: Path, syml
 
     assert handle.read("link") is None
     assert handle.read_prefix("link", 10) is None
+    assert handle.read_from("link", 0) is None
     assert handle.stat("link") is not None
     (tmp_path / "subdir").mkdir()
     assert handle.read("subdir") is None
     assert handle.read_prefix("subdir", 10) is None
+    assert handle.read_from("subdir", 0) is None
 
 
 def test_path_mode_refuses_an_oversized_entry(path_mode: None, tmp_path: Path) -> None:
@@ -464,6 +467,7 @@ def test_a_fifo_entry_is_refused_without_blocking(tmp_path: Path, monkeypatch: p
     try:
         assert handle.read("entry.pickle") is None
         assert handle.read_prefix("entry.pickle", 4) is None
+        assert handle.read_from("entry.pickle", 0) is None
     finally:
         handle.close()
 
@@ -472,6 +476,7 @@ def test_a_fifo_entry_is_refused_without_blocking(tmp_path: Path, monkeypatch: p
     try:
         assert path_handle.read("entry.pickle") is None
         assert path_handle.read_prefix("entry.pickle", 4) is None
+        assert path_handle.read_from("entry.pickle", 0) is None
     finally:
         path_handle.close()
 
@@ -484,4 +489,164 @@ def test_write_atomic_cleans_up_when_the_flush_fails(tmp_path: Path) -> None:
 
     assert not (tmp_path / "entry.pickle").exists()
     assert list(tmp_path.glob("*.tmp")) == []
+    handle.close()
+
+
+def test_read_from_rejects_a_bad_descriptor_and_invalid_offsets(tmp_path: Path) -> None:
+    assert _read_from(-1, 0) is None
+    target = tmp_path / "entry"
+    target.write_bytes(b"payload")
+    descriptor = _descriptor_for(target)
+    try:
+        assert _read_from(descriptor, 2) == b"yload"
+        assert _read_from(descriptor, -1) is None
+        assert _read_from(descriptor, 100) is None
+    finally:
+        os.close(descriptor)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="opening a directory descriptor requires POSIX")
+def test_read_from_rejects_a_non_regular_entry(tmp_path: Path) -> None:
+    directory_fd = _descriptor_for(tmp_path)
+    try:
+        assert _read_from(directory_fd, 0) is None
+    finally:
+        os.close(directory_fd)
+
+
+def test_read_from_rejects_an_oversized_entry(tmp_path: Path) -> None:
+    target = tmp_path / "huge"
+    with target.open("wb") as handle:
+        handle.truncate(MAX_ENTRY_BYTES + 1)
+    descriptor = _descriptor_for(target)
+    try:
+        assert _read_from(descriptor, 0) is None
+    finally:
+        os.close(descriptor)
+
+
+def test_read_from_rejects_a_seek_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = tmp_path / "entry"
+    target.write_bytes(b"payload")
+    descriptor = _descriptor_for(target)
+    try:
+        monkeypatch.setattr(_atomic.os, "lseek", _raise_os_error)
+        assert _read_from(descriptor, 1) is None
+    finally:
+        os.close(descriptor)
+
+
+def test_descriptor_read_from_reads_suffix_and_rejects_missing(tmp_path: Path) -> None:
+    handle = _open(tmp_path)
+    handle.write_atomic("entry", b"payload")
+    assert handle.read_from("entry", 2) == b"yload"
+    assert handle.read_from("missing", 0) is None
+    assert handle.read_from("entry", -1) is None
+    assert handle.read_from("entry", 100) is None
+    handle.close()
+    assert handle.read_from("entry", 0) is None
+
+
+def test_path_mode_read_from_reads_suffix_and_rejects_bad_entries(
+    path_mode: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handle = _open(tmp_path)
+    handle.write_atomic("entry", b"payload")
+    assert handle.read_from("entry", 2) == b"yload"
+    assert handle.read_from("missing", 0) is None
+    assert handle.read_from("entry", -1) is None
+    assert handle.read_from("entry", 100) is None
+    (tmp_path / "subdir").mkdir()
+    assert handle.read_from("subdir", 0) is None
+    target = tmp_path / "huge"
+    with target.open("wb") as raw:
+        raw.truncate(MAX_ENTRY_BYTES + 1)
+    assert handle.read_from("huge", 0) is None
+    monkeypatch.setattr(Path, "open", _raise_os_error)
+    assert handle.read_from("entry", 0) is None
+    handle.close()
+    assert handle.read_from("entry", 0) is None
+
+
+class _FakeReadHandle:
+    """A context manager with a real descriptor and a scripted read result."""
+
+    def __init__(self, descriptor: int, data: bytes | None = None) -> None:
+        self._descriptor = descriptor
+        self._data = data
+
+    def __enter__(self) -> _FakeReadHandle:
+        return self
+
+    def __exit__(self, *_exc_info: object) -> None:
+        return None
+
+    def fileno(self) -> int:
+        return self._descriptor
+
+    def seek(self, _offset: int) -> None:
+        return None
+
+    def read(self, _limit: int) -> bytes:
+        return b"" if self._data is None else self._data
+
+
+def test_path_mode_read_from_rechecks_the_opened_handle(
+    path_mode: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handle = _open(tmp_path)
+    entry = tmp_path / "entry"
+    entry.write_bytes(b"payload")
+    real_open = Path.open
+    opened_handles: list[_FakeReadHandle] = []
+
+    def install(open_handle: _FakeReadHandle) -> None:
+        opened_handles.append(open_handle)
+
+        def _fake_open(
+            self: Path,
+            mode: str = "r",
+            buffering: int = -1,
+            encoding: str | None = None,
+            errors: str | None = None,
+            newline: str | None = None,
+        ) -> object:
+            if self == entry:
+                return open_handle
+            return real_open(self, mode, buffering, encoding, errors, newline)
+
+        monkeypatch.setattr(Path, "open", _fake_open)
+
+    # A non-regular handle is refused after open even when the pre-open check
+    # saw a regular file.
+    read_fd, write_fd = os.pipe()
+    install(_FakeReadHandle(read_fd))
+    try:
+        assert handle.read_from("entry", 0) is None
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
+
+    # An opened handle larger than the entry bound is refused after open.
+    huge = tmp_path / "huge"
+    with huge.open("wb") as raw:
+        raw.truncate(MAX_ENTRY_BYTES + 1)
+    huge_fd = os.open(huge, os.O_RDONLY)
+    install(_FakeReadHandle(huge_fd))
+    try:
+        assert handle.read_from("entry", 0) is None
+    finally:
+        os.close(huge_fd)
+
+    # A growth between the post-open stat and the read is bounded.
+    sparse = tmp_path / "sparse"
+    with sparse.open("wb") as raw:
+        raw.truncate(MAX_ENTRY_BYTES)
+    sparse_fd = os.open(sparse, os.O_RDONLY)
+    install(_FakeReadHandle(sparse_fd, b"12345"))
+    try:
+        assert handle.read_from("entry", MAX_ENTRY_BYTES - 4) is None
+    finally:
+        os.close(sparse_fd)
+    assert len(opened_handles) == 3
     handle.close()

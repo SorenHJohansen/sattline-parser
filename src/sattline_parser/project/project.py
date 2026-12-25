@@ -8,7 +8,9 @@ parsed programs.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import cast
@@ -18,11 +20,18 @@ from sattline_parser.models.freeze import copy_frozen_ast, freeze_ast
 from sattline_parser.validation.context import ValidationLoadContext
 
 from ._cycles import dependency_cycles
+from .ast_cache import FileASTCache
+from .discovery import ProjectLookup
 from .errors import ProjectLoadError, clone_load_error
+from .formats import CompanionIndex
 from .identity import UnitIdentity
 from .index import ProjectIndex
+from .instance_scope import ConcreteInstanceScopes
 from .instantiation import ModuleInstantiationGraph
+from .load_session import ProjectLoadSession
+from .load_stats import LoadStats
 from .loader import ProjectLoader
+from .lookup_cache import FileLookupCache
 from .models import (
     CacheDisabledReason,
     CacheInfo,
@@ -37,7 +46,8 @@ from .reachability import invoked_moduletypes as _invoked_moduletypes
 from .resolution import dependency_entries_from_programs, lookup_dependencies_from_programs, moduletype_resolver
 from .semantic_facts import SemanticFacts
 from .shallow import ShallowLoadResult
-from .storage import ResolvedParameterBinding, StorageBudget
+from .source_proof import SourceSnapshot
+from .storage import ResolvedParameterBinding, StorageBudget, StorageExpansionScope
 from .targets import DefaultTargetSet, SourceDiscoveryScope, discover_targets, source_discovery_scope
 
 
@@ -63,7 +73,9 @@ class SattLineProject:
         self._index: ProjectIndex | None = None
         self._validation_context: ValidationLoadContext | None = None
         self._cache_info = CacheInfo(enabled=False, disabled_reason=CacheDisabledReason.NOT_CONFIGURED)
+        self._load_stats = LoadStats()
         self._source_scope: SourceDiscoveryScope | None = None
+        self._source_snapshots: Mapping[Path, SourceSnapshot] = MappingProxyType({})
 
     def _attach(
         self,
@@ -72,15 +84,17 @@ class SattLineProject:
         copy_ast: bool,
         identity_views: Mapping[str, str] | None = None,
         validation_context: ValidationLoadContext | None = None,
-    ) -> None:
+        source_snapshots: Mapping[Path, SourceSnapshot] | None = None,
+    ) -> float:
         """Install the registry as an immutable snapshot.
 
         ``load`` owns the trees the loader produced, so it freezes them in
         place. ``from_programs`` receives trees the caller still owns, so it
         copies first. The copy is built and frozen in one iterative pass, so a
         tree at the depth the parser accepts is copied without growing the
-        Python call stack.
+        Python call stack. Returns the measured freeze time in seconds.
         """
+        started = time.perf_counter()
         registry: dict[str, SattLineProgram] = {}
         for key, program in programs.items():
             code = copy_frozen_ast(program.code) if copy_ast else freeze_ast(program.code)
@@ -90,6 +104,8 @@ class SattLineProject:
         for identity, view in (identity_views or {}).items():
             self._identity_views.setdefault(identity, view)
         self._validation_context = validation_context
+        self._source_snapshots = MappingProxyType(dict(source_snapshots or {}))
+        return time.perf_counter() - started
 
     @classmethod
     def from_programs(cls, programs: Mapping[str, SattLineProgram]) -> SattLineProject:
@@ -116,6 +132,54 @@ class SattLineProject:
         return project
 
     @classmethod
+    def combine(cls, projects: Sequence[SattLineProject]) -> SattLineProject:
+        """Build one snapshot over already loaded projects without copying ASTs.
+
+        Every source project must already hold frozen ASTs, as returned by the
+        parser loaders. Units with the same folded language identity are kept
+        once, with the earliest project in the sequence winning. Language-distinct
+        units that share a ``str.casefold`` key both remain addressable and use
+        their language identities as view keys, matching a single loaded project.
+        """
+        selected: list[SattLineProgram] = []
+        seen_identities: set[str] = set()
+        for project in projects:
+            for program in project.programs().values():
+                identity = UnitIdentity.of(program.name).key
+                if identity in seen_identities:
+                    continue
+                seen_identities.add(identity)
+                selected.append(program)
+        shared_casefold: dict[str, int] = {}
+        for program in selected:
+            folded = program.name.casefold()
+            shared_casefold[folded] = shared_casefold.get(folded, 0) + 1
+        registry: dict[str, SattLineProgram] = {}
+        view_by_identity: dict[str, str] = {}
+        for program in selected:
+            identity = UnitIdentity.of(program.name).key
+            view = identity if shared_casefold[program.name.casefold()] > 1 else program.name.casefold()
+            registry[view] = program
+            view_by_identity[identity] = view
+        identity_views: dict[str, str] = {}
+        for project in projects:
+            for identity, old_view in project._identity_views.items():
+                program = project._programs[old_view]
+                identity_views.setdefault(identity, view_by_identity[UnitIdentity.of(program.name).key])
+        combined = cls()
+        merged_snapshots: dict[Path, SourceSnapshot] = {}
+        for project in projects:
+            for path, snapshot in project.source_snapshots.items():
+                merged_snapshots.setdefault(path, snapshot)
+        combined._attach(
+            registry,
+            copy_ast=False,
+            identity_views=identity_views,
+            source_snapshots=merged_snapshots,
+        )
+        return combined
+
+    @classmethod
     def load(
         cls,
         roots: Sequence[Path],
@@ -129,6 +193,11 @@ class SattLineProject:
         strict: bool = True,
         load_graphics: bool = True,
         load_distribution: bool = True,
+        session: ProjectLoadSession | None = None,
+        lookup: ProjectLookup | None = None,
+        companions: CompanionIndex | None = None,
+        lookup_cache: FileLookupCache | None = None,
+        ast_cache: FileASTCache | None = None,
     ) -> SattLineProject:
         """Load a project from ``roots`` plus ``targets``.
 
@@ -165,10 +234,12 @@ class SattLineProject:
         runs only type-reference binding checks.
 
         ``cache_dir`` optionally enables the parser-owned lookup and AST caches
-        so repeated loads skip re-discovery and re-parsing. When ``None`` the
-        project layer reads and writes neither project cache and shares no
-        project cache state; the separate compiled Lark grammar cache may still
-        be written.
+        so repeated loads skip re-discovery and re-parsing. Injected cache
+        handles via ``session=``, ``lookup_cache=``, or ``ast_cache=`` enable
+        those handles without ``cache_dir``. When neither ``cache_dir`` nor
+        cache handles are supplied, the project layer reads and writes neither
+        project cache and shares no project cache state; the separate compiled
+        Lark grammar cache may still be written.
 
         ``workers`` parses program bodies in that many processes. Discovery
         resolves every artifact first, so the closure is complete before any
@@ -202,17 +273,25 @@ class SattLineProject:
             strict=strict,
             load_graphics=load_graphics,
             load_distribution=load_distribution,
+            session=session,
+            lookup=lookup,
+            companions=companions,
+            lookup_cache=lookup_cache,
+            ast_cache=ast_cache,
         )
         program_registry = loader.resolve(selected)
         project = cls()
-        project._attach(
+        freeze_seconds = project._attach(
             program_registry,
             copy_ast=False,
             identity_views=loader.identity_views,
             validation_context=loader.validation_context,
+            source_snapshots=loader.source_snapshots,
         )
         project._diagnostics = loader.diagnostics
         project._cache_info = loader.cache_info
+        base_stats = loader.load_stats
+        project._load_stats = replace(base_stats, freeze_seconds=base_stats.freeze_seconds + freeze_seconds)
         project._source_scope = source_discovery_scope(
             roots,
             mode=mode,
@@ -234,6 +313,11 @@ class SattLineProject:
         validate: LoadValidation = LoadValidation.INVOKED,
         workers: int = 1,
         strict: bool = True,
+        session: ProjectLoadSession | None = None,
+        lookup: ProjectLookup | None = None,
+        companions: CompanionIndex | None = None,
+        lookup_cache: FileLookupCache | None = None,
+        ast_cache: FileASTCache | None = None,
     ) -> ShallowLoadResult:
         """Load one target and only the definitions directly needed by it.
 
@@ -254,17 +338,27 @@ class SattLineProject:
             validate=validate,
             workers=workers,
             strict=strict,
+            session=session,
+            lookup=lookup,
+            companions=companions,
+            lookup_cache=lookup_cache,
+            ast_cache=ast_cache,
         )
         loaded = loader.resolve_shallow(target)
         project = cls()
-        project._attach(
+        freeze_seconds = project._attach(
             loaded.programs,
             copy_ast=False,
             identity_views=loaded.identity_views,
             validation_context=loader.validation_context,
+            source_snapshots=loaded.source_snapshots,
         )
         project._diagnostics = loaded.diagnostics
         project._cache_info = loaded.cache_info
+        project._load_stats = replace(
+            loaded.load_stats,
+            freeze_seconds=loaded.load_stats.freeze_seconds + freeze_seconds,
+        )
         project._source_scope = source_discovery_scope(
             roots,
             mode=mode,
@@ -286,6 +380,13 @@ class SattLineProject:
         validate: LoadValidation = LoadValidation.INVOKED,
         workers: int = 1,
         strict: bool = True,
+        load_graphics: bool = True,
+        load_distribution: bool = True,
+        session: ProjectLoadSession | None = None,
+        lookup: ProjectLookup | None = None,
+        companions: CompanionIndex | None = None,
+        lookup_cache: FileLookupCache | None = None,
+        ast_cache: FileASTCache | None = None,
     ) -> dict[str, TargetLoadResult]:
         """Load several targets, keeping the ones that succeed.
 
@@ -303,12 +404,13 @@ class SattLineProject:
         every target. :meth:`load` keeps its all-or-nothing contract for callers
         that require one complete dependency closure.
 
-        ``cache_dir``, ``validate``, ``workers``, ``debug``, and ``strict``
-        have the same meaning as in :meth:`load`, including the optional
-        default target set when ``targets`` is omitted or ``None``. Each
-        successful project retains the load's shared source discovery scope for
-        session freshness. A cache that cannot be established is reported
-        through :attr:`cache_info` on each returned project.
+        ``cache_dir``, ``validate``, ``workers``, ``debug``, ``strict``,
+        ``load_graphics``, and ``load_distribution`` have the same meaning as
+        in :meth:`load`, including the optional default target set when
+        ``targets`` is omitted or ``None``. Each successful project retains the
+        load's shared source discovery scope for session freshness. A cache
+        that cannot be established is reported through :attr:`cache_info` on
+        each returned project.
         """
         default_targets = targets is None or isinstance(targets, DefaultTargetSet)
         selected = discover_targets(roots, mode=mode, strict=strict) if targets is None else targets
@@ -322,6 +424,13 @@ class SattLineProject:
                 workers=workers,
                 defer_validation=True,
                 strict=strict,
+                load_graphics=load_graphics,
+                load_distribution=load_distribution,
+                session=session,
+                lookup=lookup,
+                companions=companions,
+                lookup_cache=lookup_cache,
+                ast_cache=ast_cache,
             )
         except ProjectLoadError as exc:
             return {target: TargetLoadResult(target=target, error=clone_load_error(exc)) for target in selected}
@@ -351,14 +460,17 @@ class SattLineProject:
                 continue
             payload = loaded[target]
             project = cls()
-            project._attach(
+            freeze_seconds = project._attach(
                 payload.programs,
                 copy_ast=False,
                 identity_views=payload.identity_views,
                 validation_context=loader.validation_context,
+                source_snapshots=payload.source_snapshots,
             )
             project._diagnostics = payload.diagnostics
             project._cache_info = payload.cache_info
+            base_stats = loader.load_stats
+            project._load_stats = replace(base_stats, freeze_seconds=base_stats.freeze_seconds + freeze_seconds)
             project._source_scope = scope
             results[target] = TargetLoadResult(target=target, project=project)
         return results
@@ -442,6 +554,11 @@ class SattLineProject:
         return self._source_scope
 
     @property
+    def load_stats(self) -> LoadStats:
+        """Load counters and measured phase times for this project's load."""
+        return self._load_stats
+
+    @property
     def cache_info(self) -> CacheInfo:
         """Cache configuration and counters for the load that built this project.
 
@@ -451,6 +568,19 @@ class SattLineProject:
         cache answered.
         """
         return self._cache_info
+
+    @property
+    def source_snapshots(self) -> Mapping[Path, SourceSnapshot]:
+        """Exact source proof for every artifact read by this project's load.
+
+        Keys are the artifact paths the load used (code bodies, dependency
+        sidecars, graphics companions, and distribution companions whose
+        contents were read). Each value carries the path, size, modification and
+        status-change metadata, and SHA-256 of the exact bytes read, so a caller
+        can seed a manifest and reject stale writes without hashing again.
+        Projects built directly with :meth:`from_programs` have no load proof.
+        """
+        return self._source_snapshots
 
     @property
     def validation_context(self) -> ValidationLoadContext:
@@ -646,6 +776,16 @@ class SattLineProject:
             unresolved_only=unresolved_only,
             budget=budget,
         )
+
+    def instance_scopes(
+        self,
+        unit: str | None = None,
+        *,
+        budget: StorageBudget | None = None,
+        scope: StorageExpansionScope | None = None,
+    ) -> ConcreteInstanceScopes:
+        """Concrete instance scopes over this project's cached expansion."""
+        return self.index.instance_scopes(unit, budget=budget, scope=scope)
 
 
 __all__ = ["SattLineProject"]
