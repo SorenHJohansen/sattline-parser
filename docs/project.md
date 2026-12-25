@@ -1798,7 +1798,12 @@ tightened or followed.
 descriptor; a closed or disabled handle behaves as a cache miss and ignores
 writes. `FileASTCache.close()` releases its descriptors and disables the
 handle. Cache read, decode, validation, and write failures stay misses or
-no-ops and never fail a load.
+no-ops and never fail a load. `FileASTCache.profile_entries(repeats=1,
+validate=False)` returns a read-only `ASTCacheProfile` with valid and skipped
+entry counts, signed entry and payload byte totals, and a `DecodeProfile` of
+per-class counts and exclusive decode time. It uses the validated directory
+handle and entry signatures, never touches or mutates entries, and supports
+cache-cost profiling without exposing the private envelope layout.
 
 The compiled Lark grammar cache is separate: it lives under the temporary
 directory and may still be written on the first parse, as
@@ -2365,6 +2370,97 @@ is why `workers` is the only lever with a large factor.
 module-type graphs, plus uncached, cold-cache, and warm-cache loads. See
 [testing.md](testing.md).
 
+### AST cache cost profile
+
+`scripts/profile_cache.py` loads a project cold and warm through
+`SattLineProject.load`, then reports `LoadStats` phases and counters, signed
+cache entry sizes, per-class decode cost through `FileASTCache.profile_entries`,
+and cache-manifest/source-proof probing. `--fixture` generates a deterministic
+five-unit synthetic project with 40 variables and 80 equations per unit in a
+private temporary directory, so the evidence is reproducible from this
+repository:
+
+```bash
+PYTHONPATH=src python scripts/profile_cache.py --fixture --repeat 5 --decode-repeats 20
+```
+
+Output on CPython 3.12.16, Linux 7.3.10-6-omarchy, x86_64, 12 CPUs:
+
+```text
+cold (ast_hits=0, ast_misses=5, ast_saves=5)
+  discovery_seconds            1.945 ms
+  parse_seconds              291.855 ms
+  ast_read_seconds             0.236 ms
+  ast_signature_seconds        0.000 ms
+  decode_seconds               0.000 ms
+  ast_save_seconds             9.190 ms
+  freeze_seconds               3.228 ms
+  copy_freeze_seconds          0.000 ms
+  assembly_seconds             0.465 ms
+  validation_seconds           4.739 ms
+counters cold root_listings=2 files_stat_ed=82 bytes_read=18915 bytes_hashed=18915 ast_hits=0 ast_misses=5 ast_saves=5 lookup_hits=0 lookup_misses=9
+warm median over 5 load(s)
+  discovery_seconds            1.784 ms
+  parse_seconds                7.223 ms
+  ast_read_seconds             0.578 ms
+  ast_signature_seconds        0.054 ms
+  decode_seconds               6.526 ms
+  ast_save_seconds             0.000 ms
+  freeze_seconds               0.031 ms
+  copy_freeze_seconds          0.000 ms
+  assembly_seconds             0.376 ms
+  validation_seconds           3.575 ms
+counters warm median root_listings=2 files_stat_ed=77 bytes_read=18915 bytes_hashed=18915 ast_hits=5 ast_misses=0 ast_saves=0 lookup_hits=5 lookup_misses=4
+cache entries=5 skipped_entries=0 entry_bytes=37716 payload_bytes=34746
+decode profile wall=12.039 ms over 20 pass(es)
+  class                    count   exclusive_ms   share
+  VarRef                       800          3.120    26.2%
+  SourceSpan                  2100          2.360    19.8%
+  tuple                       1280          1.934    16.2%
+  FuncCall                     400          1.186    10.0%
+  Variable                     200          1.091     9.1%
+  Assignment                   400          1.023     8.6%
+  IntLiteral                   200          0.357     3.0%
+  str                          259          0.150     1.3%
+  IdentifierSegment            200          0.148     1.2%
+  ScalarDatatype               200          0.134     1.1%
+  FloatLiteral                  65          0.127     1.1%
+  ModuleSection                 15          0.079     0.7%
+  ModuleHeader                   5          0.040     0.3%
+  BasePicture                    5          0.040     0.3%
+  Equation                       5          0.031     0.3%
+  ClippingClause                 5          0.028     0.2%
+  ModuleDef                      5          0.020     0.2%
+  ModuleArguments                5          0.016     0.1%
+  HeaderInfo                     5          0.015     0.1%
+  CodeComment                    5          0.012     0.1%
+  ModuleCode                     5          0.010     0.1%
+manifest and source proof (median over 5)
+  cache metadata/source revision (ast_read_seconds) 0.578 ms
+  cache identity status probe 0.111 ms
+  source proof build 0.084 ms (files=5, bytes=18895)
+```
+
+`FileASTCache.profile_entries` verifies each signed entry through the validated
+private directory handle and reports malformed or truncated entries as
+`skipped_entries` instead of reading the private envelope layout itself. Its
+decode profile wraps codec dispatch only during the profiling call, so the
+normal decode path has no instrumentation overhead. The timed categories cover
+all decoded object and leaf classes the codec constructs, including
+`SourceSpan`, `IdentifierSegment`, literal classes, strings, containers,
+mappings, enums, and model dataclasses.
+
+Decode dominates the warm cache read (about 90 percent of the warm parse phase
+and half of the warm load on this fixture), so a compact projection or split
+cache was evaluated. The AST cache format stays at the typed codec and envelope
+layout unchanged: compact projection or split caching would not remove
+validation or assembly work, would add a second payload contract to verify and
+version, and would risk the exact full-model parity that review and analysis
+loads depend on. The cache read already verifies the header and source revision
+before reading the payload, reads the payload from the header offset without
+materializing the full envelope, and verifies the payload HMAC incrementally
+over the header and payload views.
+
 A `ProjectLoader` resolves one load. Discovery plans, parse outcomes, and the
 registry are per-load state, so a second `resolve()` call raises rather than
 doubling the plans over an existing registry; construct another loader.
@@ -2409,13 +2505,13 @@ on the worker count: discovery fixes the plan order before any parse runs.
   pool; a cold load pays pool startup plus parsing for every plan.
 
 The committed cold-load benchmarks compare serial and `workers=2` over a
-five-body synthetic closure. In local pytest runs, serial measured about 0.3 s
-and `workers=2` about 0.8 s because each worker pays parser warm-up and a tiny
-closure does not repay it. Reusable workers are therefore not kept: the
-one-shot pool startup is measurable against a tiny closure, warm all-hit loads
-already start no pool, and larger callers choose `workers` explicitly. The
-public `workers` parameter stays the caller's lever and its default `1` is
-unchanged.
+five-body synthetic closure. In local pytest runs, serial measured about
+0.25 s and `workers=2` about 0.79 s (3.1 times slower) because each worker pays
+parser warm-up and a tiny closure does not repay it. Reusable workers are
+therefore not kept: the one-shot pool startup is measurable against a tiny
+closure, warm all-hit loads already start no pool, and larger callers choose
+`workers` explicitly. The public `workers` parameter stays the caller's lever
+and its default `1` is unchanged.
 
 ## Tests that pin the project layer
 

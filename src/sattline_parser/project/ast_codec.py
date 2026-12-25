@@ -19,10 +19,12 @@ from __future__ import annotations
 
 import dataclasses
 import struct
+import threading
 import types
 import typing
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from enum import Enum
+from time import perf_counter
 from typing import Never, TypeGuard
 
 from sattline_parser.models import _ast_model_support as _support
@@ -79,8 +81,11 @@ __all__ = [
     "MAX_AST_OBJECT_COUNT",
     "MAX_AST_PAYLOAD_BYTES",
     "AstCodecError",
+    "DecodeClassCost",
+    "DecodeProfile",
     "decode_payload",
     "encode_payload",
+    "profile_decode_payloads",
 ]
 
 #: Prefix of every compact payload. It is distinct from both the old pickle
@@ -132,6 +137,23 @@ _HEADER_BYTES = AST_CODEC_MAGIC + bytes((AST_CODEC_VERSION,))
 
 class AstCodecError(ValueError):
     """A compact AST cache payload could not be encoded or decoded safely."""
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class DecodeClassCost:
+    """Measured decode count and exclusive wall time for one decoded class."""
+
+    name: str
+    count: int
+    exclusive_seconds: float
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class DecodeProfile:
+    """Profile of one or more compact AST payloads decoded in a single pass."""
+
+    total_seconds: float = 0.0
+    classes: tuple[DecodeClassCost, ...] = ()
 
 
 class _DecodeError(Exception):
@@ -1444,3 +1466,260 @@ def decode_payload(data: bytes, *, expected_version: int, validate: bool = True)
         raise AstCodecError(str(exc)) from exc
     except RecursionError as exc:
         raise AstCodecError("AST payload is nested too deeply") from exc
+
+
+class _DecodeProfileCollector:
+    """Exclusive-time accumulator for one profiled decode pass."""
+
+    __slots__ = ("_children", "_starts", "counts", "exclusive_seconds")
+
+    def __init__(self) -> None:
+        self.counts: dict[str, int] = {}
+        self.exclusive_seconds: dict[str, float] = {}
+        self._starts: list[float] = []
+        self._children: list[float] = []
+
+    def start(self) -> None:
+        self._starts.append(perf_counter())
+        self._children.append(0.0)
+
+    def stop(self, label: str) -> None:
+        elapsed = perf_counter() - self._starts.pop()
+        child = self._children.pop()
+        own = max(elapsed - child, 0.0)
+        self.counts[label] = self.counts.get(label, 0) + 1
+        self.exclusive_seconds[label] = self.exclusive_seconds.get(label, 0.0) + own
+        if self._children:
+            self._children[-1] += elapsed
+
+
+_PROFILE_LOCK = threading.Lock()
+_PROFILE_PRIMITIVE_LABELS: dict[int, str] = {
+    _TAG_INT: "int",
+    _TAG_FLOAT: "float",
+    _TAG_STR: "str",
+    _TAG_BYTES: "bytes",
+}
+
+
+class _DecodeProfiler:
+    """Temporarily wrap codec dispatch with per-class exclusive timing."""
+
+    __slots__ = (
+        "_collector",
+        "_original_class",
+        "_original_identifier",
+        "_original_literal",
+        "_original_mapping",
+        "_original_sequence",
+        "_original_span",
+        "_original_value",
+        "_owner_thread",
+    )
+
+    def __init__(self, collector: _DecodeProfileCollector) -> None:
+        self._collector = collector
+        self._owner_thread = threading.get_ident()
+        self._original_class = _decode_class_value
+        self._original_sequence = _decode_sequence_value
+        self._original_mapping = _decode_mapping_value
+        self._original_literal = _decode_literal_value
+        self._original_identifier = _read_identifier_segment
+        self._original_span = _read_source_span
+        self._original_value = _decode_value
+
+    def install(self) -> None:
+        global _decode_class_value, _decode_mapping_value, _decode_sequence_value
+        global _decode_value, _decode_literal_value, _read_identifier_segment, _read_source_span
+        _decode_class_value = self.class_value
+        _decode_sequence_value = self.sequence_value
+        _decode_mapping_value = self.mapping_value
+        _decode_literal_value = self.literal_value
+        _read_identifier_segment = self.identifier
+        _read_source_span = self.span
+        _decode_value = self.value
+
+    def restore(self) -> None:
+        global _decode_class_value, _decode_mapping_value, _decode_sequence_value
+        global _decode_value, _decode_literal_value, _read_identifier_segment, _read_source_span
+        _decode_class_value = self._original_class
+        _decode_sequence_value = self._original_sequence
+        _decode_mapping_value = self._original_mapping
+        _decode_literal_value = self._original_literal
+        _read_identifier_segment = self._original_identifier
+        _read_source_span = self._original_span
+        _decode_value = self._original_value
+
+    def _owns_profile(self) -> bool:
+        return threading.get_ident() == self._owner_thread
+
+    def class_value(
+        self,
+        reader: _Reader,
+        pos: int,
+        tag: int,
+        refs: list[object],
+        max_objects: int,
+        validate: bool,
+    ) -> tuple[object, int]:
+        class_index = tag - _TAG_CLASS_BASE
+        if (
+            not self._owns_profile()
+            or not 0 <= class_index < _CLASS_COUNT
+            or _CLASS_KINDS[class_index] != _CLASS_KIND_NORMAL
+        ):
+            return self._original_class(reader, pos, tag, refs, max_objects, validate)
+        label = _CLASS_INFOS[class_index].cls.__name__
+        self._collector.start()
+        try:
+            return self._original_class(reader, pos, tag, refs, max_objects, validate)
+        finally:
+            self._collector.stop(label)
+
+    def sequence_value(
+        self,
+        reader: _Reader,
+        pos: int,
+        tag: int,
+        refs: list[object],
+        max_objects: int,
+        validate: bool,
+    ) -> object:
+        if not self._owns_profile():
+            return self._original_sequence(reader, pos, tag, refs, max_objects, validate)
+        label = "tuple" if tag == _TAG_TUPLE else "list"
+        self._collector.start()
+        try:
+            return self._original_sequence(reader, pos, tag, refs, max_objects, validate)
+        finally:
+            self._collector.stop(label)
+
+    def mapping_value(
+        self,
+        reader: _Reader,
+        pos: int,
+        tag: int,
+        refs: list[object],
+        max_objects: int,
+        validate: bool,
+    ) -> object:
+        if not self._owns_profile():
+            return self._original_mapping(reader, pos, tag, refs, max_objects, validate)
+        label = "FrozenMapping" if tag == _TAG_FROZEN_MAPPING else "dict"
+        self._collector.start()
+        try:
+            return self._original_mapping(reader, pos, tag, refs, max_objects, validate)
+        finally:
+            self._collector.stop(label)
+
+    def literal_value(
+        self,
+        reader: _Reader,
+        pos: int,
+        tag: int,
+        refs: list[object],
+        max_objects: int,
+        validate: bool,
+    ) -> object:
+        if not self._owns_profile():
+            return self._original_literal(reader, pos, tag, refs, max_objects, validate)
+        if tag == _TAG_FLOAT_LITERAL:
+            label = "FloatLiteral"
+        elif tag == _TAG_LAYER_INFO:
+            label = "LayerInfo"
+        else:
+            label = "IntLiteral"
+        self._collector.start()
+        try:
+            return self._original_literal(reader, pos, tag, refs, max_objects, validate)
+        finally:
+            self._collector.stop(label)
+
+    def identifier(self, data: bytes, length: int, pos: int) -> tuple[IdentifierSegment, int]:
+        if not self._owns_profile():
+            return self._original_identifier(data, length, pos)
+        self._collector.start()
+        try:
+            return self._original_identifier(data, length, pos)
+        finally:
+            self._collector.stop("IdentifierSegment")
+
+    def span(self, data: bytes, length: int, pos: int) -> tuple[m.SourceSpan, int]:
+        if not self._owns_profile():
+            return self._original_span(data, length, pos)
+        self._collector.start()
+        try:
+            return self._original_span(data, length, pos)
+        finally:
+            self._collector.stop("SourceSpan")
+
+    def value(
+        self,
+        reader: _Reader,
+        refs: list[object],
+        max_objects: int,
+        validate: bool,
+    ) -> object:
+        if not self._owns_profile() or reader.pos >= reader.length:
+            return self._original_value(reader, refs, max_objects, validate)
+        tag = reader.data[reader.pos]
+        label = _PROFILE_PRIMITIVE_LABELS.get(tag)
+        if label is not None:
+            self._collector.start()
+            try:
+                return self._original_value(reader, refs, max_objects, validate)
+            finally:
+                self._collector.stop(label)
+        if tag == _TAG_ENUM:
+            enum_label = "enum"
+            self._collector.start()
+            try:
+                value = self._original_value(reader, refs, max_objects, validate)
+                enum_label = type(value).__name__
+                return value
+            finally:
+                self._collector.stop(enum_label)
+        return self._original_value(reader, refs, max_objects, validate)
+
+
+def profile_decode_payloads(
+    payloads: Sequence[bytes],
+    *,
+    expected_version: int,
+    validate: bool = True,
+    repeats: int = 1,
+) -> DecodeProfile:
+    """Decode *payloads* and report exclusive cost by decoded class.
+
+    The timed categories are every reference-table object and leaf class the
+    codec constructs: model dataclasses, ``SourceSpan``, ``IdentifierSegment``,
+    literal classes, strings, bytes, containers, mappings, and enum members.
+    Inline scalar tags without their own decoded object are attributed to their
+    containing class. The default decoder path is unchanged; instrumentation
+    wraps the codec's internal dispatch only for the duration of this call.
+    """
+    if repeats <= 0:
+        raise ValueError("repeats must be a positive integer")
+    if not payloads:
+        return DecodeProfile()
+    collector = _DecodeProfileCollector()
+    with _PROFILE_LOCK:
+        profiler = _DecodeProfiler(collector)
+        profiler.install()
+        started = perf_counter()
+        try:
+            for _ in range(repeats):
+                for payload in payloads:
+                    decode_payload(payload, expected_version=expected_version, validate=validate)
+        finally:
+            total_seconds = (perf_counter() - started) / repeats
+            profiler.restore()
+    classes = tuple(
+        DecodeClassCost(
+            name=name,
+            count=collector.counts[name] // repeats,
+            exclusive_seconds=collector.exclusive_seconds[name] / repeats,
+        )
+        for name in sorted(collector.counts)
+    )
+    return DecodeProfile(total_seconds=total_seconds, classes=classes)

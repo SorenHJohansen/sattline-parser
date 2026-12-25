@@ -59,7 +59,7 @@ import stat
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import TypeGuard
@@ -76,7 +76,7 @@ from sattline_parser.source_io import private_cache_dir
 
 from ._atomic import TEMP_SUFFIX, PrivateDirectory
 from ._atomic import temp_file_is_abandoned as _temp_file_is_abandoned
-from .ast_codec import decode_payload, encode_payload
+from .ast_codec import AstCodecError, DecodeProfile, decode_payload, encode_payload, profile_decode_payloads
 from .load_stats import LoadStatsTracker
 from .models import CacheDisabledReason
 from .source_proof import SourceSnapshot
@@ -911,6 +911,86 @@ class FileASTCache:
         """
         return self._load_counted(code_path, mode, touch=False)
 
+    def profile_entries(self, *, repeats: int = 1, validate: bool = False) -> ASTCacheProfile:
+        """Profile this handle's signed entries without mutating the cache.
+
+        Every regular entry for the current cache identity is read through the
+        validated private directory handle, signature-checked, and decoded. A
+        malformed, truncated, wrongly signed, or undecodable entry is counted
+        in ``skipped_entries`` instead of aborting the profile. The returned
+        sizes cover only valid entries, and ``decode`` averages the exclusive
+        per-class decode cost over ``repeats`` passes. This method supports
+        cache-cost profiling and never touches, prunes, writes, or decodes
+        through the normal load path.
+        """
+        with self._lock:
+            directory = self._ready_directory()
+            if directory is None:
+                return ASTCacheProfile()
+            key = self._directory_key(directory)
+            if key is None:
+                return ASTCacheProfile()
+            entry_prefix = f"{self._identity}-"
+            entries = 0
+            skipped = 0
+            entry_bytes = 0
+            payload_bytes = 0
+            payloads: list[bytes] = []
+            for name in directory.names():
+                if not name.startswith(entry_prefix) or not name.endswith(".pickle"):
+                    continue
+                prefix = directory.read_prefix(name, _HEADER_READ_LIMIT)
+                if prefix is None:
+                    skipped += 1
+                    continue
+                head = _split_head(prefix)
+                if head is None:
+                    skipped += 1
+                    continue
+                header_signature, payload_signature, header_bytes = head
+                if not _signature_matches(header_signature, key, header_bytes):
+                    skipped += 1
+                    continue
+                payload_offset = (
+                    len(_CACHE_MAGIC)
+                    + _SIGNATURE_SIZE
+                    + 1
+                    + _SIGNATURE_SIZE
+                    + 1
+                    + _HEADER_LENGTH_WIDTH
+                    + len(header_bytes)
+                )
+                payload = directory.read_from(name, payload_offset)
+                if payload is None or not _payload_signature_matches(payload_signature, key, header_bytes, payload):
+                    skipped += 1
+                    continue
+                try:
+                    decode_payload(payload, expected_version=FILE_AST_CACHE_VERSION, validate=validate)
+                except AstCodecError:
+                    skipped += 1
+                    continue
+                entries += 1
+                entry_bytes += payload_offset + len(payload)
+                payload_bytes += len(payload)
+                payloads.append(payload)
+            decode = (
+                profile_decode_payloads(
+                    payloads,
+                    expected_version=FILE_AST_CACHE_VERSION,
+                    validate=validate,
+                    repeats=repeats,
+                )
+                if payloads
+                else DecodeProfile()
+            )
+            return ASTCacheProfile(
+                entries=entries,
+                skipped_entries=skipped,
+                entry_bytes=entry_bytes,
+                payload_bytes=payload_bytes,
+                decode=decode,
+            )
+
     def _meta_snapshot(self, meta: dict[object, object], code_path: Path, mode: str) -> SourceSnapshot | None:
         if meta.get("path") != _code_path_key(code_path):
             return None
@@ -1148,6 +1228,17 @@ class FileASTCache:
             removed = self._startup_pruned_entries
             self._startup_pruned_entries = 0
             return removed
+
+
+@dataclass(frozen=True, slots=True)
+class ASTCacheProfile:
+    """Read-only sizes and decoded-class cost for one AST cache handle."""
+
+    entries: int = 0
+    skipped_entries: int = 0
+    entry_bytes: int = 0
+    payload_bytes: int = 0
+    decode: DecodeProfile = field(default_factory=DecodeProfile)
 
 
 @dataclass(frozen=True, slots=True)

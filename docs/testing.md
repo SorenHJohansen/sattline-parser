@@ -355,6 +355,7 @@ it.
 | `scripts/gen_builtin_catalogue.py` | Generate or check `builtins/catalogue.json` |
 | `scripts/gen_rule_table.py` | Generate or check the validation rule table |
 | `scripts/export_validation_expectations.py` | Export validation expectations |
+| `scripts/profile_cache.py` | Profile parser AST cache phases, source proofs, and decoded class costs |
 | `scripts/profile_parse.py` | Profile the parse path |
 | `scripts/smoke_installed.py` | Smoke-test an installed artifact |
 

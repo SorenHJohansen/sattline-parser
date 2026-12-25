@@ -150,6 +150,45 @@ def test_round_trips_primitives_containers_and_enums() -> None:
         assert isinstance(restored, type(value))
 
 
+def test_profile_decode_reports_model_and_leaf_classes() -> None:
+    span = m.SourceSpan(0, 1, 1, 1)
+    segment = ident.IdentifierSegment("Rec", False)
+    literal = m.IntLiteral(3, span, True, "3")
+    ref = e.VarRef(
+        "Rec.Field",
+        span=span,
+        segments=(segment, ident.IdentifierSegment("Field", False)),
+    )
+    payload = _payload(["hello", "world", ref, literal])
+    profile = codec.profile_decode_payloads(
+        [payload],
+        expected_version=FILE_AST_CACHE_VERSION,
+        validate=True,
+        repeats=2,
+    )
+    costs = {cost.name: cost for cost in profile.classes}
+    assert profile.total_seconds > 0.0
+    assert costs["list"].count == 1
+    assert costs["VarRef"].count == 1
+    assert costs["SourceSpan"].count == 1
+    assert costs["IdentifierSegment"].count == 2
+    assert costs["IntLiteral"].count == 1
+    assert costs["str"].count == 2
+    assert all(cost.exclusive_seconds >= 0.0 for cost in profile.classes)
+
+
+def test_profile_decode_validates_repeats_and_restores_decoder_after_errors() -> None:
+    payload = _payload("ok")
+    with pytest.raises(ValueError, match="repeats"):
+        codec.profile_decode_payloads([payload], expected_version=FILE_AST_CACHE_VERSION, repeats=0)
+    empty = codec.profile_decode_payloads((), expected_version=FILE_AST_CACHE_VERSION)
+    assert empty.total_seconds == 0.0
+    assert empty.classes == ()
+    with pytest.raises(AstCodecError):
+        codec.profile_decode_payloads([b"bad"], expected_version=FILE_AST_CACHE_VERSION)
+    assert decode_payload(payload, expected_version=FILE_AST_CACHE_VERSION) == "ok"
+
+
 def test_round_trips_every_registered_model_class() -> None:
     span = m.SourceSpan(0, 1, 1, 1)
     layer = m.IntLiteral(7, span, True, "999999999999")

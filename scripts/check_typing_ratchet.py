@@ -160,6 +160,9 @@ ALLOWLIST: dict[str, dict[str, int]] = {
     "scripts/gen_rule_table.py": {
         "noqa": 1,  # checkout src path bootstrap precedes package imports
     },
+    "scripts/profile_cache.py": {
+        "noqa": 1,  # checkout src path bootstrap precedes package import
+    },
     "scripts/profile_parse.py": {
         "noqa": 5,  # checkout src path bootstrap precedes package imports
     },

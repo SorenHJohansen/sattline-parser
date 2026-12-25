@@ -1629,6 +1629,72 @@ def test_warm_load_reads_payload_from_header_offset_only(tmp_path: Path, monkeyp
     assert entry_path.name not in read_calls
 
 
+def test_profile_entries_reports_sizes_classes_and_skips_invalid_entries(tmp_path: Path) -> None:
+    code_path = _write_code(tmp_path)
+    code_path.write_bytes(
+        _MINIMAL_SOURCE.replace(
+            "ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n",
+            "ClippingBounds = ( -1.0 , -1.0 ) ( 1.0 , 1.0 )\n"
+            "ModuleCode\n"
+            "   EQUATIONBLOCK Main COORD 0.0, 0.0 OBJSIZE 1.0, 1.0 :\n"
+            "      A = Abs(A);\n",
+        ).encode("utf-8")
+    )
+    cache = FileASTCache(tmp_path)
+    ast = _picture(code_path)
+    snapshot = source_snapshot(code_path)
+    assert snapshot is not None
+    cache.save(code_path, "draft", ast, snapshot=snapshot)
+    entry_path = cache._path(code_path, "draft")
+    valid_raw = entry_path.read_bytes()
+    valid_size = len(valid_raw)
+    head = _split_head(valid_raw)
+    assert head is not None
+    expected_payload = valid_size - (len(_CACHE_MAGIC) + 64 + 1 + 64 + 1 + 8 + len(head[2]))
+
+    malformed = cache.cache_dir / f"{cache._identity}-{'0' * 64}.pickle"
+    malformed.write_bytes(b"not an envelope")
+    truncated = cache.cache_dir / f"{cache._identity}-{'1' * 64}.pickle"
+    truncated.write_bytes(valid_raw[: len(valid_raw) // 2])
+    wrong_signature = cache.cache_dir / f"{cache._identity}-{'2' * 64}.pickle"
+    payload_offset = len(_CACHE_MAGIC) + 64 + 1 + 64 + 1 + 8 + len(head[2])
+    wrong_signature.write_bytes(
+        _envelope(
+            header_signature=head[0],
+            payload_signature=b"0" * 64,
+            length=f"{len(head[2]):08d}".encode("ascii"),
+            header=head[2],
+            payload=valid_raw[payload_offset:],
+        )
+    )
+    header_only = cache.cache_dir / f"{cache._identity}-{'3' * 64}.pickle"
+    header_only.write_bytes(valid_raw[:payload_offset])
+    unrelated = cache.cache_dir / "foreign-identity.pickle"
+    unrelated.write_bytes(valid_raw)
+
+    profile = cache.profile_entries(repeats=1)
+    assert profile.entries == 1
+    assert profile.skipped_entries == 4
+    assert profile.entry_bytes == valid_size
+    assert profile.payload_bytes == expected_payload
+    costs = {cost.name: cost for cost in profile.decode.classes}
+    assert costs["BasePicture"].count == 1
+    assert costs["SourceSpan"].count >= 1
+    assert costs["IdentifierSegment"].count >= 1
+    assert costs["str"].count >= 1
+    cache.close()
+
+
+def test_profile_entries_returns_empty_profile_for_disabled_cache(tmp_path: Path) -> None:
+    cache = FileASTCache(tmp_path / "missing", read_only=True)
+    profile = cache.profile_entries()
+    assert profile.entries == 0
+    assert profile.skipped_entries == 0
+    assert profile.entry_bytes == 0
+    assert profile.payload_bytes == 0
+    assert profile.decode.classes == ()
+
+
 def test_load_rejects_a_valid_body_with_a_wrong_payload_signature(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

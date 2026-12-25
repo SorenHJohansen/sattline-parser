@@ -22,7 +22,14 @@ from __future__ import annotations
 
 from sattline_parser.models.ast_model import GraphicsPayloadPosition, GraphicsPayloadPositionMap
 
-from .ast_cache import FILE_AST_CACHE_VERSION, FileASTCache, ParserCacheStatus, parser_cache_status
+from .ast_cache import (
+    FILE_AST_CACHE_VERSION,
+    ASTCacheProfile,
+    FileASTCache,
+    ParserCacheStatus,
+    parser_cache_status,
+)
+from .ast_codec import DecodeClassCost, DecodeProfile
 from .contracts import (
     DEFAULT_UNRESOLVED_LIMIT,
     ContractAccessStatus,
@@ -397,6 +404,7 @@ __all__ = [
     "MAX_GRAPHICS_BINDING_TEXT_BYTES",
     "MAX_GRAPHICS_COMPANION_BYTES",
     "MAX_SYSTEM_NAME_BYTES",
+    "ASTCacheProfile",
     "AccessMode",
     "AccessRole",
     "ArgumentKind",
@@ -426,6 +434,8 @@ __all__ = [
     "ContractUnresolvedGroup",
     "ContractVariable",
     "CursorMark",
+    "DecodeClassCost",
+    "DecodeProfile",
     "DefinitionNamespace",
     "DefinitionResolver",
     "DefinitionSelection",
