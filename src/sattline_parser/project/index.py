@@ -921,6 +921,7 @@ class ProjectIndex:
         self._full_storage_expansion: StorageExpansion | None = None
         self._definitions_built = False
         self._definitions_finalized = False
+        self._definitions_dirty = False
         self._references_built = False
         self._calls_built = False
         self._module_trees_built = False
@@ -1193,12 +1194,13 @@ class ProjectIndex:
         return ctx
 
     def _ensure_definitions(self) -> None:
-        if self._definitions_built:
-            return
-        for unit_key in self._ordered_unit_keys:
-            self._ensure_unit_context(unit_key)
-        self._definitions_built = True
-        self._finalize_definitions()
+        if not self._definitions_built:
+            for unit_key in self._ordered_unit_keys:
+                self._ensure_unit_context(unit_key)
+            self._definitions_built = True
+            self._finalize_definitions()
+        elif self._definitions_dirty:
+            self._finalize_definitions()
 
     def _unit_definitions_for(self, unit_key: str) -> tuple[ResolvedDefinition, ...]:
         cached = self._unit_definitions.get(unit_key)
@@ -1223,11 +1225,12 @@ class ProjectIndex:
         self._definitions = self._sorted_definitions()
         self._finalize_definition_indexes()
         self._definitions_finalized = True
+        self._definitions_dirty = False
         self._definition_suffix_cache.clear()
 
     def _refresh_definitions_if_finalized(self) -> None:
         if self._definitions_finalized:
-            self._finalize_definitions()
+            self._definitions_dirty = True
 
     def _ensure_unit_references(self, unit_key: str) -> tuple[ResolvedReference, ...]:
         cached = self._unit_references.get(unit_key)
@@ -1249,6 +1252,8 @@ class ProjectIndex:
             self._ensure_unit_references(unit_key)
         self._references_built = True
         self._finalize_references()
+        if self._definitions_dirty:
+            self._finalize_definitions()
 
     def _ensure_unit_calls(self, unit_key: str) -> tuple[ResolvedCall, ...]:
         cached = self._unit_calls.get(unit_key)
