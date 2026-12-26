@@ -521,8 +521,8 @@ def test_invalidate_root_index_after_workspace_edit_between_loads(tmp_path: Path
 
 
 def test_cache_format_versions_are_pinned() -> None:
-    assert AST_CODEC_VERSION == 2
-    assert FILE_AST_CACHE_VERSION == 19
+    assert AST_CODEC_VERSION == 3
+    assert FILE_AST_CACHE_VERSION == 20
     assert LOOKUP_CACHE_VERSION == 3
 
 

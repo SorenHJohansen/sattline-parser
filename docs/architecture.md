@@ -38,6 +38,7 @@ flowchart TB
         TRANSFORMER["transformer/"]
         MODELS["models/"]
         DIFF["diff.py"]
+        REVISIONS["revisions.py"]
         ERRORS["errors.py"]
         OUTCOMES["outcomes.py"]
         JSON_DATA["_json_data.py"]
@@ -67,6 +68,7 @@ flowchart TB
     CLI --> JSON_TYPES
     INIT --> API
     INIT --> MODELS
+    INIT --> REVISIONS
     INIT --> PREPROCESS
     INIT --> TRANSFORMER
     INIT --> VALIDATION
@@ -75,6 +77,7 @@ flowchart TB
     INIT -.->|lazy first access| PROJECT
     API --> SOURCE_IO
     API --> DIFF
+    API --> REVISIONS
     API --> ERRORS
     API --> PREPROCESS
     API --> VALIDATION
@@ -87,6 +90,8 @@ flowchart TB
     REVIEW --> NAMES
     REVIEW --> MODULE_SELECTORS
     DIFF --> MODELS
+    REVISIONS --> MODELS
+    REVISIONS --> NAMES
     ASTSURF --> MODELS
     TYPEFACTS --> MODELS
     TYPEFACTS --> VALIDATION
@@ -107,6 +112,7 @@ flowchart TB
     PROJECT --> PREPROCESS
     PROJECT --> ERRORS
     PROJECT --> NAMES
+    PROJECT --> REVISIONS
     PROJECT --> MODULE_SELECTORS
     PROJECT --> JSON_TYPES
     PROJECT --> LARK_ERRORS
@@ -172,13 +178,13 @@ The important import-direction rules:
   `instance_semantics.py` specializes module-type call facts. The package
   imports parser-core modules such as `source_io.parse_source_bytes` and
   `validation.validate_basepicture`. It never imports `api`.
-- `api.py` re-exports `source_io`, `diff`, `errors`, `preprocessing`, and
-  `validation`, and owns `parse_and_validate`, the one entry point that composes
-  parsing with the validator. `source_io` therefore stays parse-only and never
-  imports the validation layer. The top-level package resolves every documented
-  export lazily from its defining module, including the graphics and
-  distribution entry points from the project layer, so importing
-  `sattline_parser` or `sattline_parser.api` does not load `project/`.
+- `api.py` re-exports `source_io`, `diff`, `errors`, `preprocessing`,
+  `validation`, and `revisions`, and owns `parse_and_validate`, the one entry
+  point that composes parsing with the validator. `source_io` therefore stays
+  parse-only and never imports the validation layer. The top-level package
+  resolves every documented export lazily from its defining module, including
+  the graphics and distribution entry points from the project layer, so
+  importing `sattline_parser` or `sattline_parser.api` does not load `project/`.
 - `ast.py` is a façade over `models/`: every node, clause, tail, and walker
   name crosses one import door, and it depends on nothing above `models/`.
 - `types.py` is a façade over the pure type facts in `validation/typing.py`.
@@ -234,6 +240,7 @@ The important import-direction rules:
 | `src/sattline_parser/outcomes.py` | Policy-free shared resolution outcomes, origins, candidates, links, and storage snapshots | You consume or adapt resolution results |
 | `src/sattline_parser/_json_data.py` | Lower-layer model-to-JSON conversion core and streaming encoder shared by serialization, CLI, and project projections | You change JSON conversion rules |
 | `src/sattline_parser/semantics.py` | Public façade over shared outcomes, record graph, lexical scopes, and leaf expansion | You import shared semantic APIs |
+| `src/sattline_parser/revisions.py` | Declaration revision facts from datecodes and full source ranges, shared grouping, and guarded comparison | You add or change declaration revision facts or fallback rules |
 | `src/sattline_parser/review.py` | Source-preserving compact review rows and exact source slices | You add review rows or slice source spans |
 | `src/sattline_parser/serialization.py` | JSON-friendly data for the model | You export AST data |
 | `src/sattline_parser/source_io.py` | Parser cache, decoding, the source-to-`BasePicture` pipeline | You change parse orchestration |
@@ -272,6 +279,7 @@ The important import-direction rules:
 | `src/sattline_parser/project/inventory.py` | Read-only `RootInventory`, `InventoryFile`, `FileMetadata`, `NameCollision`, and extension classification | You change root inventory values |
 | `src/sattline_parser/project/sidecar_cache.py` | Metadata-validated sidecar declaration cache, source proof capture, and workspace sidecar enumeration | You change sidecar declaration caching, proof, or enumeration |
 | `src/sattline_parser/project/source_proof.py` | Immutable `SourceSnapshot` proof of path, metadata, and exact SHA-256 for loaded artifact bytes | You change source proof fields or hashing |
+| `src/sattline_parser/project/revisions.py` | Source-proven project declaration revision facts and ownership context | You change project revision fact integration or source-proof coupling |
 | `src/sattline_parser/project/planning.py` | Discovery-only `plan_project` and `ProjectPlan` over the shared session | You change public planning results or diagnostics |
 | `src/sattline_parser/project/companion_resolution.py` | Shared path-only graphics and companion resolution diagnostics | You change companion path probing |
 | `src/sattline_parser/project/load_session.py` | Shared per-run lookup, companion index, sidecar cache, cache handles, lifecycle, invalidation, and session planning | You change session reuse or cache ownership |

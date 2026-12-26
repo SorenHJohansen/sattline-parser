@@ -277,6 +277,10 @@ from .resolution import (
     moduletype_resolver,
     resolve_program_key,
 )
+from .revisions import (
+    project_declaration_revisions,
+    unit_revision_context,
+)
 from .search import (
     PatternSyntaxError,
     SequenceItems,
@@ -717,6 +721,7 @@ __all__ = [
     "parser_cache_status",
     "plan_project",
     "preferred_extension",
+    "project_declaration_revisions",
     "query_facts",
     "read_dependency_declarations",
     "read_dependency_names",
@@ -727,4 +732,5 @@ __all__ = [
     "source_snapshot",
     "structural_node_catalog",
     "tokenize",
+    "unit_revision_context",
 ]

@@ -262,6 +262,7 @@ _FIELD_SPECS: _FieldSpecs = {
         "datecode": "leaf",
         "is_frame_module": "leaf",
         "sections": "node",
+        "full_range": "leaf",
     },
     m.CodeComment: {"text": "leaf", "span": "leaf"},
     HeaderInfo: {
@@ -301,6 +302,7 @@ _FIELD_SPECS: _FieldSpecs = {
         "parametermappings": "node",
         "trailing_comments": "node",
         "sections": "node",
+        "full_range": "leaf",
     },
     m.GraphObject: {"type": "leaf", "properties": "properties", "span": "leaf"},
     m.InteractObject: {"type": "leaf", "properties": "properties", "span": "leaf"},
@@ -359,6 +361,7 @@ _FIELD_SPECS: _FieldSpecs = {
         "header": "node",
         "moduletype_name": "leaf",
         "parametermappings": "node",
+        "full_range": "leaf",
     },
     m.ParameterMapping: {
         "target": "node",
@@ -407,6 +410,7 @@ _FIELD_SPECS: _FieldSpecs = {
         "parametermappings": "node",
         "trailing_comments": "node",
         "sections": "node",
+        "full_range": "leaf",
     },
     m.Variable: {
         "name": "leaf",

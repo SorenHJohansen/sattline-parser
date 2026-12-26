@@ -3,7 +3,8 @@
 The supported public surface is the names listed in
 `sattline_parser.__all__`, `sattline_parser.api.__all__`,
 `sattline_parser.ast.__all__`, `sattline_parser.outcomes.__all__`,
-`sattline_parser.semantics.__all__`, `sattline_parser.review.__all__`,
+`sattline_parser.semantics.__all__`, `sattline_parser.revisions.__all__`,
+`sattline_parser.review.__all__`,
 `sattline_parser.types.__all__`,
 `sattline_parser.formatting.__all__`, `sattline_parser.serialization.__all__`,
 `sattline_parser.preprocessing.__all__`, `sattline_parser.validation.__all__`,
@@ -116,6 +117,61 @@ reports the number for. A form feed or a vertical tab is content, not a line
 break. `split_source_lines` returns the whole split with that same rule, so a
 consumer that needs line numbers does not need its own subtly different
 splitter. A trailing terminator produces a final empty line.
+
+## Declaration revision facts
+
+`sattline_parser.revisions` derives on-demand revision facts from a parsed
+`BasePicture` and the exact decoded source text. The names are re-exported by
+`sattline_parser.api` and the top-level package; importing the core module or
+its façade does not load `sattline_parser.project`.
+
+| Name | Meaning |
+| --- | --- |
+| `declaration_revisions` | `(picture, source_text, *, context=None)` returns a `DeclarationRevisionInventory` |
+| `compare_declaration_revisions` | `(before, after)` returns a `RevisionComparison` |
+| `DeclarationKind` | `BASE_PICTURE`, `MODULE`, `FRAME_MODULE`, `MODULE_TYPE`, `RECORD`, and `MODULE_INSTANCE` |
+| `UnitKind` | `PROGRAM`, `LIBRARY`, and `UNKNOWN` |
+| `DatecodePresence` | `PRESENT`, `ABSENT`, and `NOT_APPLICABLE`; module type instances have no datecode slot |
+| `DatecodeConflictState` | `NONE` or `CONFLICT` for every member of a conflicting group |
+| `RevisionUnitContext` | Folded owner and library keys, display spellings, file name, source key, and unit kind |
+| `DeclarationRevisionIdentity` | Matching key `(owner_key, library_key, unit_kind, kind, path_key)` plus `instance_type_key` for module instances |
+| `DeclarationRevision` | One declaration's identity, written name and paths, context, range and end position, written and effective datecodes, presence, conflict, duplicate occurrence facts, completeness, and trust |
+| `DeclarationRevisionInventory` | Every revision of one unit in source and section order, with `complete`, `conflicts`, `duplicates`, and `by_identity_key` views |
+| `RevisionComparisonStatus` | `UNCHANGED`, `CHANGED`, or `FALLBACK` |
+| `RevisionFallbackReason` | `IDENTITY_MISMATCH`, `ABSENT_DATECODE`, `DATECODE_NOT_APPLICABLE`, `CONFLICT`, `DUPLICATE`, or `INCOMPLETE_SOURCE_RANGE` |
+| `RevisionComparison` | Comparison status, optional fallback reason, and the compared revisions |
+
+All identity components use `fold_identifier`; written spellings and display
+paths are kept separately. Canonical declaration paths append folded module
+names or synthetic `TypeDef:<name>` segments under the root `()` of
+`BasePicture`. `DeclarationRevision` exposes `identity_key`, `complete`, and
+`trusted_for_reuse` properties. `full_range` comes from `BasePicture`,
+`SingleModule`, `FrameModule`, and `ModuleTypeInstance`;
+`DataType` and `ModuleTypeDef` use `declaration_span`. End line and column use
+the CRLF, LF, and lone CR rule of `split_source_lines`; missing or invalid
+ranges leave the fact incomplete.
+
+Duplicate and conflict grouping is unit-wide by folded name and kind for
+records and module types, by parent path, kind, and folded name for sibling
+modules and frame modules, by those plus folded instance type for module
+instances, and by owner context for a base picture. Every member of a
+duplicate or conflict group is marked; absent datecodes never create conflicts
+and duplicate same-datecode declarations are duplicates without a conflict.
+Revision facts report conflicts independently of `LoadValidation` modes.
+
+`compare_declaration_revisions` returns `UNCHANGED` only for matching identity,
+complete facts, present equal effective datecodes, and no conflict or
+duplicate. Matching trusted declarations with different effective datecodes
+return `CHANGED`; consumers then take their normal semantic path. Every missing,
+unproven, conflicting, duplicate, or incomplete case returns `FALLBACK` with
+an explicit `RevisionFallbackReason`. Equal effective datecodes are the trust
+proof; no per-declaration content hash is computed.
+
+`declaration_group_key`, `datecode_version_groups`, and
+`datecode_conflict_message` are the pure shared grouping and conflict message
+helpers used by both inventory construction and project `SL-V057` reporting.
+They stay module exports of `sattline_parser.revisions` rather than top-level
+parser exports.
 
 ## Grammar vocabulary
 

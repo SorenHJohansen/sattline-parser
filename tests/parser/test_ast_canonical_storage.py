@@ -227,6 +227,7 @@ def test_module_container_sections_are_canonical_and_aggregate_views_derive() ->
         "datecode",
         "is_frame_module",
         "sections",
+        "full_range",
     ]
     assert "_sections" not in field_names
     assert parsed.sections == parsed.__getstate__()["_sections"]

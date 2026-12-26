@@ -783,6 +783,31 @@ a library import. Ownership comes from the target set, not from discovery order,
 so a target that was first reached as a dependency still reports its own
 conflict in either target order.
 
+`SL-V057` message formatting and within-unit grouping share the pure helpers in
+`sattline_parser.revisions`, so project conflict reporting and revision facts
+agree on folded identity and effective datecodes while preserving the
+validation scope, report order, first-conflict span, and messages.
+
+### Declaration revision facts
+
+`sattline_parser.project` exposes source-proven declaration revision facts over
+a loaded project:
+
+| Name | Signature summary | Returns |
+| --- | --- | --- |
+| `unit_revision_context` | `(program, *, unit_kind=UnitKind.UNKNOWN, owner_key=None, owner_spelling=None)` | `RevisionUnitContext` from `program.identity` and the shared ownership helpers |
+| `project_declaration_revisions` | `(project, unit, *, source_text=None, unit_kind=UnitKind.UNKNOWN, context=None)` | source-proven `DeclarationRevisionInventory` for a loaded unit |
+
+The project helper looks up the unit's `SourceSnapshot` in
+`SattLineProject.source_snapshots`, reads the source bytes once, verifies the
+recorded size and SHA-256, and decodes them with `decode_source_bytes` so
+header, coded-stream, and UTF-8 BOM handling match the parse pipeline. A
+supplied `source_text` must equal that decoded text. A missing snapshot,
+unreadable path, changed bytes, or mismatched text raises `StaleProjectError`
+instead of returning facts for mismatched data. The core
+`declaration_revisions` function derives the same facts from an AST and exact
+text without that project proof.
+
 ## Models
 
 ```mermaid
@@ -1970,8 +1995,8 @@ temporary sibling, `fsync`, then `os.replace`.
 `FileASTCache` stores each parsed `BasePicture` in an HMAC-signed envelope: a
 small signed JSON metadata header followed by a compact typed AST codec
 payload. The envelope magic is `SATTLINE-PARSER-AST-V2`; the codec payload
-magic is `SATTLINE-AST-CODEC`, followed by codec version 2 and
-`FILE_AST_CACHE_VERSION` 19. The key includes:
+magic is `SATTLINE-AST-CODEC`, followed by codec version 3 and
+`FILE_AST_CACHE_VERSION` 20. The key includes:
 
 - the code path;
 - the load mode;

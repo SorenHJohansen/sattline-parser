@@ -14,7 +14,7 @@ from typing import TypeGuard
 
 import pytest
 
-from sattline_parser import parse_source_file
+from sattline_parser import parse_source_file, parse_source_text
 from sattline_parser.errors import PARSE_FAILURES
 from sattline_parser.formatting.source import format_source
 from sattline_parser.models import ast_model as m
@@ -543,6 +543,46 @@ def test_shared_identity_survives_roundtrip() -> None:
     assert mapped_value[0] is tuple_candidate[0]
     restored_literal = assert_isinstance(restored[12], m.IntLiteral)
     assert restored[13] is restored_literal
+
+
+def test_codec_roundtrips_declaration_full_ranges() -> None:
+    source = (
+        '"Syntax version 2.23"\n'
+        '"Original file date: ---"\n'
+        '"Program date: ---, name: CodecRanges"\n'
+        "BasePicture Invocation : MODULEDEFINITION DateCode_ 1\n"
+        "SUBMODULES\n"
+        "   SingleA Invocation : MODULEDEFINITION DateCode_ 1\n"
+        "   ENDDEF (*single*);\n"
+        "   FrameA Invocation : MODULEDEFINITION DateCode_ 1 (Frame_Module)\n"
+        "   ENDDEF (*frame*);\n"
+        "   InstA Invocation : TypeA (P => 1);\n"
+        "ENDDEF (*root*);\n"
+    )
+    picture = parse_source_text(source, log_failures=False)
+    single, frame, instance = picture.submodules
+    assert picture.full_range is not None
+    assert isinstance(single, m.SingleModule)
+    assert isinstance(frame, m.FrameModule)
+    assert isinstance(instance, m.ModuleTypeInstance)
+    assert single.full_range is not None
+    assert frame.full_range is not None
+    assert instance.full_range is not None
+
+    restored = assert_isinstance(_roundtrip(picture), m.BasePicture)
+    assert restored.full_range == picture.full_range
+    restored_single, restored_frame, restored_instance = restored.submodules
+    assert isinstance(restored_single, m.SingleModule)
+    assert isinstance(restored_frame, m.FrameModule)
+    assert isinstance(restored_instance, m.ModuleTypeInstance)
+    assert restored_single.full_range == single.full_range
+    assert restored_frame.full_range == frame.full_range
+    assert restored_instance.full_range == instance.full_range
+
+    frozen = assert_isinstance(freeze_ast(parse_source_text(source, log_failures=False)), m.BasePicture)
+    restored_frozen = assert_isinstance(_roundtrip(frozen), m.BasePicture)
+    assert restored_frozen.full_range == frozen.full_range
+    assert [node.full_range for node in restored_frozen.submodules] == [node.full_range for node in frozen.submodules]
 
 
 def test_canonical_storage_and_frozen_state_survive_roundtrip(tmp_path: Path) -> None:
