@@ -609,7 +609,7 @@ def test_parse_code_file_keeps_stats_on_success_and_parse_failure(tmp_path: Path
     code = write_file(tmp_path, "Main.s", _CODE)
     cache_dir = tmp_path / "cache"
     FileASTCache(cache_dir).close()
-    parsed = parse_code_file((str(code), LoadMode.DRAFT.value, str(cache_dir), False, False, True))
+    parsed = parse_code_file((str(code), LoadMode.DRAFT.value, str(cache_dir), False, False, True, True))
 
     assert parsed.ast is not None
     assert parsed.snapshot is not None
@@ -619,7 +619,7 @@ def test_parse_code_file_keeps_stats_on_success_and_parse_failure(tmp_path: Path
 
     broken_text = "this is not a SattLine program"
     broken = write_file(tmp_path, "Broken.s", broken_text)
-    failed = parse_code_file((str(broken), LoadMode.DRAFT.value, None, False, False, True))
+    failed = parse_code_file((str(broken), LoadMode.DRAFT.value, None, False, False, True, False))
 
     assert failed.failure is not None
     assert failed.stats.bytes_read == len(broken_text)

@@ -365,9 +365,13 @@ through their `partial_unit_keys` parameter.
 `SattLineProject.load`, `SattLineProject.load_many`,
 `SattLineProject.load_shallow`, and `ProjectLoader` accept `session=` for a
 `ProjectLoadSession`. A session holds one ordered `ProjectLookup` with its
-`SourceIndex`, one `CompanionIndex`, and optional lookup and AST cache handles,
-so several target loads in one run share directory listings, ordered
-resolutions, companion scans, and open cache handles. The entry points also
+`SourceIndex`, one `CompanionIndex`, and optional lookup, whole-file AST, and
+fragment cache handles, so several target loads in one run share directory
+listings, ordered resolutions, companion scans, and open cache handles. A
+`cache_dir=` creates and owns the lookup, whole-file AST, and (when the
+whole-file AST cache is enabled) fragment cache handles, including
+`session.fragment_cache`; injected `lookup_cache=` and `ast_cache=` handles stay
+borrowed and leave the fragment cache unset. The entry points also
 accept direct `lookup=`, `companions=`, `lookup_cache=`, and `ast_cache=`
 arguments. `cache_dir` cannot be combined with injected cache handles, and a
 supplied lookup must match the session roots, mode, and strictness. A `session=`
@@ -1805,19 +1809,23 @@ presentation into the project layer.
 
 ## Caches
 
-Both project caches are opt-in: supply `cache_dir=` to create and own both
-handles, or inject `lookup_cache=` and `ast_cache=` handles directly or through
-a `ProjectLoadSession`. With no `cache_dir` and no injected handles, the project
-layer reads and writes neither project cache and shares no project cache state;
-the separate compiled Lark grammar cache is described below. Injected handles
-act without a `cache_dir`; `cache_dir` cannot be combined with injected cache
-handles. A supplied `cache_dir` must be a directory this user owns privately:
-the level itself and every directory above it, so no other user can rename the
-tree and replace it. A root-owned sticky directory such as the system temporary
-directory is an acceptable ancestor, because another user cannot rename an
-entry they do not own there. Never point `cache_dir` at a shared location; a
-location that cannot be proven private disables both caches instead of being
-tightened or followed.
+The project caches are opt-in: supply `cache_dir=` to create and own the
+lookup, whole-file AST, and fragment cache handles, or inject `lookup_cache=`
+and `ast_cache=` handles directly or through a `ProjectLoadSession`. The
+fragment cache is created only when `cache_dir=` yields an enabled whole-file
+AST cache. Injected handles act without a `cache_dir` and leave the fragment
+cache unset, so incremental fragment reuse requires `cache_dir=` and an enabled
+whole-file AST cache. With no `cache_dir` and no
+injected handles, the project layer reads and writes no project cache and
+shares no project cache state; the separate compiled Lark grammar cache is
+described below. `cache_dir` cannot be combined with injected cache handles. A
+supplied `cache_dir` must be a directory this user owns privately: the level
+itself and every directory above it, so no other user can rename the tree and
+replace it. A root-owned sticky directory such as the system temporary
+directory is an acceptable ancestor, because another user cannot rename an entry
+they do not own there. Never point `cache_dir` at a shared location; a location
+that cannot be proven private disables the caches instead of being tightened or
+followed.
 
 `FileLookupCache.close()` flushes pending mutations and releases the directory
 descriptor; a closed or disabled handle behaves as a cache miss and ignores
@@ -1829,6 +1837,58 @@ entry counts, signed entry and payload byte totals, and a `DecodeProfile` of
 per-class counts and exclusive decode time. It uses the validated directory
 handle and entry signatures, never touches or mutates entries, and supports
 cache-cost profiling without exposing the private envelope layout.
+
+### Incremental parser AST reuse
+
+When `cache_dir` supplies a secure private root and the whole-file
+`FileASTCache` is enabled, the session creates a `FragmentASTCache` under
+`<cache_dir>/fragments` beside the whole-file `FileASTCache` under
+`<cache_dir>/file_ast`. Both handles share the same privacy gating and close
+with the session. Injected `lookup_cache=` or `ast_cache=` handles, and a
+disabled whole-file AST cache, do not create a fragment cache.
+
+On a whole-file AST cache miss, the parser runs the incremental parse path over
+identity-decoded plain source. It scans header and footer shells, ordered
+sections, gap regions, and top-level declarations. A cached layout record stores
+the previous source snapshot, decode and parser identity, layout content checks,
+and references to cached section and declaration records. A declaration fragment
+reuses its cached node only when the canonical declaration identity, section
+layout, and effective datecode match. A changed declaration is reparsed as one
+fragment from its own source slice and its spans are rebased into the new file.
+Unchanged sibling declarations reuse cached fragments. Module type instances
+carry no datecode:
+they reuse only through an unchanged cached section, otherwise they are reparsed
+with their rebuilt section. Structural checks verify spans, bounds, source
+order, section homogeneity, node types, nesting depth, and container aggregates
+before the assembled picture is accepted. The result matches a full parse for
+the AST, spans, comments, diagnostics, and semantic query results.
+
+The whole-file `FileASTCache` keeps its own format and behavior. After a
+successful parse the parent stores the new fragment state and the whole-file
+AST. Fragment state is stored before the whole-file AST is frozen or written so
+shared nodes cannot be frozen in place first. With `workers > 1`, workers
+receive the parent's fragment-cache-enabled state and open read-only
+`FragmentASTCache` handles from the validated cache root only when the parent
+fragment cache is enabled, read layout and fragment state, and return the new
+state in their parse outcome. Disabled or injected parent handles never open a
+preexisting worker fragment store. Workers never write fragment files. The parent stores that state after the worker
+finishes, only when the outcome has a source snapshot that still matches disk
+and the parent fragment cache is enabled and writable. A disabled, read-only,
+or failing fragment cache never fails a load. Parent-side whole-file cache hits
+and prelookups neither read nor write fragment state.
+
+The incremental path falls back to a full parse whenever reuse cannot be proven:
+missing, corrupt, version-mismatched, or layout-mismatched cache state or
+fragments; coded streams; compressed or marker-mapped input; changes to the
+root header, footer, section order, section kinds, section count, gaps, or
+opaque sections; added, removed, renamed, reordered, or relocated declarations;
+a datecode-bearing declaration with a missing, conflicting, or duplicate
+datecode; missing declaration ranges; scanner ambiguity; fragment parse,
+transform, or depth-check failure; structural check failure; or tree-shape
+mismatch. A full parse returns fresh fragment state for plain identity source
+when its layout is safe. Layout and fragment records persist in the cache
+directory across process restarts, so a later load reuses unchanged fragments
+without an in-memory previous project.
 
 The compiled Lark grammar cache is separate: it lives under the temporary
 directory and may still be written on the first parse, as
@@ -1862,7 +1922,10 @@ proven private to this user. `UNAVAILABLE` means the directory could not be
 created or opened, a cache handle was disabled after construction, or injected
 handles do not provide both enabled caches (for example only one handle was
 supplied or one is disabled). A project built by `from_programs` reports
-`NOT_CONFIGURED` and zero counters.
+`NOT_CONFIGURED` and zero counters. The fragment cache is separate from these
+fields: a disabled fragment cache does not change `enabled`, and `ast_hits` and
+`ast_misses` count whole-file AST cache lookups only. A whole-file miss can
+still reuse fragments through the incremental path.
 
 The counters describe this load, using deltas from a shared handle's starting
 values when a load session is reused. A cold load reports AST misses; a warm

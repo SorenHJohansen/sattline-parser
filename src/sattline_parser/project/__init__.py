@@ -96,6 +96,16 @@ from .formats import (
     graphics_ext_candidates,
     preferred_extension,
 )
+from .fragment_cache import (
+    FRAGMENT_CACHE_VERSION,
+    FRAGMENT_COORD_VERSION,
+    MAX_FRAGMENT_CACHE_ENTRIES,
+    FragmentASTCache,
+    FragmentCacheState,
+    FragmentIdentity,
+    declaration_identity,
+    fragment_identity,
+)
 from .graphics_bindings import (
     MAX_GRAPHICS_BINDING_TEXT_BYTES,
     parse_graphics_bindings_text,
@@ -130,6 +140,12 @@ from .graphics_paths import (
     parse_graphics_module_path,
 )
 from .identity import ArtifactIdentity, UnitIdentity
+from .incremental import (
+    FragmentDecision,
+    IncrementalParseResult,
+    build_fragment_state,
+    parse_source_bytes_incremental,
+)
 from .index import IndexFamily, ProjectIndex, TargetView
 from .instance_scope import (
     ConcreteInstanceScope,
@@ -399,12 +415,15 @@ __all__ = [
     "EVENT_TIME_FILTER_PENDING_STATUS_MEANING",
     "FACT_FAMILIES",
     "FILE_AST_CACHE_VERSION",
+    "FRAGMENT_CACHE_VERSION",
+    "FRAGMENT_COORD_VERSION",
     "GRAPHICS_SELECTOR_EDITOR_LIMIT",
     "JOURNAL_DICTIONARY_TAG",
     "JOURNAL_TAG_KEY_BYTES",
     "LOOKUP_CACHE_VERSION",
     "MAX_DEPENDENCY_NAME_BYTES",
     "MAX_DISTRIBUTION_COMPANION_BYTES",
+    "MAX_FRAGMENT_CACHE_ENTRIES",
     "MAX_GRAPHICS_BINDING_TEXT_BYTES",
     "MAX_GRAPHICS_COMPANION_BYTES",
     "MAX_SYSTEM_NAME_BYTES",
@@ -499,6 +518,10 @@ __all__ = [
     "FileASTCache",
     "FileLookupCache",
     "FileMetadata",
+    "FragmentASTCache",
+    "FragmentCacheState",
+    "FragmentDecision",
+    "FragmentIdentity",
     "Freshness",
     "GraphicsAlarmListRecord",
     "GraphicsBar",
@@ -541,6 +564,7 @@ __all__ = [
     "GraphicsSelectorDuplicate",
     "GraphicsSelectorEntry",
     "GraphicsStringSelectorRecord",
+    "IncrementalParseResult",
     "IndexFamily",
     "InstanceAssignmentOccurrence",
     "InstanceBindingResolution",
@@ -675,6 +699,7 @@ __all__ = [
     "UnitIdentity",
     "UnresolvedReason",
     "body_mode",
+    "build_fragment_state",
     "build_semantic_facts",
     "candidate_extensions",
     "classify_event_condition_name",
@@ -685,6 +710,7 @@ __all__ = [
     "companion_extensions_for_code",
     "compare_journal_layouts",
     "datatype_resolver",
+    "declaration_identity",
     "dependency_entries_from_pairs",
     "dependency_entries_from_programs",
     "deps_ext",
@@ -697,6 +723,7 @@ __all__ = [
     "event_condition_name_fact",
     "find_companion_beside",
     "find_related",
+    "fragment_identity",
     "graphics_ext",
     "graphics_ext_candidates",
     "instance_scopes",
@@ -717,6 +744,7 @@ __all__ = [
     "parse_graphics_text",
     "parse_query_requests",
     "parse_search_path",
+    "parse_source_bytes_incremental",
     "parse_structural_pattern",
     "parser_cache_status",
     "plan_project",

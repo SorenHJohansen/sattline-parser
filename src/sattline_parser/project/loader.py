@@ -8,7 +8,8 @@ module:
     parsing, no registry.
 :mod:`~sattline_parser.project.executor`
     Parse the planned bodies, in this process or in a worker pool. Owns the AST
-    cache and the picklable failure record.
+    and incremental fragment cache reads, the picklable failure record, and the
+    parent-side cache writes.
 :mod:`~sattline_parser.project.assembler`
     Turn a parsed body into a ``SattLineProgram``: origin, diagnostics,
     companions, registry entry.
@@ -173,6 +174,7 @@ class ProjectLoader:
         self._secure_cache_dir = self._session.secure_cache_dir
         self._lookup_cache = self._session.lookup_cache
         self._ast_cache = self._session.ast_cache
+        self._fragment_cache = self._session.fragment_cache
         self._defer_validation = defer_validation
         lookup = self._session.lookup
         #: The parser logs a failure with its traceback. A plain load reports the
@@ -266,24 +268,31 @@ class ProjectLoader:
     def _make_executor(self, *, nested: bool) -> ParseExecutor:
         """Build the parse executor for the current nesting and cache state.
 
-        A disabled parent AST cache must not hand its directory to workers: the
-        workers build a fresh read-only handle, which could be enabled even when
+        A disabled parent cache must not hand its directory to workers: the
+        workers build fresh read-only handles, which could be enabled even when
         the parent handle was disabled, so serial and parallel loads would
         disagree about cache reads. An injected AST cache handle has no
         ``cache_dir`` on the session, so its validated private root (the parent
-        of its ``file_ast`` store) is handed to workers instead.
+        of its ``file_ast`` store) is handed to workers instead. When the AST
+        cache is disabled but the fragment cache remains enabled, the fragment
+        cache root is handed to workers so both paths agree.
         """
+        ast_cache = self._ast_cache
+        fragment_cache = self._fragment_cache
         worker_cache_dir: Path | None = None
-        if self._ast_cache is not None and self._ast_cache.enabled:
+        if ast_cache is not None and ast_cache.enabled:
             worker_cache_dir = self._secure_cache_dir
             if worker_cache_dir is None:
-                worker_cache_dir = self._ast_cache.cache_dir.parent
+                worker_cache_dir = ast_cache.cache_dir.parent
+        elif fragment_cache is not None and fragment_cache.enabled:
+            worker_cache_dir = fragment_cache.cache_dir.parent
         return ParseExecutor(
             mode=self._executor_mode,
             workers=self._executor_workers,
             log_failures=self._executor_log_failures,
             debug=self._executor_debug,
             ast_cache=self._ast_cache,
+            fragment_cache=self._fragment_cache,
             secure_cache_dir=worker_cache_dir,
             pool_factory=_parallel.process_pool,
             nested=nested,

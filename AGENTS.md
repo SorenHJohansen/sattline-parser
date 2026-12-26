@@ -44,6 +44,7 @@
 | `.github/workflows/docs.yml` | Docs CI: links, prose, and Mermaid rendering |
 | `src/sattline_parser/api.py` | Public parser-core façade: re-exports the parse pipeline from `source_io`, `diff`, `revisions`, `PARSE_FAILURES`, `ParseErrorDetails`, `SourceTooDeepError`, `source_line_at`, `split_source_lines`, `build_lark_parser`, `decode_source_bytes`, `load_source_text`, `read_text_cp1252`, `source_text_for_parse`, `render_ide_text`, `semantic_fingerprint`, `semantic_diff`, `validate_basepicture`, and owns `parse_and_validate` |
 | `src/sattline_parser/revisions.py` | Declaration revision facts from datecodes and source ranges, shared conflict grouping and messages, and guarded revision comparison |
+| `src/sattline_parser/incremental/` | Incremental parse primitives: layout scanning, declaration fragment parsing, and immutable span rebasing |
 | `src/sattline_parser/ast.py` | Supported AST surface: every node, clause, tail, `SourceSpan`, and the walker |
 | `src/sattline_parser/source_io.py` | Parser cache, source decoding, and the source→`BasePicture` pipeline |
 | `src/sattline_parser/names.py` | Identifier identity: the CP1252 fold table used by every layer |
@@ -62,6 +63,8 @@
 | `src/sattline_parser/cli/` | `sattline` command line (never edits a source tree): one module per subcommand in `cli/cmds/` |
 | `src/sattline_parser/project/` | Project layer: discovery, resolution, `.g`/`.y` graphics and `.p`/`.q` distribution companions, per-program validation, provenance, caches, resolved index, semantic facts, `SattLineProject` |
 | `src/sattline_parser/project/revisions.py` | Source-proven project declaration revision facts and unit ownership context |
+| `src/sattline_parser/project/fragment_cache.py` | Signed per-path incremental layout and fragment AST cache with read-only worker handles |
+| `src/sattline_parser/project/incremental.py` | Incremental source assembly from cached declaration fragments with full-parse fallback |
 | `src/sattline_parser/project/{inventory,sidecar_cache,planning,companion_resolution}.py` | Root inventory, metadata-validated sidecar declaration cache, discovery-only project planning, and shared companion path resolution |
 | `src/sattline_parser/project/storage.py` | Expanded module instances, recursive record storage, effective storage identities/modifiers, aliases, unresolved storage, target scopes and `StorageBudget` |
 | `src/sattline_parser/project/instantiation.py` | Static module-type and concrete expanded instantiation graph types and builders |

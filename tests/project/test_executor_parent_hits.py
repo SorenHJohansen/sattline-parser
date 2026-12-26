@@ -214,7 +214,7 @@ def test_worker_receives_only_misses_and_skips_a_duplicate_lookup(
     assert tuple(project.programs()) == ("lib", "main")
     assert [Path(task[0]) for task in pool.tasks] == [lib]
     assert [task[2] for task in pool.tasks] == [str(cache_dir)]
-    assert len(pool.tasks[0]) == 6 and pool.tasks[0][5] is False
+    assert len(pool.tasks[0]) == 7 and pool.tasks[0][5] is False and pool.tasks[0][6] is True
     assert [path.name for path in read_only_calls] == ["Lib.s", "Main.s"]
     assert load_calls == []
     assert project.cache_info.ast_hits == 1
@@ -239,7 +239,7 @@ def test_a_worker_skipping_the_lookup_still_snapshots_parsed_bytes(
 
     monkeypatch.setattr(executor_module, "_WORKER_CACHES", {})
     monkeypatch.setattr(FileASTCache, "load", forbidden_load)
-    task: ParseTask = (str(code), LoadMode.DRAFT.value, str(cache_dir), False, False, False)
+    task: ParseTask = (str(code), LoadMode.DRAFT.value, str(cache_dir), False, False, False, True)
     outcome = parse_code_file(task)
 
     assert outcome.ast is not None
@@ -520,7 +520,7 @@ def test_worker_failure_with_a_skipped_lookup_reports_no_cache_attempt(
         raise AssertionError("a failed parse must not hash the source")
 
     monkeypatch.setattr(executor_module, "source_snapshot", forbid_hash)
-    task: ParseTask = (str(code), LoadMode.DRAFT.value, str(cache_dir), False, False, False)
+    task: ParseTask = (str(code), LoadMode.DRAFT.value, str(cache_dir), False, False, False, True)
     outcome = parse_code_file(task)
 
     assert outcome.failure is not None
@@ -569,8 +569,8 @@ def test_executor_handles_a_plan_sequence_with_a_single_plan(tmp_path: Path) -> 
 
 def test_worker_debug_messages_are_returned_only_when_requested(tmp_path: Path) -> None:
     code = write_file(tmp_path, "Main.s", _CODE)
-    quiet = parse_code_file((str(code), LoadMode.DRAFT.value, None, False, False, True))
-    loud = parse_code_file((str(code), LoadMode.DRAFT.value, None, False, True, True))
+    quiet = parse_code_file((str(code), LoadMode.DRAFT.value, None, False, False, True, False))
+    loud = parse_code_file((str(code), LoadMode.DRAFT.value, None, False, True, True, False))
 
     assert quiet.debug == ()
     assert loud.debug[0] == f"Parsing: {code}"

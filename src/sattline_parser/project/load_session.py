@@ -3,15 +3,21 @@
 A :class:`ProjectLoadSession` owns the long-lived pieces a run reuses across
 several project loads: one ordered :class:`ProjectLookup` with its per-root
 :class:`SourceIndex`, one :class:`CompanionIndex`, and optionally one
-:class:`FileLookupCache` and one :class:`FileASTCache`. Session state is
-single-threaded: the mutable lookup index, companion index, and per-load
-bindings are not locked, so callers must serialize use of one session. A
-read-only :class:`FileASTCache` handle is internally synchronized and may be
-shared with background threads or workers for reads; its hit and miss counters
-and bound stat tracker updates are serialized by the handle lock. Read-write
-handles and all session mutations belong to the session thread. Cross-process
-cache correctness stays with atomic writes, signed cache entries, and source
-validation rather than process-local locks.
+:class:`FileLookupCache`, one :class:`FileASTCache`, and one
+:class:`FragmentASTCache`. A ``cache_dir`` creates and owns all three cache
+handles when the whole-file AST cache is enabled; injected lookup and AST cache
+handles, and a disabled AST cache, leave the fragment cache unset, so callers
+that want incremental fragment reuse supply ``cache_dir`` with an enabled AST
+cache. Session
+state is single-threaded: the mutable lookup index, companion index, and
+per-load bindings are not locked, so callers must serialize use of one session.
+Read-only :class:`FileASTCache` and :class:`FragmentASTCache` handles are
+internally synchronized and may be shared with background threads or workers
+for reads; their hit and miss counters and bound stat tracker updates are
+serialized by the handle lock. Read-write handles and all session mutations
+belong to the session thread. Cross-process cache correctness stays with atomic
+writes, signed cache entries, and source validation rather than process-local
+locks.
 """
 
 from __future__ import annotations
@@ -26,6 +32,7 @@ from sattline_parser.source_io import private_cache_dir
 from .ast_cache import FileASTCache
 from .discovery import ProjectLookup, ordered_lookup_bases, validate_roots
 from .formats import CompanionDiagnose, CompanionIndex
+from .fragment_cache import FragmentASTCache
 from .inventory import RootInventory
 from .load_stats import LoadStatsTracker
 from .lookup_cache import FileLookupCache
@@ -41,9 +48,12 @@ class ProjectLoadSession:
     """Reusable lookup, companion index, and cache handles for loads in one run.
 
     ``roots``, ``mode``, and ``strict`` describe the ordered lookup. A supplied
-    ``lookup`` must match that configuration. ``cache_dir`` creates and owns
-    both cache handles; it cannot be combined with injected cache handles.
-    Injected ``lookup_cache`` and ``ast_cache`` handles are borrowed: the
+    ``lookup`` must match that configuration. ``cache_dir`` creates and owns the
+    lookup, whole-file AST, and fragment caches, creating the fragment cache
+    only when the whole-file AST cache is enabled; it cannot be combined with
+    injected cache handles. Injected ``lookup_cache`` and ``ast_cache`` handles
+    are borrowed and leave the fragment cache unset, so incremental fragment
+    reuse requires ``cache_dir`` and an enabled whole-file AST cache. The
     session flushes the lookup cache when asked or closed, but closes only
     handles it created itself. ``close()`` is idempotent, and a closed session
     rejects further use.
@@ -74,6 +84,8 @@ class ProjectLoadSession:
         self._secure_cache_dir: Path | None = None
         self._owns_lookup_cache = False
         self._owns_ast_cache = False
+        self._owns_fragment_cache = False
+        fragment_cache: FragmentASTCache | None = None
         if cache_dir is not None:
             try:
                 self._secure_cache_dir = private_cache_dir(cache_dir)
@@ -90,6 +102,12 @@ class ProjectLoadSession:
                     self._owns_ast_cache = True
                 except OSError:
                     ast_cache = None
+                if ast_cache is not None and ast_cache.enabled:
+                    try:
+                        fragment_cache = FragmentASTCache(self._secure_cache_dir)
+                        self._owns_fragment_cache = True
+                    except OSError:
+                        fragment_cache = None
         elif lookup_cache is None and lookup is not None:
             lookup_cache = lookup.cache
         if lookup is None:
@@ -107,6 +125,7 @@ class ProjectLoadSession:
         self._companions = companions if companions is not None else CompanionIndex()
         self._lookup_cache = lookup_cache
         self._ast_cache = ast_cache
+        self._fragment_cache = fragment_cache
         self._sidecar_cache = SidecarDeclarationCache(self._lookup.index)
         self._debug = debug
         self._closed = False
@@ -130,6 +149,11 @@ class ProjectLoadSession:
     def ast_cache(self) -> FileASTCache | None:
         """The attached AST cache handle, when any."""
         return self._ast_cache
+
+    @property
+    def fragment_cache(self) -> FragmentASTCache | None:
+        """The attached incremental fragment cache handle, when any."""
+        return self._fragment_cache
 
     @property
     def sidecar_cache(self) -> SidecarDeclarationCache:
@@ -165,6 +189,11 @@ class ProjectLoadSession:
     def owns_ast_cache(self) -> bool:
         """Whether this session created and closes its AST cache handle."""
         return self._owns_ast_cache
+
+    @property
+    def owns_fragment_cache(self) -> bool:
+        """Whether this session created and closes its fragment cache handle."""
+        return self._owns_fragment_cache
 
     @property
     def closed(self) -> bool:
@@ -203,6 +232,8 @@ class ProjectLoadSession:
         self._sidecar_cache.bind_stats(stats)
         if self._ast_cache is not None:
             self._ast_cache.bind_stats(stats)
+        if self._fragment_cache is not None:
+            self._fragment_cache.bind_stats(stats)
 
     def inventory(self) -> RootInventory:
         """Return the read-only inventory of the effective roots."""
@@ -258,6 +289,9 @@ class ProjectLoadSession:
         if self._ast_cache is not None and self._owns_ast_cache:
             with contextlib.suppress(Exception):
                 self._ast_cache.close()
+        if self._fragment_cache is not None and self._owns_fragment_cache:
+            with contextlib.suppress(Exception):
+                self._fragment_cache.close()
 
     def invalidate(self) -> None:
         """Forget cached root and companion directory listings.
