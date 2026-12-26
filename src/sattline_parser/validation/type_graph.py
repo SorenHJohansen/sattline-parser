@@ -69,6 +69,9 @@ _BUILTIN_OWNER: OwnerKey = ("builtin", None, None)
 #: Maximum leaf expansion entries cached on one immutable graph instance.
 LEAF_EXPANSION_CACHE_LIMIT = 256
 
+#: Maximum public record conversions cached on one graph instance.
+PUBLIC_RECORD_CACHE_LIMIT = 256
+
 _FIELDLESS_KEYS = frozenset(fold_identifier(name) for name in FIELDLESS_BUILTIN_RECORD_NAMES)
 _OPAQUE_KEYS = frozenset(fold_identifier(name) for name in OPAQUE_BUILTIN_RECORD_NAMES)
 
@@ -407,6 +410,28 @@ class RecordDef:
 type RecordResolver = Callable[[str, OwnerKey], RecordDef | None]
 
 
+@dataclass(frozen=True, slots=True)
+class _PublicRecordCacheEntry:
+    """One cached public record conversion and the field mapping it used."""
+
+    record: RecordDef
+    fields_snapshot: tuple[tuple[str, FieldDef], ...]
+    public_record: RecordType
+
+
+def _same_record_fields(
+    snapshot: tuple[tuple[str, FieldDef], ...],
+    fields_by_key: Mapping[str, FieldDef],
+) -> bool:
+    """Whether a record field mapping still matches a cached snapshot."""
+    if len(snapshot) != len(fields_by_key):
+        return False
+    return all(
+        cached_key == key and cached_field is field
+        for (cached_key, cached_field), (key, field) in zip(snapshot, fields_by_key.items(), strict=True)
+    )
+
+
 def make_record_def(datatype: DataType, owner: OwnerKey) -> RecordDef:
     """Build a :class:`RecordDef` for *datatype* owned by *owner*."""
     return _record_def(datatype, owner)
@@ -499,6 +524,8 @@ class TypeGraph:
         self._public_owners = dict(public_owners or {})
         self.graph_token = object()
         self._leaf_cache: OrderedDict[object, object] = OrderedDict()
+        self._public_record_cache: OrderedDict[int, _PublicRecordCacheEntry] = OrderedDict()
+        self._unproven_records: OrderedDict[int, tuple[RecordDef, RecordDef]] = OrderedDict()
 
     @staticmethod
     @cache
@@ -672,7 +699,12 @@ class TypeGraph:
     def _unproven_incomplete_record(self, type_name: str, record: RecordDef) -> RecordDef:
         """A builtin transcription an incomplete dependency set may shadow."""
         del type_name
-        return RecordDef(
+        key = id(record)
+        cached = self._unproven_records.get(key)
+        if cached is not None:
+            self._unproven_records.move_to_end(key)
+            return cached[1]
+        unproven = RecordDef(
             name=record.name,
             fields_by_key={},
             shape_known=False,
@@ -680,6 +712,11 @@ class TypeGraph:
             shape_kind=RecordShapeKind.UNTRANSCRIBED,
             declaration_span=record.declaration_span,
         )
+        self._unproven_records[key] = (record, unproven)
+        self._unproven_records.move_to_end(key)
+        while len(self._unproven_records) > PUBLIC_RECORD_CACHE_LIMIT:
+            self._unproven_records.popitem(last=False)
+        return unproven
 
     def record_in_context(self, type_name: str, owner: OwnerKey | None = None) -> RecordDef | None:
         """Resolve a record in its owner unit, or in the visible table at root."""
@@ -838,14 +875,29 @@ class TypeGraph:
         )
 
     def _public_record(self, record: RecordDef) -> RecordType:
+        key = id(record)
+        cached = self._public_record_cache.get(key)
+        if cached is not None and _same_record_fields(cached.fields_snapshot, record.fields_by_key):
+            self._public_record_cache.move_to_end(key)
+            return cached.public_record
+        fields_snapshot = tuple(record.fields_by_key.items())
         shape = RecordShape(kind=record.shape_kind, shape_known=record.shape_known)
-        return RecordType(
+        public_record = RecordType(
             name=record.name,
             owner=self.public_owner_for_key(record.owner),
             shape=shape,
-            fields=tuple(self._public_field(field) for field in record.fields_by_key.values()),
+            fields=tuple(self._public_field(field) for _field_key, field in fields_snapshot),
             span=record.declaration_span,
         )
+        self._public_record_cache[key] = _PublicRecordCacheEntry(
+            record=record,
+            fields_snapshot=fields_snapshot,
+            public_record=public_record,
+        )
+        self._public_record_cache.move_to_end(key)
+        while len(self._public_record_cache) > PUBLIC_RECORD_CACHE_LIMIT:
+            self._public_record_cache.popitem(last=False)
+        return public_record
 
     def _inherited_record_origin(self, record: RecordDef) -> OutcomeOrigin:
         owner_text, unit, library = self._public_owner_outcome_fields(record.owner)
@@ -1408,6 +1460,7 @@ def expand_leaf_paths(
 
 __all__ = [
     "LEAF_EXPANSION_CACHE_LIMIT",
+    "PUBLIC_RECORD_CACHE_LIMIT",
     "FieldDef",
     "FieldPathResolution",
     "FieldResolution",

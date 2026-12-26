@@ -23,8 +23,10 @@ from sattline_parser.semantics import (
     variable_modifiers,
 )
 from sattline_parser.validation.type_graph import (
+    PUBLIC_RECORD_CACHE_LIMIT,
     FieldDef,
     RecordDef,
+    RecordType,
     TypeGraph,
     canonical_record_graph_core,
     field_modifiers,
@@ -531,6 +533,240 @@ def test_field_path_preserves_inheritance_across_nested_dependency_owner_switch(
     assert nested.outcome.inherited_from is not None
     assert nested.outcome.inherited_from.unit == "LibB.s"
     assert [field.name for field in nested.fields] == ["Child", "A"]
+
+
+def test_repeated_lookups_reuse_public_record_and_fields() -> None:
+    graph = RecordGraph.from_datatypes([_record("Outer", _var("Count", "integer"), _var("Flag", "boolean"))])
+
+    first = graph.lookup_record("Outer")
+    second = graph.lookup_record("outer")
+    assert first.record is not None
+    assert second.record is not None
+    assert first.record is second.record
+    assert first.record.fields is second.record.fields
+    assert first.record.field("Count") is second.record.field("count")
+
+    field_one = graph.lookup_field("Outer", "Count")
+    field_two = graph.lookup_field("OUTER", "count")
+    assert field_one.record is first.record
+    assert field_one.field is first.record.fields[0]
+    assert field_one.field is field_two.field
+
+
+def test_public_record_cache_keeps_graph_owner_mappings_isolated() -> None:
+    record_def = RecordDef(
+        name="Shared",
+        fields_by_key={"VALUE": FieldDef(name="Value", datatype=ScalarDatatype.INTEGER)},
+        owner=("unit", "Main", None),
+    )
+    owner_a = RecordOwner(unit="UnitA", library="LibA", kind=RecordOwnerKind.UNIT)
+    owner_b = RecordOwner(unit="UnitB", library="LibB", kind=RecordOwnerKind.UNIT)
+    graph_a = record_graph_from_core(TypeGraph({"SHARED": record_def}, public_owners={("unit", "Main", None): owner_a}))
+    graph_b = record_graph_from_core(TypeGraph({"SHARED": record_def}, public_owners={("unit", "Main", None): owner_b}))
+
+    resolved_a = graph_a.lookup_record("Shared")
+    resolved_b = graph_b.lookup_record("Shared")
+    assert resolved_a.record is not None
+    assert resolved_b.record is not None
+    assert resolved_a.record is not resolved_b.record
+    assert resolved_a.record.owner == owner_a == resolved_a.owner
+    assert resolved_b.record.owner == owner_b == resolved_b.owner
+    assert resolved_a.record.fields[0] is not resolved_b.record.fields[0]
+    assert graph_a.lookup_record("Shared").record is resolved_a.record
+
+
+def test_context_graph_uses_its_own_public_record_cache() -> None:
+    graph = RecordGraph.from_datatypes([_record("Rec", _var("Value", "integer"))])
+    original = graph.lookup_record("Rec").record
+    assert original is not None
+
+    context = canonical_record_graph_core(graph).with_context_owners((("unit", "caller", None),))
+    context_graph = record_graph_from_core(context)
+    context_record = context_graph.lookup_record("Rec").record
+    assert context_record is not None
+    assert context_record is not original
+    assert context_record.owner == original.owner
+    assert context_record.field_names == original.field_names
+    assert context_graph.lookup_record("Rec").record is context_record
+    assert graph.lookup_record("Rec").record is original
+
+
+def test_cached_lookups_preserve_inherited_ambiguous_and_unproven_outcomes() -> None:
+    dependency = _record("Loaded", _var("Value", "integer", state=True), origin_file="Lib.s", origin_lib="Lib")
+    duplicate_a = _record("Dup", _var("Left", "integer"), span=_span(10))
+    duplicate_b = _record("Dup", _var("Right", "boolean"), span=_span(50))
+    graph = RecordGraph.from_datatypes([duplicate_a, duplicate_b], fallback=[dependency])
+
+    inherited_one = graph.lookup_record("Loaded")
+    inherited_two = graph.lookup_record("Loaded")
+    assert inherited_one.kind is OutcomeKind.INHERITED
+    assert inherited_two.kind is OutcomeKind.INHERITED
+    assert inherited_one.record is inherited_two.record
+    assert inherited_one.outcome == inherited_two.outcome
+    assert inherited_one.record is not None
+    assert inherited_one.record.field_names == ("Value",)
+    field_one = graph.lookup_field("Loaded", "Value")
+    field_two = graph.lookup_field("Loaded", "Value")
+    assert field_one.kind is OutcomeKind.INHERITED
+    assert field_one.record is inherited_one.record
+    assert field_one.field is field_two.field
+
+    ambiguous_one = graph.lookup_record("Dup")
+    ambiguous_two = graph.lookup_record("Dup")
+    assert ambiguous_one.kind is OutcomeKind.AMBIGUOUS
+    assert ambiguous_two.kind is OutcomeKind.AMBIGUOUS
+    assert ambiguous_one.record is None
+    assert ambiguous_one.outcome == ambiguous_two.outcome
+    assert len(ambiguous_one.candidates) == 2
+    ambiguous_field = graph.lookup_field("Dup", "Left")
+    assert ambiguous_field.kind is OutcomeKind.AMBIGUOUS
+    assert ambiguous_field.field is None
+
+    partial = record_graph_from_core(TypeGraph.from_datatypes((), visibility_incomplete=True))
+    complete = record_graph_from_core(TypeGraph.from_datatypes(()))
+    partial_one = partial.lookup_record("BooleanSignal")
+    partial_two = partial.lookup_record("BooleanSignal")
+    assert partial_one.record is not None
+    assert partial_two.record is partial_one.record
+    assert partial_one.record.shape.kind is RecordShapeKind.UNTRANSCRIBED
+    assert partial_one.record.shape.shape_known is False
+    assert partial_one.record.fields == ()
+    assert partial_one.record.owner == RecordOwner(kind=RecordOwnerKind.BUILTIN)
+    unproven = partial.lookup_field("BooleanSignal", "Value")
+    assert unproven.kind is OutcomeKind.UNPROVEN
+    assert unproven.reason is OutcomeReason.UNMODELED_RECORD
+    assert unproven.record is partial_one.record
+    complete_record = complete.lookup_record("BooleanSignal").record
+    assert complete_record is not None
+    assert complete_record is not partial_one.record
+    assert complete_record.shape.kind is RecordShapeKind.BUILTIN
+    assert complete_record.field_names != ()
+
+
+def test_public_record_cache_rebuilds_after_field_mapping_mutation() -> None:
+    graph = RecordGraph.from_datatypes([_record("Mutable", _var("First", "integer"), _var("Second", "boolean"))])
+    record_def = canonical_record_graph_core(graph).record("Mutable")
+    assert record_def is not None
+    initial = graph.lookup_record("Mutable").record
+    assert initial is not None
+    assert initial.field_names == ("First", "Second")
+
+    record_def.fields_by_key["FIRST"] = FieldDef(name="First", datatype=ScalarDatatype.REAL)
+    replaced = graph.lookup_record("Mutable").record
+    assert replaced is not None
+    assert replaced is not initial
+    assert replaced.field_names == ("First", "Second")
+    replaced_first = replaced.field("First")
+    assert replaced_first is not None
+    assert replaced_first.datatype is ScalarDatatype.REAL
+
+    record_def.fields_by_key["THIRD"] = FieldDef(name="Third", datatype=ScalarDatatype.STRING)
+    extended = graph.lookup_record("Mutable").record
+    assert extended is not None
+    assert extended is not replaced
+    assert extended.field_names == ("First", "Second", "Third")
+
+    record_def.fields_by_key.clear()
+    record_def.fields_by_key.update({"THIRD": FieldDef(name="Third", datatype=ScalarDatatype.STRING)})
+    reordered = graph.lookup_record("Mutable").record
+    assert reordered is not None
+    assert reordered is not extended
+    assert reordered.field_names == ("Third",)
+    assert graph.lookup_record("Mutable").record is reordered
+
+
+def test_unproven_incomplete_record_cache_is_bounded() -> None:
+    record_defs = {
+        f"BUILTIN{index}": RecordDef(
+            name=f"Builtin{index}",
+            fields_by_key={},
+            owner=("builtin", None, None),
+        )
+        for index in range(PUBLIC_RECORD_CACHE_LIMIT + 1)
+    }
+    graph = record_graph_from_core(TypeGraph(record_defs, visibility_incomplete=True))
+    core = canonical_record_graph_core(graph)
+    for name in record_defs:
+        resolution = graph.lookup_record(name)
+        assert resolution.record is not None
+        assert resolution.record.shape.kind is RecordShapeKind.UNTRANSCRIBED
+        assert resolution.record.fields == ()
+    assert len(core._unproven_records) == PUBLIC_RECORD_CACHE_LIMIT
+
+
+def test_public_record_cache_is_bounded_and_evicts_least_recent() -> None:
+    records: dict[str, RecordDef] = {}
+
+    def resolver(type_name: str, owner: tuple[str | None, str | None, str | None]) -> RecordDef:
+        del owner
+        record = records.get(type_name)
+        if record is None:
+            record = RecordDef(
+                name=type_name,
+                fields_by_key={"VALUE": FieldDef(name="Value", datatype=ScalarDatatype.INTEGER)},
+                owner=("unit", "Unit", None),
+            )
+            records[type_name] = record
+        return record
+
+    graph = record_graph_from_core(
+        TypeGraph.from_datatypes(
+            (),
+            record_resolver=resolver,
+            extra_owners=(("unit", "Unit", None),),
+        )
+    )
+    core = canonical_record_graph_core(graph)
+    limit = PUBLIC_RECORD_CACHE_LIMIT
+    assert limit > 1
+
+    cached_records: list[RecordType] = []
+    for index in range(limit):
+        resolution = graph.lookup_record(f"Rec{index}", unit="Unit")
+        assert resolution.record is not None
+        cached_records.append(resolution.record)
+    assert len(core._public_record_cache) == limit
+
+    assert graph.lookup_record("Rec0", unit="Unit").record is cached_records[0]
+    added = graph.lookup_record("RecNew", unit="Unit")
+    assert added.record is not None
+    assert len(core._public_record_cache) == limit
+    assert graph.lookup_record("Rec0", unit="Unit").record is cached_records[0]
+    rebuilt_first = graph.lookup_record("Rec1", unit="Unit").record
+    assert rebuilt_first is not None
+    assert rebuilt_first is not cached_records[1]
+    assert rebuilt_first.field_names == ("Value",)
+
+
+def test_dynamic_resolver_public_records_stay_bounded_and_never_reuse_stale_ids() -> None:
+    calls = 0
+
+    def resolver(type_name: str, owner: tuple[str | None, str | None, str | None]) -> RecordDef:
+        nonlocal calls
+        del owner
+        calls += 1
+        return RecordDef(
+            name=type_name,
+            fields_by_key={"VALUE": FieldDef(name="Value", datatype=f"Type{calls}")},
+            owner=("unit", "Unit", None),
+        )
+
+    graph = record_graph_from_core(
+        TypeGraph.from_datatypes(
+            (),
+            record_resolver=resolver,
+            extra_owners=(("unit", "Unit", None),),
+        )
+    )
+    core = canonical_record_graph_core(graph)
+    for _ in range(PUBLIC_RECORD_CACHE_LIMIT + 8):
+        resolution = graph.lookup_record("Rec", unit="Unit")
+        assert resolution.record is not None
+        field = resolution.record.field("Value")
+        assert field is not None
+        assert field.datatype == f"Type{calls}"
+    assert calls == PUBLIC_RECORD_CACHE_LIMIT + 8
+    assert len(core._public_record_cache) == PUBLIC_RECORD_CACHE_LIMIT
 
 
 def test_public_signatures_do_not_name_internal_owner_types() -> None:
