@@ -1,0 +1,1 @@
+- **Record graph public lookups.** Record and field lookups reuse immutable `RecordType` and `RecordField` instances per graph in a bounded cache while keeping owner mappings isolated.

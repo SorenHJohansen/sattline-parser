@@ -219,6 +219,14 @@ explicit candidates. Missing fields on a known shape are unresolved; access on
 an opaque or untranscribed shape is unproven. `RecordShapeKind.FIELDLESS` is
 distinct from `RecordShapeKind.OPAQUE` and `RecordShapeKind.UNTRANSCRIBED`.
 
+Public record and field conversion is cached per graph in a bounded LRU keyed
+by the internal record definition and its current field mapping, so repeated
+lookups return the same immutable `RecordType` and `RecordField` instances.
+A changed underlying field mapping rebuilds the public record on the next
+lookup. A graph derived with additional owner contexts has its own cache, and
+no public record crosses graphs whose owner mappings differ. There is no
+process-global mutable cache.
+
 `expand_leaf_paths(graph, root_type, *, owner=None, unit=None, library=None,
 field_path=(), max_depth=None, order=LeafOrder.SOURCE, on_issue=None)` reports
 cycles, unknown records, ambiguous records, opaque types, unknown fields, and
