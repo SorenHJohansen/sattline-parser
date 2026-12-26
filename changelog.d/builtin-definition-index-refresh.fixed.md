@@ -1,0 +1,1 @@
+- **Deferred definition-index refresh for builtin fields.** Lazily registered builtin record fields mark the project definition index dirty and refresh it once on the next definition query instead of rebuilding the full index for every field.

@@ -419,3 +419,41 @@ def test_index_reports_a_datatype_definition() -> None:
 
     assert [site.kind for site in sites] == [SymbolKind.DATATYPE]
     assert project.index.definitions_of("Field")
+
+
+def test_builtin_field_definitions_refresh_the_definition_index_on_demand(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    index = _project().index
+    index._ensure_definitions()
+    builtin_record = index_module._builtin_record_fields("StepStatus")
+    assert builtin_record is not None
+    canonical_record, fields = builtin_record
+    assert len(fields) >= 2
+    field_values = iter(fields.values())
+    first_name, first_type = next(field_values)
+    second_name, second_type = next(field_values)
+    finalizations = 0
+    original_finalize = index._finalize_definition_indexes
+
+    def counting_finalize() -> None:
+        nonlocal finalizations
+        finalizations += 1
+        original_finalize()
+
+    monkeypatch.setattr(index, "_finalize_definition_indexes", counting_finalize)
+    first = index._builtin_field_definition(canonical_record, first_name, first_type)
+    second = index._builtin_field_definition(canonical_record, second_name, second_type)
+
+    assert first.key != second.key
+    assert finalizations == 0
+    assert index._definitions_dirty is True
+
+    matches = index.definitions_by_suffix(first_name, kind=SymbolKind.FIELD)
+    assert first in matches
+    assert second in index.definitions_by_suffix(second_name, kind=SymbolKind.FIELD)
+    assert finalizations == 1
+    assert index._definitions_dirty is False
+    assert index._builtin_field_definition(canonical_record, first_name, first_type) is first
+    assert index.definitions_by_suffix(first_name, kind=SymbolKind.FIELD) is matches
+    assert finalizations == 1
