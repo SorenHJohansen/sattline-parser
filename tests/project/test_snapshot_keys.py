@@ -14,6 +14,7 @@ import sattline_parser.project
 from sattline_parser.project import (
     SNAPSHOT_KEY_SCHEMA_VERSION,
     ClosureSnapshotKey,
+    DeclarationPrivacy,
     DeclarationSignature,
     DeclarationTrustState,
     DependencyDeclarations,
@@ -31,6 +32,7 @@ from sattline_parser.project import (
     SidecarFingerprint,
     SnapshotProofState,
     SourceSnapshot,
+    TypeOwnerState,
     UnitSnapshotKey,
     compute_closure_snapshot_key,
     compute_dependency_edges_fingerprint,
@@ -75,6 +77,52 @@ def _identity(
     )
 
 
+def _field(
+    name_key: str = "value",
+    type_key: str = "Integer",
+    *,
+    type_owner_key: str | None = None,
+    type_owner_state: TypeOwnerState | None = None,
+    ordinal: int = 0,
+    modifiers: tuple[str, ...] = (),
+) -> FieldSignature:
+    """Build a field signature; BUILTIN ownership unless a unit owner key is supplied."""
+    state = type_owner_state
+    if state is None:
+        state = TypeOwnerState.UNIT if type_owner_key is not None else TypeOwnerState.BUILTIN
+    return FieldSignature(
+        name_key=name_key,
+        type_key=type_key,
+        type_owner_key=type_owner_key,
+        type_owner_state=state,
+        ordinal=ordinal,
+        modifiers=modifiers,
+    )
+
+
+def _formal(
+    name_key: str = "speed",
+    type_key: str = "Real",
+    *,
+    type_owner_key: str | None = None,
+    type_owner_state: TypeOwnerState | None = None,
+    ordinal: int = 0,
+    modifiers: tuple[str, ...] = (),
+) -> FormalSignature:
+    """Build a formal signature; BUILTIN ownership unless a unit owner key is supplied."""
+    state = type_owner_state
+    if state is None:
+        state = TypeOwnerState.UNIT if type_owner_key is not None else TypeOwnerState.BUILTIN
+    return FormalSignature(
+        name_key=name_key,
+        type_key=type_key,
+        type_owner_key=type_owner_key,
+        type_owner_state=state,
+        ordinal=ordinal,
+        modifiers=modifiers,
+    )
+
+
 def _declaration(
     definition_key: str = "def:widget",
     *,
@@ -84,12 +132,12 @@ def _declaration(
     effective_datecode: int | None = None,
     trust_state: DeclarationTrustState = DeclarationTrustState.TRUSTED,
     fallback_reasons: tuple[RevisionFallbackReason, ...] = (),
-    privacy: str = "public",
+    privacy: DeclarationPrivacy = DeclarationPrivacy.PUBLIC,
     modifiers: tuple[str, ...] = (),
     fields: tuple[FieldSignature, ...] = (),
     formals: tuple[FormalSignature, ...] = (),
 ) -> DeclarationSignature:
-    """Build a clean declaration signature; helpers opt into TRUSTED explicitly."""
+    """Build a clean declaration signature; helpers opt into TRUSTED and PUBLIC explicitly."""
     return DeclarationSignature(
         definition_key=definition_key,
         identity=_identity() if identity is None else identity,
@@ -167,6 +215,7 @@ def test_snapshot_key_symbols_are_public_through_the_project_surface() -> None:
     expected = {
         "SNAPSHOT_KEY_SCHEMA_VERSION",
         "ClosureSnapshotKey",
+        "DeclarationPrivacy",
         "DeclarationSignature",
         "DeclarationTrustState",
         "DependencyEdgeSignature",
@@ -182,6 +231,7 @@ def test_snapshot_key_symbols_are_public_through_the_project_surface() -> None:
         "ReferencedBoundaryFingerprint",
         "SidecarFingerprint",
         "SnapshotProofState",
+        "TypeOwnerState",
         "UnitSnapshotKey",
         "compute_closure_snapshot_key",
         "compute_dependency_edges_fingerprint",
@@ -192,7 +242,7 @@ def test_snapshot_key_symbols_are_public_through_the_project_surface() -> None:
         "compute_unit_snapshot_key",
     }
     assert expected <= set(sattline_parser.project.__all__)
-    assert SNAPSHOT_KEY_SCHEMA_VERSION == 1
+    assert SNAPSHOT_KEY_SCHEMA_VERSION == 2
 
 
 def test_equal_but_distinct_input_graphs_produce_identical_digests() -> None:
@@ -213,18 +263,10 @@ def test_equal_but_distinct_input_graphs_produce_identical_digests() -> None:
                 ordinal=0,
                 datecode=20260423,
                 effective_datecode=20260423,
-                privacy="public",
+                privacy=DeclarationPrivacy.PUBLIC,
                 modifiers=("visible", "local"),
-                fields=(
-                    FieldSignature(
-                        name_key="value",
-                        type_key="Integer",
-                        type_owner_key="Rec",
-                        ordinal=0,
-                        modifiers=("const",),
-                    ),
-                ),
-                formals=(FormalSignature(name_key="speed", type_key="Real", direction="input", ordinal=0),),
+                fields=(_field("value", "Integer", type_owner_key="Rec", ordinal=0, modifiers=("const",)),),
+                formals=(_formal("speed", "Real", ordinal=0),),
             ),
             dependency_ordinal=0,
         )
@@ -330,15 +372,15 @@ def test_set_like_input_order_is_canonicalized() -> None:
 
 
 def test_field_and_formal_input_order_is_canonicalized_by_ordinal() -> None:
-    early = FieldSignature(name_key="early", type_key="Integer", ordinal=0)
-    late = FieldSignature(name_key="late", type_key="Integer", ordinal=1)
+    early = _field("early", "Integer", ordinal=0)
+    late = _field("late", "Integer", ordinal=1)
     forward = _declaration("def:a", fields=(early, late))
     backward = _declaration("def:a", fields=(late, early))
     assert forward == backward
     assert compute_export_fingerprint((_exported(forward),)) == compute_export_fingerprint((_exported(backward),))
 
-    formal_early = FormalSignature(name_key="early", type_key="Real", ordinal=0)
-    formal_late = FormalSignature(name_key="late", type_key="Real", ordinal=1)
+    formal_early = _formal("early", "Real", ordinal=0)
+    formal_late = _formal("late", "Real", ordinal=1)
     assert _declaration("def:a", formals=(formal_early, formal_late)) == _declaration(
         "def:a", formals=(formal_late, formal_early)
     )
@@ -381,13 +423,13 @@ def test_ordinals_are_preserved() -> None:
     assert compute_export_fingerprint((_exported(_declaration("def:a"), dependency_ordinal=0),)) != (
         compute_export_fingerprint((_exported(_declaration("def:a"), dependency_ordinal=1),))
     )
-    field_ordinal_0 = _declaration("def:a", fields=(FieldSignature(name_key="f", type_key="t", ordinal=0),))
-    field_ordinal_1 = _declaration("def:a", fields=(FieldSignature(name_key="f", type_key="t", ordinal=1),))
+    field_ordinal_0 = _declaration("def:a", fields=(_field("f", "t", ordinal=0),))
+    field_ordinal_1 = _declaration("def:a", fields=(_field("f", "t", ordinal=1),))
     assert compute_export_fingerprint((_exported(field_ordinal_0),)) != compute_export_fingerprint(
         (_exported(field_ordinal_1),)
     )
-    formal_ordinal_0 = _declaration("def:a", formals=(FormalSignature(name_key="f", type_key="t", ordinal=0),))
-    formal_ordinal_1 = _declaration("def:a", formals=(FormalSignature(name_key="f", type_key="t", ordinal=1),))
+    formal_ordinal_0 = _declaration("def:a", formals=(_formal("f", "t", ordinal=0),))
+    formal_ordinal_1 = _declaration("def:a", formals=(_formal("f", "t", ordinal=1),))
     assert compute_export_fingerprint((_exported(formal_ordinal_0),)) != compute_export_fingerprint(
         (_exported(formal_ordinal_1),)
     )
@@ -402,30 +444,18 @@ def test_duplicate_field_and_formal_ordinals_are_rejected() -> None:
     with pytest.raises(ValueError, match="duplicate field ordinal 1"):
         _declaration(
             "def:a",
-            fields=(
-                FieldSignature(name_key="a", type_key="t", ordinal=1),
-                FieldSignature(name_key="b", type_key="t", ordinal=1),
-            ),
+            fields=(_field("a", "t", ordinal=1), _field("b", "t", ordinal=1)),
         )
     with pytest.raises(ValueError, match="duplicate formal ordinal 2"):
         _declaration(
             "def:a",
-            formals=(
-                FormalSignature(name_key="a", type_key="t", ordinal=2),
-                FormalSignature(name_key="b", type_key="t", ordinal=2),
-            ),
+            formals=(_formal("a", "t", ordinal=2), _formal("b", "t", ordinal=2)),
         )
     # omitted ordinals default to 0 and collide with each other
     with pytest.raises(ValueError, match="duplicate field ordinal 0"):
-        _declaration(
-            "def:a",
-            fields=(FieldSignature(name_key="a", type_key="t"), FieldSignature(name_key="b", type_key="t")),
-        )
+        _declaration("def:a", fields=(_field("a", "t"), _field("b", "t")))
     with pytest.raises(ValueError, match="duplicate formal ordinal 0"):
-        _declaration(
-            "def:a",
-            formals=(FormalSignature(name_key="a", type_key="t"), FormalSignature(name_key="b", type_key="t")),
-        )
+        _declaration("def:a", formals=(_formal("a", "t"), _formal("b", "t")))
 
 
 def test_source_path_and_stat_metadata_are_excluded_from_the_unit_digest() -> None:
@@ -455,114 +485,68 @@ def test_unit_key_folding_and_schema_version_change_the_digest() -> None:
     assert _unit_key("Main") == _unit_key("MAIN")
     assert _unit_key("Main").digest == _unit_key("MAIN").digest
     assert _unit_key("Main").digest != _unit_key("Other").digest
-    key_v2 = _unit_key("Main", schema_version=2)
-    assert key_v2.schema_version == 2
-    assert key_v2.sidecar_fingerprint.schema_version == 2
-    assert key_v2.dependency_edges_fingerprint.schema_version == 2
-    assert key_v2.export_fingerprint.schema_version == 2
-    assert key_v2.digest != _unit_key("Main", schema_version=1).digest
+    key_v1 = _unit_key("Main", schema_version=1)
+    assert key_v1.schema_version == 1
+    assert key_v1.sidecar_fingerprint.schema_version == 1
+    assert key_v1.dependency_edges_fingerprint.schema_version == 1
+    assert key_v1.export_fingerprint.schema_version == 1
+    assert key_v1.digest != _unit_key("Main").digest
 
 
 def test_export_contract_field_changes_change_the_fingerprint() -> None:
     baseline = compute_export_fingerprint(
-        (_exported(_declaration("def:a", fields=(FieldSignature(name_key="value", type_key="Integer", ordinal=0),))),)
+        (_exported(_declaration("def:a", fields=(_field("value", "Integer", ordinal=0),))),)
     )
     variations = [
         _declaration("def:a"),
         _declaration(
             "def:a",
-            fields=(
-                FieldSignature(name_key="value", type_key="Integer", ordinal=0),
-                FieldSignature(name_key="extra", type_key="Real", ordinal=1),
-            ),
+            fields=(_field("value", "Integer", ordinal=0), _field("extra", "Real", ordinal=1)),
         ),
-        _declaration("def:a", fields=(FieldSignature(name_key="renamed", type_key="Integer", ordinal=0),)),
-        _declaration("def:a", fields=(FieldSignature(name_key="value", type_key="Real", ordinal=0),)),
-        _declaration("def:a", fields=(FieldSignature(name_key="value", type_key="Integer", ordinal=1),)),
-        _declaration(
-            "def:a",
-            fields=(FieldSignature(name_key="value", type_key="Integer", ordinal=0, modifiers=("const",)),),
-        ),
+        _declaration("def:a", fields=(_field("renamed", "Integer", ordinal=0),)),
+        _declaration("def:a", fields=(_field("value", "Real", ordinal=0),)),
+        _declaration("def:a", fields=(_field("value", "Integer", ordinal=1),)),
+        _declaration("def:a", fields=(_field("value", "Integer", ordinal=0, modifiers=("const",)),)),
     ]
     for variation in variations:
         assert compute_export_fingerprint((_exported(variation),)) != baseline
 
 
 def test_owner_aware_field_types_change_the_fingerprint() -> None:
-    unowned = compute_export_fingerprint(
-        (_exported(_declaration("def:a", fields=(FieldSignature(name_key="value", type_key="Integer"),))),)
-    )
-    owned = compute_export_fingerprint(
-        (
-            _exported(
-                _declaration(
-                    "def:a",
-                    fields=(FieldSignature(name_key="value", type_key="Integer", type_owner_key="RecA"),),
-                )
-            ),
-        )
+    builtin = compute_export_fingerprint((_exported(_declaration("def:a", fields=(_field("value", "Integer"),))),))
+    unit_owned = compute_export_fingerprint(
+        (_exported(_declaration("def:a", fields=(_field("value", "Integer", type_owner_key="RecA"),))),)
     )
     other_owner = compute_export_fingerprint(
-        (
-            _exported(
-                _declaration(
-                    "def:a",
-                    fields=(FieldSignature(name_key="value", type_key="Integer", type_owner_key="RecB"),),
-                )
-            ),
-        )
+        (_exported(_declaration("def:a", fields=(_field("value", "Integer", type_owner_key="RecB"),))),)
     )
-    assert unowned != owned
-    assert unowned != other_owner
-    assert owned != other_owner
+    assert builtin != unit_owned
+    assert builtin != other_owner
+    assert unit_owned != other_owner
     folded_owner = compute_export_fingerprint(
-        (
-            _exported(
-                _declaration(
-                    "def:a",
-                    fields=(FieldSignature(name_key="value", type_key="Integer", type_owner_key="RECA"),),
-                )
-            ),
-        )
+        (_exported(_declaration("def:a", fields=(_field("value", "Integer", type_owner_key="RECA"),))),)
     )
-    assert owned == folded_owner
+    assert unit_owned == folded_owner
+    # the owner state itself is hashed: an unknown owner differs from a builtin owner
+    unknown_owner = compute_export_fingerprint(
+        (_exported(_declaration("def:a", fields=(FieldSignature(name_key="value", type_key="Integer"),))),)
+    )
+    assert unknown_owner != builtin
 
 
 def test_export_contract_formal_changes_change_the_fingerprint() -> None:
     baseline = compute_export_fingerprint(
-        (
-            _exported(
-                _declaration(
-                    "def:a",
-                    formals=(FormalSignature(name_key="speed", type_key="Real", direction="input", ordinal=0),),
-                )
-            ),
-        )
+        (_exported(_declaration("def:a", formals=(_formal("speed", "Real", ordinal=0),))),)
     )
     variations = [
         _declaration("def:a"),
-        _declaration(
-            "def:a",
-            formals=(FormalSignature(name_key="speed", type_key="Real", direction="output", ordinal=0),),
-        ),
-        _declaration(
-            "def:a",
-            formals=(FormalSignature(name_key="speed", type_key="Integer", direction="input", ordinal=0),),
-        ),
-        _declaration(
-            "def:a",
-            formals=(FormalSignature(name_key="speed", type_key="Real", direction="input", ordinal=1),),
-        ),
-        _declaration(
-            "def:a",
-            formals=(
-                FormalSignature(name_key="speed", type_key="Real", direction="input", ordinal=0, type_owner_key="RecA"),
-            ),
-        ),
-        _declaration(
-            "def:a",
-            formals=(FormalSignature(name_key="renamed", type_key="Real", direction="input", ordinal=0),),
-        ),
+        _declaration("def:a", formals=(_formal("speed", "Integer", ordinal=0),)),
+        _declaration("def:a", formals=(_formal("speed", "Real", ordinal=1),)),
+        _declaration("def:a", formals=(_formal("speed", "Real", ordinal=0, type_owner_key="RecA"),)),
+        _declaration("def:a", formals=(_formal("speed", "Real", ordinal=0, modifiers=("const",)),)),
+        _declaration("def:a", formals=(_formal("renamed", "Real", ordinal=0),)),
+        # an unknown owner state differs from the baseline builtin owner state
+        _declaration("def:a", formals=(FormalSignature(name_key="speed", type_key="Real"),)),
     ]
     for variation in variations:
         assert compute_export_fingerprint((_exported(variation),)) != baseline
@@ -570,8 +554,12 @@ def test_export_contract_formal_changes_change_the_fingerprint() -> None:
 
 def test_privacy_modifiers_datecodes_and_definition_keys_change_the_fingerprint() -> None:
     baseline = compute_export_fingerprint((_exported(_declaration("def:a")),))
-    assert compute_export_fingerprint((_exported(_declaration("def:a", privacy="private")),)) != baseline
-    assert compute_export_fingerprint((_exported(_declaration("def:a", privacy="PUBLIC")),)) == baseline
+    private = compute_export_fingerprint((_exported(_declaration("def:a", privacy=DeclarationPrivacy.PRIVATE)),))
+    not_applicable = compute_export_fingerprint(
+        (_exported(_declaration("def:a", privacy=DeclarationPrivacy.NOT_APPLICABLE)),)
+    )
+    unknown = compute_export_fingerprint((_exported(_declaration("def:a", privacy=DeclarationPrivacy.UNKNOWN)),))
+    assert len({baseline, private, not_applicable, unknown}) == 4
     assert compute_export_fingerprint((_exported(_declaration("def:a", modifiers=("local",))),)) != baseline
     assert compute_export_fingerprint((_exported(_declaration("def:a", datecode=20260423)),)) != baseline
     assert compute_export_fingerprint((_exported(_declaration("def:a", effective_datecode=20260423)),)) != baseline
@@ -605,11 +593,15 @@ def test_identity_display_spellings_are_excluded_but_identity_keys_are_not() -> 
 def test_declaration_trust_defaults_to_untrusted_and_clean_helpers_opt_in() -> None:
     defaulted = DeclarationSignature(definition_key="def:a", identity=_identity())
     assert defaulted.trust_state is DeclarationTrustState.UNTRUSTED
+    assert defaulted.privacy is DeclarationPrivacy.UNKNOWN
     assert defaulted.fallback_reasons == ()
+    assert not defaulted.contract_complete
     assert not defaulted.trusted_for_reuse
     trusted = _declaration("def:a")
     assert trusted.trust_state is DeclarationTrustState.TRUSTED
+    assert trusted.privacy is DeclarationPrivacy.PUBLIC
     assert trusted.fallback_reasons == ()
+    assert trusted.contract_complete
     assert trusted.trusted_for_reuse
 
 
@@ -662,19 +654,94 @@ def test_trust_state_changes_the_export_fingerprint() -> None:
     assert trusted != untrusted
 
 
+def test_unknown_privacy_blocks_trust() -> None:
+    declaration = _declaration("def:a", privacy=DeclarationPrivacy.UNKNOWN)
+    assert declaration.trust_state is DeclarationTrustState.TRUSTED
+    assert declaration.privacy is DeclarationPrivacy.UNKNOWN
+    assert not declaration.contract_complete
+    assert not declaration.trusted_for_reuse
+    baseline = compute_export_fingerprint((_exported(_declaration("def:a")),))
+    assert compute_export_fingerprint((_exported(declaration),)) != baseline
+
+
+def test_unknown_field_and_formal_owners_block_trust() -> None:
+    unknown_field = FieldSignature(name_key="value", type_key="Integer")
+    assert unknown_field.type_owner_state is TypeOwnerState.UNKNOWN
+    with_field = _declaration("def:a", fields=(unknown_field,))
+    assert not with_field.contract_complete
+    assert not with_field.trusted_for_reuse
+    unknown_formal = FormalSignature(name_key="speed", type_key="Real")
+    assert unknown_formal.type_owner_state is TypeOwnerState.UNKNOWN
+    with_formal = _declaration("def:a", formals=(unknown_formal,))
+    assert not with_formal.contract_complete
+    assert not with_formal.trusted_for_reuse
+    baseline = compute_export_fingerprint((_exported(_declaration("def:a", fields=(_field("value", "Integer"),))),))
+    assert compute_export_fingerprint((_exported(with_field),)) != baseline
+
+
+def test_builtin_and_unit_owners_permit_trust_when_otherwise_trusted() -> None:
+    declaration = _declaration(
+        "def:a",
+        fields=(
+            _field("builtin_field", "Integer", ordinal=0),
+            _field("unit_field", "Rec", type_owner_key="RecA", ordinal=1),
+        ),
+        formals=(
+            _formal("builtin_formal", "Real", ordinal=0),
+            _formal("unit_formal", "Rec", type_owner_key="RecA", ordinal=1),
+        ),
+    )
+    assert declaration.contract_complete
+    assert declaration.trusted_for_reuse
+    not_applicable = _declaration("def:a", privacy=DeclarationPrivacy.NOT_APPLICABLE)
+    assert not_applicable.contract_complete
+    assert not_applicable.trusted_for_reuse
+
+
+def test_invalid_type_owner_state_key_combinations_are_rejected() -> None:
+    with pytest.raises(ValueError, match="unit type owner requires a type_owner_key"):
+        FieldSignature(name_key="value", type_key="Integer", type_owner_state=TypeOwnerState.UNIT)
+    with pytest.raises(ValueError, match="cannot have a type_owner_key"):
+        FieldSignature(
+            name_key="value",
+            type_key="Integer",
+            type_owner_state=TypeOwnerState.BUILTIN,
+            type_owner_key="RecA",
+        )
+    with pytest.raises(ValueError, match="cannot have a type_owner_key"):
+        FieldSignature(
+            name_key="value",
+            type_key="Integer",
+            type_owner_state=TypeOwnerState.UNKNOWN,
+            type_owner_key="RecA",
+        )
+    with pytest.raises(ValueError, match="unit type owner requires a type_owner_key"):
+        FormalSignature(name_key="speed", type_key="Real", type_owner_state=TypeOwnerState.UNIT)
+    with pytest.raises(ValueError, match="cannot have a type_owner_key"):
+        FormalSignature(
+            name_key="speed",
+            type_key="Real",
+            type_owner_state=TypeOwnerState.BUILTIN,
+            type_owner_key="RecA",
+        )
+
+
 def test_unrelated_definitions_do_not_change_the_referenced_boundary_digest() -> None:
     definitions = _boundary_definitions()
     baseline = compute_referenced_boundary_fingerprint(definitions, ("def:a",), ())
     changed_unrelated = (
         definitions[0],
-        _exported(_declaration("def:b", ordinal=1, privacy="private")),
+        _exported(_declaration("def:b", ordinal=1, privacy=DeclarationPrivacy.PRIVATE)),
         _exported(_declaration("def:c", ordinal=2, datecode=20260423)),
     )
     assert compute_referenced_boundary_fingerprint(changed_unrelated, ("def:a",), ()) == baseline
     extra = (*definitions, _exported(_declaration("def:d", ordinal=3)))
     assert compute_referenced_boundary_fingerprint(extra, ("def:a",), ()) == baseline
     assert compute_referenced_boundary_fingerprint(definitions[:1], ("def:a",), ()) == baseline
-    changed_referenced = (_exported(_declaration("def:a", ordinal=0, privacy="private")), *definitions[1:])
+    changed_referenced = (
+        _exported(_declaration("def:a", ordinal=0, privacy=DeclarationPrivacy.PRIVATE)),
+        *definitions[1:],
+    )
     assert compute_referenced_boundary_fingerprint(changed_referenced, ("def:a",), ()) != baseline
 
 
@@ -689,14 +756,14 @@ def test_lookup_candidates_and_selected_keys_join_the_boundary() -> None:
     baseline = compute_referenced_boundary_fingerprint(definitions, ("def:a",), (lookup,))
     changed_candidate = (
         definitions[0],
-        _exported(_declaration("def:b", ordinal=1, privacy="private")),
+        _exported(_declaration("def:b", ordinal=1, privacy=DeclarationPrivacy.PRIVATE)),
         definitions[2],
     )
     assert compute_referenced_boundary_fingerprint(changed_candidate, ("def:a",), (lookup,)) != baseline
     changed_unrelated = (
         definitions[0],
         definitions[1],
-        _exported(_declaration("def:c", ordinal=2, privacy="private")),
+        _exported(_declaration("def:c", ordinal=2, privacy=DeclarationPrivacy.PRIVATE)),
     )
     assert compute_referenced_boundary_fingerprint(changed_unrelated, ("def:a",), (lookup,)) == baseline
     selected_only = NameLookupEntry(name_key="widget", selected_key="def:c", state=NameLookupState.RESOLVED)
@@ -746,6 +813,21 @@ def test_untrusted_selected_definitions_are_reported_in_the_boundary() -> None:
     both = compute_referenced_boundary_fingerprint(untrusted_definitions, ("def:a", "def:missing"), ())
     assert both.missing_definition_keys == ("def:missing",)
     assert both.untrusted_definition_keys == ("def:a",)
+
+
+def test_incomplete_contracts_are_reported_untrusted_in_the_boundary() -> None:
+    complete = _exported(_declaration("def:a", ordinal=0))
+    unknown_privacy = _exported(_declaration("def:b", ordinal=1, privacy=DeclarationPrivacy.UNKNOWN))
+    unknown_field_owner = _exported(
+        _declaration("def:c", ordinal=2, fields=(FieldSignature(name_key="value", type_key="Integer"),))
+    )
+    definitions = (complete, unknown_privacy, unknown_field_owner)
+    reported = compute_referenced_boundary_fingerprint(definitions, ("def:a", "def:b", "def:c"), ())
+    assert reported.untrusted_definition_keys == ("def:b", "def:c")
+    assert reported.missing_definition_keys == ()
+    trusted_only = compute_referenced_boundary_fingerprint(definitions, ("def:a",), ())
+    assert trusted_only.untrusted_definition_keys == ()
+    assert reported.sha256 != trusted_only.sha256
 
 
 def test_lookup_state_selection_and_name_change_the_boundary_digest() -> None:
@@ -1042,6 +1124,7 @@ import hashlib
 from pathlib import Path
 
 from sattline_parser.project import (
+    DeclarationPrivacy,
     DeclarationSignature,
     DeclarationTrustState,
     DependencyDeclarations,
@@ -1052,6 +1135,7 @@ from sattline_parser.project import (
     NameLookupEntry,
     NameLookupState,
     SourceSnapshot,
+    TypeOwnerState,
     compute_closure_snapshot_key,
     compute_dependency_edges_fingerprint,
     compute_export_fingerprint,
@@ -1077,9 +1161,16 @@ alpha = ExportedDefinition(
         datecode=7,
         effective_datecode=7,
         trust_state=DeclarationTrustState.TRUSTED,
-        privacy="public",
+        privacy=DeclarationPrivacy.PUBLIC,
         modifiers=tuple({"beta", "alpha", "gamma"}),
-        fields=(FieldSignature(name_key="value", type_key="Integer", ordinal=0),),
+        fields=(
+            FieldSignature(
+                name_key="value",
+                type_key="Integer",
+                type_owner_state=TypeOwnerState.BUILTIN,
+                ordinal=0,
+            ),
+        ),
     ),
     dependency_ordinal=0,
 )
@@ -1089,6 +1180,7 @@ beta = ExportedDefinition(
         identity=identity,
         ordinal=1,
         trust_state=DeclarationTrustState.TRUSTED,
+        privacy=DeclarationPrivacy.PUBLIC,
         modifiers=tuple({"delta"}),
     ),
     dependency_ordinal=1,
@@ -1169,9 +1261,9 @@ def _expected_hash_seed_lines() -> list[str]:
             ordinal=0,
             datecode=7,
             effective_datecode=7,
-            privacy="public",
+            privacy=DeclarationPrivacy.PUBLIC,
             modifiers=("alpha", "beta", "gamma"),
-            fields=(FieldSignature(name_key="value", type_key="Integer", ordinal=0),),
+            fields=(_field("value", "Integer", ordinal=0),),
         ),
         dependency_ordinal=0,
     )

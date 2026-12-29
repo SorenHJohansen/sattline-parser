@@ -547,24 +547,31 @@ warm hit.
 
 `DeclarationSignature` carries the stable identity and export contract of one
 declaration: its canonical project-index `definition_key`, its parser revision
-`identity`, ordinal, written and effective datecodes, privacy, modifiers, and
-sorted field and formal signatures. Datecodes are revision inputs, not
-per-declaration content hashes. Field and formal ordinals must be unique within
-their signature so positional mappings cannot be reordered silently.
+`identity`, source-order occurrence `ordinal`, written and effective datecodes,
+privacy, modifiers, and sorted field and formal signatures. The separate
+project-index duplicate ordinal remains inside `definition_key`. Datecodes are
+revision inputs, not per-declaration content hashes. Field and formal ordinals
+must be unique within their signature so positional mappings cannot be reordered
+silently.
 
-`trust_state` defaults to `DeclarationTrustState.UNTRUSTED`. Callers select
-`TRUSTED` only after the parser revision checks pass, and a trusted signature
-cannot carry fallback reasons. `fallback_reasons` records the applicable
-`RevisionFallbackReason` values, including absent datecodes, conflicts,
-duplicates, and incomplete ranges. `NameLookupEntry` captures the candidates and
-outcome for one folded exported-name lookup with a `NameLookupState` of
-`RESOLVED`, `UNRESOLVED`, `SHADOWED`, or `AMBIGUOUS`.
+`trust_state` defaults to `DeclarationTrustState.UNTRUSTED`, and `privacy`
+defaults to `DeclarationPrivacy.UNKNOWN`. Callers select `TRUSTED` only after
+revision and contract checks pass. `contract_complete` requires established
+privacy and a `TypeOwnerState` of `UNIT` or `BUILTIN` for every field and formal;
+`UNKNOWN` owners block trust. A unit owner requires a folded key, while builtin
+and unknown owners cannot carry one. No formal direction is invented because the
+language model does not provide one. A trusted signature cannot carry fallback
+reasons. `fallback_reasons` records the applicable `RevisionFallbackReason`
+values, including absent datecodes, conflicts, duplicates, and incomplete ranges.
+`NameLookupEntry` captures the candidates and outcome for one folded exported-name
+lookup with a `NameLookupState` of `RESOLVED`, `UNRESOLVED`, `SHADOWED`, or
+`AMBIGUOUS`.
 
 Project revisions default to `SnapshotProofState.UNPROVEN`. Callers select
 `PROVEN` only after every required source proof is present.
 
 All keys and fingerprints carry a `schema_version` (currently
-`SNAPSHOT_KEY_SCHEMA_VERSION` = 1), and nested fingerprints must share the
+`SNAPSHOT_KEY_SCHEMA_VERSION` = 2), and nested fingerprints must share the
 same schema version as their parent key.
 
 ## Dependencies and direct visibility

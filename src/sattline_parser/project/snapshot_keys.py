@@ -35,6 +35,7 @@ from .source_proof import SourceSnapshot
 __all__ = [
     "SNAPSHOT_KEY_SCHEMA_VERSION",
     "ClosureSnapshotKey",
+    "DeclarationPrivacy",
     "DeclarationSignature",
     "DeclarationTrustState",
     "DependencyEdgeSignature",
@@ -50,6 +51,7 @@ __all__ = [
     "ReferencedBoundaryFingerprint",
     "SidecarFingerprint",
     "SnapshotProofState",
+    "TypeOwnerState",
     "UnitSnapshotKey",
     "compute_closure_snapshot_key",
     "compute_dependency_edges_fingerprint",
@@ -60,10 +62,27 @@ __all__ = [
     "compute_unit_snapshot_key",
 ]
 
-SNAPSHOT_KEY_SCHEMA_VERSION: Final = 1
+SNAPSHOT_KEY_SCHEMA_VERSION: Final = 2
 
 _DOMAIN_PREFIX: Final = b"sattline-parser:project-snapshot\x00"
 _HEX_DIGITS: Final = frozenset("0123456789abcdef")
+
+
+class DeclarationPrivacy(StrEnum):
+    """The established privacy of a declaration, including unknown and N/A."""
+
+    PUBLIC = "public"
+    PRIVATE = "private"
+    NOT_APPLICABLE = "not-applicable"
+    UNKNOWN = "unknown"
+
+
+class TypeOwnerState(StrEnum):
+    """Whether a field or formal type owner is a unit, builtin, or unknown."""
+
+    UNIT = "unit"
+    BUILTIN = "builtin"
+    UNKNOWN = "unknown"
 
 
 class DeclarationTrustState(StrEnum):
@@ -171,58 +190,76 @@ def _identity_payload(identity: DeclarationRevisionIdentity) -> JsonObject:
     return payload
 
 
+def _type_owner(
+    state: TypeOwnerState,
+    key: str | None,
+    field: str,
+) -> tuple[TypeOwnerState, str | None]:
+    normalized_state = TypeOwnerState(state)
+    normalized_key = _optional_text(key, f"{field} type_owner_key", fold=True)
+    if normalized_state is TypeOwnerState.UNIT and normalized_key is None:
+        raise ValueError(f"{field} unit type owner requires a type_owner_key")
+    if normalized_state is not TypeOwnerState.UNIT and normalized_key is not None:
+        raise ValueError(f"{field} builtin or unknown type owner cannot have a type_owner_key")
+    return normalized_state, normalized_key
+
+
 @dataclass(frozen=True, slots=True)
 class FieldSignature:
-    """The resolution-relevant signature of one record field."""
+    """The resolution-relevant signature of one record field.
+
+    ``type_owner_state`` distinguishes a resolved unit owner, a builtin type,
+    and an owner that has not been established. Unknown owners prevent trust.
+    """
 
     name_key: str
     type_key: str
     type_owner_key: str | None = None
+    type_owner_state: TypeOwnerState = TypeOwnerState.UNKNOWN
     ordinal: int = 0
     modifiers: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "name_key", _required_text(self.name_key, "field name_key", fold=True))
         object.__setattr__(self, "type_key", _required_text(self.type_key, "field type_key", fold=True))
-        object.__setattr__(
-            self,
-            "type_owner_key",
-            _optional_text(self.type_owner_key, "field type_owner_key", fold=True),
-        )
+        state, key = _type_owner(self.type_owner_state, self.type_owner_key, "field")
+        object.__setattr__(self, "type_owner_state", state)
+        object.__setattr__(self, "type_owner_key", key)
         object.__setattr__(self, "ordinal", _ordinal(self.ordinal, "field ordinal"))
         object.__setattr__(self, "modifiers", _modifiers(self.modifiers))
 
 
 @dataclass(frozen=True, slots=True)
 class FormalSignature:
-    """The resolution-relevant signature of one module type formal."""
+    """The resolution-relevant signature of one module type formal.
+
+    The language model has no formal direction field, so none is invented here.
+    Type ownership uses the same explicit states as record fields.
+    """
 
     name_key: str
     type_key: str
     type_owner_key: str | None = None
-    direction: str = "input"
+    type_owner_state: TypeOwnerState = TypeOwnerState.UNKNOWN
     ordinal: int = 0
     modifiers: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "name_key", _required_text(self.name_key, "formal name_key", fold=True))
         object.__setattr__(self, "type_key", _required_text(self.type_key, "formal type_key", fold=True))
-        object.__setattr__(
-            self,
-            "type_owner_key",
-            _optional_text(self.type_owner_key, "formal type_owner_key", fold=True),
-        )
-        object.__setattr__(self, "direction", _required_text(self.direction, "formal direction", fold=True))
+        state, key = _type_owner(self.type_owner_state, self.type_owner_key, "formal")
+        object.__setattr__(self, "type_owner_state", state)
+        object.__setattr__(self, "type_owner_key", key)
         object.__setattr__(self, "ordinal", _ordinal(self.ordinal, "formal ordinal"))
         object.__setattr__(self, "modifiers", _modifiers(self.modifiers))
 
 
-def _field_sort_key(field: FieldSignature) -> tuple[int, str, str, str]:
-    return field.ordinal, field.name_key, field.type_key, field.type_owner_key or ""
+def _field_sort_key(field: FieldSignature) -> tuple[int, str, str, str, str]:
+    return field.ordinal, field.name_key, field.type_key, field.type_owner_key or "", field.type_owner_state.value
 
 
 def _formal_sort_key(formal: FormalSignature) -> tuple[int, str, str, str, str]:
-    return formal.ordinal, formal.name_key, formal.type_key, formal.type_owner_key or "", formal.direction
+    return formal.ordinal, formal.name_key, formal.type_key, formal.type_owner_key or "", formal.type_owner_state.value
 
 
 def _reject_duplicate_ordinals(items: Iterable[FieldSignature | FormalSignature], kind: str) -> None:
@@ -240,9 +277,12 @@ class DeclarationSignature:
     ``definition_key`` is the canonical project-index key. ``identity`` carries
     the parser revision identity, while display spellings on that identity are
     deliberately excluded from fingerprints. Datecodes are revision inputs, not
-    per-declaration content hashes. ``trust_state`` defaults to ``UNTRUSTED``;
-    callers opt into ``TRUSTED`` only after the parser revision checks pass.
-    Known fallback reasons are recorded with ``RevisionFallbackReason``.
+    per-declaration content hashes. ``ordinal`` is the zero-based source-order
+    occurrence index from the revision facts; the project-index duplicate
+    ordinal remains inside ``definition_key``. ``trust_state`` defaults to
+    ``UNTRUSTED`` and ``privacy`` to ``UNKNOWN``. Callers opt into ``TRUSTED``
+    only after revision and contract checks pass. Known fallback reasons are
+    recorded with ``RevisionFallbackReason``.
     """
 
     definition_key: str
@@ -252,7 +292,7 @@ class DeclarationSignature:
     effective_datecode: int | None = None
     trust_state: DeclarationTrustState = DeclarationTrustState.UNTRUSTED
     fallback_reasons: tuple[RevisionFallbackReason, ...] = ()
-    privacy: str = "public"
+    privacy: DeclarationPrivacy = DeclarationPrivacy.UNKNOWN
     modifiers: tuple[str, ...] = ()
     fields: tuple[FieldSignature, ...] = ()
     formals: tuple[FormalSignature, ...] = ()
@@ -273,7 +313,7 @@ class DeclarationSignature:
         )
         if self.trust_state is DeclarationTrustState.TRUSTED and self.fallback_reasons:
             raise ValueError("a trusted declaration cannot have fallback reasons")
-        object.__setattr__(self, "privacy", _required_text(self.privacy, "privacy", fold=True))
+        object.__setattr__(self, "privacy", DeclarationPrivacy(self.privacy))
         object.__setattr__(self, "modifiers", _modifiers(self.modifiers))
         object.__setattr__(self, "fields", tuple(sorted(self.fields, key=_field_sort_key)))
         object.__setattr__(self, "formals", tuple(sorted(self.formals, key=_formal_sort_key)))
@@ -281,9 +321,20 @@ class DeclarationSignature:
         _reject_duplicate_ordinals(self.formals, "formal")
 
     @property
+    def contract_complete(self) -> bool:
+        """Whether privacy and every field or formal type owner are established."""
+        return (
+            self.privacy is not DeclarationPrivacy.UNKNOWN
+            and all(field.type_owner_state is not TypeOwnerState.UNKNOWN for field in self.fields)
+            and all(formal.type_owner_state is not TypeOwnerState.UNKNOWN for formal in self.formals)
+        )
+
+    @property
     def trusted_for_reuse(self) -> bool:
-        """Whether explicit revision checks established datecode trust."""
-        return self.trust_state is DeclarationTrustState.TRUSTED and not self.fallback_reasons
+        """Whether revision and contract checks established reuse trust."""
+        return (
+            self.trust_state is DeclarationTrustState.TRUSTED and not self.fallback_reasons and self.contract_complete
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -455,6 +506,7 @@ def _field_payload(field: FieldSignature) -> JsonObject:
         "name_key": field.name_key,
         "type_key": field.type_key,
         "type_owner_key": field.type_owner_key,
+        "type_owner_state": field.type_owner_state.value,
         "ordinal": field.ordinal,
         "modifiers": _json_list(field.modifiers),
     }
@@ -465,7 +517,7 @@ def _formal_payload(formal: FormalSignature) -> JsonObject:
         "name_key": formal.name_key,
         "type_key": formal.type_key,
         "type_owner_key": formal.type_owner_key,
-        "direction": formal.direction,
+        "type_owner_state": formal.type_owner_state.value,
         "ordinal": formal.ordinal,
         "modifiers": _json_list(formal.modifiers),
     }
@@ -480,7 +532,7 @@ def _declaration_payload(definition: DeclarationSignature) -> JsonObject:
         "effective_datecode": definition.effective_datecode,
         "trust_state": definition.trust_state.value,
         "fallback_reasons": _json_list(reason.value for reason in definition.fallback_reasons),
-        "privacy": definition.privacy,
+        "privacy": definition.privacy.value,
         "modifiers": _json_list(definition.modifiers),
         "fields": _json_list(_field_payload(field) for field in definition.fields),
         "formals": _json_list(_formal_payload(formal) for formal in definition.formals),
