@@ -305,8 +305,8 @@ The important import-direction rules:
 | `src/sattline_parser/project/revisions.py` | Source-proven project declaration revision facts and ownership context | You change project revision fact integration or source-proof coupling |
 | `src/sattline_parser/project/planning.py` | Discovery-only `plan_project` and `ProjectPlan` over the shared session | You change public planning results or diagnostics |
 | `src/sattline_parser/project/companion_resolution.py` | Shared path-only graphics and companion resolution diagnostics | You change companion path probing |
-| `src/sattline_parser/project/load_session.py` | Shared per-run lookup, companion index, sidecar cache, lookup, AST, and fragment cache handles, lifecycle, invalidation, and session planning | You change session reuse or cache ownership |
-| `src/sattline_parser/project/load_stats.py` | Immutable `LoadStats` snapshot and internal load-work accumulator | You change load counters or phase timing fields |
+| `src/sattline_parser/project/load_session.py` | Shared per-run lookup, companion index, sidecar cache, lookup, AST, fragment, and semantic cache handles, lifecycle, invalidation, and session planning | You change session reuse or cache ownership |
+| `src/sattline_parser/project/load_stats.py` | Immutable `LoadStats` snapshot with lookup, AST, and semantic cache counters, and internal load-work accumulator | You change load counters or phase timing fields |
 | `src/sattline_parser/project/formats.py` | Extension tables, mode selection, and companion index | You change artifact format rules |
 | `src/sattline_parser/project/errors.py` | Structured project load errors | You change load failure types |
 | `src/sattline_parser/project/ast_cache.py` | HMAC-signed per-file AST cache and read-only cache status probe | You change AST cache format, keys, pruning, or status |

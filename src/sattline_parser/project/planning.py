@@ -24,8 +24,36 @@ from .planner import ProjectPlanner
 
 if TYPE_CHECKING:
     from .load_session import ProjectLoadSession
+    from .semantic_cache import UnitSemanticCache
 
 __all__ = ["PlannedArtifact", "ProjectPlan", "build_project_plan"]
+
+
+def _semantic_cache_totals(cache: UnitSemanticCache | None) -> tuple[int, int, int, int, int]:
+    """The shared semantic handle's lifetime counters, or zeros when bypassed."""
+    if cache is None:
+        return 0, 0, 0, 0, 0
+    return (cache.hits, cache.misses, cache.saves, cache.corrupt_records, cache.version_mismatches)
+
+
+def _apply_semantic_deltas(
+    stats: LoadStatsTracker,
+    cache: UnitSemanticCache,
+    baseline: tuple[int, int, int, int, int],
+) -> None:
+    """Assign one plan's semantic counters as deltas over the shared handle.
+
+    Like the loader's per-load counters, the deltas keep a handle shared across
+    plans reporting per-plan values. Planning itself performs no semantic cache
+    reads or writes, so the counts stay zero until an analysis consumer drives
+    the handle between this plan's baseline and its snapshot.
+    """
+    totals = _semantic_cache_totals(cache)
+    stats.semantic_hits = totals[0] - baseline[0]
+    stats.semantic_misses = totals[1] - baseline[1]
+    stats.semantic_saves = totals[2] - baseline[2]
+    stats.semantic_corrupt_records = totals[3] - baseline[3]
+    stats.semantic_version_mismatches = totals[4] - baseline[4]
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,7 +130,13 @@ def build_project_plan(
     *,
     debug: Callable[[str], None] | None = None,
 ) -> ProjectPlan:
-    """Build a plan over an open session without parsing any body or companion."""
+    """Build a plan over an open session without parsing any body or companion.
+
+    Planning performs no semantic cache reads or writes. The per-plan semantic
+    counters in ``load_stats`` are baseline deltas over the session's shared
+    semantic cache handle, mirroring :class:`ProjectLoader`, so they stay zero
+    until an analysis consumer drives the handle during planning.
+    """
     session.require_open()
     debug_sink = session.debug if debug is None else debug
     stats = LoadStatsTracker()
@@ -123,6 +157,8 @@ def build_project_plan(
 
     lookup_cache = session.lookup_cache
     baseline_hits, baseline_misses = (lookup_cache.hits, lookup_cache.misses) if lookup_cache is not None else (0, 0)
+    semantic_cache = session.semantic_cache
+    semantic_baseline = _semantic_cache_totals(semantic_cache)
     session.bind_load(stats, diagnose)
     planner = ProjectPlanner(
         lookup=session.lookup,
@@ -185,6 +221,8 @@ def build_project_plan(
     if lookup_cache is not None:
         stats.lookup_hits = lookup_cache.hits - baseline_hits
         stats.lookup_misses = lookup_cache.misses - baseline_misses
+    if semantic_cache is not None:
+        _apply_semantic_deltas(stats, semantic_cache, semantic_baseline)
     return ProjectPlan(
         roots=session.roots,
         mode=session.mode,

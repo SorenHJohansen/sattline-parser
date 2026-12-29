@@ -365,32 +365,47 @@ through their `partial_unit_keys` parameter.
 `SattLineProject.load`, `SattLineProject.load_many`,
 `SattLineProject.load_shallow`, and `ProjectLoader` accept `session=` for a
 `ProjectLoadSession`. A session holds one ordered `ProjectLookup` with its
-`SourceIndex`, one `CompanionIndex`, and optional lookup, whole-file AST, and
-fragment cache handles, so several target loads in one run share directory
-listings, ordered resolutions, companion scans, and open cache handles. A
-`cache_dir=` creates and owns the lookup, whole-file AST, and (when the
-whole-file AST cache is enabled) fragment cache handles, including
-`session.fragment_cache`; injected `lookup_cache=` and `ast_cache=` handles stay
-borrowed and leave the fragment cache unset. The entry points also
-accept direct `lookup=`, `companions=`, `lookup_cache=`, and `ast_cache=`
-arguments. `cache_dir` cannot be combined with injected cache handles, and a
-supplied lookup must match the session roots, mode, and strictness. A `session=`
-cannot be combined with direct handles or `cache_dir`.
+`SourceIndex`, one `CompanionIndex`, and optional lookup, whole-file AST,
+fragment, and semantic cache handles, so several target loads in one run share
+directory listings, ordered resolutions, companion scans, and open cache
+handles. A `cache_dir=` creates and owns the lookup, whole-file AST, fragment,
+and semantic cache handles; the fragment cache is created only when the
+whole-file AST cache is enabled, while the semantic cache is created
+independently of AST and fragment enablement. Injected `lookup_cache=`,
+`ast_cache=`, and `semantic_cache=` handles stay borrowed, and injected lookup
+and AST handles leave the fragment cache unset. The entry points also
+accept direct `lookup=`, `companions=`, `lookup_cache=`, `ast_cache=`, and
+`semantic_cache=` arguments. `cache_dir` cannot be combined with injected
+cache handles, and a supplied lookup must match the session roots, mode, and
+strictness. A `session=` cannot be combined with direct handles or `cache_dir`.
+
+The semantic cache handle is forwarded untouched through every entry point:
+`SattLineProject.load`, `load_shallow`, `load_many`, `ProjectLoader`, and
+`plan_project` all accept `semantic_cache=`. The load path itself performs no
+semantic cache reads or writes; a later analysis consumer drives the handle,
+and the per-load semantic counters in `LoadStats` report its activity as
+deltas over the shared handle's lifetime counters. With no `cache_dir` and no
+injected semantic handle, the semantic cache is bypassed entirely. An injected
+`enabled=False` handle is an explicit bypass that never touches disk. Semantic
+enablement is separate from `CacheInfo`, which describes the lookup and AST
+caches only.
 
 A session's `close()` is idempotent: it flushes the lookup cache and closes cache
-handles the session created from `cache_dir=`. Injected cache handles are
-borrowed and stay open for their owner, although `close()` and the end of a
-loader still flush lookup cache mutations. Flush or close failures in
-session cleanup are suppressed because caches are optimizations, and every
-cleanup step is attempted even when one fails; the end of a loader likewise
-never turns a cache flush failure into a load failure. `flush()` writes pending
-lookup cache mutations. A closed session rejects further loads, flushes,
-invalidations, and context-manager entry with `RuntimeError`. Cache handle
-construction failures and privacy refusals disable that handle fail closed, as
-`CacheInfo` reports. `session.invalidate()` clears the cached root index and
-companion directory index so a workspace edit between loads on the same session
-is visible; a new session reopens the persisted cache entries.
-`session.lookup` is available for dependency path queries between loads.
+handles the session created from `cache_dir=`, including an owned semantic
+cache handle. Injected cache handles are borrowed and stay open for their
+owner, although `close()` and the end of a loader still flush lookup cache
+mutations. Flush or close failures in session cleanup are suppressed because
+caches are optimizations, and every cleanup step is attempted even when one
+fails; the end of a loader likewise never turns a cache flush failure into a
+load failure. `flush()` writes pending lookup cache mutations. A closed session
+rejects further loads, flushes, invalidations, and context-manager entry with
+`RuntimeError`. Cache handle construction failures and privacy refusals
+disable that handle fail closed, as `CacheInfo` reports.
+`session.invalidate()` clears the cached root index and companion directory
+index so a workspace edit between loads on the same session is visible; it
+never clears persistent cache entries, including semantic cache entries. A new
+session reopens the persisted cache entries. `session.lookup` is available for
+dependency path queries between loads.
 
 The thread-safety contract is explicit: one session and one `ProjectLoader` are
 single-threaded. Callers must serialize use of one session, and mutable session
@@ -593,7 +608,9 @@ with the exact source proof and the full declaration revision inventory the
 record was produced from. The payload is plain JSON with frozen schema names:
 every field is written explicitly, the key graph itself is never serialized,
 and the store compares the key digest and the current source proof after
-decoding. No loader wiring uses this codec yet.
+decoding. The codec is plumbed through the load session as the payload format
+for the semantic cache handle, but no analysis consumer performs semantic
+reads or writes during a load yet.
 
 `encode_unit_record(key, source, inventory)` requires a usable
 `UnitAnalysisKey` and a `SourceSnapshot` whose SHA-256 matches the key's unit
@@ -625,7 +642,11 @@ own signed-envelope magic (`SATTLINE-PARSER-SEMANTIC-V1`), HMAC key file
 (`.semantic-hmac-key`), cache identity, and schema version
 (`SEMANTIC_CACHE_VERSION` = 1). It stores one record per `UnitAnalysisKey`:
 the full `DeclarationRevisionInventory` the analysis produced from that exact
-key and source proof. No loader wiring uses this cache yet.
+key and source proof. The handle is now forwarded through `ProjectLoadSession`,
+`ProjectLoader`, and every `SattLineProject` load entry point, but the load
+path performs no semantic cache reads or writes; a later analysis consumer
+drives the handle, and the per-load semantic counters in `LoadStats` report
+its activity as deltas.
 
 The payload is the canonical JSON unit record from `project/unit_records.py`,
 never the AST codec and never a pickle. Entry names are the parser identity
@@ -1139,6 +1160,11 @@ classDiagram
         lookup_misses: int
         lookup_queries: int
         lookup_remembered: int
+        semantic_hits: int
+        semantic_misses: int
+        semantic_saves: int
+        semantic_corrupt_records: int
+        semantic_version_mismatches: int
         discovery_seconds: float
         parse_seconds: float
         ast_read_seconds: float
@@ -1158,6 +1184,9 @@ classDiagram
         companions
         lookup_cache
         ast_cache
+        fragment_cache
+        semantic_cache
+        sidecar_cache
         closed
         flush()
         close()
@@ -2066,22 +2095,23 @@ presentation into the project layer.
 ## Caches
 
 The project caches are opt-in: supply `cache_dir=` to create and own the
-lookup, whole-file AST, and fragment cache handles, or inject `lookup_cache=`
-and `ast_cache=` handles directly or through a `ProjectLoadSession`. The
-fragment cache is created only when `cache_dir=` yields an enabled whole-file
-AST cache. Injected handles act without a `cache_dir` and leave the fragment
-cache unset, so incremental fragment reuse requires `cache_dir=` and an enabled
-whole-file AST cache. With no `cache_dir` and no
-injected handles, the project layer reads and writes no project cache and
-shares no project cache state; the separate compiled Lark grammar cache is
-described below. `cache_dir` cannot be combined with injected cache handles. A
-supplied `cache_dir` must be a directory this user owns privately: the level
-itself and every directory above it, so no other user can rename the tree and
-replace it. A root-owned sticky directory such as the system temporary
-directory is an acceptable ancestor, because another user cannot rename an entry
-they do not own there. Never point `cache_dir` at a shared location; a location
-that cannot be proven private disables the caches instead of being tightened or
-followed.
+lookup, whole-file AST, fragment, and semantic cache handles, or inject
+`lookup_cache=`, `ast_cache=`, and `semantic_cache=` handles directly or
+through a `ProjectLoadSession`. The fragment cache is created only when
+`cache_dir=` yields an enabled whole-file AST cache; the semantic cache is
+created independently of AST and fragment enablement. Injected handles act
+without a `cache_dir` and leave the fragment cache unset, so incremental
+fragment reuse requires `cache_dir=` and an enabled whole-file AST cache.
+With no `cache_dir` and no injected handles, the project layer reads and
+writes no project cache and shares no project cache state; the separate
+compiled Lark grammar cache is described below. `cache_dir` cannot be combined
+with injected cache handles. A supplied `cache_dir` must be a directory this
+user owns privately: the level itself and every directory above it, so no
+other user can rename the tree and replace it. A root-owned sticky directory
+such as the system temporary directory is an acceptable ancestor, because
+another user cannot rename an entry they do not own there. Never point
+`cache_dir` at a shared location; a location that cannot be proven private
+disables the caches instead of being tightened or followed.
 
 `FileLookupCache.close()` flushes pending mutations and releases the directory
 descriptor; a closed or disabled handle behaves as a cache miss and ignores
@@ -2255,6 +2285,10 @@ validation counts and timings in the parent's snapshot.
 | `lookup_hits`, `lookup_misses` | Lookup cache reads served from or attempted against the lookup cache |
 | `lookup_queries` | Ordered resolution requests |
 | `lookup_remembered` | Successful resolutions that changed the lookup cache |
+| `semantic_hits`, `semantic_misses` | Semantic cache loads that returned or found no usable inventory, as deltas over a shared handle |
+| `semantic_saves` | Semantic cache entries written, as deltas over a shared handle |
+| `semantic_corrupt_records` | Semantic cache loads that found a corrupt or tampered entry, as deltas over a shared handle |
+| `semantic_version_mismatches` | Semantic cache loads that found a cache or record schema version mismatch, as deltas over a shared handle |
 | `discovery_seconds` | Discovery phase duration |
 | `parse_seconds` | Parse phase duration |
 | `ast_read_seconds` | Signed AST envelope and source-revision validation time, excluding signature verification and payload decode |
@@ -2266,11 +2300,17 @@ validation counts and timings in the parent's snapshot.
 | `assembly_seconds` | Assembly phase duration |
 | `validation_seconds` | Validation phase duration |
 
-Counter semantics stay per load even when a session shares cache handles across
-loads: `CacheInfo` and `LoadStats` report the deltas from the load's start, not
-raw handle lifetime totals. `LoadStatsTracker` is the mutable accumulator shared
+Counter semantics stay per load or plan even when a session shares cache
+handles across operations: `CacheInfo` and `LoadStats` report the deltas from
+the operation's start, not raw handle lifetime totals. `LoadStatsTracker` is the mutable accumulator shared
 by the loader and session bindings; normal callers consume the immutable
-`LoadStats` snapshot.
+`LoadStats` snapshot. The five semantic counters (`semantic_hits`,
+`semantic_misses`, `semantic_saves`, `semantic_corrupt_records`,
+`semantic_version_mismatches`) follow the same delta model over a shared
+`UnitSemanticCache` handle. The load and planning paths themselves perform no
+semantic cache reads or writes, so these counters honestly stay zero until a
+later analysis consumer drives the handle during the operation. Semantic cache enablement never
+changes `CacheInfo`, which describes the lookup and AST caches only.
 
 ### Lookup cache
 

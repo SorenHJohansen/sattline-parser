@@ -19,7 +19,10 @@ module:
 ``ProjectLoader`` wires them together, owns the non-fatal load diagnostics, and
 runs the three cross-phase invariants: registry post-order, module-type
 recursion, and validation. Cache handles come from the shared or loader-created
-load session. ``resolve`` is all or nothing: a missing or unparseable artifact
+load session. The optional semantic cache handle is forwarded untouched: a load
+performs no semantic cache reads or writes, and the per-load semantic counters
+are baseline deltas over the shared handle for a later analysis consumer.
+``resolve`` is all or nothing: a missing or unparseable artifact
 raises, and the two structural errors (a recursive sidecar chain and a
 self-instantiating module type) are fatal in the same way. ``resolve_many``
 shares the planning and parse pass, then reports each target's failure
@@ -63,6 +66,7 @@ from .models import (
 from .plan import Plan
 from .planner import ProjectPlanner, UnresolvedPlanDependency, read_dependency_declarations, read_dependency_names
 from .scope import ProjectValidator
+from .semantic_cache import UnitSemanticCache
 from .shallow import ProjectUnresolvedFact, unresolved_fact_for_entry
 from .source_proof import SourceSnapshot
 
@@ -137,6 +141,7 @@ class ProjectLoader:
         companions: CompanionIndex | None = None,
         lookup_cache: FileLookupCache | None = None,
         ast_cache: FileASTCache | None = None,
+        semantic_cache: UnitSemanticCache | None = None,
     ) -> None:
         # Validate the roots before constructing either cache, so a bad root is
         # reported as a root error instead of a cache side effect.
@@ -147,6 +152,7 @@ class ProjectLoader:
                 or companions is not None
                 or lookup_cache is not None
                 or ast_cache is not None
+                or semantic_cache is not None
                 or cache_dir is not None
             ):
                 raise ValueError(
@@ -167,6 +173,7 @@ class ProjectLoader:
                 companions=companions,
                 lookup_cache=lookup_cache,
                 ast_cache=ast_cache,
+                semantic_cache=semantic_cache,
                 debug=debug,
             )
             self._owns_session = True
@@ -175,6 +182,7 @@ class ProjectLoader:
         self._lookup_cache = self._session.lookup_cache
         self._ast_cache = self._session.ast_cache
         self._fragment_cache = self._session.fragment_cache
+        self._semantic_cache = self._session.semantic_cache
         self._defer_validation = defer_validation
         lookup = self._session.lookup
         #: The parser logs a failure with its traceback. A plain load reports the
@@ -208,6 +216,7 @@ class ProjectLoader:
         self._lookup_cache_baseline = (
             (self._lookup_cache.hits, self._lookup_cache.misses) if self._lookup_cache is not None else (0, 0)
         )
+        self._semantic_cache_baseline = self._semantic_cache_totals()
         self._planner = ProjectPlanner(
             lookup=lookup,
             mode=mode,
@@ -306,6 +315,7 @@ class ProjectLoader:
             self._lookup_cache_baseline = (self._lookup_cache.hits, self._lookup_cache.misses)
         else:
             self._lookup_cache_baseline = (0, 0)
+        self._semantic_cache_baseline = self._semantic_cache_totals()
         self._session.bind_load(self._stats, self._diagnose)
 
     def _lookup_cache_counts(self) -> tuple[int, int]:
@@ -314,10 +324,42 @@ class ProjectLoader:
         baseline_hits, baseline_misses = self._lookup_cache_baseline
         return (self._lookup_cache.hits - baseline_hits, self._lookup_cache.misses - baseline_misses)
 
+    def _semantic_cache_totals(self) -> tuple[int, int, int, int, int]:
+        """The shared semantic handle's lifetime counters, or zeros when bypassed."""
+        cache = self._semantic_cache
+        if cache is None:
+            return 0, 0, 0, 0, 0
+        return (cache.hits, cache.misses, cache.saves, cache.corrupt_records, cache.version_mismatches)
+
+    def _semantic_cache_counts(self) -> tuple[int, int, int, int, int]:
+        """This load's semantic cache activity as deltas over the shared handle.
+
+        Like the lookup counters, the deltas keep a handle shared across loads
+        reporting per-load values. The load itself performs no semantic cache
+        work, so the counts stay zero until an analysis consumer drives the
+        handle between this load's baseline and its snapshot.
+        """
+        totals = self._semantic_cache_totals()
+        baseline = self._semantic_cache_baseline
+        return (
+            totals[0] - baseline[0],
+            totals[1] - baseline[1],
+            totals[2] - baseline[2],
+            totals[3] - baseline[3],
+            totals[4] - baseline[4],
+        )
+
     def _current_load_stats(self) -> LoadStats:
         lookup_hits, lookup_misses = self._lookup_cache_counts()
         self._stats.lookup_hits = lookup_hits
         self._stats.lookup_misses = lookup_misses
+        (
+            self._stats.semantic_hits,
+            self._stats.semantic_misses,
+            self._stats.semantic_saves,
+            self._stats.semantic_corrupt_records,
+            self._stats.semantic_version_mismatches,
+        ) = self._semantic_cache_counts()
         return self._stats.snapshot()
 
     def _release_session(self) -> None:
@@ -354,6 +396,18 @@ class ProjectLoader:
     def session(self) -> ProjectLoadSession:
         """The shared or loader-owned load session."""
         return self._session
+
+    @property
+    def semantic_cache(self) -> UnitSemanticCache | None:
+        """The attached semantic cache handle, when any.
+
+        Read-only for future consumers: the loader never reads or writes it
+        during a load, so an analysis consumer drives the handle and the
+        per-load semantic counters in :attr:`load_stats` report its activity as
+        deltas. ``None`` means bypass; an injected ``enabled=False`` handle is
+        an explicit bypass that never touches disk.
+        """
+        return self._semantic_cache
 
     def _reset_for_resolve(self) -> None:
         """Refresh per-resolve executor state before planning or parsing starts.

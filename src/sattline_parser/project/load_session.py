@@ -3,14 +3,18 @@
 A :class:`ProjectLoadSession` owns the long-lived pieces a run reuses across
 several project loads: one ordered :class:`ProjectLookup` with its per-root
 :class:`SourceIndex`, one :class:`CompanionIndex`, and optionally one
-:class:`FileLookupCache`, one :class:`FileASTCache`, and one
-:class:`FragmentASTCache`. A ``cache_dir`` creates and owns all three cache
-handles when the whole-file AST cache is enabled; injected lookup and AST cache
-handles, and a disabled AST cache, leave the fragment cache unset, so callers
-that want incremental fragment reuse supply ``cache_dir`` with an enabled AST
-cache. Session
-state is single-threaded: the mutable lookup index, companion index, and
-per-load bindings are not locked, so callers must serialize use of one session.
+:class:`FileLookupCache`, one :class:`FileASTCache`, one
+:class:`FragmentASTCache`, and one :class:`UnitSemanticCache`. A ``cache_dir``
+creates and owns the lookup, AST, fragment, and semantic cache handles; the
+semantic cache is created independently of AST and fragment cache enablement.
+Injected lookup, AST, and semantic cache handles are borrowed, and a disabled
+AST cache leaves the fragment cache unset, so callers that want incremental
+fragment reuse supply ``cache_dir`` with an enabled AST cache. An injected
+``enabled=False`` semantic handle is an explicit bypass that never touches
+disk, and no ``cache_dir`` with no injected handle means no semantic cache at
+all. Session state is single-threaded: the mutable lookup index, companion
+index, and per-load bindings are not locked, so callers must serialize use of
+one session.
 Read-only :class:`FileASTCache` and :class:`FragmentASTCache` handles are
 internally synchronized and may be shared with background threads or workers
 for reads; their hit and miss counters and bound stat tracker updates are
@@ -38,6 +42,7 @@ from .load_stats import LoadStatsTracker
 from .lookup_cache import FileLookupCache
 from .models import CacheDisabledReason, LoadMode
 from .planning import ProjectPlan, build_project_plan
+from .semantic_cache import UnitSemanticCache
 from .sidecar_cache import SidecarDeclarationCache
 from .targets import discover_targets
 
@@ -49,14 +54,19 @@ class ProjectLoadSession:
 
     ``roots``, ``mode``, and ``strict`` describe the ordered lookup. A supplied
     ``lookup`` must match that configuration. ``cache_dir`` creates and owns the
-    lookup, whole-file AST, and fragment caches, creating the fragment cache
-    only when the whole-file AST cache is enabled; it cannot be combined with
-    injected cache handles. Injected ``lookup_cache`` and ``ast_cache`` handles
-    are borrowed and leave the fragment cache unset, so incremental fragment
-    reuse requires ``cache_dir`` and an enabled whole-file AST cache. The
-    session flushes the lookup cache when asked or closed, but closes only
+    lookup, whole-file AST, fragment, and semantic caches, creating the fragment
+    cache only when the whole-file AST cache is enabled and the semantic cache
+    independently of AST and fragment enablement; it cannot be combined with
+    injected cache handles. Injected ``lookup_cache``, ``ast_cache``, and
+    ``semantic_cache`` handles are borrowed, and injected lookup and AST handles
+    leave the fragment cache unset, so incremental fragment reuse requires
+    ``cache_dir`` and an enabled whole-file AST cache. An injected semantic
+    handle with ``enabled=False`` is an explicit bypass that never touches disk,
+    and no ``cache_dir`` with no injected handle leaves the semantic cache unset.
+    The session flushes the lookup cache when asked or closed, but closes only
     handles it created itself. ``close()`` is idempotent, and a closed session
-    rejects further use.
+    rejects further use. ``invalidate()`` forgets directory listings only; it
+    never clears persistent semantic cache entries.
     """
 
     def __init__(
@@ -70,6 +80,7 @@ class ProjectLoadSession:
         companions: CompanionIndex | None = None,
         lookup_cache: FileLookupCache | None = None,
         ast_cache: FileASTCache | None = None,
+        semantic_cache: UnitSemanticCache | None = None,
         debug: Callable[[str], None] | None = None,
     ) -> None:
         validate_roots(roots)
@@ -77,7 +88,7 @@ class ProjectLoadSession:
             ordered_lookup_bases(roots) != lookup.roots or mode is not lookup.mode or strict != lookup.strict
         ):
             raise ValueError("lookup configuration does not match session roots, mode, and strict")
-        if cache_dir is not None and (lookup_cache is not None or ast_cache is not None):
+        if cache_dir is not None and (lookup_cache is not None or ast_cache is not None or semantic_cache is not None):
             raise ValueError("cache_dir cannot be combined with injected cache handles")
         controlled_cache = cache_dir is not None or lookup_cache is not None
         self._cache_dir = cache_dir
@@ -85,29 +96,10 @@ class ProjectLoadSession:
         self._owns_lookup_cache = False
         self._owns_ast_cache = False
         self._owns_fragment_cache = False
+        self._owns_semantic_cache = False
         fragment_cache: FragmentASTCache | None = None
         if cache_dir is not None:
-            try:
-                self._secure_cache_dir = private_cache_dir(cache_dir)
-            except OSError:
-                self._secure_cache_dir = None
-            if self._secure_cache_dir is not None:
-                try:
-                    lookup_cache = FileLookupCache(self._secure_cache_dir)
-                    self._owns_lookup_cache = True
-                except OSError:
-                    lookup_cache = None
-                try:
-                    ast_cache = FileASTCache(self._secure_cache_dir)
-                    self._owns_ast_cache = True
-                except OSError:
-                    ast_cache = None
-                if ast_cache is not None and ast_cache.enabled:
-                    try:
-                        fragment_cache = FragmentASTCache(self._secure_cache_dir)
-                        self._owns_fragment_cache = True
-                    except OSError:
-                        fragment_cache = None
+            lookup_cache, ast_cache, fragment_cache, semantic_cache = self._open_owned_caches(cache_dir)
         elif lookup_cache is None and lookup is not None:
             lookup_cache = lookup.cache
         if lookup is None:
@@ -126,9 +118,55 @@ class ProjectLoadSession:
         self._lookup_cache = lookup_cache
         self._ast_cache = ast_cache
         self._fragment_cache = fragment_cache
+        self._semantic_cache = semantic_cache
         self._sidecar_cache = SidecarDeclarationCache(self._lookup.index)
         self._debug = debug
         self._closed = False
+
+    def _open_owned_caches(
+        self, cache_dir: Path
+    ) -> tuple[FileLookupCache | None, FileASTCache | None, FragmentASTCache | None, UnitSemanticCache | None]:
+        """Create the cache handles a supplied ``cache_dir`` owns, failing closed per handle.
+
+        The directory is validated once through :func:`private_cache_dir`; a
+        refusal leaves every handle unset. The fragment cache is created only
+        when the whole-file AST cache is enabled, while the semantic cache is
+        created independently of AST and fragment enablement. Each handle
+        fails closed on a filesystem refusal instead of raising.
+        """
+        lookup_cache: FileLookupCache | None = None
+        ast_cache: FileASTCache | None = None
+        fragment_cache: FragmentASTCache | None = None
+        semantic_cache: UnitSemanticCache | None = None
+        try:
+            self._secure_cache_dir = private_cache_dir(cache_dir)
+        except OSError:
+            self._secure_cache_dir = None
+        secure = self._secure_cache_dir
+        if secure is None:
+            return lookup_cache, ast_cache, fragment_cache, semantic_cache
+        try:
+            lookup_cache = FileLookupCache(secure)
+            self._owns_lookup_cache = True
+        except OSError:
+            lookup_cache = None
+        try:
+            ast_cache = FileASTCache(secure)
+            self._owns_ast_cache = True
+        except OSError:
+            ast_cache = None
+        if ast_cache is not None and ast_cache.enabled:
+            try:
+                fragment_cache = FragmentASTCache(secure)
+                self._owns_fragment_cache = True
+            except OSError:
+                fragment_cache = None
+        try:
+            semantic_cache = UnitSemanticCache(secure)
+            self._owns_semantic_cache = True
+        except OSError:
+            semantic_cache = None
+        return lookup_cache, ast_cache, fragment_cache, semantic_cache
 
     @property
     def lookup(self) -> ProjectLookup:
@@ -154,6 +192,19 @@ class ProjectLoadSession:
     def fragment_cache(self) -> FragmentASTCache | None:
         """The attached incremental fragment cache handle, when any."""
         return self._fragment_cache
+
+    @property
+    def semantic_cache(self) -> UnitSemanticCache | None:
+        """The attached semantic cache handle, when any.
+
+        Read-only for consumers: the session never reads or writes it during a
+        load, so a later analysis consumer drives the handle. ``None`` means
+        bypass (no ``cache_dir`` and no injected handle); an injected handle
+        with ``enabled=False`` is an explicit bypass that never touches disk.
+        Semantic enablement is separate from :attr:`cache_enabled`, which
+        describes the lookup and AST caches only.
+        """
+        return self._semantic_cache
 
     @property
     def sidecar_cache(self) -> SidecarDeclarationCache:
@@ -194,6 +245,11 @@ class ProjectLoadSession:
     def owns_fragment_cache(self) -> bool:
         """Whether this session created and closes its fragment cache handle."""
         return self._owns_fragment_cache
+
+    @property
+    def owns_semantic_cache(self) -> bool:
+        """Whether this session created and closes its semantic cache handle."""
+        return self._owns_semantic_cache
 
     @property
     def closed(self) -> bool:
@@ -292,12 +348,16 @@ class ProjectLoadSession:
         if self._fragment_cache is not None and self._owns_fragment_cache:
             with contextlib.suppress(Exception):
                 self._fragment_cache.close()
+        if self._semantic_cache is not None and self._owns_semantic_cache:
+            with contextlib.suppress(Exception):
+                self._semantic_cache.close()
 
     def invalidate(self) -> None:
         """Forget cached root and companion directory listings.
 
         Call this after a workspace edit that must be visible to a later load
-        on the same session.
+        on the same session. Persistent cache entries, including semantic cache
+        entries, are never cleared: invalidation forgets listings only.
         """
         self.require_open()
         self._lookup.invalidate()
@@ -328,6 +388,7 @@ def plan_project(
     lookup: ProjectLookup | None = None,
     companions: CompanionIndex | None = None,
     lookup_cache: FileLookupCache | None = None,
+    semantic_cache: UnitSemanticCache | None = None,
     debug: Callable[[str], None] | None = None,
 ) -> ProjectPlan:
     """Plan a project's discovery without parsing bodies or companion contents.
@@ -336,15 +397,16 @@ def plan_project(
     mode and strictness as :meth:`SattLineProject.load`. A supplied ``session``
     must match ``roots``, ``mode``, and ``strict`` and is neither closed nor
     owned by this call. When no session is supplied, the plan uses a temporary
-    session with the optional lookup, companion index, and lookup cache handles;
-    the temporary session is closed after planning while injected handles stay
-    open for their owner.
+    session with the optional lookup, companion index, lookup cache, and
+    semantic cache handles; the temporary session is closed after planning
+    while injected handles stay open for their owner. The plan performs no
+    semantic cache reads or writes.
     """
     selected = discover_targets(roots, mode=mode, strict=strict) if targets is None else targets
     validate_roots(roots)
     if session is not None:
-        if lookup is not None or companions is not None or lookup_cache is not None:
-            raise ValueError("session cannot be combined with lookup, companions, or lookup_cache arguments")
+        if lookup is not None or companions is not None or lookup_cache is not None or semantic_cache is not None:
+            raise ValueError("session cannot be combined with lookup, companions, or cache handle arguments")
         session.require_open()
         if ordered_lookup_bases(roots) != session.roots or mode is not session.mode or strict != session.strict:
             raise ValueError("session configuration does not match planned roots, mode, and strict")
@@ -356,6 +418,7 @@ def plan_project(
         lookup=lookup,
         companions=companions,
         lookup_cache=lookup_cache,
+        semantic_cache=semantic_cache,
         debug=debug,
     )
     try:

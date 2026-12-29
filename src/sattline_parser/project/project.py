@@ -44,6 +44,7 @@ from .models import (
 )
 from .reachability import invoked_moduletypes as _invoked_moduletypes
 from .resolution import dependency_entries_from_programs, lookup_dependencies_from_programs, moduletype_resolver
+from .semantic_cache import UnitSemanticCache
 from .semantic_facts import SemanticFacts
 from .shallow import ShallowLoadResult
 from .source_proof import SourceSnapshot
@@ -198,6 +199,7 @@ class SattLineProject:
         companions: CompanionIndex | None = None,
         lookup_cache: FileLookupCache | None = None,
         ast_cache: FileASTCache | None = None,
+        semantic_cache: UnitSemanticCache | None = None,
     ) -> SattLineProject:
         """Load a project from ``roots`` plus ``targets``.
 
@@ -241,6 +243,16 @@ class SattLineProject:
         project cache and shares no project cache state; the separate compiled
         Lark grammar cache may still be written.
 
+        ``semantic_cache`` injects a borrowed
+        :class:`~sattline_parser.project.semantic_cache.UnitSemanticCache`
+        handle that a later analysis consumer can drive during the load; the
+        load itself performs no semantic cache reads or writes, and the
+        per-load semantic counters in :attr:`load_stats` report the handle's
+        activity as deltas. An injected ``enabled=False`` handle is an explicit
+        bypass that never touches disk, and no ``cache_dir`` with no injected
+        handle means no semantic cache. Semantic enablement is separate from
+        :attr:`cache_info`, which describes the lookup and AST caches only.
+
         ``workers`` parses program bodies in that many processes. Discovery
         resolves every artifact first, so the closure is complete before any
         parse starts and the result is identical at any worker count; only the
@@ -278,6 +290,7 @@ class SattLineProject:
             companions=companions,
             lookup_cache=lookup_cache,
             ast_cache=ast_cache,
+            semantic_cache=semantic_cache,
         )
         program_registry = loader.resolve(selected)
         project = cls()
@@ -318,6 +331,7 @@ class SattLineProject:
         companions: CompanionIndex | None = None,
         lookup_cache: FileLookupCache | None = None,
         ast_cache: FileASTCache | None = None,
+        semantic_cache: UnitSemanticCache | None = None,
     ) -> ShallowLoadResult:
         """Load one target and only the definitions directly needed by it.
 
@@ -328,7 +342,8 @@ class SattLineProject:
         partial :class:`~sattline_parser.project.ShallowLoadResult`. The result
         always reports ``complete=False`` and ``partial=True`` and never
         masquerades as a complete project. Use :meth:`load` for the ordinary
-        all-or-nothing transitive closure.
+        all-or-nothing transitive closure. ``semantic_cache`` has the same
+        meaning as in :meth:`load`.
         """
         loader = ProjectLoader(
             roots=roots,
@@ -343,6 +358,7 @@ class SattLineProject:
             companions=companions,
             lookup_cache=lookup_cache,
             ast_cache=ast_cache,
+            semantic_cache=semantic_cache,
         )
         loaded = loader.resolve_shallow(target)
         project = cls()
@@ -387,6 +403,7 @@ class SattLineProject:
         companions: CompanionIndex | None = None,
         lookup_cache: FileLookupCache | None = None,
         ast_cache: FileASTCache | None = None,
+        semantic_cache: UnitSemanticCache | None = None,
     ) -> dict[str, TargetLoadResult]:
         """Load several targets, keeping the ones that succeed.
 
@@ -405,12 +422,12 @@ class SattLineProject:
         that require one complete dependency closure.
 
         ``cache_dir``, ``validate``, ``workers``, ``debug``, ``strict``,
-        ``load_graphics``, and ``load_distribution`` have the same meaning as
-        in :meth:`load`, including the optional default target set when
-        ``targets`` is omitted or ``None``. Each successful project retains the
-        load's shared source discovery scope for session freshness. A cache
-        that cannot be established is reported through :attr:`cache_info` on
-        each returned project.
+        ``load_graphics``, ``load_distribution``, and ``semantic_cache`` have
+        the same meaning as in :meth:`load`, including the optional default
+        target set when ``targets`` is omitted or ``None``. Each successful
+        project retains the load's shared source discovery scope for session
+        freshness. A cache that cannot be established is reported through
+        :attr:`cache_info` on each returned project.
         """
         default_targets = targets is None or isinstance(targets, DefaultTargetSet)
         selected = discover_targets(roots, mode=mode, strict=strict) if targets is None else targets
@@ -431,6 +448,7 @@ class SattLineProject:
                 companions=companions,
                 lookup_cache=lookup_cache,
                 ast_cache=ast_cache,
+                semantic_cache=semantic_cache,
             )
         except ProjectLoadError as exc:
             return {target: TargetLoadResult(target=target, error=clone_load_error(exc)) for target in selected}

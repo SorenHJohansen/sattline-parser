@@ -45,6 +45,20 @@ class LoadStats:
     for cache entries and the project snapshot, and ``copy_freeze_seconds`` is
     the portion spent copying a frozen cache entry instead of freezing an owned
     tree in place.
+
+    ``semantic_hits``, ``semantic_misses``, ``semantic_saves``,
+    ``semantic_corrupt_records``, and ``semantic_version_mismatches`` count one
+    load's activity against a shared
+    :class:`~sattline_parser.project.semantic_cache.UnitSemanticCache` handle,
+    measured as deltas over the handle's lifetime counters the same way the
+    lookup counters are, so a handle shared across loads reports per-load
+    values. The load path itself performs no semantic cache reads or writes,
+    so these counters honestly stay zero until a later analysis consumer
+    drives the handle during the load. Semantic cache enablement is separate
+    from the lookup and AST cache semantics above: it never changes
+    ``cache_enabled`` or :class:`~sattline_parser.project.models.CacheInfo`.
+    These five fields are declared last so every pre-existing positional
+    construction prefix keeps its original field meaning.
     """
 
     root_listings: int = 0
@@ -69,6 +83,11 @@ class LoadStats:
     copy_freeze_seconds: float = 0.0
     assembly_seconds: float = 0.0
     validation_seconds: float = 0.0
+    semantic_hits: int = 0
+    semantic_misses: int = 0
+    semantic_saves: int = 0
+    semantic_corrupt_records: int = 0
+    semantic_version_mismatches: int = 0
 
 
 class LoadStatsTracker:
@@ -95,6 +114,11 @@ class LoadStatsTracker:
         "lookup_remembered",
         "parse_seconds",
         "root_listings",
+        "semantic_corrupt_records",
+        "semantic_hits",
+        "semantic_misses",
+        "semantic_saves",
+        "semantic_version_mismatches",
         "sidecar_reads",
         "validation_seconds",
     )
@@ -112,6 +136,11 @@ class LoadStatsTracker:
         self.lookup_misses = 0
         self.lookup_queries = 0
         self.lookup_remembered = 0
+        self.semantic_hits = 0
+        self.semantic_misses = 0
+        self.semantic_saves = 0
+        self.semantic_corrupt_records = 0
+        self.semantic_version_mismatches = 0
         self.discovery_seconds = 0.0
         self.parse_seconds = 0.0
         self.ast_read_seconds = 0.0
@@ -137,6 +166,11 @@ class LoadStatsTracker:
         self.lookup_misses = 0
         self.lookup_queries = 0
         self.lookup_remembered = 0
+        self.semantic_hits = 0
+        self.semantic_misses = 0
+        self.semantic_saves = 0
+        self.semantic_corrupt_records = 0
+        self.semantic_version_mismatches = 0
         self.discovery_seconds = 0.0
         self.parse_seconds = 0.0
         self.ast_read_seconds = 0.0
@@ -180,6 +214,11 @@ class LoadStatsTracker:
             lookup_misses=self.lookup_misses,
             lookup_queries=self.lookup_queries,
             lookup_remembered=self.lookup_remembered,
+            semantic_hits=self.semantic_hits,
+            semantic_misses=self.semantic_misses,
+            semantic_saves=self.semantic_saves,
+            semantic_corrupt_records=self.semantic_corrupt_records,
+            semantic_version_mismatches=self.semantic_version_mismatches,
             discovery_seconds=self.discovery_seconds,
             parse_seconds=self.parse_seconds,
             ast_read_seconds=self.ast_read_seconds,
@@ -206,6 +245,11 @@ class LoadStatsTracker:
         self.lookup_misses += stats.lookup_misses
         self.lookup_queries += stats.lookup_queries
         self.lookup_remembered += stats.lookup_remembered
+        self.semantic_hits += stats.semantic_hits
+        self.semantic_misses += stats.semantic_misses
+        self.semantic_saves += stats.semantic_saves
+        self.semantic_corrupt_records += stats.semantic_corrupt_records
+        self.semantic_version_mismatches += stats.semantic_version_mismatches
         self.discovery_seconds += stats.discovery_seconds
         self.parse_seconds += stats.parse_seconds
         self.ast_read_seconds += stats.ast_read_seconds
