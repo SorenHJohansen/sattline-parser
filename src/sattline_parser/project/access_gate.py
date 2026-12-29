@@ -146,7 +146,7 @@ def _digest_text(value: str, field: str) -> str:
 
 
 def _mode_text(value: str) -> str:
-    if not isinstance(value, str) or not value:
+    if not value:
         raise ValueError("mode must be a non-empty string")
     try:
         LoadMode(value)
@@ -237,8 +237,6 @@ class UnitAccessGateEntry:
         object.__setattr__(self, "graphics_source", _optional_text(self.graphics_source, "graphics_source"))
         object.__setattr__(self, "graphics_file", _optional_text(self.graphics_file, "graphics_file"))
         object.__setattr__(self, "graphics_library", _optional_text(self.graphics_library, "graphics_library"))
-        if not isinstance(self.graphics_loaded, bool):
-            raise ValueError("graphics_loaded must be a boolean")
         if self.graphics_sha256 is not None:
             object.__setattr__(self, "graphics_sha256", _digest_text(self.graphics_sha256, "graphics_sha256"))
         triple = (self.graphics_source, self.graphics_file, self.graphics_library)
@@ -297,8 +295,6 @@ class AccessGateListing:
         seen: set[str] = set()
         previous: str | None = None
         for entry in units:
-            if not isinstance(entry, UnitAccessGateEntry):
-                raise ValueError("units must contain only UnitAccessGateEntry values")
             if entry.view_key in seen:
                 raise ValueError(f"duplicate view key {entry.view_key!r}")
             seen.add(entry.view_key)
@@ -379,8 +375,9 @@ def _compute_entry(
     body = snapshots.get(source_path)
     if body is None:
         return None
-    format_mode = program.format.mode
-    if not isinstance(format_mode, LoadMode):
+    try:
+        format_mode = LoadMode(program.format.mode)
+    except ValueError:
         return None
     file, library, source_key = program_ownership(program)
     if not _origins_match(program, file, library):
