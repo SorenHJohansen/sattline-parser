@@ -387,6 +387,7 @@ from .semantic_facts import (
 from .session import Freshness, ProjectSession, StaleProjectError
 from .shallow import ProjectResolution, ProjectUnresolvedFact, ShallowLoadResult
 from .sidecar_cache import SidecarDeclarationCache
+from .snapshot_adapter import SnapshotAdapter
 from .snapshot_keys import (
     SNAPSHOT_KEY_SCHEMA_VERSION,
     ClosureSnapshotKey,
@@ -727,6 +728,7 @@ __all__ = [
     "SidecarDeclarationCache",
     "SidecarFingerprint",
     "SidecarState",
+    "SnapshotAdapter",
     "SnapshotProofState",
     "SourceIndex",
     "SourceSnapshot",

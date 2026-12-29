@@ -473,9 +473,14 @@ def test_lazy_definition_node_keys_and_cached_unit_paths_cover_edge_branches() -
     graph = index.type_graph("Main")
     assert graph.lookup_field_path("SharedRecord", ["Value"], unit="Main")
     assert id(field) in index._declaration_owner_by_node_id
-    assert mapping[id(field)]
-    assert len(mapping) > 0
-    assert id(field) in set(mapping)
+    lazy_key = mapping[id(field)]
+    assert lazy_key
+    assert id(field) not in index._definitions_by_node_id
+    owner_mapping = index._declaration_owner_by_node_id[id(field)]
+    owner_unit = index._unit_by_mapping[owner_mapping]
+    collector_keys = index._unit_declaration_keys(owner_unit)
+    assert lazy_key == collector_keys.node_keys[id(field)]
+    assert lazy_key.startswith(f"{owner_unit}|")
     index._declaration_owner_by_node_id[424242] = "MISSING"
     with pytest.raises(KeyError):
         _ = mapping[424242]

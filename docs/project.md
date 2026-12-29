@@ -667,6 +667,87 @@ removes foreign-identity, vanished-source, temporary, and excess entries past
 `MAX_SEMANTIC_CACHE_ENTRIES` (1024); a disabled or read-only handle removes
 nothing.
 
+## Snapshot adapter
+
+`project/snapshot_adapter.py` defines `SnapshotAdapter`, which builds the pure
+snapshot key inputs from a loaded `SattLineProject`. Construct it once per
+loaded project and call its methods per unit. Every unit and definition input
+uses its canonical folded language identity after alias resolution; filesystem
+identities, view keys, and display spellings never enter a digest. No loader
+wiring or persistent index serialization uses this adapter yet.
+
+| Method | Returns |
+| --- | --- |
+| `canonical_unit_key(unit)` | The canonical folded language identity (`UnitIdentity` key, CP1252 fold) of `unit` after alias resolution, never a filesystem identity or case-folded view key |
+| `dependency_edges_and_order(unit)` | `(edges, order)`: one `DependencyEdgeSignature` per resolved direct dependency in lookup order, plus the tuple of canonical target unit keys in the same order. Declared names that designate no loaded unit are skipped |
+| `sidecar_fingerprint(unit)` | The `SidecarFingerprint` of the unit's dependency declarations |
+| `revision_inventory(unit, *, unit_kind=UnitKind.UNKNOWN)` | The source-proven `DeclarationRevisionInventory` for the unit |
+| `exported_definitions(unit)` | The unit's own exported declaration signatures (records and module types) as `ExportedDefinition` values, each with `dependency_ordinal=0` |
+| `referenced_boundary(unit)` | The `ReferencedBoundaryFingerprint` from the unit's actual resolved references and ordered merge-view name lookup |
+| `unit_snapshot_key(unit)` | The `UnitSnapshotKey` for the unit |
+| `unit_analysis_key(unit)` | The `UnitAnalysisKey` pairing the unit snapshot with its referenced boundary |
+| `index` (property) | The project's resolved `ProjectIndex`, constructed on first access |
+
+Every method that needs source proof fails closed with `StaleProjectError`
+when the project's recorded source snapshot is missing, unreadable, or stale,
+rather than silently producing an empty proof. `exported_definitions` also
+fails closed when an index definition, a revision fact, and the AST node
+cannot be joined by source span, when a required span is missing, or when
+duplicate span starts make the join ambiguous. Omitting a definition would
+silently drop it from the export fingerprint, so these mismatches are reported
+instead of proceeding with incomplete data.
+
+Unavailable data stays explicit `UNKNOWN`; `NOT_APPLICABLE` is used only where
+the language genuinely has no marker. Records, modules, frame modules, base
+pictures, and module type instances carry no privacy marker, so their privacy
+is `NOT_APPLICABLE`; only module type definitions carry `PUBLIC` or `PRIVATE`
+(the `PRIVATE_` prefix). No formal direction is invented because the language
+model has no formal direction field.
+
+Type owner resolution for record fields and module-type formals uses only the
+`DATATYPE` namespace in the project index's ordered merge view: the
+requester's own records first, then direct dependencies in lookup order, with
+shadowing already applied. Module types are invoked rather than used as field
+or formal datatypes, so a same-named module type never becomes the owner.
+Scalar datatypes and builtin record specs are `BUILTIN`. The `PRIVATE_` marker
+is presentation metadata and adds no visibility skip. A type reachable only
+through a transitive dependency is `UNKNOWN`, because direct lookup never
+borrows through a transitive dependency. Anything the merge view does not
+resolve stays `UNKNOWN`; no owner is invented.
+
+`TRUSTED` requires both revision checks (complete range, present datecode, no
+conflict, no duplicate) and contract checks (privacy established, every field
+and formal type owner established) to pass. When either side fails, the
+signature stays `UNTRUSTED` and records the applicable `RevisionFallbackReason`
+values.
+
+`referenced_boundary` collects the definition keys the unit's resolved
+references actually selected, then builds name lookup entries from the ordered
+merge view. Every merge-view entry for a name joins its `candidate_keys` in
+merge order, so shadowed alternatives retain their signatures and an edit to a
+shadowed definition changes the boundary digest. Own-unit variables,
+parameters, fields, and program targets are covered by the unit source hash and
+do not become missing exports. Exported-namespace targets require signatures;
+external non-exported targets and unresolved target keys remain explicitly
+missing so the boundary fails closed. Signatures without explicit revision
+trust are also reported on the result.
+
+### Per-unit semantic-site composition
+
+The project index stores semantic call sites per unit in
+`_unit_semantic_sites` (keyed by stable unit identity) instead of a global
+append-only list. `_resolve_call` returns the resolved call together with its
+`SemanticCallSite`, and `_ensure_unit_calls` stores the sites under the unit
+key. Generic sites are composed in `_ordered_unit_keys` order for
+deterministic output, so repeated or scoped `semantic_facts` queries return
+identical results without duplicating sites. The access deduplication key is
+shared between per-unit and project-wide finalization through
+`_access_dedupe_key`, so the project-wide access tuple equals the deduped
+union of per-unit accesses. Declaration node-key mapping has a single writer:
+lazy declaration-key collection records only the owner mapping, and the full
+context build assigns `_definitions_by_node_id` directly, so lazy and full
+builds produce identical keys.
+
 ## Dependencies and direct visibility
 
 A dependency sidecar is parsed into a `DependencyDeclarations` model on

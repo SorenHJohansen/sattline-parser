@@ -913,7 +913,7 @@ class ProjectIndex:
         self._init_per_unit_state()
         self._init_family_state()
         self._module_trees: dict[str, ModuleTree] = {}
-        self._semantic_sites: list[SemanticCallSite] = []
+        self._unit_semantic_sites: dict[str, tuple[SemanticCallSite, ...]] = {}
         self._semantic_units: dict[str, SemanticUnitContext] = {}
         self._semantic_facts = SemanticFacts()
         self._semantic_facts_by_unit: dict[str, SemanticFacts] = {}
@@ -999,8 +999,6 @@ class ProjectIndex:
         owner_unit = self._unit_by_mapping.get(owner_mapping)
         if owner_unit is None:
             return None
-        if owner_unit in self._contexts:
-            return self._definitions_by_node_id.get(node_id)
         return self._unit_declaration_keys(owner_unit).node_keys.get(node_id)
 
     def _register_program_aliases(self, mapping_key: str, program: SattLineProgram) -> None:
@@ -1122,9 +1120,8 @@ class ProjectIndex:
         mapping_key = self._mapping_by_unit[unit_key]
         result = _DeclarationKeyCollector(unit_key, self._program_by_unit[unit_key]).collect()
         self._declaration_keys_cache[unit_key] = result
-        for node_id, key in result.node_keys.items():
+        for node_id in result.node_keys:
             self._declaration_owner_by_node_id.setdefault(node_id, mapping_key)
-            self._definitions_by_node_id.setdefault(node_id, key)
         return result
 
     def _ensure_unit_context(self, unit_key: str) -> _UnitContext:
@@ -1261,10 +1258,14 @@ class ProjectIndex:
             return cached
         ctx = self._ensure_unit_context(unit_key)
         resolved: list[ResolvedCall] = []
+        sites: list[SemanticCallSite] = []
         for raw_call in ctx.raw_calls:
-            resolved.append(self._resolve_call(ctx, raw_call))
+            call, site = self._resolve_call(ctx, raw_call)
+            resolved.append(call)
+            sites.append(site)
         finalized = self._finalize_unit_calls(resolved)
         self._unit_calls[unit_key] = finalized
+        self._unit_semantic_sites[unit_key] = tuple(sites)
         return finalized
 
     def _ensure_calls(self) -> None:
@@ -1296,20 +1297,20 @@ class ProjectIndex:
             self._ensure_unit_module_tree(unit_key)
 
     @staticmethod
-    def _access_key(ref: ResolvedReference) -> tuple[object, ...]:
+    def _access_dedupe_key(access: ResolvedAccess) -> tuple[object, ...]:
         return (
-            ref.owner,
-            ref.source,
-            ref.kind,
-            ref.text,
-            ref.span.start if ref.span is not None else -1,
-            ref.span.end if ref.span is not None else -1,
-            ref.state,
-            ref.module_path,
-            ref.target_key,
-            ref.unresolved_reason,
-            ref.access_role,
-            ref.mode,
+            access.owner,
+            access.source,
+            access.kind,
+            access.text,
+            access.span.start if access.span is not None else -1,
+            access.span.end if access.span is not None else -1,
+            access.state,
+            access.module_path,
+            access.target_key,
+            access.unresolved_reason,
+            access.role,
+            access.mode,
         )
 
     @classmethod
@@ -1319,7 +1320,7 @@ class ProjectIndex:
     ) -> tuple[ResolvedAccess, ...]:
         unique_accesses: dict[tuple[object, ...], ResolvedAccess] = {}
         for ref in references:
-            unique_accesses[cls._access_key(ref)] = ResolvedAccess(
+            access = ResolvedAccess(
                 owner=ref.owner,
                 program=ref.program,
                 source=ref.source,
@@ -1339,6 +1340,7 @@ class ProjectIndex:
                 unresolved_reason=ref.unresolved_reason,
                 origin=ref.origin,
             )
+            unique_accesses[cls._access_dedupe_key(access)] = access
         return tuple(
             sorted(
                 unique_accesses.values(),
@@ -1497,22 +1499,7 @@ class ProjectIndex:
         unique_accesses: dict[tuple[object, ...], ResolvedAccess] = {}
         for unit_key in self._ordered_unit_keys:
             for access in self._unit_accesses.get(unit_key, ()):
-                unique_accesses[
-                    (
-                        access.owner,
-                        access.source,
-                        access.kind,
-                        access.text,
-                        access.span.start if access.span is not None else -1,
-                        access.span.end if access.span is not None else -1,
-                        access.state,
-                        access.module_path,
-                        access.target_key,
-                        access.unresolved_reason,
-                        access.role,
-                        access.mode,
-                    )
-                ] = access
+                unique_accesses[self._access_dedupe_key(access)] = access
         self._accesses = tuple(
             sorted(
                 unique_accesses.values(),
@@ -1589,7 +1576,8 @@ class ProjectIndex:
         )
         generic_sites = tuple(
             site
-            for site in self._semantic_sites
+            for unit_key in self._ordered_unit_keys
+            for site in self._unit_semantic_sites.get(unit_key, ())
             if not _inside_moduletype_call(site.call) and (scope_units is None or site.call.owner in scope_units)
         )
         units = tuple(
@@ -1936,7 +1924,7 @@ class ProjectIndex:
         self._unit_definitions.pop(ctx.unit_key, None)
         self._unit_definition_query_indexes.pop(ctx.unit_key, None)
         if node_id is not None:
-            self._definitions_by_node_id.setdefault(node_id, key)
+            self._definitions_by_node_id[node_id] = key
         if location_name is not None:
             self._definitions_by_location.setdefault(
                 (ctx.unit_key, module_path, fold_identifier(location_name)),
@@ -2678,7 +2666,7 @@ class ProjectIndex:
                 return candidate
         return None
 
-    def _resolve_call(self, ctx: _UnitContext, raw_call: _RawCall) -> ResolvedCall:
+    def _resolve_call(self, ctx: _UnitContext, raw_call: _RawCall) -> tuple[ResolvedCall, SemanticCallSite]:
         call = raw_call.call
         signature = get_function_signature(call.name)
         if signature is None:
@@ -2723,16 +2711,14 @@ class ProjectIndex:
             unresolved_reason=unresolved,
             origin=raw_call.origin,
         )
-        self._semantic_sites.append(
-            SemanticCallSite(
-                call=resolved_call,
-                arguments=tuple(call.args),
-                scope=raw_call.scope,
-                type_graph=ctx.type_graph,
-                program_code=ctx.program.code,
-            )
+        site = SemanticCallSite(
+            call=resolved_call,
+            arguments=tuple(call.args),
+            scope=raw_call.scope,
+            type_graph=ctx.type_graph,
+            program_code=ctx.program.code,
         )
-        return resolved_call
+        return resolved_call, site
 
     def _argument_fact(
         self,
