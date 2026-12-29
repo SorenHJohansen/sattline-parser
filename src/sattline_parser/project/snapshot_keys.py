@@ -14,6 +14,19 @@ select only definitions used by references or name lookup and report missing
 or untrusted definition signatures explicitly. Declarations default to
 untrusted and project revisions default to unproven. Every unit and definition
 input must use its canonical planned identity after alias resolution.
+
+The module also defines the cheap pre-ProjectIndex load proof: versioned
+:class:`UnitLoadProofKey` lookup identities with their own schema version and
+digest domain, plus the immutable :class:`UnitInputProof` mapping from
+canonical unit key to full proof digest that version 2 records carry for
+current-input comparisons. Load proofs cover the canonical unit identity after
+alias resolution, exact own source proofs, caller-attested companion presence
+with content proofs, sidecar and resolved
+dependency edges with lookup order, load mode and companion flags,
+revision-context identity inputs, and the loaded-registry view and collision
+composition facts that can change definition keys. They never serialize a key
+graph, and display-varying revision context is excluded from digests so it can
+be compared later as exact record-proof metadata.
 """
 
 from __future__ import annotations
@@ -27,14 +40,21 @@ from typing import Final
 
 from sattline_parser._json_types import JsonObject, JsonValue
 from sattline_parser.names import fold_identifier
-from sattline_parser.revisions import DeclarationRevisionIdentity, RevisionFallbackReason
+from sattline_parser.revisions import (
+    DeclarationRevisionIdentity,
+    RevisionFallbackReason,
+    RevisionUnitContext,
+    UnitKind,
+)
 
 from .dependencies import DependencyDeclarations
 from .source_proof import SourceSnapshot
 
 __all__ = [
     "SNAPSHOT_KEY_SCHEMA_VERSION",
+    "UNIT_LOAD_PROOF_SCHEMA_VERSION",
     "ClosureSnapshotKey",
+    "CompanionProof",
     "DeclarationPrivacy",
     "DeclarationSignature",
     "DeclarationTrustState",
@@ -44,27 +64,42 @@ __all__ = [
     "ExportedDefinition",
     "FieldSignature",
     "FormalSignature",
+    "LoadProofMode",
+    "LoadedUnitView",
     "ModuleTypeUsageEdge",
     "NameLookupEntry",
     "NameLookupState",
     "ProjectSnapshotRevision",
     "ReferencedBoundaryFingerprint",
+    "RegistryCompositionProof",
+    "RegistryViewCollision",
+    "RevisionContextProof",
     "SidecarFingerprint",
     "SnapshotProofState",
     "TypeOwnerState",
     "UnitAnalysisKey",
+    "UnitInputProof",
+    "UnitInputProofEntry",
+    "UnitLoadProofKey",
     "UnitSnapshotKey",
     "compute_closure_snapshot_key",
+    "compute_companion_proof",
     "compute_dependency_edges_fingerprint",
     "compute_export_fingerprint",
     "compute_project_snapshot_revision",
     "compute_referenced_boundary_fingerprint",
+    "compute_registry_composition_proof",
+    "compute_revision_context_proof",
     "compute_sidecar_fingerprint",
     "compute_unit_analysis_key",
+    "compute_unit_input_proof",
+    "compute_unit_load_proof_key",
     "compute_unit_snapshot_key",
 ]
 
 SNAPSHOT_KEY_SCHEMA_VERSION: Final = 2
+
+UNIT_LOAD_PROOF_SCHEMA_VERSION: Final = 1
 
 _DOMAIN_PREFIX: Final = b"sattline-parser:project-snapshot\x00"
 _HEX_DIGITS: Final = frozenset("0123456789abcdef")
@@ -958,3 +993,465 @@ def compute_project_snapshot_revision(
         proof_state=proof_state,
         schema_version=version,
     )
+
+
+class LoadProofMode(StrEnum):
+    """The source-mode selector of a load, mirroring the project ``LoadMode`` values.
+
+    The pure key module keeps its own enum so it stays free of loader imports;
+    the values match ``LoadMode.DRAFT`` and ``LoadMode.OFFICIAL`` exactly.
+    """
+
+    DRAFT = "draft"
+    OFFICIAL = "official"
+
+
+def _view_key(value: str, field: str) -> str:
+    if not value:
+        raise ValueError(f"{field} must be a non-empty string")
+    return value.casefold()
+
+
+@dataclass(frozen=True, slots=True)
+class CompanionProof:
+    """The caller-attested presence and content proof of one own companion artifact.
+
+    ``present`` records the caller's explicit presence decision for the
+    companion artifact beside the unit body. ``sha256`` is the lowercase
+    hexadecimal SHA-256 of the exact companion bytes read, and exists only
+    when the companion contents were loaded. An absent companion never
+    carries a digest; a present companion whose contents were not loaded
+    carries presence without a digest. The model guarantees an explicit,
+    non-defaulted presence input, not independent proof of absence: a missing
+    content snapshot never implies absence, because the snapshot can also be
+    missing when presence was never resolved. The later store and adapter
+    must prove presence from resolved artifact data. The companion path is a
+    filesystem artifact identity and never enters a digest.
+    """
+
+    present: bool
+    sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.present and self.sha256 is not None:
+            raise ValueError("an absent companion cannot carry a content SHA-256 proof")
+        if self.sha256 is not None:
+            object.__setattr__(self, "sha256", _digest_text(self.sha256, "companion sha256"))
+
+
+@dataclass(frozen=True, slots=True)
+class RevisionContextProof:
+    """The folded identity inputs of one unit's revision context.
+
+    Only the identity components that declaration revision matching uses are
+    digest inputs: the folded owner key, the folded library key, and the unit
+    kind. Owner and library display spellings, the source file name, and the
+    library-qualified source key are display-varying or filesystem provenance;
+    they are compared later as exact record-proof metadata and never enter a
+    digest.
+    """
+
+    owner_key: str
+    library_key: str | None = None
+    unit_kind: UnitKind = UnitKind.UNKNOWN
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "owner_key",
+            _required_text(self.owner_key, "revision context owner_key", fold=True),
+        )
+        object.__setattr__(
+            self,
+            "library_key",
+            _optional_text(self.library_key, "revision context library_key", fold=True),
+        )
+        object.__setattr__(self, "unit_kind", UnitKind(self.unit_kind))
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedUnitView:
+    """One loaded unit's contribution to the registry view.
+
+    ``unit_key`` is the canonical folded language identity after alias
+    resolution. ``view_key`` is the registry view key supplied by the caller;
+    the proof normalizes it with ``str.casefold`` and explicitly records
+    collisions between distinct language identities that share one normalized
+    view key. The model does not assert that the loader registers every unit
+    under that casefold key: the loader may register shared-casefold units
+    under their language identity instead, so the future adapter must supply
+    the actual registry view rather than an assumed casefold key.
+    """
+
+    unit_key: str
+    view_key: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "unit_key", _required_text(self.unit_key, "loaded unit_key", fold=True))
+        object.__setattr__(self, "view_key", _view_key(self.view_key, "loaded view_key"))
+
+
+@dataclass(frozen=True, slots=True)
+class RegistryViewCollision:
+    """Distinct canonical unit identities sharing one normalized registry view key.
+
+    Two units can share a ``str.casefold``-normalized view key while remaining
+    distinct under ``fold_identifier``. The proof records such a group as an
+    explicit composition fact; whether the loader itself registers the units
+    under the shared casefold key or under their language identities is a
+    loader concern this model does not assert.
+    """
+
+    view_key: str
+    unit_keys: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "view_key", _view_key(self.view_key, "collision view_key"))
+        keys = tuple(sorted({_required_text(key, "collision unit key", fold=True) for key in self.unit_keys}))
+        if len(keys) < 2:
+            raise ValueError("a registry view collision requires at least two distinct unit keys")
+        object.__setattr__(self, "unit_keys", keys)
+
+
+@dataclass(frozen=True, slots=True)
+class RegistryCompositionProof:
+    """The loaded-registry view and collision facts that can change one unit's definition keys.
+
+    Only collision groups that contain the proven unit are inputs: adding an
+    unrelated unit to the loaded registry cannot change this unit's definition
+    keys, while a new unit sharing this unit's normalized view key can. Every
+    collision therefore shares this proof's view key, so the sorted collision
+    tuple holds at most one group; the invariant is validated so an
+    inconsistent composition fails closed. The view key and collisions come
+    from the caller-supplied registry view, normalized with ``str.casefold``;
+    the future adapter must supply the loader's actual registry view, which
+    may register shared-casefold units under their language identity.
+    """
+
+    view_key: str
+    collisions: tuple[RegistryViewCollision, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "view_key", _view_key(self.view_key, "registry view_key"))
+        ordered = tuple(sorted(self.collisions, key=lambda collision: collision.view_key))
+        seen: set[str] = set()
+        for collision in ordered:
+            if collision.view_key in seen:
+                raise ValueError(f"duplicate registry collision for view key {collision.view_key!r}")
+            seen.add(collision.view_key)
+            if collision.view_key != self.view_key:
+                raise ValueError("a registry composition collision must share the proof view key")
+        object.__setattr__(self, "collisions", ordered)
+
+
+def _companion_payload(proof: CompanionProof) -> JsonObject:
+    return {"present": proof.present, "sha256": proof.sha256}
+
+
+def _revision_context_payload(proof: RevisionContextProof) -> JsonObject:
+    return {
+        "owner_key": proof.owner_key,
+        "library_key": proof.library_key,
+        "unit_kind": proof.unit_kind.value,
+    }
+
+
+def _collision_payload(collision: RegistryViewCollision) -> JsonObject:
+    return {"view_key": collision.view_key, "unit_keys": _json_list(collision.unit_keys)}
+
+
+def _registry_payload(proof: RegistryCompositionProof) -> JsonObject:
+    return {
+        "view_key": proof.view_key,
+        "collisions": _json_list(_collision_payload(collision) for collision in proof.collisions),
+    }
+
+
+def _load_proof_payload(key: UnitLoadProofKey) -> JsonObject:
+    return {
+        "unit_key": key.unit_key,
+        "source_sha256": key.source_sha256,
+        "sidecar_fingerprint": _fingerprint_payload(key.sidecar_fingerprint),
+        "dependency_edges_fingerprint": _fingerprint_payload(key.dependency_edges_fingerprint),
+        "dependency_lookup_order": _json_list(key.dependency_lookup_order),
+        "graphics": _companion_payload(key.graphics),
+        "distribution": _companion_payload(key.distribution),
+        "mode": key.mode.value,
+        "strict": key.strict,
+        "load_graphics": key.load_graphics,
+        "load_distribution": key.load_distribution,
+        "revision_context": _revision_context_payload(key.revision_context),
+        "registry": _registry_payload(key.registry),
+        "schema_version": key.schema_version,
+    }
+
+
+def _validate_companion_flag(field: str, proof: CompanionProof, loaded: bool) -> None:
+    if loaded and proof.present and proof.sha256 is None:
+        raise ValueError(f"a loaded {field} companion requires a content SHA-256 proof")
+    if not loaded and proof.sha256 is not None:
+        raise ValueError(f"a {field} content proof requires the {field} load flag")
+
+
+@dataclass(frozen=True, slots=True)
+class UnitLoadProofKey:
+    """The cheap pre-ProjectIndex lookup identity of one loaded unit.
+
+    The key covers the canonical unit identity after alias resolution, the
+    exact own source SHA-256, the own sidecar fingerprint, the resolved direct
+    dependency edges and their lookup order, the own graphics and distribution
+    companion presence decisions and content proofs, the load mode and strict and
+    companion flags, the revision-context identity inputs, and the
+    loaded-registry view and collision composition facts that can change
+    definition keys. Source paths, filesystem artifact identities, Python
+    object IDs, and display spellings are excluded from the digest, and no key
+    graph is serialized. The sidecar and dependency-edge sub-proofs must use
+    ``SNAPSHOT_KEY_SCHEMA_VERSION``; this key adds the domain-separated
+    ``unit-load-proof`` digest under ``UNIT_LOAD_PROOF_SCHEMA_VERSION``, which
+    stays independent of the sub-proof schema versions.
+    """
+
+    unit_key: str
+    source_sha256: str
+    sidecar_fingerprint: SidecarFingerprint
+    dependency_edges_fingerprint: DependencyEdgesFingerprint
+    graphics: CompanionProof
+    distribution: CompanionProof
+    mode: LoadProofMode
+    revision_context: RevisionContextProof
+    registry: RegistryCompositionProof
+    dependency_lookup_order: tuple[str, ...] = ()
+    strict: bool = True
+    load_graphics: bool = True
+    load_distribution: bool = True
+    schema_version: int = UNIT_LOAD_PROOF_SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "unit_key", _required_text(self.unit_key, "unit_key", fold=True))
+        object.__setattr__(self, "source_sha256", _digest_text(self.source_sha256, "source_sha256"))
+        if self.sidecar_fingerprint.schema_version != SNAPSHOT_KEY_SCHEMA_VERSION:
+            raise ValueError("load proof sidecar fingerprint must use the snapshot key schema version")
+        if self.dependency_edges_fingerprint.schema_version != SNAPSHOT_KEY_SCHEMA_VERSION:
+            raise ValueError("load proof dependency edges fingerprint must use the snapshot key schema version")
+        object.__setattr__(
+            self,
+            "dependency_lookup_order",
+            tuple(
+                _required_text(key, "dependency lookup order unit key", fold=True)
+                for key in self.dependency_lookup_order
+            ),
+        )
+        object.__setattr__(self, "mode", LoadProofMode(self.mode))
+        _validate_companion_flag("graphics", self.graphics, self.load_graphics)
+        _validate_companion_flag("distribution", self.distribution, self.load_distribution)
+        for collision in self.registry.collisions:
+            if self.unit_key not in collision.unit_keys:
+                raise ValueError("a registry composition collision must contain the proven unit key")
+        object.__setattr__(self, "schema_version", _schema_version(self.schema_version))
+
+    @property
+    def digest(self) -> str:
+        """The canonical pre-index lookup digest for this key."""
+        return _digest("unit-load-proof", self.schema_version, _load_proof_payload(self))
+
+
+@dataclass(frozen=True, slots=True)
+class UnitInputProofEntry:
+    """One canonical unit key and that unit's full load-proof digest."""
+
+    unit_key: str
+    proof_digest: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "unit_key", _required_text(self.unit_key, "input proof unit_key", fold=True))
+        object.__setattr__(self, "proof_digest", _digest_text(self.proof_digest, "input proof digest"))
+
+
+@dataclass(frozen=True, slots=True)
+class UnitInputProof:
+    """An immutable mapping from canonical unit key to full load-proof digest.
+
+    Version 2 records carry the current input-proof mapping so a fresh process
+    can compare current inputs against the proofs a stored record was built
+    from. Entries are sorted by unit key. Identical revisions of one unit are
+    deduplicated; conflicting digests for one unit raise ``ValueError``.
+    """
+
+    entries: tuple[UnitInputProofEntry, ...] = ()
+    schema_version: int = UNIT_LOAD_PROOF_SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "schema_version", _schema_version(self.schema_version))
+        by_unit: dict[str, UnitInputProofEntry] = {}
+        for entry in self.entries:
+            previous = by_unit.get(entry.unit_key)
+            if previous is None:
+                by_unit[entry.unit_key] = entry
+            elif previous.proof_digest != entry.proof_digest:
+                raise ValueError(f"input proof contains multiple digests for unit {entry.unit_key!r}")
+        object.__setattr__(
+            self,
+            "entries",
+            tuple(sorted(by_unit.values(), key=lambda entry: entry.unit_key)),
+        )
+
+    def proof_for(self, unit_key: str) -> str | None:
+        """The recorded proof digest for *unit_key*, or ``None`` when absent."""
+        folded = fold_identifier(unit_key)
+        for entry in self.entries:
+            if entry.unit_key == folded:
+                return entry.proof_digest
+        return None
+
+    @property
+    def digest(self) -> str:
+        """The canonical digest of the whole current-input mapping."""
+        payload: JsonObject = {
+            "entries": _json_list(
+                {"unit_key": entry.unit_key, "proof_digest": entry.proof_digest} for entry in self.entries
+            ),
+            "schema_version": self.schema_version,
+        }
+        return _digest("unit-input-proof", self.schema_version, payload)
+
+
+def compute_companion_proof(snapshot: SourceSnapshot | None, *, present: bool) -> CompanionProof:
+    """Build a companion proof from an exact content snapshot and an explicit presence decision.
+
+    Presence is always an explicit caller input: ``None`` can mean the
+    companion is absent or that its presence was never resolved, so this
+    function never derives absence from a missing snapshot. A snapshot proves
+    presence and supplies the SHA-256 of the exact bytes read, so it must
+    agree with ``present=True``; its path and stat metadata are excluded.
+    ``snapshot=None`` returns ``CompanionProof(present=present)``: an explicit
+    caller-attested absence decision when ``present=False``, where the model
+    adds no proof of its own and the later store or adapter must prove
+    presence from resolved artifact data, or presence without a content proof
+    when ``present=True``, which is the state a disabled companion load flag
+    produces.
+    """
+    if snapshot is None:
+        return CompanionProof(present=present)
+    if not present:
+        raise ValueError("a companion content snapshot proves presence and cannot claim absence")
+    return CompanionProof(present=True, sha256=snapshot.sha256)
+
+
+def compute_revision_context_proof(context: RevisionUnitContext) -> RevisionContextProof:
+    """Keep only the folded identity inputs of a revision unit context.
+
+    Display spellings, the source file name, and the source key are dropped:
+    they are compared later as exact record-proof metadata, never hashed.
+    """
+    return RevisionContextProof(
+        owner_key=context.owner_key,
+        library_key=context.library_key,
+        unit_kind=context.unit_kind,
+    )
+
+
+def compute_registry_composition_proof(
+    unit_key: str,
+    loaded_units: Iterable[LoadedUnitView],
+) -> RegistryCompositionProof:
+    """Build one unit's registry composition proof from the full loaded registry.
+
+    The unit must be present in *loaded_units*; a missing unit fails closed,
+    and one unit with two different view keys is rejected. Groups of distinct
+    canonical unit identities that share one ``str.casefold``-normalized view
+    key are collisions, and only the groups containing *unit_key* join the
+    proof, so unrelated loaded-set additions leave the proof unchanged. The
+    caller supplies the actual registry view; this function normalizes view
+    keys and does not assert how the loader registers shared-casefold units.
+    """
+    folded = _required_text(unit_key, "unit_key", fold=True)
+    views: dict[str, str] = {}
+    groups: dict[str, set[str]] = {}
+    for view in loaded_units:
+        previous = views.get(view.unit_key)
+        if previous is not None and previous != view.view_key:
+            raise ValueError(f"loaded unit {view.unit_key!r} has multiple view keys")
+        views[view.unit_key] = view.view_key
+        groups.setdefault(view.view_key, set()).add(view.unit_key)
+    own_view = views.get(folded)
+    if own_view is None:
+        raise ValueError(f"unit {folded!r} is not part of the loaded registry")
+    collisions = tuple(
+        RegistryViewCollision(view_key=view_key, unit_keys=tuple(members))
+        for view_key, members in groups.items()
+        if len(members) >= 2 and folded in members
+    )
+    return RegistryCompositionProof(view_key=own_view, collisions=collisions)
+
+
+def compute_unit_load_proof_key(
+    unit_key: str,
+    source: SourceSnapshot | None,
+    sidecar: DependencyDeclarations,
+    dependency_edges: Iterable[DependencyEdgeSignature],
+    dependency_lookup_order: Sequence[str] = (),
+    *,
+    graphics: CompanionProof,
+    distribution: CompanionProof,
+    mode: LoadProofMode,
+    revision_context: RevisionContextProof,
+    registry: RegistryCompositionProof,
+    strict: bool = True,
+    load_graphics: bool = True,
+    load_distribution: bool = True,
+    schema_version: int = UNIT_LOAD_PROOF_SCHEMA_VERSION,
+) -> UnitLoadProofKey:
+    """Build one unit's cheap pre-index lookup key from exact proof inputs.
+
+    The source path and stat metadata are intentionally excluded. ``unit_key``
+    must be the canonical planned language identity after alias resolution, and
+    every dependency edge must be one of the unit's own resolved direct edges.
+    The sidecar and dependency-edge fingerprints are computed at
+    ``SNAPSHOT_KEY_SCHEMA_VERSION`` and validated on the constructed key. A
+    caller with no exact source proof cannot build a silent empty proof, and
+    companion proofs are required so a missing proof fails closed.
+    """
+    if source is None:
+        raise ValueError("an exact SourceSnapshot proof is required")
+    version = _schema_version(schema_version)
+    folded = _required_text(unit_key, "unit_key", fold=True)
+    edges = tuple(dependency_edges)
+    for edge in edges:
+        if edge.source_unit_key != folded:
+            raise ValueError(f"dependency edge from {edge.source_unit_key!r} is not an own edge of unit {folded!r}")
+    return UnitLoadProofKey(
+        unit_key=folded,
+        source_sha256=source.sha256,
+        sidecar_fingerprint=compute_sidecar_fingerprint(sidecar),
+        dependency_edges_fingerprint=compute_dependency_edges_fingerprint(edges),
+        graphics=graphics,
+        distribution=distribution,
+        mode=mode,
+        revision_context=revision_context,
+        registry=registry,
+        dependency_lookup_order=tuple(dependency_lookup_order),
+        strict=strict,
+        load_graphics=load_graphics,
+        load_distribution=load_distribution,
+        schema_version=version,
+    )
+
+
+def compute_unit_input_proof(
+    keys: Iterable[UnitLoadProofKey],
+    *,
+    schema_version: int = UNIT_LOAD_PROOF_SCHEMA_VERSION,
+) -> UnitInputProof:
+    """Map every key's canonical unit key to its full load-proof digest.
+
+    All keys must share the mapping schema version. Identical revisions of one
+    unit are deduplicated by :class:`UnitInputProof`; conflicting digests for
+    one unit raise ``ValueError``.
+    """
+    version = _schema_version(schema_version)
+    entries: list[UnitInputProofEntry] = []
+    for key in keys:
+        if key.schema_version != version:
+            raise ValueError("input proof and load proof schema versions must match")
+        entries.append(UnitInputProofEntry(unit_key=key.unit_key, proof_digest=key.digest))
+    return UnitInputProof(entries=tuple(entries), schema_version=version)

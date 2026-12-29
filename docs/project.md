@@ -600,6 +600,77 @@ digest, and the explicit missing and untrusted key tuples. The unit snapshot
 and referenced boundary schema versions must match the analysis key schema
 version.
 
+### Unit load proof keys
+
+`project/snapshot_keys.py` also defines the cheap pre-`ProjectIndex` load
+proof: versioned `UnitLoadProofKey` lookup identities with their own schema
+version (`UNIT_LOAD_PROOF_SCHEMA_VERSION` = 1) and digest domain
+(`unit-load-proof`), plus the immutable `UnitInputProof` mapping from
+canonical unit key to full proof digest. These are pure models only; record
+and store format version 2 and loader adapters that compute them during a
+load are not implemented yet. The existing `UnitSnapshotKey`,
+`UnitAnalysisKey`, and `SNAPSHOT_KEY_SCHEMA_VERSION` = 2 are unchanged.
+
+A load proof covers the canonical unit identity after alias resolution, the
+exact own source SHA-256, the own sidecar fingerprint, the resolved direct
+dependency edges and their lookup order, the own graphics and distribution
+companion presence and content proofs, the load mode and strict and companion
+flags, the revision-context identity inputs, and the loaded-registry view and
+collision composition facts that can change definition keys. Source paths,
+filesystem artifact identities, Python object IDs, and display spellings are
+excluded from every digest, and no key graph is serialized. Display-varying
+revision context (owner and library display spellings, source file name, and
+library-qualified source key) is excluded from digests so it can be compared
+later as exact record-proof metadata.
+
+| Model | What it captures |
+| --- | --- |
+| `LoadProofMode` | `DRAFT` or `OFFICIAL`, mirroring the project `LoadMode` values |
+| `CompanionProof` | One own companion's explicit `present` flag and optional content `sha256`; an absent companion never carries a digest, and a present companion whose contents were not loaded carries presence without a digest |
+| `RevisionContextProof` | The folded identity inputs of one unit's revision context: `owner_key`, `library_key`, and `unit_kind`; display spellings and file provenance are dropped |
+| `LoadedUnitView` | One loaded unit's `unit_key` (canonical folded language identity) and registry `view_key`, normalized with `str.casefold` for collision proofing |
+| `RegistryViewCollision` | Distinct canonical unit identities sharing one normalized casefold registry view key, with at least two sorted unit keys |
+| `RegistryCompositionProof` | One unit's `view_key` plus the collision groups containing that unit; every collision must share the proof view key and contain the proven unit key |
+| `UnitLoadProofKey` | The full pre-index lookup identity: unit key, source SHA-256, sidecar and dependency-edge fingerprints (at `SNAPSHOT_KEY_SCHEMA_VERSION`), companion proofs, mode, revision context, registry composition, dependency lookup order, strict and companion load flags, and schema version |
+| `UnitInputProofEntry` | One canonical unit key and that unit's full load-proof digest |
+| `UnitInputProof` | An immutable mapping from canonical unit key to full load-proof digest, sorted by unit key, with identical revisions deduplicated and conflicting digests rejected; `proof_for(unit_key)` answers a lookup and `digest` hashes the whole mapping |
+
+`compute_companion_proof(snapshot, *, present)` builds a companion proof from
+an exact content snapshot and an explicit presence decision. Presence is
+always an explicit caller-attested input, not independent proof of absence:
+`None` can mean the companion is absent or that its presence was never proven,
+so the function never derives absence from a missing snapshot. The eventual
+loader adapter must establish presence from resolved artifact data. A snapshot
+proves presence and supplies the SHA-256 of the exact bytes read, so it must
+agree with `present=True`.
+
+`compute_revision_context_proof(context)` keeps only the folded identity
+inputs of a `RevisionUnitContext`, dropping display spellings and file
+provenance.
+
+`compute_registry_composition_proof(unit_key, loaded_units)` builds one
+unit's registry composition proof from the full loaded registry. The unit
+must be present; a missing unit fails closed, and one unit with two different
+view keys is rejected. Only collision groups containing the proven unit join
+the proof, so unrelated loaded-set additions leave existing proof keys
+unchanged while a collision addition changes only the affected units. The
+loader may register shared-casefold units under language identity rather than
+the ordinary casefold view; adapters supply that actual registry view, and the
+proof normalizes it only for collision comparison.
+
+`compute_unit_load_proof_key(...)` builds one unit's cheap pre-index lookup
+key from exact proof inputs. The source path and stat metadata are
+intentionally excluded. Every dependency edge must be one of the unit's own
+resolved direct edges. A caller with no exact source proof cannot build a
+silent empty proof, and companion proofs are required so a missing proof
+fails closed. Companion flag validation rejects a loaded companion without a
+content proof and a content proof without its load flag.
+
+`compute_unit_input_proof(keys)` maps every key's canonical unit key to its
+full load-proof digest. All keys must share the mapping schema version;
+identical revisions of one unit are deduplicated and conflicting digests
+raise `ValueError`.
+
 ## Unit analysis records
 
 `project/unit_records.py` defines the strict versioned JSON codec for
