@@ -492,6 +492,81 @@ the memo would not justify that weaker proof, so a consumer keeps its own
 bounded manifest digest memo for non-source inputs and uses parser source proof
 for source artifacts.
 
+## Snapshot keys
+
+`project/snapshot_keys.py` defines pure deterministic identity for incremental
+project snapshots. It adds versioned snapshot revision and key models only; no
+loader or reuse behavior is wired to them yet.
+
+Every digest is a canonical domain-separated SHA-256 over a JSON payload. The
+domain prefix, a domain name, the schema version, and the payload length are
+all mixed into the hash, keeping fingerprint families domain-separated even
+when their payloads happen to match. Source paths, filesystem identities,
+Python object IDs, and declaration display spellings are excluded from every
+digest. Sidecar fingerprints intentionally retain written sidecar names and
+normalization facts so a sidecar revision remains visible. Unit identity uses
+language identity and exact content proofs, never a path, an inode, or an object
+address.
+
+Ordered inputs keep their meaning. Dependency lookup order, declaration
+ordinals, field and formal ordinals, and lookup candidate order are preserved
+in the payload. Set-like inputs are sorted before hashing, so the same
+collection hashes identically regardless of the order it was assembled in.
+
+The key models form a chain:
+
+| Model | What it identifies |
+| --- | --- |
+| `SidecarFingerprint` | Sidecar entries and their effective lookup order |
+| `DependencyEdgesFingerprint` | Resolved direct dependency edges |
+| `ExportFingerprint` | Exported declaration signatures and dependency precedence |
+| `ReferencedBoundaryFingerprint` | Only the definitions and lookup data a unit references, with explicit `missing_definition_keys` and `untrusted_definition_keys` |
+| `UnitSnapshotKey` | One canonical planned unit's source content proof plus its sidecar, dependency-edge, and export fingerprints |
+| `ClosureSnapshotKey` | The sorted canonical unit keys and module type usage edges in one closure |
+| `ProjectSnapshotRevision` | An immutable project generation token over a closure key, a target unit set, and an explicit `SnapshotProofState`, defaulting to `UNPROVEN` |
+
+Closure keys deduplicate identical revisions of one canonical unit and reject
+conflicting revisions of that unit in the same closure. Every unit, dependency,
+usage-edge, definition, and target input must use its canonical planned identity
+after alias resolution. These pure functions do not infer aliases from paths,
+file identities, or content. `ModuleTypeUsageEdge.module_type_key` is a
+canonical project-index definition key preserved verbatim, not a display name.
+
+`compute_unit_snapshot_key` requires an exact `SourceSnapshot` proof and a
+canonical planned language identity; a caller with no exact source proof cannot
+build a unit key with a silent empty proof.
+`compute_referenced_boundary_fingerprint` selects only definitions used by
+references or name lookup, joining lookup candidates and selected keys
+automatically so shadowed and ambiguous alternatives retain their signatures.
+Definitions outside that selected set cannot affect the digest. Missing
+selected signatures are returned in `missing_definition_keys`, and selected
+signatures without explicit revision trust are returned in
+`untrusted_definition_keys`. Both tuples are included in the digest, and a later
+cache layer must treat either non-empty tuple as unusable input rather than a
+warm hit.
+
+`DeclarationSignature` carries the stable identity and export contract of one
+declaration: its canonical project-index `definition_key`, its parser revision
+`identity`, ordinal, written and effective datecodes, privacy, modifiers, and
+sorted field and formal signatures. Datecodes are revision inputs, not
+per-declaration content hashes. Field and formal ordinals must be unique within
+their signature so positional mappings cannot be reordered silently.
+
+`trust_state` defaults to `DeclarationTrustState.UNTRUSTED`. Callers select
+`TRUSTED` only after the parser revision checks pass, and a trusted signature
+cannot carry fallback reasons. `fallback_reasons` records the applicable
+`RevisionFallbackReason` values, including absent datecodes, conflicts,
+duplicates, and incomplete ranges. `NameLookupEntry` captures the candidates and
+outcome for one folded exported-name lookup with a `NameLookupState` of
+`RESOLVED`, `UNRESOLVED`, `SHADOWED`, or `AMBIGUOUS`.
+
+Project revisions default to `SnapshotProofState.UNPROVEN`. Callers select
+`PROVEN` only after every required source proof is present.
+
+All keys and fingerprints carry a `schema_version` (currently
+`SNAPSHOT_KEY_SCHEMA_VERSION` = 1), and nested fingerprints must share the
+same schema version as their parent key.
+
 ## Dependencies and direct visibility
 
 A dependency sidecar is parsed into a `DependencyDeclarations` model on

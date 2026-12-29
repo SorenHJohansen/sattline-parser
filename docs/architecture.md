@@ -297,6 +297,7 @@ The important import-direction rules:
 | `src/sattline_parser/project/discovery.py` | Ordered roots, `ProjectLookup`, `SourceIndex`, and path resolution | You change discovery |
 | `src/sattline_parser/project/inventory.py` | Read-only `RootInventory`, `InventoryFile`, `FileMetadata`, `NameCollision`, and extension classification | You change root inventory values |
 | `src/sattline_parser/project/sidecar_cache.py` | Metadata-validated sidecar declaration cache, source proof capture, and workspace sidecar enumeration | You change sidecar declaration caching, proof, or enumeration |
+| `src/sattline_parser/project/snapshot_keys.py` | Pure deterministic snapshot revision and key models: versioned unit, closure, and project keys with canonical domain-separated SHA-256 over language identity and content proofs | You change snapshot key identity, hashing, or proof state |
 | `src/sattline_parser/project/source_proof.py` | Immutable `SourceSnapshot` proof of path, metadata, and exact SHA-256 for loaded artifact bytes | You change source proof fields or hashing |
 | `src/sattline_parser/project/revisions.py` | Source-proven project declaration revision facts and ownership context | You change project revision fact integration or source-proof coupling |
 | `src/sattline_parser/project/planning.py` | Discovery-only `plan_project` and `ProjectPlan` over the shared session | You change public planning results or diagnostics |

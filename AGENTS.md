@@ -62,6 +62,7 @@
 | `fuzzing/fuzz_harness.py` | Standalone fuzz harness |
 | `src/sattline_parser/cli/` | `sattline` command line (never edits a source tree): one module per subcommand in `cli/cmds/` |
 | `src/sattline_parser/project/` | Project layer: discovery, resolution, `.g`/`.y` graphics and `.p`/`.q` distribution companions, per-program validation, provenance, caches, resolved index, semantic facts, `SattLineProject` |
+| `src/sattline_parser/project/snapshot_keys.py` | Pure deterministic snapshot revision and key models: versioned unit, closure, and project keys with domain-separated SHA-256 over language identity and content proofs |
 | `src/sattline_parser/project/revisions.py` | Source-proven project declaration revision facts and unit ownership context |
 | `src/sattline_parser/project/fragment_cache.py` | Signed per-path incremental layout and fragment AST cache with read-only worker handles |
 | `src/sattline_parser/project/incremental.py` | Incremental source assembly from cached declaration fragments with full-parse fallback |
