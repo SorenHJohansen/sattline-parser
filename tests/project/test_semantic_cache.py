@@ -1,9 +1,10 @@
-"""Tests for the signed semantic cache store (``project/semantic_cache.py``).
+"""Tests for the proof-based version 2 semantic cache (``project/semantic_cache.py``).
 
 All inputs are synthetic but fully proven: real source files under ``tmp_path``
-with real :class:`SourceSnapshot` proofs, synthetic snapshot-key fingerprints,
-and synthetic declaration revision inventories. The store is exercised through
-direct ``save``/``load``/``prune`` calls only; no project loader is involved.
+with real :class:`SourceSnapshot` proofs, synthetic load proof keys, revision
+contexts, input-proof mappings, and declaration revision inventories that
+satisfy the version 2 record invariants. The store is exercised through direct
+``save``/``load``/``prune`` calls only; no project loader is involved.
 """
 
 from __future__ import annotations
@@ -14,7 +15,6 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -33,15 +33,21 @@ from sattline_parser.project.semantic_cache import (
 )
 from sattline_parser.project.snapshot_keys import (
     SNAPSHOT_KEY_SCHEMA_VERSION,
+    UNIT_LOAD_PROOF_SCHEMA_VERSION,
+    CompanionProof,
     DependencyEdgesFingerprint,
-    ExportFingerprint,
-    ReferencedBoundaryFingerprint,
+    LoadProofMode,
+    RegistryCompositionProof,
+    RevisionContextProof,
     SidecarFingerprint,
-    UnitAnalysisKey,
-    UnitSnapshotKey,
+    UnitInputProof,
+    UnitInputProofEntry,
+    UnitLoadProofKey,
+    compute_revision_context_proof,
+    compute_unit_input_proof,
 )
 from sattline_parser.project.source_proof import SourceSnapshot, source_snapshot
-from sattline_parser.project.unit_records import UNIT_RECORD_SCHEMA_VERSION, encode_unit_record
+from sattline_parser.project.unit_records import UNIT_RECORD_SCHEMA_VERSION, UnitRecord, encode_unit_record
 from sattline_parser.revisions import (
     DatecodeConflictState,
     DatecodePresence,
@@ -56,6 +62,7 @@ from sattline_parser.revisions import (
 _RAW_SOURCE = b"BasePicture Invocation ( 0.0 , 0.0 , 0.0 , 1.0 , 1.0 )\n"
 _RAW_SOURCE_B = b"BasePicture Invocation ( 0.0 , 0.0 , 0.0 , 2.0 , 2.0 )\n"
 _SPAN = SourceSpan(start=10, end=40, line=2, column=4)
+_ADVISORY_DIGEST = "a" * 64
 
 _TEST_DIR = Path(__file__).resolve().parent
 _SRC = _TEST_DIR.parents[1] / "src"
@@ -79,49 +86,56 @@ def _snapshot(path: Path) -> SourceSnapshot:
     return snapshot
 
 
-def _unit_snapshot(source_sha256: str) -> UnitSnapshotKey:
-    return UnitSnapshotKey(
-        unit_key="Main",
+def _load_key(
+    source_sha256: str,
+    *,
+    unit_key: str = "Main",
+    owner_key: str = "Main",
+    library_key: str | None = "Lib",
+    unit_kind: UnitKind = UnitKind.PROGRAM,
+) -> UnitLoadProofKey:
+    return UnitLoadProofKey(
+        unit_key=unit_key,
         source_sha256=source_sha256,
         sidecar_fingerprint=SidecarFingerprint(sha256="1" * 64, schema_version=SNAPSHOT_KEY_SCHEMA_VERSION),
         dependency_edges_fingerprint=DependencyEdgesFingerprint(
             sha256="2" * 64, schema_version=SNAPSHOT_KEY_SCHEMA_VERSION
         ),
-        export_fingerprint=ExportFingerprint(sha256="3" * 64, schema_version=SNAPSHOT_KEY_SCHEMA_VERSION),
-        schema_version=SNAPSHOT_KEY_SCHEMA_VERSION,
+        graphics=CompanionProof(present=False),
+        distribution=CompanionProof(present=False),
+        mode=LoadProofMode.DRAFT,
+        revision_context=RevisionContextProof(owner_key=owner_key, library_key=library_key, unit_kind=unit_kind),
+        registry=RegistryCompositionProof(view_key="main"),
     )
 
 
-def _analysis_key(
-    source_sha256: str,
+def _context(
     *,
-    missing: tuple[str, ...] = (),
-    untrusted: tuple[str, ...] = (),
-) -> UnitAnalysisKey:
-    return UnitAnalysisKey(
-        unit_snapshot=_unit_snapshot(source_sha256),
-        referenced_boundary=ReferencedBoundaryFingerprint(
-            sha256="4" * 64,
-            schema_version=SNAPSHOT_KEY_SCHEMA_VERSION,
-            missing_definition_keys=missing,
-            untrusted_definition_keys=untrusted,
-        ),
-    )
-
-
-def _context() -> RevisionUnitContext:
+    owner_key: str = "Main",
+    owner_spelling: str = "Main",
+    library_key: str | None = "Lib",
+    library_spelling: str | None = "Lib",
+    file_name: str | None = "Main.s",
+    source_key: str = "Lib/Main.s",
+    unit_kind: UnitKind = UnitKind.PROGRAM,
+) -> RevisionUnitContext:
     return RevisionUnitContext(
-        owner_key="Main",
-        owner_spelling="Main",
-        library_key="Lib",
-        library_spelling="Lib",
-        file_name="Main.s",
-        source_key="Lib/Main.s",
-        unit_kind=UnitKind.PROGRAM,
+        owner_key=owner_key,
+        owner_spelling=owner_spelling,
+        library_key=library_key,
+        library_spelling=library_spelling,
+        file_name=file_name,
+        source_key=source_key,
+        unit_kind=unit_kind,
     )
+
+
+def _input_proof(*keys: UnitLoadProofKey) -> UnitInputProof:
+    return compute_unit_input_proof(keys)
 
 
 def _identity(
+    context: RevisionUnitContext,
     *,
     kind: DeclarationKind = DeclarationKind.RECORD,
     path_key: tuple[str, ...] = ("Widget",),
@@ -130,20 +144,21 @@ def _identity(
     instance_type_spelling: str | None = None,
 ) -> DeclarationRevisionIdentity:
     return DeclarationRevisionIdentity(
-        owner_key="Main",
-        library_key="Lib",
-        unit_kind=UnitKind.PROGRAM,
+        owner_key=context.owner_key,
+        library_key=context.library_key,
+        unit_kind=context.unit_kind,
         kind=kind,
         path_key=path_key,
         instance_type_key=instance_type_key,
-        owner_spelling="Main",
-        library_spelling="Lib",
+        owner_spelling=context.owner_spelling,
+        library_spelling=context.library_spelling,
         path_spelling=path_spelling,
         instance_type_spelling=instance_type_spelling,
     )
 
 
 def _revision(
+    context: RevisionUnitContext,
     *,
     identity: DeclarationRevisionIdentity,
     kind: DeclarationKind = DeclarationKind.RECORD,
@@ -164,7 +179,7 @@ def _revision(
         name=name,
         display_path=display_path,
         module_path=module_path,
-        context=_context(),
+        context=context,
         moduletype_name=moduletype_name,
         full_range=full_range,
         end_line=end_line,
@@ -180,10 +195,12 @@ def _revision(
     )
 
 
-def _inventory() -> DeclarationRevisionInventory:
-    record = _revision(identity=_identity())
+def _inventory(context: RevisionUnitContext) -> DeclarationRevisionInventory:
+    record = _revision(context, identity=_identity(context))
     instance = _revision(
+        context,
         identity=_identity(
+            context,
             kind=DeclarationKind.MODULE_INSTANCE,
             path_key=("Outer", "InstA"),
             path_spelling=("Outer", "InstA"),
@@ -199,7 +216,8 @@ def _inventory() -> DeclarationRevisionInventory:
         datecode_presence=DatecodePresence.NOT_APPLICABLE,
     )
     absent = _revision(
-        identity=_identity(path_key=("NoDate",), path_spelling=("NoDate",)),
+        context,
+        identity=_identity(context, path_key=("NoDate",), path_spelling=("NoDate",)),
         name="NoDate",
         display_path="NoDate",
         module_path="NoDate",
@@ -210,16 +228,24 @@ def _inventory() -> DeclarationRevisionInventory:
         datecode_presence=DatecodePresence.ABSENT,
         range_complete=False,
     )
-    return DeclarationRevisionInventory(context=_context(), revisions=(record, instance, absent))
+    return DeclarationRevisionInventory(context=context, revisions=(record, instance, absent))
 
 
 def _parts(
     root: Path,
     name: str = "Main.s",
     raw: bytes = _RAW_SOURCE,
-) -> tuple[UnitAnalysisKey, SourceSnapshot, DeclarationRevisionInventory]:
+) -> tuple[
+    UnitLoadProofKey,
+    SourceSnapshot,
+    RevisionUnitContext,
+    UnitInputProof,
+    DeclarationRevisionInventory,
+]:
     source = _snapshot(_write_source(root, name, raw))
-    return _analysis_key(source.sha256), source, _inventory()
+    key = _load_key(source.sha256)
+    context = _context()
+    return key, source, context, _input_proof(key), _inventory(context)
 
 
 # ---------------------------------------------------------------------------
@@ -227,11 +253,11 @@ def _parts(
 # ---------------------------------------------------------------------------
 
 
-def _entry_name(cache: UnitSemanticCache, key: UnitAnalysisKey) -> str:
+def _entry_name(cache: UnitSemanticCache, key: UnitLoadProofKey) -> str:
     return cache._entry_name(key)
 
 
-def _entry_path(cache: UnitSemanticCache, key: UnitAnalysisKey) -> Path:
+def _entry_path(cache: UnitSemanticCache, key: UnitLoadProofKey) -> Path:
     return cache.cache_dir / _entry_name(cache, key)
 
 
@@ -257,8 +283,10 @@ def _write_raw(cache: UnitSemanticCache, name: str, data: bytes) -> None:
 
 def _craft_entry(
     cache: UnitSemanticCache,
-    key: UnitAnalysisKey,
+    key: UnitLoadProofKey,
     source: SourceSnapshot,
+    context: RevisionUnitContext,
+    input_proof: UnitInputProof,
     inventory: DeclarationRevisionInventory,
     *,
     meta_mutate: Callable[[dict[str, object]], None] | None = None,
@@ -267,10 +295,10 @@ def _craft_entry(
 ) -> None:
     """Write one signed entry with deliberately mutated metadata or payload."""
     key_bytes = _read_key_bytes(cache)
-    meta = cache._entry_meta(key, source)
+    meta = cache._entry_meta(key, source, input_proof)
     if meta_mutate is not None:
         meta_mutate(meta)
-    payload = encode_unit_record(key, source, inventory)
+    payload = encode_unit_record(key, source, context, input_proof, None, inventory)
     if payload_mutate is not None:
         payload_mutate(payload)
     encoded_body = sc._encode_body(payload) if body is None else body
@@ -286,42 +314,49 @@ def _entry_files(cache: UnitSemanticCache) -> list[Path]:
 # ---------------------------------------------------------------------------
 
 
-def test_save_then_load_returns_the_equal_inventory(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+def test_save_then_load_returns_the_full_equal_record(tmp_path: Path) -> None:
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
     assert cache.enabled
     assert not cache.read_only
 
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, _ADVISORY_DIGEST, inventory) is True
     assert cache.saves == 1
 
-    loaded = cache.load(key, source)
+    record = cache.load(key, source, context, input_proof)
 
-    assert loaded == inventory
-    assert loaded is not None
-    assert [revision.name for revision in loaded.revisions] == ["Widget", "InstA", "NoDate"]
+    assert record is not None
+    assert record.proof_key_digest == key.digest
+    assert record.analysis_key_digest == _ADVISORY_DIGEST
+    assert record.source == source
+    assert record.context == context
+    assert record.input_proof == input_proof
+    assert record.inventory == inventory
+    assert [revision.name for revision in record.inventory.revisions] == ["Widget", "InstA", "NoDate"]
     assert cache.hits == 1
     assert cache.misses == 0
     assert cache.corrupt_records == 0
     assert cache.version_mismatches == 0
+    assert cache.stale_candidates == 0
 
 
-def test_missing_entry_is_a_plain_miss_without_corrupt_or_version_counters(tmp_path: Path) -> None:
-    key, source, _inventory_value = _parts(tmp_path)
+def test_missing_entry_is_a_plain_miss_without_other_counters(tmp_path: Path) -> None:
+    key, source, context, input_proof, _inventory_value = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
 
-    assert cache.load(key, source) is None
+    assert cache.load(key, source, context, input_proof) is None
 
     assert cache.hits == 0
     assert cache.misses == 1
     assert cache.corrupt_records == 0
     assert cache.version_mismatches == 0
+    assert cache.stale_candidates == 0
 
 
-def test_stored_entry_uses_the_identity_prefix_plus_key_digest_name(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+def test_stored_entry_uses_the_identity_prefix_plus_proof_digest_name(tmp_path: Path) -> None:
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
 
     name = _entry_name(cache, key)
 
@@ -331,10 +366,10 @@ def test_stored_entry_uses_the_identity_prefix_plus_key_digest_name(tmp_path: Pa
     assert _entry_path(cache, key).is_file()
 
 
-def test_stored_payload_is_canonical_unit_record_json_with_a_signed_header(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+def test_stored_payload_is_canonical_record_json_with_a_signed_v2_header(tmp_path: Path) -> None:
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, _ADVISORY_DIGEST, inventory) is True
 
     raw = _entry_path(cache, key).read_bytes()
 
@@ -346,8 +381,9 @@ def test_stored_payload_is_canonical_unit_record_json_with_a_signed_header(tmp_p
     header = require_json_object(json.loads(header_bytes), path="header")
     assert header["cache_version"] == SEMANTIC_CACHE_VERSION
     assert header["record_schema_version"] == UNIT_RECORD_SCHEMA_VERSION
-    assert header["key_schema_version"] == key.schema_version
-    assert header["key_digest"] == key.digest
+    assert header["load_proof_schema_version"] == key.schema_version
+    assert header["proof_key_digest"] == key.digest
+    assert header["input_proof_digest"] == input_proof.digest
     assert header["path"] == str(source.path)
     assert header["sha256"] == source.sha256
     payload_offset = (
@@ -360,7 +396,7 @@ def test_stored_payload_is_canonical_unit_record_json_with_a_signed_header(tmp_p
         + len(header_bytes)
     )
     body = raw[payload_offset:]
-    payload = encode_unit_record(key, source, inventory)
+    payload = encode_unit_record(key, source, context, input_proof, _ADVISORY_DIGEST, inventory)
     expected = json.dumps(
         payload,
         ensure_ascii=True,
@@ -372,12 +408,38 @@ def test_stored_payload_is_canonical_unit_record_json_with_a_signed_header(tmp_p
     assert body == sc._encode_body(payload)
 
 
-def test_the_semantic_magic_key_name_and_directory_are_distinct_from_the_siblings() -> None:
-    assert SEMANTIC_CACHE_VERSION == 1
-    assert sc._CACHE_MAGIC not in (_ast_cache._CACHE_MAGIC, _fragment_cache._CACHE_MAGIC)
+def test_the_v2_magic_identity_and_directory_are_distinct() -> None:
+    assert SEMANTIC_CACHE_VERSION == 2
+    assert UNIT_RECORD_SCHEMA_VERSION == 2
+    assert UNIT_LOAD_PROOF_SCHEMA_VERSION == 1
+    assert sc._CACHE_MAGIC == b"SATTLINE-PARSER-SEMANTIC-V2\n"
+    assert sc._CACHE_MAGIC not in (
+        _ast_cache._CACHE_MAGIC,
+        _fragment_cache._CACHE_MAGIC,
+        b"SATTLINE-PARSER-SEMANTIC-V1\n",
+    )
     assert sc._HMAC_KEY_NAME not in (_ast_cache._HMAC_KEY_NAME, _fragment_cache._HMAC_KEY_NAME)
     assert sc._KEY_DIR_NAME == "semantic"
-    assert sc._IDENTITY_DOMAIN != b"sattline-parser:project-snapshot\x00"
+    identity_text = sc._identity_text_for("f" * 64)
+    assert "2\n" in identity_text
+    assert str(UNIT_LOAD_PROOF_SCHEMA_VERSION) in identity_text
+
+
+def test_the_advisory_analysis_key_digest_is_recorded_but_never_a_gate(tmp_path: Path) -> None:
+    key, source, context, input_proof, inventory = _parts(tmp_path)
+    cache = UnitSemanticCache(tmp_path / "cache")
+
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
+    record = cache.load(key, source, context, input_proof)
+    assert record is not None
+    assert record.analysis_key_digest is None
+
+    assert cache.save(key, source, context, input_proof, _ADVISORY_DIGEST, inventory) is True
+    record = cache.load(key, source, context, input_proof)
+    assert record is not None
+    assert record.analysis_key_digest == _ADVISORY_DIGEST
+    assert cache.hits == 2
+    assert cache.misses == 0
 
 
 # ---------------------------------------------------------------------------
@@ -397,18 +459,29 @@ from sattline_parser.project.source_proof import source_snapshot
 
 source = source_snapshot(Path(sys.argv[4]))
 assert source is not None
-key = t._analysis_key(source.sha256)
-inventory = t._inventory()
+key = t._load_key(source.sha256)
+context = t._context()
+input_proof = t._input_proof(key)
+inventory = t._inventory(context)
 cache = UnitSemanticCache(Path(sys.argv[3]))
-loaded = cache.load(key, source) if cache.enabled else None
+loaded = cache.load(key, source, context, input_proof) if cache.enabled else None
 if not cache.enabled:
     print("DISABLED")
 elif loaded is None:
     print("MISS")
 else:
     print("HIT")
-    print("EQUAL" if loaded == inventory else "DIFFERENT")
-print(f"hits={cache.hits} misses={cache.misses}")
+    same = (
+        loaded.proof_key_digest == key.digest
+        and loaded.analysis_key_digest == t._ADVISORY_DIGEST
+        and loaded.context == context
+        and loaded.input_proof == input_proof
+        and loaded.inventory == inventory
+        and loaded.source.path == source.path
+        and loaded.source.sha256 == source.sha256
+    )
+    print("EQUAL" if same else "DIFFERENT")
+print(f"hits={cache.hits} misses={cache.misses} stale={cache.stale_candidates}")
 """
 
 
@@ -430,14 +503,16 @@ def _run_fresh_process(cache_dir: Path, source_path: Path) -> subprocess.Complet
     )
 
 
-def test_a_fresh_interpreter_loads_the_saved_inventory_equal(tmp_path: Path) -> None:
+def test_a_fresh_interpreter_loads_the_saved_record_equal(tmp_path: Path) -> None:
     source_path = _write_source(tmp_path)
     source = _snapshot(source_path)
-    key = _analysis_key(source.sha256)
-    inventory = _inventory()
+    key = _load_key(source.sha256)
+    context = _context()
+    input_proof = _input_proof(key)
+    inventory = _inventory(context)
     writer = UnitSemanticCache(tmp_path / "cache")
     assert writer.enabled
-    assert writer.save(key, source, inventory) is True
+    assert writer.save(key, source, context, input_proof, _ADVISORY_DIGEST, inventory) is True
     writer.close()
 
     result = _run_fresh_process(tmp_path / "cache", source_path)
@@ -446,7 +521,7 @@ def test_a_fresh_interpreter_loads_the_saved_inventory_equal(tmp_path: Path) -> 
     lines = result.stdout.splitlines()
     assert lines[0] == "HIT"
     assert lines[1] == "EQUAL"
-    assert lines[2] == "hits=1 misses=0"
+    assert lines[2] == "hits=1 misses=0 stale=0"
 
 
 def test_a_fresh_interpreter_misses_when_nothing_was_saved(tmp_path: Path) -> None:
@@ -461,155 +536,192 @@ def test_a_fresh_interpreter_misses_when_nothing_was_saved(tmp_path: Path) -> No
     assert result.returncode == 0, result.stderr
     lines = result.stdout.splitlines()
     assert lines[0] == "MISS"
-    assert lines[1] == "hits=0 misses=1"
+    assert lines[1] == "hits=0 misses=1 stale=0"
 
 
 # ---------------------------------------------------------------------------
-# Source proof validation
+# Proof verification and staleness
 # ---------------------------------------------------------------------------
 
 
-def test_changed_source_digest_misses_then_the_new_key_replaces(tmp_path: Path) -> None:
-    key_a, source_a, inventory_a = _parts(tmp_path, "Main.s", _RAW_SOURCE)
+def test_changed_proof_digest_misses_then_the_new_key_replaces(tmp_path: Path) -> None:
+    key_a, source_a, context, input_proof_a, inventory_a = _parts(tmp_path, "Main.s", _RAW_SOURCE)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key_a, source_a, inventory_a) is True
+    assert cache.save(key_a, source_a, context, input_proof_a, None, inventory_a) is True
 
     _write_source(tmp_path, "Main.s", _RAW_SOURCE_B)
     source_b = _snapshot(tmp_path / "Main.s")
-    key_b = _analysis_key(source_b.sha256)
+    key_b = _load_key(source_b.sha256)
+    input_proof_b = _input_proof(key_b)
     assert key_b.digest != key_a.digest
 
-    assert cache.load(key_b, source_b) is None
+    assert cache.load(key_b, source_b, context, input_proof_b) is None
     assert cache.misses == 1
     assert cache.corrupt_records == 0
     assert cache.version_mismatches == 0
+    assert cache.stale_candidates == 0
 
-    inventory_b = _inventory()
-    assert cache.save(key_b, source_b, inventory_b) is True
-    assert cache.load(key_b, source_b) == inventory_b
-    assert cache.load(key_a, source_a) == inventory_a
+    inventory_b = _inventory(context)
+    assert cache.save(key_b, source_b, context, input_proof_b, None, inventory_b) is True
+    record_b = cache.load(key_b, source_b, context, input_proof_b)
+    assert record_b is not None
+    assert record_b.inventory == inventory_b
+    record_a = cache.load(key_a, source_a, context, input_proof_a)
+    assert record_a is not None
+    assert record_a.inventory == inventory_a
 
-    replacement = DeclarationRevisionInventory(context=_context(), revisions=inventory_b.revisions[:1])
-    assert cache.save(key_b, source_b, replacement) is True
-    assert cache.load(key_b, source_b) == replacement
+    replacement = DeclarationRevisionInventory(context=context, revisions=inventory_b.revisions[:1])
+    assert cache.save(key_b, source_b, context, input_proof_b, None, replacement) is True
+    record = cache.load(key_b, source_b, context, input_proof_b)
+    assert record is not None
+    assert record.inventory == replacement
     assert cache.saves == 3
 
 
-def test_a_source_proof_that_does_not_match_the_key_is_a_miss_and_never_saves(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path, "Main.s", _RAW_SOURCE)
+def test_a_source_proof_that_does_not_match_the_proof_key_is_an_ordinary_miss(tmp_path: Path) -> None:
+    key, source, context, input_proof, inventory = _parts(tmp_path, "Main.s", _RAW_SOURCE)
     other_source = _snapshot(_write_source(tmp_path, "Other.s", _RAW_SOURCE_B))
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
 
-    assert cache.load(key, other_source) is None
+    assert cache.load(key, other_source, context, input_proof) is None
     assert cache.misses == 1
-    assert cache.hits == 0
+    assert cache.stale_candidates == 0
     assert cache.corrupt_records == 0
     assert cache.version_mismatches == 0
-    assert cache.save(key, other_source, inventory) is False
+    assert cache.save(key, other_source, context, input_proof, None, inventory) is False
     assert cache.saves == 1
 
 
-def test_same_content_at_a_different_path_is_a_miss_for_this_inventory_family(tmp_path: Path) -> None:
+def test_a_context_whose_folded_identity_differs_from_the_proof_key_is_an_ordinary_miss(tmp_path: Path) -> None:
+    key, source, context, input_proof, inventory = _parts(tmp_path)
+    cache = UnitSemanticCache(tmp_path / "cache")
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
+    other_context = _context(owner_key="Other", owner_spelling="Other")
+
+    assert compute_revision_context_proof(other_context) != key.revision_context
+    assert cache.load(key, source, other_context, input_proof) is None
+    assert cache.misses == 1
+    assert cache.stale_candidates == 0
+    assert cache.save(key, source, other_context, input_proof, None, inventory) is False
+    assert cache.saves == 1
+
+
+def test_an_input_proof_missing_the_own_unit_entry_is_an_ordinary_miss(tmp_path: Path) -> None:
+    key, source, context, input_proof, inventory = _parts(tmp_path)
+    other_key = _load_key("b" * 64, unit_key="Lib", owner_key="Lib", library_key=None)
+    foreign_input_proof = _input_proof(other_key)
+    cache = UnitSemanticCache(tmp_path / "cache")
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
+
+    assert foreign_input_proof.proof_for(key.unit_key) is None
+    assert cache.load(key, source, context, foreign_input_proof) is None
+    assert cache.misses == 1
+    assert cache.stale_candidates == 0
+    assert cache.save(key, source, context, foreign_input_proof, None, inventory) is False
+    assert cache.saves == 1
+
+
+def test_an_input_proof_with_a_wrong_own_digest_is_an_ordinary_miss(tmp_path: Path) -> None:
+    key, source, context, input_proof, inventory = _parts(tmp_path)
+    changed_key = _load_key("c" * 64)
+    assert changed_key.unit_key == key.unit_key
+    assert changed_key.digest != key.digest
+    wrong_own = _input_proof(changed_key)
+    cache = UnitSemanticCache(tmp_path / "cache")
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
+
+    assert cache.load(key, source, context, wrong_own) is None
+    assert cache.misses == 1
+    assert cache.stale_candidates == 0
+    assert cache.save(key, source, context, wrong_own, None, inventory) is False
+    assert cache.saves == 1
+
+
+def test_an_input_proof_with_a_mismatched_schema_version_is_an_ordinary_miss(tmp_path: Path) -> None:
+    key, source, context, input_proof, inventory = _parts(tmp_path)
+    wrong_schema = UnitInputProof(
+        entries=(UnitInputProofEntry(unit_key=key.unit_key, proof_digest=key.digest),),
+        schema_version=key.schema_version + 1,
+    )
+    cache = UnitSemanticCache(tmp_path / "cache")
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
+
+    assert cache.load(key, source, context, wrong_schema) is None
+    assert cache.misses == 1
+    assert cache.stale_candidates == 0
+    assert cache.version_mismatches == 0
+    assert cache.save(key, source, context, wrong_schema, None, inventory) is False
+    assert cache.saves == 1
+
+
+def test_a_stale_input_proof_counts_as_a_stale_candidate(tmp_path: Path) -> None:
+    key, source, context, input_proof, inventory = _parts(tmp_path)
+    other_key = _load_key("b" * 64, unit_key="Lib", owner_key="Lib", library_key=None)
+    stale_input_proof = _input_proof(key, other_key)
+    assert stale_input_proof.proof_for(key.unit_key) == key.digest
+    assert stale_input_proof.digest != input_proof.digest
+    cache = UnitSemanticCache(tmp_path / "cache")
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
+
+    assert cache.load(key, source, context, stale_input_proof) is None
+
+    assert cache.misses == 1
+    assert cache.stale_candidates == 1
+    assert cache.corrupt_records == 0
+    assert cache.version_mismatches == 0
+    assert cache.hits == 0
+    # The original input proof still hits.
+    assert cache.load(key, source, context, input_proof) is not None
+    assert cache.hits == 1
+
+
+def test_an_exact_display_context_mismatch_counts_as_a_stale_candidate(tmp_path: Path) -> None:
+    source = _snapshot(_write_source(tmp_path))
+    key = _load_key(source.sha256)
+    context_a = _context(owner_spelling="Main")
+    input_proof = _input_proof(key)
+    inventory = _inventory(context_a)
+    cache = UnitSemanticCache(tmp_path / "cache")
+    assert cache.save(key, source, context_a, input_proof, None, inventory) is True
+
+    context_b = _context(owner_spelling="MAIN")
+    assert context_b != context_a
+    assert compute_revision_context_proof(context_b) == key.revision_context
+
+    assert cache.load(key, source, context_b, input_proof) is None
+
+    assert cache.misses == 1
+    assert cache.stale_candidates == 1
+    assert cache.corrupt_records == 0
+    assert cache.version_mismatches == 0
+    assert cache.load(key, source, context_a, input_proof) is not None
+    assert cache.hits == 1
+
+
+def test_same_content_at_a_different_path_is_an_ordinary_miss(tmp_path: Path) -> None:
     path_a = _write_source(tmp_path, "A.s", _RAW_SOURCE)
     path_b = _write_source(tmp_path, "B.s", _RAW_SOURCE)
     source_a = _snapshot(path_a)
     source_b = _snapshot(path_b)
     assert source_a.sha256 == source_b.sha256
     assert source_a.path != source_b.path
-    key = _analysis_key(source_a.sha256)
-    inventory = _inventory()
+    key = _load_key(source_a.sha256)
+    context = _context()
+    input_proof = _input_proof(key)
+    inventory = _inventory(context)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source_a, inventory) is True
+    assert cache.save(key, source_a, context, input_proof, None, inventory) is True
 
-    assert cache.load(key, source_b) is None
+    assert cache.load(key, source_b, context, input_proof) is None
 
     assert cache.hits == 0
     assert cache.misses == 1
+    assert cache.stale_candidates == 0
     assert cache.corrupt_records == 0
     assert cache.version_mismatches == 0
-    assert cache.load(key, source_a) == inventory
+    assert cache.load(key, source_a, context, input_proof) is not None
     assert cache.hits == 1
-
-
-# ---------------------------------------------------------------------------
-# Unusable keys
-# ---------------------------------------------------------------------------
-
-
-def test_unusable_boundaries_never_hit_or_save(tmp_path: Path) -> None:
-    source = _snapshot(_write_source(tmp_path))
-    inventory = _inventory()
-    cache = UnitSemanticCache(tmp_path / "cache")
-    missing_key = _analysis_key(source.sha256, missing=("def:missing",))
-    untrusted_key = _analysis_key(source.sha256, untrusted=("def:untrusted",))
-    assert not missing_key.usable
-    assert not untrusted_key.usable
-
-    assert cache.save(missing_key, source, inventory) is False
-    assert cache.save(untrusted_key, source, inventory) is False
-    assert cache.saves == 0
-    assert cache.load(missing_key, source) is None
-    assert cache.load(untrusted_key, source) is None
-    assert cache.hits == 0
-    assert cache.misses == 2
-    assert cache.corrupt_records == 0
-    assert cache.version_mismatches == 0
-    assert _entry_files(cache) == []
-
-
-# ---------------------------------------------------------------------------
-# Invalid inventories (rejected by the shared encode/decode invariant path)
-# ---------------------------------------------------------------------------
-
-
-def test_a_degenerate_full_range_inventory_never_saves_and_never_counts_corrupt(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
-    cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.enabled
-
-    degenerate = _revision(identity=_identity(), full_range=SourceSpan(start=10, end=10, line=2, column=4))
-    bad_inventory = DeclarationRevisionInventory(context=inventory.context, revisions=(degenerate,))
-
-    assert cache.save(key, source, bad_inventory) is False
-    assert cache.saves == 0
-    assert _entry_files(cache) == []
-    assert not _entry_path(cache, key).exists()
-
-    assert cache.load(key, source) is None
-    assert cache.hits == 0
-    assert cache.misses == 1
-    assert cache.corrupt_records == 0
-    assert cache.version_mismatches == 0
-
-    # The rejection is about the inventory, not the key or the source proof.
-    assert cache.save(key, source, inventory) is True
-    assert cache.saves == 1
-    assert cache.load(key, source) == inventory
-
-
-def test_inventories_violating_record_invariants_never_save_or_count_corrupt(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
-    cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.enabled
-
-    valid = inventory.revisions[0]
-    wrong_effective_datecode = replace(valid, effective_datecode=8)
-    index_outside_count = replace(valid, occurrence_index=1)
-    incomplete_with_end_positions = replace(valid, range_complete=False)
-    for revision in (wrong_effective_datecode, index_outside_count, incomplete_with_end_positions):
-        bad_inventory = DeclarationRevisionInventory(context=inventory.context, revisions=(revision,))
-        assert cache.save(key, source, bad_inventory) is False
-
-    assert cache.saves == 0
-    assert _entry_files(cache) == []
-    assert not _entry_path(cache, key).exists()
-
-    assert cache.load(key, source) is None
-    assert cache.hits == 0
-    assert cache.misses == 1
-    assert cache.corrupt_records == 0
-    assert cache.version_mismatches == 0
 
 
 # ---------------------------------------------------------------------------
@@ -618,133 +730,134 @@ def test_inventories_violating_record_invariants_never_save_or_count_corrupt(tmp
 
 
 def test_a_garbage_entry_counts_as_corrupt(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
     _write_raw(cache, _entry_name(cache, key), b"\x00not a semantic cache entry")
 
-    assert cache.load(key, source) is None
+    assert cache.load(key, source, context, input_proof) is None
 
     assert cache.misses == 1
     assert cache.corrupt_records == 1
     assert cache.version_mismatches == 0
+    assert cache.stale_candidates == 0
 
 
 def test_a_tampered_header_signature_counts_as_corrupt(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
     path = _entry_path(cache, key)
     raw = bytearray(path.read_bytes())
     raw[len(sc._CACHE_MAGIC) + 2] ^= 0xFF
     path.write_bytes(bytes(raw))
 
-    assert cache.load(key, source) is None
+    assert cache.load(key, source, context, input_proof) is None
 
     assert cache.corrupt_records == 1
     assert cache.version_mismatches == 0
 
 
 def test_a_tampered_payload_counts_as_corrupt(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
     path = _entry_path(cache, key)
     raw = bytearray(path.read_bytes())
     raw[-1] ^= 0xFF
     path.write_bytes(bytes(raw))
 
-    assert cache.load(key, source) is None
+    assert cache.load(key, source, context, input_proof) is None
 
     assert cache.corrupt_records == 1
     assert cache.version_mismatches == 0
 
 
 def test_a_truncated_entry_counts_as_corrupt(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
     path = _entry_path(cache, key)
     raw = path.read_bytes()
     path.write_bytes(raw[: len(raw) * 3 // 5])
 
-    assert cache.load(key, source) is None
+    assert cache.load(key, source, context, input_proof) is None
 
     assert cache.corrupt_records == 1
     assert cache.version_mismatches == 0
 
 
 def test_a_resigned_malformed_payload_counts_as_corrupt(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
-    _craft_entry(cache, key, source, inventory, body=b"{not json")
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
+    _craft_entry(cache, key, source, context, input_proof, inventory, body=b"{not json")
 
-    assert cache.load(key, source) is None
+    assert cache.load(key, source, context, input_proof) is None
 
     assert cache.corrupt_records == 1
     assert cache.version_mismatches == 0
 
 
 def test_a_resigned_shape_error_payload_counts_as_corrupt(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
 
     def _drop_inventory(payload: JsonObject) -> None:
         del payload["inventory"]
 
-    _craft_entry(cache, key, source, inventory, payload_mutate=_drop_inventory)
+    _craft_entry(cache, key, source, context, input_proof, inventory, payload_mutate=_drop_inventory)
 
-    assert cache.load(key, source) is None
+    assert cache.load(key, source, context, input_proof) is None
 
     assert cache.corrupt_records == 1
     assert cache.version_mismatches == 0
 
 
-def test_a_header_key_digest_mismatch_counts_as_corrupt(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+def test_a_header_proof_digest_mismatch_counts_as_corrupt(tmp_path: Path) -> None:
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
 
     def _wrong_digest(meta: dict[str, object]) -> None:
-        meta["key_digest"] = "0" * 64
+        meta["proof_key_digest"] = "0" * 64
 
-    _craft_entry(cache, key, source, inventory, meta_mutate=_wrong_digest)
+    _craft_entry(cache, key, source, context, input_proof, inventory, meta_mutate=_wrong_digest)
 
-    assert cache.load(key, source) is None
+    assert cache.load(key, source, context, input_proof) is None
 
     assert cache.corrupt_records == 1
     assert cache.version_mismatches == 0
 
 
-def test_a_payload_key_digest_mismatch_counts_as_corrupt(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+def test_a_payload_proof_digest_mismatch_counts_as_corrupt(tmp_path: Path) -> None:
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
 
     def _wrong_digest(payload: JsonObject) -> None:
-        payload["key_digest"] = "f" * 64
+        payload["proof_key_digest"] = "f" * 64
 
-    _craft_entry(cache, key, source, inventory, payload_mutate=_wrong_digest)
+    _craft_entry(cache, key, source, context, input_proof, inventory, payload_mutate=_wrong_digest)
 
-    assert cache.load(key, source) is None
+    assert cache.load(key, source, context, input_proof) is None
 
     assert cache.corrupt_records == 1
     assert cache.version_mismatches == 0
 
 
 def test_a_foreign_identity_header_counts_as_corrupt(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
 
     def _foreign(meta: dict[str, object]) -> None:
         meta["parser_version"] = "0.0.0"
 
-    _craft_entry(cache, key, source, inventory, meta_mutate=_foreign)
+    _craft_entry(cache, key, source, context, input_proof, inventory, meta_mutate=_foreign)
 
-    assert cache.load(key, source) is None
+    assert cache.load(key, source, context, input_proof) is None
 
     assert cache.corrupt_records == 1
     assert cache.version_mismatches == 0
@@ -756,68 +869,85 @@ def test_a_foreign_identity_header_counts_as_corrupt(tmp_path: Path) -> None:
 
 
 def test_a_cache_version_mismatch_counts_separately_from_corruption(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
 
     def _bump(meta: dict[str, object]) -> None:
         meta["cache_version"] = SEMANTIC_CACHE_VERSION + 1
 
-    _craft_entry(cache, key, source, inventory, meta_mutate=_bump)
+    _craft_entry(cache, key, source, context, input_proof, inventory, meta_mutate=_bump)
 
-    assert cache.load(key, source) is None
+    assert cache.load(key, source, context, input_proof) is None
 
     assert cache.misses == 1
     assert cache.version_mismatches == 1
     assert cache.corrupt_records == 0
+    assert cache.stale_candidates == 0
 
 
 def test_a_header_record_schema_version_mismatch_counts_as_a_version_mismatch(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
 
     def _bump(meta: dict[str, object]) -> None:
         meta["record_schema_version"] = UNIT_RECORD_SCHEMA_VERSION + 1
 
-    _craft_entry(cache, key, source, inventory, meta_mutate=_bump)
+    _craft_entry(cache, key, source, context, input_proof, inventory, meta_mutate=_bump)
 
-    assert cache.load(key, source) is None
+    assert cache.load(key, source, context, input_proof) is None
+
+    assert cache.version_mismatches == 1
+    assert cache.corrupt_records == 0
+
+
+def test_a_header_load_proof_schema_version_mismatch_counts_as_a_version_mismatch(tmp_path: Path) -> None:
+    key, source, context, input_proof, inventory = _parts(tmp_path)
+    cache = UnitSemanticCache(tmp_path / "cache")
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
+
+    def _bump(meta: dict[str, object]) -> None:
+        meta["load_proof_schema_version"] = key.schema_version + 1
+
+    _craft_entry(cache, key, source, context, input_proof, inventory, meta_mutate=_bump)
+
+    assert cache.load(key, source, context, input_proof) is None
 
     assert cache.version_mismatches == 1
     assert cache.corrupt_records == 0
 
 
 def test_a_payload_record_schema_version_mismatch_counts_as_a_version_mismatch(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
 
     def _bump(payload: JsonObject) -> None:
         payload["schema_version"] = UNIT_RECORD_SCHEMA_VERSION + 1
 
-    _craft_entry(cache, key, source, inventory, payload_mutate=_bump)
+    _craft_entry(cache, key, source, context, input_proof, inventory, payload_mutate=_bump)
 
-    assert cache.load(key, source) is None
+    assert cache.load(key, source, context, input_proof) is None
 
     assert cache.version_mismatches == 1
     assert cache.corrupt_records == 0
 
 
-def test_a_key_schema_version_mismatch_counts_as_a_version_mismatch(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+def test_a_v1_magic_entry_is_never_decoded(tmp_path: Path) -> None:
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
+    path = _entry_path(cache, key)
+    raw = path.read_bytes()
+    assert raw.startswith(b"SATTLINE-PARSER-SEMANTIC-V2\n")
+    v1_shaped = raw.replace(b"SATTLINE-PARSER-SEMANTIC-V2\n", b"SATTLINE-PARSER-SEMANTIC-V1\n", 1)
+    path.write_bytes(v1_shaped)
 
-    def _bump(meta: dict[str, object]) -> None:
-        meta["key_schema_version"] = key.schema_version + 1
+    assert cache.load(key, source, context, input_proof) is None
 
-    _craft_entry(cache, key, source, inventory, meta_mutate=_bump)
-
-    assert cache.load(key, source) is None
-
-    assert cache.version_mismatches == 1
-    assert cache.corrupt_records == 0
+    assert cache.corrupt_records == 1
+    assert cache.hits == 0
 
 
 # ---------------------------------------------------------------------------
@@ -826,18 +956,20 @@ def test_a_key_schema_version_mismatch_counts_as_a_version_mismatch(tmp_path: Pa
 
 
 def test_a_read_only_handle_reads_without_mutating_and_never_writes(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     writer = UnitSemanticCache(tmp_path / "cache")
-    assert writer.save(key, source, inventory) is True
+    assert writer.save(key, source, context, input_proof, None, inventory) is True
     before = {path.name: (path.read_bytes(), path.stat().st_mtime_ns) for path in writer.cache_dir.iterdir()}
 
     reader = UnitSemanticCache(tmp_path / "cache", read_only=True)
 
     assert reader.enabled
     assert reader.read_only
-    assert reader.load(key, source) == inventory
+    record = reader.load(key, source, context, input_proof)
+    assert record is not None
+    assert record.inventory == inventory
     assert reader.hits == 1
-    assert reader.save(key, source, inventory) is False
+    assert reader.save(key, source, context, input_proof, None, inventory) is False
     assert reader.saves == 0
     reader.prune()
     reader.close()
@@ -847,26 +979,26 @@ def test_a_read_only_handle_reads_without_mutating_and_never_writes(tmp_path: Pa
 
 
 def test_a_read_only_handle_never_creates_a_directory_or_key(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     reader = UnitSemanticCache(tmp_path / "cache", read_only=True)
 
     assert not reader.enabled
-    assert reader.load(key, source) is None
+    assert reader.load(key, source, context, input_proof) is None
     assert reader.misses == 1
-    assert reader.save(key, source, inventory) is False
+    assert reader.save(key, source, context, input_proof, None, inventory) is False
     reader.prune()
     assert not (tmp_path / "cache").exists()
 
 
 def test_an_enabled_false_handle_skips_all_reads_and_writes(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache", enabled=False)
 
     assert not cache.enabled
-    assert cache.load(key, source) is None
+    assert cache.load(key, source, context, input_proof) is None
     assert cache.hits == 0
     assert cache.misses == 1
-    assert cache.save(key, source, inventory) is False
+    assert cache.save(key, source, context, input_proof, None, inventory) is False
     assert cache.saves == 0
     cache.prune()
     cache.close()
@@ -875,17 +1007,17 @@ def test_an_enabled_false_handle_skips_all_reads_and_writes(tmp_path: Path) -> N
 
 
 def test_close_is_idempotent_and_disables_the_handle(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
 
     cache.close()
     cache.close()
 
     assert not cache.enabled
-    assert cache.load(key, source) is None
+    assert cache.load(key, source, context, input_proof) is None
     assert cache.misses == 1
-    assert cache.save(key, source, inventory) is False
+    assert cache.save(key, source, context, input_proof, None, inventory) is False
     cache.prune()
     assert _entry_path(cache, key).is_file()
 
@@ -901,14 +1033,14 @@ def test_a_privacy_refusal_disables_the_handle_fail_closed(
 ) -> None:
     monkeypatch.setattr("sattline_parser.source_io._IS_WINDOWS", False)
     monkeypatch.setattr("sattline_parser.source_io._getuid", lambda: -1)
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
 
     cache = UnitSemanticCache(tmp_path / "cache")
 
     assert not cache.enabled
-    assert cache.load(key, source) is None
+    assert cache.load(key, source, context, input_proof) is None
     assert cache.misses == 1
-    assert cache.save(key, source, inventory) is False
+    assert cache.save(key, source, context, input_proof, None, inventory) is False
     cache.prune()
     assert not (tmp_path / "cache").exists()
 
@@ -918,13 +1050,13 @@ def test_a_loose_cache_root_is_refused(tmp_path: Path) -> None:
     root = tmp_path / "cache"
     root.mkdir()
     root.chmod(0o755)
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
 
     cache = UnitSemanticCache(root)
 
     assert not cache.enabled
-    assert cache.load(key, source) is None
-    assert cache.save(key, source, inventory) is False
+    assert cache.load(key, source, context, input_proof) is None
+    assert cache.save(key, source, context, input_proof, None, inventory) is False
     assert not (root / "semantic").exists()
 
 
@@ -932,7 +1064,7 @@ def test_a_write_failure_returns_false_and_never_exposes_a_partial_record(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
 
     def _boom(self: PrivateDirectory, name: str, data: bytes) -> None:
@@ -941,9 +1073,9 @@ def test_a_write_failure_returns_false_and_never_exposes_a_partial_record(
 
     monkeypatch.setattr(PrivateDirectory, "write_atomic", _boom)
 
-    assert cache.save(key, source, inventory) is False
+    assert cache.save(key, source, context, input_proof, None, inventory) is False
     assert cache.saves == 0
-    assert cache.load(key, source) is None
+    assert cache.load(key, source, context, input_proof) is None
     assert cache.misses == 1
     assert cache.corrupt_records == 0
     assert _entry_files(cache) == []
@@ -958,16 +1090,18 @@ def test_a_write_failure_returns_false_and_never_exposes_a_partial_record(
 def test_writes_are_atomic_and_leave_no_temporary_files(tmp_path: Path) -> None:
     cache = UnitSemanticCache(tmp_path / "cache")
     parts = [_parts(tmp_path, f"Unit{index}.s", bytes([index]) + _RAW_SOURCE) for index in range(4)]
-    for key, source, inventory in parts:
-        assert cache.save(key, source, inventory) is True
+    for key, source, context, input_proof, inventory in parts:
+        assert cache.save(key, source, context, input_proof, None, inventory) is True
 
     names = os.listdir(cache.cache_dir)
     assert not [name for name in names if name.endswith(TEMP_SUFFIX)]
     assert len(_entry_files(cache)) == 4
-    for key, source, inventory in parts:
+    for key, source, context, input_proof, inventory in parts:
         raw = _entry_path(cache, key).read_bytes()
         assert sc._split_head(raw) is not None
-        assert cache.load(key, source) == inventory
+        record = cache.load(key, source, context, input_proof)
+        assert record is not None
+        assert record.inventory == inventory
 
 
 def test_the_entry_cap_evicts_the_least_recently_used_entries(tmp_path: Path) -> None:
@@ -975,22 +1109,25 @@ def test_the_entry_cap_evicts_the_least_recently_used_entries(tmp_path: Path) ->
     cache._max_entries = 2
     parts = [_parts(tmp_path, f"Unit{index}.s", bytes([index]) + _RAW_SOURCE) for index in range(3)]
     now = time.time()
-    for index, (key, source, inventory) in enumerate(parts):
-        assert cache.save(key, source, inventory) is True
+    for index, (key, source, context, input_proof, inventory) in enumerate(parts):
+        assert cache.save(key, source, context, input_proof, None, inventory) is True
         os.utime(_entry_path(cache, key), (now - 1000 + index, now - 1000 + index))
 
     assert len(_entry_files(cache)) == 2
-    assert cache.load(parts[0][0], parts[0][1]) is None
-    assert cache.load(parts[1][0], parts[1][1]) == parts[1][2]
-    assert cache.load(parts[2][0], parts[2][1]) == parts[2][2]
+    first = parts[0]
+    assert cache.load(first[0], first[1], first[2], first[3]) is None
+    for part in parts[1:]:
+        record = cache.load(part[0], part[1], part[2], part[3])
+        assert record is not None
+        assert record.inventory == part[4]
 
 
 def test_prune_enforces_the_entry_cap(tmp_path: Path) -> None:
     cache = UnitSemanticCache(tmp_path / "cache")
     assert cache._max_entries == MAX_SEMANTIC_CACHE_ENTRIES
     parts = [_parts(tmp_path, f"Unit{index}.s", bytes([index]) + _RAW_SOURCE) for index in range(3)]
-    for key, source, inventory in parts:
-        assert cache.save(key, source, inventory) is True
+    for key, source, context, input_proof, inventory in parts:
+        assert cache.save(key, source, context, input_proof, None, inventory) is True
     assert len(_entry_files(cache)) == 3
 
     cache._max_entries = 1
@@ -1005,9 +1142,9 @@ def test_prune_enforces_the_entry_cap(tmp_path: Path) -> None:
 
 
 def test_prune_removes_only_abandoned_foreign_identity_entries(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
     foreign_old = cache.cache_dir / f"{'0' * 64}-foreign{sc._ENTRY_SUFFIX}"
     foreign_fresh = cache.cache_dir / f"{'1' * 64}-foreign{sc._ENTRY_SUFFIX}"
     foreign_old.write_bytes(b"foreign")
@@ -1020,13 +1157,13 @@ def test_prune_removes_only_abandoned_foreign_identity_entries(tmp_path: Path) -
     assert not foreign_old.exists()
     assert foreign_fresh.exists()
     assert _entry_path(cache, key).is_file()
-    assert cache.load(key, source) == inventory
+    assert cache.load(key, source, context, input_proof) is not None
 
 
 def test_prune_removes_abandoned_temporary_files_only(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
     temp_old = cache.cache_dir / f"stale{sc._ENTRY_SUFFIX}.1234.deadbeef{TEMP_SUFFIX}"
     temp_fresh = cache.cache_dir / f"inflight{sc._ENTRY_SUFFIX}.1234.cafebabe{TEMP_SUFFIX}"
     temp_old.write_bytes(b"partial")
@@ -1042,9 +1179,9 @@ def test_prune_removes_abandoned_temporary_files_only(tmp_path: Path) -> None:
 
 
 def test_prune_removes_entries_whose_source_path_vanished(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
     entry = _entry_path(cache, key)
     assert entry.is_file()
 
@@ -1052,13 +1189,13 @@ def test_prune_removes_entries_whose_source_path_vanished(tmp_path: Path) -> Non
     cache.prune()
 
     assert not entry.exists()
-    assert cache.load(key, source) is None
+    assert cache.load(key, source, context, input_proof) is None
 
 
 def test_prune_is_a_no_op_for_read_only_and_disabled_handles(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     writer = UnitSemanticCache(tmp_path / "cache")
-    assert writer.save(key, source, inventory) is True
+    assert writer.save(key, source, context, input_proof, None, inventory) is True
     foreign = writer.cache_dir / f"{'0' * 64}-foreign{sc._ENTRY_SUFFIX}"
     foreign.write_bytes(b"foreign")
     old = time.time() - 2 * sc._FOREIGN_IDENTITY_MAX_AGE_SECONDS
@@ -1075,9 +1212,9 @@ def test_prune_is_a_no_op_for_read_only_and_disabled_handles(tmp_path: Path) -> 
 
 
 def test_prune_after_close_is_a_no_op(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
     cache.close()
 
     cache.prune()
@@ -1091,30 +1228,42 @@ def test_prune_after_close_is_a_no_op(tmp_path: Path) -> None:
 
 
 def test_a_wrong_length_hmac_key_disables_reads_without_replacing_it(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     cache = UnitSemanticCache(tmp_path / "cache")
-    assert cache.save(key, source, inventory) is True
+    assert cache.save(key, source, context, input_proof, None, inventory) is True
     key_path = cache.cache_dir / sc._HMAC_KEY_NAME
     key_path.write_bytes(b"k" * 16)
 
     fresh = UnitSemanticCache(tmp_path / "cache")
 
     assert fresh.enabled
-    assert fresh.load(key, source) is None
+    assert fresh.load(key, source, context, input_proof) is None
     assert fresh.misses == 1
     assert fresh.corrupt_records == 0
-    assert fresh.save(key, source, inventory) is False
+    assert fresh.save(key, source, context, input_proof, None, inventory) is False
     assert key_path.read_bytes() == b"k" * 16
 
 
 def test_the_hmac_key_is_shared_across_handles_in_one_directory(tmp_path: Path) -> None:
-    key, source, inventory = _parts(tmp_path)
+    key, source, context, input_proof, inventory = _parts(tmp_path)
     first = UnitSemanticCache(tmp_path / "cache")
-    assert first.save(key, source, inventory) is True
+    assert first.save(key, source, context, input_proof, None, inventory) is True
     key_bytes = _read_key_bytes(first)
     first.close()
 
     second = UnitSemanticCache(tmp_path / "cache")
 
     assert _read_key_bytes(second) == key_bytes
-    assert second.load(key, source) == inventory
+    record = second.load(key, source, context, input_proof)
+    assert record is not None
+    assert record.inventory == inventory
+
+
+def test_load_returns_the_full_unit_record_type(tmp_path: Path) -> None:
+    key, source, context, input_proof, inventory = _parts(tmp_path)
+    cache = UnitSemanticCache(tmp_path / "cache")
+    assert cache.save(key, source, context, input_proof, _ADVISORY_DIGEST, inventory) is True
+
+    record = cache.load(key, source, context, input_proof)
+
+    assert isinstance(record, UnitRecord)

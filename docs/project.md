@@ -606,10 +606,10 @@ version.
 proof: versioned `UnitLoadProofKey` lookup identities with their own schema
 version (`UNIT_LOAD_PROOF_SCHEMA_VERSION` = 1) and digest domain
 (`unit-load-proof`), plus the immutable `UnitInputProof` mapping from
-canonical unit key to full proof digest. These are pure models only; record
-and store format version 2 and loader adapters that compute them during a
-load are not implemented yet. The existing `UnitSnapshotKey`,
-`UnitAnalysisKey`, and `SNAPSHOT_KEY_SCHEMA_VERSION` = 2 are unchanged.
+canonical unit key to full proof digest. These pure models are now consumed by
+the version 2 record codec and semantic cache store. The existing
+`UnitSnapshotKey`, `UnitAnalysisKey`, and `SNAPSHOT_KEY_SCHEMA_VERSION` = 2
+are unchanged. No loader adapter computes load proofs during a load yet.
 
 A load proof covers the canonical unit identity after alias resolution, the
 exact own source SHA-256, the own sidecar fingerprint, the resolved direct
@@ -674,90 +674,133 @@ raise `ValueError`.
 ## Unit analysis records
 
 `project/unit_records.py` defines the strict versioned JSON codec for
-persisted unit analysis records. A `UnitRecord` pairs one analysis key digest
-with the exact source proof and the full declaration revision inventory the
-record was produced from. The payload is plain JSON with frozen schema names:
-every field is written explicitly, the key graph itself is never serialized,
-and the store compares the key digest and the current source proof after
-decoding. The codec is plumbed through the load session as the payload format
-for the semantic cache handle, but no analysis consumer performs semantic
-reads or writes during a load yet.
+persisted unit analysis records at `UNIT_RECORD_SCHEMA_VERSION` = 2. A
+version 2 `UnitRecord` pairs one load-proof key digest with the exact source
+proof, the full revision unit context (including display metadata), the
+current input-proof mapping, an optional advisory analysis key digest, and
+the full declaration revision inventory the record was produced from. The
+payload is plain JSON with frozen schema names: every field is written
+explicitly, no key graph is serialized, and the store compares the proof key
+digest, the current input proofs, and the exact display context after
+decoding. Version 1 payloads are discarded; there is no compatibility shim.
+The codec is plumbed through the load session as the payload format for the
+semantic cache handle, but no analysis consumer performs semantic reads or
+writes during a load yet.
 
-`encode_unit_record(key, source, inventory)` requires a usable
-`UnitAnalysisKey` and a `SourceSnapshot` whose SHA-256 matches the key's unit
-snapshot; either violation raises `ValueError`. The payload carries the record
-schema version (`UNIT_RECORD_SCHEMA_VERSION` = 1), the key digest, the exact
-source proof, and the full declaration inventory. Before returning, the
-encoder validates the finished payload through `decode_unit_record`, so an
-invalid source proof or inventory is refused with `ValueError` instead of
-being written as an entry that every later load would reject. Input is never
-normalized or repaired.
+The record-level `context` carries the full `RevisionUnitContext`, including
+display spellings, the source file name, and the source key. Those
+display-varying fields never enter a digest; they are serialized so the store
+can compare them later as exact record-proof metadata. Only the folded
+identity inputs of the context are validated against the load proof key at
+encode time, through `compute_revision_context_proof`.
+
+The `input_proof` mapping records the full load-proof digest of every current
+input unit, keyed by canonical unit key. Encoding requires the mapping to
+contain the proof key's own unit entry with the proof key's own digest, so a
+record never claims inputs it was not built from. The optional
+`analysis_key_digest` is advisory metadata only: it may be null for a
+pre-validation save and is never a serving gate.
+
+`encode_unit_record(proof_key, source, context, input_proof,
+analysis_key_digest, inventory)` requires a `UnitLoadProofKey`, a
+`SourceSnapshot` whose SHA-256 matches the proof key's own source digest, a
+`RevisionUnitContext` whose folded identity inputs match the proof key's
+revision context proof, a `UnitInputProof` whose schema version matches the
+proof key and whose own unit entry carries the proof key's digest, an optional
+advisory `analysis_key_digest` (null or a lowercase SHA-256 hexadecimal
+digest), and the full declaration inventory; any violation raises
+`ValueError`. The payload carries the record schema version, the proof key
+digest, the advisory analysis key digest, the exact source proof, the full
+revision unit context, the input-proof mapping, and the full declaration
+inventory. Before returning, the encoder validates the finished payload
+through `decode_unit_record`, so an invalid source proof, context, input
+proof, or inventory is refused with `ValueError` instead of being written as
+an entry that every later load would reject. Input is never normalized or
+repaired.
 
 `decode_unit_record(payload, *, expected_schema=UNIT_RECORD_SCHEMA_VERSION)`
 is strict at every nesting level. Unknown keys and missing required keys are
 rejected, optional nullable keys may be absent or null, every enumeration is
-rebuilt through its constructor, and occurrence indices and counts, span
-shape, range completeness, and optional end positions are validated. The
-effective datecode is recomputed from the written datecode and a mismatch is
-rejected. Any malformed input raises `JsonShapeError` (a `ValueError`
-subclass) and never yields a partial record. A payload written with a
-different schema version is rejected instead of being decoded into the
-current model.
+rebuilt through its constructor, duplicate input-proof unit entries are
+rejected, and occurrence indices and counts, span shape, range completeness,
+and optional end positions are validated. The effective datecode is
+recomputed from the written datecode and a mismatch is rejected. The record
+context must exactly equal the inventory context, every revision context must
+exactly equal the record context, and each revision identity's owner,
+library, unit kind, and display spellings must exactly match that context.
+Any malformed input raises `JsonShapeError` (a `ValueError` subclass) and
+never yields a partial record. A payload written with a different schema
+version is rejected instead of being decoded into the current model.
 
 ## Semantic cache
 
 `project/semantic_cache.py` defines `UnitSemanticCache`, a parser-owned signed
-semantic cache for unit declaration revision inventories. It is a peer of
-`FileASTCache` and `FragmentASTCache` under `<cache_dir>/semantic` with its
-own signed-envelope magic (`SATTLINE-PARSER-SEMANTIC-V1`), HMAC key file
+semantic cache for version 2 unit declaration revision records. It is a peer
+of `FileASTCache` and `FragmentASTCache` under `<cache_dir>/semantic` with its
+own signed-envelope magic (`SATTLINE-PARSER-SEMANTIC-V2`), HMAC key file
 (`.semantic-hmac-key`), cache identity, and schema version
-(`SEMANTIC_CACHE_VERSION` = 1). It stores one record per `UnitAnalysisKey`:
-the full `DeclarationRevisionInventory` the analysis produced from that exact
-key and source proof. The handle is now forwarded through `ProjectLoadSession`,
-`ProjectLoader`, and every `SattLineProject` load entry point, but the load
-path performs no semantic cache reads or writes; a later analysis consumer
-drives the handle, and the per-load semantic counters in `LoadStats` report
-its activity as deltas.
+(`SEMANTIC_CACHE_VERSION` = 2). It stores one record per `UnitLoadProofKey`:
+the full version 2 `UnitRecord` the analysis produced from that exact load
+proof, source proof, revision context, and input-proof mapping. Version 1
+entries are discarded, never decoded: the envelope magic, the identity
+material, and the record schema all changed, so a v1 entry is unreachable by
+name and unreadable by magic. The handle is forwarded through
+`ProjectLoadSession`, `ProjectLoader`, and every `SattLineProject` load entry
+point, but the load path performs no semantic cache reads or writes; a later
+analysis consumer drives the handle, and the per-load semantic counters in
+`LoadStats` report its activity as deltas.
 
 The payload is the canonical JSON unit record from `project/unit_records.py`,
 never the AST codec and never a pickle. Entry names are the parser identity
-prefix plus `key.digest`; source paths are proof metadata carried in the
-signed header and the record, never key input, so identical content at two
-paths shares one key digest and the path proof is what keeps the two display
-contexts apart.
+prefix plus `proof_key.digest`; source paths are proof metadata carried in
+the signed header and the record, never key input, so identical content at
+two paths shares one proof digest and the path proof is what keeps the two
+display contexts apart.
 
 Every entry is wrapped in the same signed, header-prefixed envelope shape as
 the sibling caches. The signed JSON header records the cache version, the
-record schema version, the key schema version, the key digest, the source
-path, and the source SHA-256, so a load can reject a stale, foreign, or
-wrong-version entry from its header before decoding the payload, and pruning
-can drop an entry whose recorded source path has vanished without decoding
-anything. The header is covered by its own HMAC and the payload signature
-covers both, so a header cannot be paired with a different payload.
+record schema version, the load proof schema version, the proof key digest,
+the input-proof digest, the source path, and the source SHA-256, so a load
+can reject a stale, foreign, or wrong-version entry from its header before
+decoding the payload, and pruning can drop an entry whose recorded source
+path has vanished without decoding anything. The input-proof digest enables
+early stale rejection: a load whose current input proof hashes differently
+rejects the entry from its header without decoding the payload. The header is
+covered by its own HMAC and the payload signature covers both, so a header
+cannot be paired with a different payload. The cache, record, load-proof, and
+snapshot-key schema versions all join the identity, so a schema bump makes
+every older entry unreachable by name before its payload is ever inspected.
 
-A load verifies the current source proof against both the signed header and
-the decoded record: `current_source.path` and `current_source.sha256` must
-match the record, and `current_source.sha256` must match
-`key.unit_snapshot.source_sha256`. Because the key digest deliberately
-excludes paths, this path plus SHA-256 proof is what prevents one path's
-display context from being served for identical content at another path.
-Every miss is fail-closed: a disabled handle, an unusable key, a source proof
-mismatch, a missing entry, or any validation failure returns `None` and never
-a partial inventory. Corruption and version mismatches are counted separately
-(`corrupt_records` and `version_mismatches`) on top of the plain hit/miss
-counters.
+A load first verifies the current proofs against the proof key: the current
+source SHA-256 against `proof_key.source_sha256`, the folded context identity
+via `compute_revision_context_proof` against `proof_key.revision_context`,
+the input-proof schema version, and the input proof's own unit digest against
+`proof_key.digest`. Any mismatch is an ordinary miss. It then decodes
+strictly and requires the record's proof key digest, the exact source path
+and SHA-256, the exact full `RevisionUnitContext` equality including display
+metadata, and the exact `UnitInputProof` equality. A same-path, well-formed
+existing entry whose current input proof or exact full context differs is
+counted in `stale_candidates`; missing entries, proof-key mismatches, and
+cross-path or source-proof mismatches are ordinary misses; corruption and
+version mismatches keep their own counters
+(`corrupt_records` and `version_mismatches`). The advisory
+`analysis_key_digest` is record metadata only: it is not a load parameter and
+never a serving gate. A hit returns the full `UnitRecord` so later validation
+can inspect the advisory metadata and proofs; a partial record is never
+returned.
 
 The cache root is opened through `PrivateDirectory` with the same privacy and
 revalidation rules as the sibling caches; a privacy refusal disables the
 handle fail-closed. A read-only handle (`read_only=True`, for worker
 processes) reads entries but never creates a directory or key, writes,
 touches, or prunes. A disabled handle (`enabled=False`) skips reads and
-writes entirely. Cache writes are best effort and atomic: a validation,
-encoding, key, or filesystem failure returns `False` from `save` and never
-fails a project load, and a partial record is never exposed. `prune()`
-removes foreign-identity, vanished-source, temporary, and excess entries past
-`MAX_SEMANTIC_CACHE_ENTRIES` (1024); a disabled or read-only handle removes
-nothing.
+writes entirely. Cache writes are best effort and atomic: `save` validates
+through `encode_unit_record` and returns `True` only after one durable atomic
+write; any validation, encoding, key, or filesystem failure returns `False`
+and never fails a project load, and a partial record is never exposed.
+`prune()` removes foreign-identity, vanished-source, temporary, and excess
+entries past `MAX_SEMANTIC_CACHE_ENTRIES` (1024); a disabled or read-only
+handle removes nothing.
 
 ## Snapshot adapter
 
@@ -1236,6 +1279,7 @@ classDiagram
         semantic_saves: int
         semantic_corrupt_records: int
         semantic_version_mismatches: int
+        semantic_stale_candidates: int
         discovery_seconds: float
         parse_seconds: float
         ast_read_seconds: float
@@ -2359,7 +2403,8 @@ validation counts and timings in the parent's snapshot.
 | `semantic_hits`, `semantic_misses` | Semantic cache loads that returned or found no usable inventory, as deltas over a shared handle |
 | `semantic_saves` | Semantic cache entries written, as deltas over a shared handle |
 | `semantic_corrupt_records` | Semantic cache loads that found a corrupt or tampered entry, as deltas over a shared handle |
-| `semantic_version_mismatches` | Semantic cache loads that found a cache or record schema version mismatch, as deltas over a shared handle |
+| `semantic_version_mismatches` | Semantic cache loads that found a cache, record, or load-proof schema version mismatch, as deltas over a shared handle |
+| `semantic_stale_candidates` | Semantic cache loads that found a same-path, well-formed entry whose current input proof or exact full context differs, as deltas over a shared handle |
 | `discovery_seconds` | Discovery phase duration |
 | `parse_seconds` | Parse phase duration |
 | `ast_read_seconds` | Signed AST envelope and source-revision validation time, excluding signature verification and payload decode |
@@ -2375,13 +2420,14 @@ Counter semantics stay per load or plan even when a session shares cache
 handles across operations: `CacheInfo` and `LoadStats` report the deltas from
 the operation's start, not raw handle lifetime totals. `LoadStatsTracker` is the mutable accumulator shared
 by the loader and session bindings; normal callers consume the immutable
-`LoadStats` snapshot. The five semantic counters (`semantic_hits`,
+`LoadStats` snapshot. The six semantic counters (`semantic_hits`,
 `semantic_misses`, `semantic_saves`, `semantic_corrupt_records`,
-`semantic_version_mismatches`) follow the same delta model over a shared
-`UnitSemanticCache` handle. The load and planning paths themselves perform no
-semantic cache reads or writes, so these counters honestly stay zero until a
-later analysis consumer drives the handle during the operation. Semantic cache enablement never
-changes `CacheInfo`, which describes the lookup and AST caches only.
+`semantic_version_mismatches`, `semantic_stale_candidates`) follow the same
+delta model over a shared `UnitSemanticCache` handle. The load and planning
+paths themselves perform no semantic cache reads or writes, so these counters
+honestly stay zero until a later analysis consumer drives the handle during
+the operation. Semantic cache enablement never changes `CacheInfo`, which
+describes the lookup and AST caches only.
 
 ### Lookup cache
 

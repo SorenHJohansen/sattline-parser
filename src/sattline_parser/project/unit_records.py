@@ -1,20 +1,38 @@
 """Strict versioned JSON codec for persisted unit analysis records.
 
-A unit record pairs one analysis key digest with the exact source proof and
-the full declaration revision inventory the record was produced from. The
-payload is plain JSON with frozen schema names: every field is written
-explicitly, the key graph itself is never serialized, and the store compares
-the key digest and the current source proof after decoding.
+A version 2 unit record pairs one load-proof key digest with the exact source
+proof, the full revision unit context, the current input-proof mapping, an
+optional advisory analysis key digest, and the full declaration revision
+inventory the record was produced from. The payload is plain JSON with frozen
+schema names: every field is written explicitly, no key graph is serialized,
+and the store compares the proof key digest, the current input proofs, and the
+exact display context after decoding.
+
+The record-level ``context`` carries the full :class:`RevisionUnitContext`,
+including display spellings, the source file name, and the source key. Those
+display-varying fields never enter a digest; they are serialized so the store
+can compare them later as exact record-proof metadata. Only the folded
+identity inputs of the context are validated against the load proof key at
+encode time, through :func:`compute_revision_context_proof`.
+
+The ``input_proof`` mapping records the full load-proof digest of every
+current input unit, keyed by canonical unit key. Encoding requires the mapping
+to contain the proof key's own unit entry with the proof key's own digest, so
+a record never claims inputs it was not built from. The optional
+``analysis_key_digest`` is advisory metadata only: it may be null for a
+pre-validation save and is never a serving gate.
 
 Decoding is strict at every nesting level. Unknown keys and missing required
 keys are rejected, optional (nullable) keys may be absent or null, every
-enumeration is rebuilt through its constructor, and occurrence indices and
-counts, span shape, range completeness, and optional end positions are
-validated. The effective datecode is recomputed from the written datecode and
-a mismatch is rejected. Any malformed input raises :class:`JsonShapeError`
-(a :class:`ValueError` subclass) and never yields a partial record. The
-record schema is versioned: a payload written with a different schema version
-is rejected instead of being decoded into the current model.
+enumeration is rebuilt through its constructor, duplicate input-proof unit
+entries are rejected, and occurrence indices and counts, span shape, range
+completeness, and optional end positions are validated. The effective
+datecode is recomputed from the written datecode and a mismatch is rejected.
+Any malformed input raises :class:`JsonShapeError` (a :class:`ValueError`
+subclass) and never yields a partial record. The record schema is versioned:
+a payload written with a different schema version is rejected instead of
+being decoded into the current model. Version 1 payloads are discarded; there
+is no compatibility shim.
 
 Encoding shares that one invariant path: the finished payload is validated
 through :func:`decode_unit_record` before it is returned, so inputs that
@@ -44,7 +62,12 @@ from sattline_parser.revisions import (
     UnitKind,
 )
 
-from .snapshot_keys import UnitAnalysisKey
+from .snapshot_keys import (
+    UnitInputProof,
+    UnitInputProofEntry,
+    UnitLoadProofKey,
+    compute_revision_context_proof,
+)
 from .source_proof import SourceSnapshot
 
 __all__ = [
@@ -54,15 +77,30 @@ __all__ = [
     "encode_unit_record",
 ]
 
-UNIT_RECORD_SCHEMA_VERSION: Final = 1
+UNIT_RECORD_SCHEMA_VERSION: Final = 2
 
 _HEX_DIGITS: Final = frozenset("0123456789abcdef")
 
 # Frozen schema key sets. ``*_KEYS`` is the allowed key set of one nesting
 # level; ``*_REQUIRED`` is the subset that must be present. Nullable fields
 # are optional: they may be absent or null and decode to ``None``.
-_RECORD_KEYS: Final = frozenset({"schema_version", "key_digest", "source", "inventory"})
+_RECORD_KEYS: Final = frozenset(
+    {
+        "schema_version",
+        "proof_key_digest",
+        "analysis_key_digest",
+        "source",
+        "context",
+        "input_proof",
+        "inventory",
+    }
+)
+_RECORD_REQUIRED: Final = frozenset(
+    {"schema_version", "proof_key_digest", "source", "context", "input_proof", "inventory"}
+)
 _SOURCE_KEYS: Final = frozenset({"path", "size", "mtime_ns", "ctime_ns", "sha256"})
+_INPUT_PROOF_KEYS: Final = frozenset({"entries", "schema_version"})
+_INPUT_PROOF_ENTRY_KEYS: Final = frozenset({"unit_key", "proof_digest"})
 _INVENTORY_KEYS: Final = frozenset({"context", "revisions"})
 _SPAN_KEYS: Final = frozenset({"start", "end", "line", "column"})
 _CONTEXT_KEYS: Final = frozenset(
@@ -128,14 +166,21 @@ _REVISION_REQUIRED: Final = frozenset(
 class UnitRecord:
     """One persisted unit analysis record.
 
-    ``key_digest`` is the analysis key digest the store compares after
-    decode, ``source`` is the exact source proof the record was written
-    from, and ``inventory`` is the full declaration revision inventory. The
-    key graph itself is never part of the record.
+    ``proof_key_digest`` is the load-proof key digest the store compares
+    after decode, ``analysis_key_digest`` is advisory metadata only (null for
+    a pre-validation save) and never a serving gate, ``source`` is the exact
+    source proof the record was written from, ``context`` is the full revision
+    unit context including display metadata the store compares later as exact
+    record-proof metadata, ``input_proof`` maps every current input unit key
+    to its full load-proof digest, and ``inventory`` is the full declaration
+    revision inventory. No key graph is ever part of the record.
     """
 
-    key_digest: str
+    proof_key_digest: str
+    analysis_key_digest: str | None
     source: SourceSnapshot
+    context: RevisionUnitContext
+    input_proof: UnitInputProof
     inventory: DeclarationRevisionInventory
 
 
@@ -171,6 +216,17 @@ def _encode_context(context: RevisionUnitContext) -> JsonObject:
         "file_name": context.file_name,
         "source_key": context.source_key,
         "unit_kind": context.unit_kind.value,
+    }
+
+
+def _encode_input_proof_entry(entry: UnitInputProofEntry) -> JsonObject:
+    return {"unit_key": entry.unit_key, "proof_digest": entry.proof_digest}
+
+
+def _encode_input_proof(proof: UnitInputProof) -> JsonObject:
+    return {
+        "entries": _json_list(_encode_input_proof_entry(entry) for entry in proof.entries),
+        "schema_version": proof.schema_version,
     }
 
 
@@ -220,33 +276,60 @@ def _encode_inventory(inventory: DeclarationRevisionInventory) -> JsonObject:
     }
 
 
+def _require_digest_text(value: str, field: str) -> str:
+    if len(value) != 64 or any(character not in _HEX_DIGITS for character in value):
+        raise ValueError(f"{field} must be a lowercase SHA-256 hexadecimal digest")
+    return value
+
+
 def encode_unit_record(
-    key: UnitAnalysisKey,
+    proof_key: UnitLoadProofKey,
     source: SourceSnapshot,
+    context: RevisionUnitContext,
+    input_proof: UnitInputProof,
+    analysis_key_digest: str | None,
     inventory: DeclarationRevisionInventory,
 ) -> JsonObject:
-    """Encode one unit record payload from its analysis key and proven inputs.
+    """Encode one unit record payload from its load proof key and proven inputs.
 
-    The key must be usable (a complete, trusted referenced boundary) and the
-    source proof must match the key's unit snapshot digest; either violation
-    raises :class:`ValueError`. The payload carries the record schema version,
-    the key digest, the exact source proof, and the full declaration
-    inventory. The key graph is not serialized.
+    The source proof SHA-256 must match the proof key's own source digest, the
+    folded identity inputs of *context* must match the proof key's revision
+    context proof, the input-proof schema version must match the proof key
+    schema version, and *input_proof* must contain the proof key's own unit
+    entry with the proof key's own digest; either violation raises
+    :class:`ValueError`. *analysis_key_digest* may be ``None`` for a
+    pre-validation save or a lowercase SHA-256 hexadecimal digest recorded as
+    advisory metadata only. The payload carries the record schema version, the
+    proof key digest, the advisory analysis key digest, the exact source
+    proof, the full revision unit context, the input-proof mapping, and the
+    full declaration inventory. No key graph is serialized.
 
     The finished payload is validated through :func:`decode_unit_record`
-    before it is returned: one shared invariant path, so a source proof or
-    inventory that the strict decode would reject as corrupt is refused with
-    :class:`ValueError` here instead of being written and missed on every
-    later load. Input is never normalized or repaired.
+    before it is returned: one shared invariant path, so a source proof,
+    context, input proof, or inventory that the strict decode would reject as
+    corrupt is refused with :class:`ValueError` here instead of being written
+    and missed on every later load. Input is never normalized or repaired.
     """
-    if not key.usable:
-        raise ValueError("cannot encode a unit record for an unusable analysis key")
-    if source.sha256 != key.unit_snapshot.source_sha256:
-        raise ValueError("source proof sha256 does not match the analysis key unit snapshot")
+    if source.sha256 != proof_key.source_sha256:
+        raise ValueError("source proof sha256 does not match the load proof key source sha256")
+    if compute_revision_context_proof(context) != proof_key.revision_context:
+        raise ValueError("revision context identity does not match the load proof key revision context")
+    if input_proof.schema_version != proof_key.schema_version:
+        raise ValueError("input proof schema version does not match the load proof key schema version")
+    own_digest = input_proof.proof_for(proof_key.unit_key)
+    if own_digest is None:
+        raise ValueError("input proof lacks the load proof key own unit entry")
+    if own_digest != proof_key.digest:
+        raise ValueError("input proof own unit entry digest does not match the load proof key digest")
+    if analysis_key_digest is not None:
+        _require_digest_text(analysis_key_digest, "analysis_key_digest")
     payload: JsonObject = {
         "schema_version": UNIT_RECORD_SCHEMA_VERSION,
-        "key_digest": key.digest,
+        "proof_key_digest": proof_key.digest,
+        "analysis_key_digest": analysis_key_digest,
         "source": _encode_source(source),
+        "context": _encode_context(context),
+        "input_proof": _encode_input_proof(input_proof),
         "inventory": _encode_inventory(inventory),
     }
     try:
@@ -352,6 +435,13 @@ def _opt_int(data: JsonObject, key: str, *, path: str) -> int | None:
     return _as_int(value, path=f"{path}.{key}")
 
 
+def _opt_digest(data: JsonObject, key: str, *, path: str) -> str | None:
+    value = data.get(key)
+    if value is None:
+        return None
+    return _as_digest(value, path=f"{path}.{key}")
+
+
 # ---------------------------------------------------------------------------
 # Decoding builders
 # ---------------------------------------------------------------------------
@@ -402,6 +492,40 @@ def _decode_context(value: JsonValue, *, path: str) -> RevisionUnitContext:
         source_key=_req_str(data, "source_key", path=path),
         unit_kind=_as_enum(_required(data, "unit_kind", path=path), UnitKind, path=f"{path}.unit_kind"),
     )
+
+
+def _decode_input_proof_entry(value: JsonValue, *, path: str) -> UnitInputProofEntry:
+    data = _as_object(value, path=path)
+    _check_keys(data, allowed=_INPUT_PROOF_ENTRY_KEYS, required=_INPUT_PROOF_ENTRY_KEYS, path=path)
+    unit_key = _req_str(data, "unit_key", path=path)
+    if not unit_key:
+        raise JsonShapeError(f"{path}.unit_key: must be a non-empty string")
+    proof_digest = _as_digest(_required(data, "proof_digest", path=path), path=f"{path}.proof_digest")
+    try:
+        return UnitInputProofEntry(unit_key=unit_key, proof_digest=proof_digest)
+    except ValueError as exc:
+        raise JsonShapeError(f"{path}: {exc}") from exc
+
+
+def _decode_input_proof(value: JsonValue, *, path: str) -> UnitInputProof:
+    data = _as_object(value, path=path)
+    _check_keys(data, allowed=_INPUT_PROOF_KEYS, required=_INPUT_PROOF_KEYS, path=path)
+    schema_version = _req_int(data, "schema_version", path=path)
+    if not 0 < schema_version <= 0xFFFFFFFF:
+        raise JsonShapeError(f"{path}.schema_version: must be an integer between 1 and 2^32-1")
+    items = _as_list(_required(data, "entries", path=path), path=f"{path}.entries")
+    entries: list[UnitInputProofEntry] = []
+    seen: set[str] = set()
+    for index, item in enumerate(items):
+        entry = _decode_input_proof_entry(item, path=f"{path}.entries[{index}]")
+        if entry.unit_key in seen:
+            raise JsonShapeError(f"{path}.entries[{index}]: duplicate input proof entry for unit {entry.unit_key!r}")
+        seen.add(entry.unit_key)
+        entries.append(entry)
+    try:
+        return UnitInputProof(entries=tuple(entries), schema_version=schema_version)
+    except ValueError as exc:
+        raise JsonShapeError(f"{path}: {exc}") from exc
 
 
 def _decode_identity(value: JsonValue, *, path: str) -> DeclarationRevisionIdentity:
@@ -513,24 +637,90 @@ def _decode_inventory(value: JsonValue, *, path: str) -> DeclarationRevisionInve
     return DeclarationRevisionInventory(context=context, revisions=revisions)
 
 
+def _validate_context_consistency(
+    context: RevisionUnitContext,
+    inventory: DeclarationRevisionInventory,
+    *,
+    path: str,
+) -> None:
+    """Validate that the record context, inventory context, and every revision agree.
+
+    The record-level context must exactly equal the inventory context, every
+    revision context must exactly equal the record context, and each revision
+    identity's owner_key, library_key, unit_kind, owner_spelling, and
+    library_spelling must exactly match that context. Each revision's kind
+    must equal its identity's kind: the two are read independently from the
+    payload and a contradiction between them is corrupt. Display metadata is
+    compared exactly: a payload that pairs proof context A with inventory
+    context B is corrupt even when the folded identity inputs agree, because
+    the store would later compare A and serve B.
+    """
+    if inventory.context != context:
+        raise JsonShapeError(f"{path}.context: inventory context does not match the record context")
+    for index, revision in enumerate(inventory.revisions):
+        revision_path = f"{path}.revisions[{index}]"
+        if revision.context != context:
+            raise JsonShapeError(f"{revision_path}.context: revision context does not match the record context")
+        identity = revision.identity
+        if revision.kind != identity.kind:
+            raise JsonShapeError(
+                f"{revision_path}.kind: revision kind {revision.kind.value!r} "
+                f"does not match identity kind {identity.kind.value!r}"
+            )
+        if identity.owner_key != context.owner_key:
+            raise JsonShapeError(f"{revision_path}.identity.owner_key: does not match the record context owner_key")
+        if identity.library_key != context.library_key:
+            raise JsonShapeError(f"{revision_path}.identity.library_key: does not match the record context library_key")
+        if identity.unit_kind != context.unit_kind:
+            raise JsonShapeError(f"{revision_path}.identity.unit_kind: does not match the record context unit_kind")
+        if identity.owner_spelling != context.owner_spelling:
+            raise JsonShapeError(
+                f"{revision_path}.identity.owner_spelling: does not match the record context owner_spelling"
+            )
+        if identity.library_spelling != context.library_spelling:
+            raise JsonShapeError(
+                f"{revision_path}.identity.library_spelling: does not match the record context library_spelling"
+            )
+
+
 def decode_unit_record(payload: JsonObject, *, expected_schema: int = UNIT_RECORD_SCHEMA_VERSION) -> UnitRecord:
     """Decode and strictly validate one unit record payload.
 
     The payload schema version must equal *expected_schema* exactly. Every
     nesting level rejects unknown keys and missing required keys; optional
     nullable keys may be absent or null. All values are rebuilt through their
-    model constructors, occurrence and span data is validated, and the
-    effective datecode is recomputed from the written datecode. Any mismatch
-    raises :class:`JsonShapeError`; no partial record is ever returned.
+    model constructors, duplicate input-proof unit entries are rejected,
+    occurrence and span data is validated, and the effective datecode is
+    recomputed from the written datecode. The record context must exactly
+    equal the inventory context, every revision context must exactly equal
+    the record context, each revision identity's owner, library, unit kind,
+    and display spellings must exactly match that context, and each
+    revision's kind must equal its identity's kind. Any mismatch raises
+    :class:`JsonShapeError`; no partial record is ever returned.
     """
     if isinstance(expected_schema, bool) or expected_schema < 1:
         raise ValueError("expected_schema must be a positive integer")
     data = require_json_object(payload, path="unit record")
-    _check_keys(data, allowed=_RECORD_KEYS, required=_RECORD_KEYS, path="unit record")
+    _check_keys(data, allowed=_RECORD_KEYS, required=_RECORD_REQUIRED, path="unit record")
     schema = _req_int(data, "schema_version", path="unit record")
     if schema != expected_schema:
         raise JsonShapeError(f"unit record.schema_version: expected {expected_schema}, got {schema}")
-    key_digest = _as_digest(_required(data, "key_digest", path="unit record"), path="unit record.key_digest")
+    proof_key_digest = _as_digest(
+        _required(data, "proof_key_digest", path="unit record"), path="unit record.proof_key_digest"
+    )
+    analysis_key_digest = _opt_digest(data, "analysis_key_digest", path="unit record")
     source = _decode_source(_required(data, "source", path="unit record"), path="unit record.source")
+    context = _decode_context(_required(data, "context", path="unit record"), path="unit record.context")
+    input_proof = _decode_input_proof(
+        _required(data, "input_proof", path="unit record"), path="unit record.input_proof"
+    )
     inventory = _decode_inventory(_required(data, "inventory", path="unit record"), path="unit record.inventory")
-    return UnitRecord(key_digest=key_digest, source=source, inventory=inventory)
+    _validate_context_consistency(context, inventory, path="unit record")
+    return UnitRecord(
+        proof_key_digest=proof_key_digest,
+        analysis_key_digest=analysis_key_digest,
+        source=source,
+        context=context,
+        input_proof=input_proof,
+        inventory=inventory,
+    )

@@ -1,52 +1,67 @@
-"""Parser-owned signed semantic cache for unit declaration revision inventories.
+"""Parser-owned signed semantic cache for unit declaration revision records.
 
 This is a peer of :class:`~sattline_parser.project.ast_cache.FileASTCache` and
 :class:`~sattline_parser.project.fragment_cache.FragmentASTCache` under
 ``<cache_dir>/semantic`` with its own signed-envelope magic, HMAC key name,
-cache identity, and schema version. It stores one record per
-:class:`~sattline_parser.project.snapshot_keys.UnitAnalysisKey`: the full
-:class:`~sattline_parser.revisions.DeclarationRevisionInventory` the analysis
-produced from that exact key and source proof.
+cache identity, and schema version. Version 2 stores one record per
+:class:`~sattline_parser.project.snapshot_keys.UnitLoadProofKey`: the full
+version 2 :class:`~sattline_parser.project.unit_records.UnitRecord` the
+analysis produced from that exact load proof, source proof, revision context,
+and input-proof mapping. Version 1 entries are discarded, never decoded: the
+envelope magic, the identity material, and the record schema all changed, so a
+v1 entry is unreachable by name and unreadable by magic.
 
 The payload is the canonical JSON unit record from
 :mod:`~sattline_parser.project.unit_records` (``encode_unit_record`` /
-``decode_unit_record``), never the AST codec and never a pickle. The record
-pairs the key digest with the exact source proof and the inventory, and
-decoding is strict at every nesting level, so a malformed payload is a miss
-rather than a partial inventory. Entry names are the parser identity prefix
-plus ``key.digest``; source paths are proof metadata carried in the signed
+``decode_unit_record``), never the AST codec and never a pickle. Decoding is
+strict at every nesting level, so a malformed payload is a miss rather than a
+partial record. Entry names are the parser identity prefix plus
+``proof_key.digest``; source paths are proof metadata carried in the signed
 header and the record, never key input, so identical content at two paths
-shares one key digest and the path proof is what keeps the two display
+shares one proof digest and the path proof is what keeps the two display
 contexts apart.
 
 Every entry is wrapped in the same signed, header-prefixed envelope shape as
-the sibling caches, with a distinct magic (``SATTLINE-PARSER-SEMANTIC-V1``)
-and a distinct HMAC key file (``.semantic-hmac-key``). The signed JSON header
-records the cache version, the record schema version, the key schema version,
-the key digest, the source path, and the source SHA-256, so a load can reject
-a stale, foreign, or wrong-version entry from its header before decoding the
-payload, and pruning can drop an entry whose recorded source path has
-vanished without decoding anything. The header is covered by its own HMAC and
-the payload signature covers both, so a header cannot be paired with a
-different payload.
+the sibling caches, with a distinct version 2 magic
+(``SATTLINE-PARSER-SEMANTIC-V2``) and the semantic HMAC key file. The signed
+JSON header records the cache version, the record schema version, the load
+proof schema version, the proof key digest, the input-proof digest, the source
+path, and the source SHA-256, so a load can reject a stale, foreign, or
+wrong-version entry from its header before decoding the payload, and pruning
+can drop an entry whose recorded source path has vanished without decoding
+anything. The header is covered by its own HMAC and the payload signature
+covers both, so a header cannot be paired with a different payload.
 
-A load verifies the current source proof against both the signed header and
-the decoded record: ``current_source.path`` and ``current_source.sha256``
-must match the record, and ``current_source.sha256`` must match
-``key.unit_snapshot.source_sha256``. Because the key digest deliberately
-excludes paths, this path check is what prevents one path's display context
-from being served for identical content at another path. Corruption and
-version mismatches are counted separately (``corrupt_records`` and
-``version_mismatches``) on top of the plain hit/miss counters.
+A load first verifies the current proofs against the proof key: the current
+source SHA-256 against ``proof_key.source_sha256``, the folded context
+identity via ``compute_revision_context_proof`` against
+``proof_key.revision_context``, the input-proof schema version, and the input
+proof's own unit digest against ``proof_key.digest``. Any mismatch is an
+ordinary miss. It then decodes strictly and requires the record's proof key
+digest, the exact source path and SHA-256, the exact full
+:class:`~sattline_parser.revisions.RevisionUnitContext` equality including
+display metadata, and the exact
+:class:`~sattline_parser.project.snapshot_keys.UnitInputProof` equality. The
+path and source-proof checks run before the context and input-proof
+comparisons, so only a same-path, well-formed entry whose current input proof
+or exact full context differs is counted in ``stale_candidates``. Cross-path
+and source-proof mismatches are ordinary misses and never hits, even for an
+otherwise well-formed entry; missing entries and proof-key mismatches are
+ordinary misses too; corruption and version mismatches keep their own
+counters. The advisory ``analysis_key_digest`` is record metadata only: it
+is not a load parameter and never a serving gate. A hit returns the full
+:class:`~sattline_parser.project.unit_records.UnitRecord` so later validation
+can inspect the advisory metadata and proofs.
 
 The cache root is opened through :class:`PrivateDirectory` with the same
 privacy and revalidation rules as the sibling caches; a privacy refusal
 disables the handle fail-closed. A read-only handle (for worker processes)
 reads entries but never creates a directory or key, writes, touches, or
 prunes. ``enabled=False`` skips reads and writes entirely. Cache writes are
-best effort and atomic: a validation, encoding, key, or filesystem failure
-returns ``False`` from :meth:`UnitSemanticCache.save` and never fails a
-project load, and a partial record is never exposed.
+best effort and atomic: :meth:`UnitSemanticCache.save` validates through
+``encode_unit_record`` and returns ``True`` only after one durable atomic
+write; any validation, encoding, key, or filesystem failure returns ``False``
+and never fails a project load, and a partial record is never exposed.
 """
 
 from __future__ import annotations
@@ -71,12 +86,18 @@ from lark import __version__ as lark_version
 from sattline_parser.__version__ import __version__
 from sattline_parser._json_types import JsonObject, require_json_object
 from sattline_parser.grammar.resolved import grammar_fingerprint
-from sattline_parser.revisions import DeclarationRevisionInventory
+from sattline_parser.revisions import DeclarationRevisionInventory, RevisionUnitContext
 
 from ._atomic import TEMP_SUFFIX, PrivateDirectory, temp_file_is_abandoned
-from .snapshot_keys import SNAPSHOT_KEY_SCHEMA_VERSION, UnitAnalysisKey
+from .snapshot_keys import (
+    SNAPSHOT_KEY_SCHEMA_VERSION,
+    UNIT_LOAD_PROOF_SCHEMA_VERSION,
+    UnitInputProof,
+    UnitLoadProofKey,
+    compute_revision_context_proof,
+)
 from .source_proof import SourceSnapshot
-from .unit_records import UNIT_RECORD_SCHEMA_VERSION, decode_unit_record, encode_unit_record
+from .unit_records import UNIT_RECORD_SCHEMA_VERSION, UnitRecord, decode_unit_record, encode_unit_record
 
 __all__ = [
     "MAX_SEMANTIC_CACHE_ENTRIES",
@@ -84,9 +105,9 @@ __all__ = [
     "UnitSemanticCache",
 ]
 
-SEMANTIC_CACHE_VERSION: Final = 1
+SEMANTIC_CACHE_VERSION: Final = 2
 
-_CACHE_MAGIC: Final = b"SATTLINE-PARSER-SEMANTIC-V1\n"
+_CACHE_MAGIC: Final = b"SATTLINE-PARSER-SEMANTIC-V2\n"
 #: Domain separation for the identity digest, distinct from the snapshot-key
 #: and sibling-cache domains.
 _IDENTITY_DOMAIN: Final = b"sattline-parser:semantic-cache\x00"
@@ -169,15 +190,21 @@ def _interpreter_version() -> str:
 
 
 def _runtime_identity() -> str:
-    """The parser stack a cached inventory depends on."""
+    """The parser stack a cached record depends on."""
     return f"lark={lark_version}\nregex={_REGEX_VERSION}\npython={_interpreter_version()}"
 
 
 def _identity_text_for(fingerprint: str) -> str:
-    """The full cache identity recorded in the marker and digested below."""
+    """The full cache identity recorded in the marker and digested below.
+
+    The cache, record, load-proof, and snapshot-key schema versions all join
+    the identity, so a schema bump makes every older entry unreachable by name
+    before its payload is ever inspected.
+    """
     return (
         f"{SEMANTIC_CACHE_VERSION}\n{__version__}\n{grammar_fingerprint()}\n"
-        f"{UNIT_RECORD_SCHEMA_VERSION}\n{SNAPSHOT_KEY_SCHEMA_VERSION}\n{_runtime_identity()}\n{fingerprint}\n"
+        f"{UNIT_RECORD_SCHEMA_VERSION}\n{UNIT_LOAD_PROOF_SCHEMA_VERSION}\n{SNAPSHOT_KEY_SCHEMA_VERSION}\n"
+        f"{_runtime_identity()}\n{fingerprint}\n"
     )
 
 
@@ -423,15 +450,16 @@ def _decode_body(body: bytes) -> JsonObject | None:
 
 
 class UnitSemanticCache:
-    """Signed per-key store of unit declaration revision inventories.
+    """Signed per-proof-key store of version 2 unit records.
 
     The backing store lives under ``<cache_dir>/semantic`` with its own signed
     envelope magic, HMAC key name, and cache identity. A read-only handle never
     creates a directory or key, writes, touches, or prunes entries. An
     ``enabled=False`` handle skips reads and writes entirely. Writes from a
-    normal handle are fail-closed: any validation, encoding, key, or
-    filesystem failure returns ``False`` from :meth:`save` instead of raising,
-    and cache failures never become project load failures.
+    normal handle are fail-closed: :meth:`save` validates through
+    ``encode_unit_record`` and any validation, encoding, key, or filesystem
+    failure returns ``False`` instead of raising, so cache failures never
+    become project load failures.
     """
 
     def __init__(
@@ -450,6 +478,7 @@ class UnitSemanticCache:
         self._saves = 0
         self._corrupt_records = 0
         self._version_mismatches = 0
+        self._stale_candidates = 0
         self._fingerprint = ""
         self._identity = ""
         self._writes_since_cap = 0
@@ -500,13 +529,13 @@ class UnitSemanticCache:
 
     @property
     def hits(self) -> int:
-        """Cache loads that returned a validated inventory so far."""
+        """Cache loads that returned a validated record so far."""
         with self._lock:
             return self._hits
 
     @property
     def misses(self) -> int:
-        """Cache loads that found no usable inventory so far."""
+        """Cache loads that found no servable record so far."""
         with self._lock:
             return self._misses
 
@@ -524,9 +553,23 @@ class UnitSemanticCache:
 
     @property
     def version_mismatches(self) -> int:
-        """Loads that found a cache or record schema version mismatch so far."""
+        """Loads that found a cache, record, or load-proof schema mismatch so far."""
         with self._lock:
             return self._version_mismatches
+
+    @property
+    def stale_candidates(self) -> int:
+        """Loads that found a same-path, well-formed entry with different inputs.
+
+        The entry passed every signature, version, proof-digest, and source
+        path check, but its recorded input proof or exact full revision
+        context differs from the current ones, so it is a candidate for a
+        refreshed save rather than a servable hit. Cross-path and source-proof
+        mismatches never reach this counter: they are ordinary misses and
+        never hits.
+        """
+        with self._lock:
+            return self._stale_candidates
 
     def _identity_text(self) -> str:
         return _identity_text_for(self._fingerprint)
@@ -599,21 +642,32 @@ class UnitSemanticCache:
             )
         return key
 
-    def _entry_name(self, key: UnitAnalysisKey) -> str:
-        """The entry file name: parser identity prefix plus the key digest.
+    def _entry_name(self, proof_key: UnitLoadProofKey) -> str:
+        """The entry file name: parser identity prefix plus the proof digest.
 
         The source path is deliberately absent: it is proof metadata, never
         key input.
         """
-        return f"{self._identity}-{key.digest}{_ENTRY_SUFFIX}"
+        return f"{self._identity}-{proof_key.digest}{_ENTRY_SUFFIX}"
 
-    def _entry_meta(self, key: UnitAnalysisKey, source: SourceSnapshot) -> dict[str, object]:
-        """The signed header metadata recorded for one entry."""
+    def _entry_meta(
+        self,
+        proof_key: UnitLoadProofKey,
+        source: SourceSnapshot,
+        input_proof: UnitInputProof,
+    ) -> dict[str, object]:
+        """The signed header metadata recorded for one entry.
+
+        The input-proof digest enables early stale rejection: a load whose
+        current input proof hashes differently rejects the entry from its
+        header without decoding the payload.
+        """
         return {
             "cache_version": SEMANTIC_CACHE_VERSION,
             "record_schema_version": UNIT_RECORD_SCHEMA_VERSION,
-            "key_schema_version": key.schema_version,
-            "key_digest": key.digest,
+            "load_proof_schema_version": proof_key.schema_version,
+            "proof_key_digest": proof_key.digest,
+            "input_proof_digest": input_proof.digest,
             "path": str(source.path),
             "sha256": source.sha256,
             "parser_version": __version__,
@@ -632,45 +686,118 @@ class UnitSemanticCache:
 
     def load(
         self,
-        key: UnitAnalysisKey,
+        proof_key: UnitLoadProofKey,
         current_source: SourceSnapshot,
-    ) -> DeclarationRevisionInventory | None:
-        """Return the cached inventory for *key* and *current_source*, or ``None``.
+        current_context: RevisionUnitContext,
+        current_input_proof: UnitInputProof,
+    ) -> UnitRecord | None:
+        """Return the cached record for the current proofs, or ``None``.
 
-        ``None`` means the handle is disabled, the key is unusable, the source
-        proof does not match the key, no entry exists, or the entry failed
-        validation (foreign namespace, wrong cache or record version, tampered
-        envelope or payload, changed or cross-path source proof). Corrupt and
-        version-mismatched entries increment ``corrupt_records`` and
-        ``version_mismatches`` respectively, on top of ``misses``; every other
-        miss increments only ``misses``. A partial inventory is never returned.
+        The current proofs are verified against *proof_key* first: the source
+        SHA-256, the folded context identity, the input-proof schema version,
+        and the input proof's own unit digest. Any mismatch is an ordinary
+        miss. A missing entry is an ordinary miss, and so is a cross-path or
+        source-proof mismatch, which never increments ``stale_candidates``
+        and is never a hit. Only a same-path, well-formed entry whose current
+        input proof or exact full context differs increments
+        ``stale_candidates``; corruption increments ``corrupt_records`` and
+        cache, record, or load-proof schema mismatches increment
+        ``version_mismatches``, each on top of ``misses``. The advisory
+        analysis key digest is not a parameter here and never a serving gate.
+        A hit returns the full :class:`UnitRecord`; a partial record is never
+        returned.
         """
         with self._lock:
-            if not self._enabled or not key.usable or current_source.sha256 != key.unit_snapshot.source_sha256:
+            if not self._enabled or not self._proof_inputs_match(
+                proof_key, current_source, current_context, current_input_proof
+            ):
                 self._misses += 1
                 return None
             try:
-                inventory = self._load_validated(key, current_source)
+                record = self._load_validated(proof_key, current_source, current_context, current_input_proof)
             except Exception:  # noqa: BLE001 - cache corruption is always a miss
-                inventory = None
-            if inventory is None:
+                record = None
+            if record is None:
                 self._misses += 1
                 return None
             self._hits += 1
-            return inventory
+            return record
+
+    def _proof_inputs_match(
+        self,
+        proof_key: UnitLoadProofKey,
+        current_source: SourceSnapshot,
+        current_context: RevisionUnitContext,
+        current_input_proof: UnitInputProof,
+    ) -> bool:
+        """Whether the current proofs agree with *proof_key* before any lookup."""
+        if current_source.sha256 != proof_key.source_sha256:
+            return False
+        if compute_revision_context_proof(current_context) != proof_key.revision_context:
+            return False
+        if current_input_proof.schema_version != proof_key.schema_version:
+            return False
+        own_digest = current_input_proof.proof_for(proof_key.unit_key)
+        return own_digest is not None and own_digest == proof_key.digest
 
     def _load_validated(
         self,
-        key: UnitAnalysisKey,
+        proof_key: UnitLoadProofKey,
         current_source: SourceSnapshot,
-    ) -> DeclarationRevisionInventory | None:
+        current_context: RevisionUnitContext,
+        current_input_proof: UnitInputProof,
+    ) -> UnitRecord | None:
         directory = self._ready_directory()
         if directory is None:
             return None
         key_bytes = self._directory_key(directory)
         if key_bytes is None:
             return None
-        name = self._entry_name(key)
+        name = self._entry_name(proof_key)
+        valid = self._read_valid_header(directory, name, key_bytes, proof_key, current_source)
+        if valid is None:
+            return None
+        header, payload_signature, header_bytes = valid
+        payload_offset = (
+            len(_CACHE_MAGIC) + _SIGNATURE_SIZE + 1 + _SIGNATURE_SIZE + 1 + _HEADER_LENGTH_WIDTH + len(header_bytes)
+        )
+        body = directory.read_from(name, payload_offset)
+        if body is None:
+            return None
+        if not _payload_signature_matches(payload_signature, key_bytes, header_bytes, body):
+            self._corrupt_records += 1
+            return None
+        if header.get("input_proof_digest") != current_input_proof.digest:
+            # A same-path, well-formed entry built from different current
+            # inputs: stale. The header path check already ran and the payload
+            # signature already verified, so this is never served and never
+            # counted as corruption.
+            self._stale_candidates += 1
+            return None
+        record = self._decode_record(body, proof_key, current_source, current_context, current_input_proof)
+        if record is None:
+            return None
+        if not self._read_only:
+            # Touch on a hit so the entry cap approximates least-recently-used
+            # eviction. A read-only handle leaves the cache untouched.
+            directory.touch(name)
+        return record
+
+    def _read_valid_header(
+        self,
+        directory: PrivateDirectory,
+        name: str,
+        key_bytes: bytes,
+        proof_key: UnitLoadProofKey,
+        current_source: SourceSnapshot,
+    ) -> tuple[dict[str, object], bytes, bytes] | None:
+        """Read and validate the signed header, classifying failures into counters.
+
+        Returns the header, the payload signature, and the raw header bytes.
+        A missing entry is an ordinary miss; corruption and version mismatches
+        increment their own counters; a cross-path or stale source proof in the
+        header is an ordinary miss.
+        """
         prefix = directory.read_prefix(name, _HEADER_READ_LIMIT)
         if prefix is None:
             return None
@@ -692,27 +819,35 @@ class UnitSemanticCache:
         if header.get("record_schema_version") != UNIT_RECORD_SCHEMA_VERSION:
             self._version_mismatches += 1
             return None
-        if header.get("key_schema_version") != key.schema_version:
+        if header.get("load_proof_schema_version") != proof_key.schema_version:
             self._version_mismatches += 1
             return None
-        if header.get("key_digest") != key.digest:
+        if header.get("proof_key_digest") != proof_key.digest:
             self._corrupt_records += 1
             return None
         if not self._identity_meta_matches(header):
             self._corrupt_records += 1
             return None
         if header.get("path") != str(current_source.path) or header.get("sha256") != current_source.sha256:
-            # A stale or cross-path source proof: a plain miss, never a hit.
+            # A cross-path or stale source proof: an ordinary miss, never a hit.
             return None
-        payload_offset = (
-            len(_CACHE_MAGIC) + _SIGNATURE_SIZE + 1 + _SIGNATURE_SIZE + 1 + _HEADER_LENGTH_WIDTH + len(header_bytes)
-        )
-        body = directory.read_from(name, payload_offset)
-        if body is None:
-            return None
-        if not _payload_signature_matches(payload_signature, key_bytes, header_bytes, body):
-            self._corrupt_records += 1
-            return None
+        return header, payload_signature, header_bytes
+
+    def _decode_record(
+        self,
+        body: bytes,
+        proof_key: UnitLoadProofKey,
+        current_source: SourceSnapshot,
+        current_context: RevisionUnitContext,
+        current_input_proof: UnitInputProof,
+    ) -> UnitRecord | None:
+        """Decode the payload strictly and verify it against the current proofs.
+
+        The record source path and SHA-256 are compared before the context and
+        input-proof comparisons, so a cross-path or source-proof mismatch is
+        an ordinary miss and never reaches the stale counter; only a same-path
+        record whose exact full context or input proof differs is stale.
+        """
         payload = _decode_body(body)
         if payload is None:
             self._corrupt_records += 1
@@ -729,58 +864,70 @@ class UnitSemanticCache:
         except ValueError:
             self._corrupt_records += 1
             return None
-        if record.key_digest != key.digest:
+        if record.proof_key_digest != proof_key.digest:
             self._corrupt_records += 1
             return None
         if record.source.path != current_source.path or record.source.sha256 != current_source.sha256:
             # The decoded record must prove the same path and content; this is
             # what keeps identical content at another path from reusing this
-            # inventory's display context.
+            # record's display context. An ordinary miss, never a hit.
             return None
-        if not self._read_only:
-            # Touch on a hit so the entry cap approximates least-recently-used
-            # eviction. A read-only handle leaves the cache untouched.
-            directory.touch(name)
-        return record.inventory
+        if record.context != current_context or record.input_proof != current_input_proof:
+            # A same-path, well-formed entry whose exact full context
+            # (including display metadata) or current input proof differs: a
+            # stale candidate. The record source path and SHA-256 already
+            # matched above, so cross-path and source-proof mismatches never
+            # reach this counter.
+            self._stale_candidates += 1
+            return None
+        return record
 
     def save(
         self,
-        key: UnitAnalysisKey,
+        proof_key: UnitLoadProofKey,
         source: SourceSnapshot,
+        context: RevisionUnitContext,
+        input_proof: UnitInputProof,
+        analysis_key_digest: str | None,
         inventory: DeclarationRevisionInventory,
     ) -> bool:
-        """Store *inventory* for *key* and *source*, returning whether it was stored.
+        """Store one version 2 record, returning whether it was stored.
 
-        A disabled or read-only handle, an unusable key, a source proof that
-        does not match the key, and any encoding, key, or filesystem failure
-        return ``False`` and never raise. ``True`` is returned only after the
-        entry reached disk through one durable atomic write.
+        Validation runs through ``encode_unit_record``: the source SHA-256, the
+        folded context identity, the input-proof schema version and own unit
+        digest, the advisory digest shape, and a strict decode round trip all
+        fail closed. A disabled or read-only handle and any encoding, key, or
+        filesystem failure return ``False`` and never raise. ``True`` is
+        returned only after the entry reached disk through one durable atomic
+        write. *analysis_key_digest* is advisory record metadata only.
         """
         with self._lock:
             if not self._enabled or self._read_only:
                 return False
-            if not key.usable or source.sha256 != key.unit_snapshot.source_sha256:
-                return False
             try:
-                return self._save_validated(key, source, inventory)
+                return self._save_validated(proof_key, source, context, input_proof, analysis_key_digest, inventory)
             except Exception:  # noqa: BLE001 - a cache write failure must not fail a load
                 return False
 
     def _save_validated(
         self,
-        key: UnitAnalysisKey,
+        proof_key: UnitLoadProofKey,
         source: SourceSnapshot,
+        context: RevisionUnitContext,
+        input_proof: UnitInputProof,
+        analysis_key_digest: str | None,
         inventory: DeclarationRevisionInventory,
     ) -> bool:
         directory = self._ready_directory()
         if directory is None:
             return False
-        payload = encode_unit_record(key, source, inventory)
+        payload = encode_unit_record(proof_key, source, context, input_proof, analysis_key_digest, inventory)
         body = _encode_body(payload)
         key_bytes = self._directory_key(directory, create=True)
         if key_bytes is None:
             return False
-        _write_entry(directory, self._entry_name(key), self._entry_meta(key, source), body, key=key_bytes)
+        meta = self._entry_meta(proof_key, source, input_proof)
+        _write_entry(directory, self._entry_name(proof_key), meta, body, key=key_bytes)
         self._saves += 1
         self._writes_since_cap += 1
         if self._writes_since_cap >= self._cap_check_interval():

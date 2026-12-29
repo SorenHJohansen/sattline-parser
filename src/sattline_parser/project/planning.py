@@ -29,17 +29,24 @@ if TYPE_CHECKING:
 __all__ = ["PlannedArtifact", "ProjectPlan", "build_project_plan"]
 
 
-def _semantic_cache_totals(cache: UnitSemanticCache | None) -> tuple[int, int, int, int, int]:
+def _semantic_cache_totals(cache: UnitSemanticCache | None) -> tuple[int, int, int, int, int, int]:
     """The shared semantic handle's lifetime counters, or zeros when bypassed."""
     if cache is None:
-        return 0, 0, 0, 0, 0
-    return (cache.hits, cache.misses, cache.saves, cache.corrupt_records, cache.version_mismatches)
+        return 0, 0, 0, 0, 0, 0
+    return (
+        cache.hits,
+        cache.misses,
+        cache.saves,
+        cache.corrupt_records,
+        cache.version_mismatches,
+        cache.stale_candidates,
+    )
 
 
 def _apply_semantic_deltas(
     stats: LoadStatsTracker,
     cache: UnitSemanticCache,
-    baseline: tuple[int, int, int, int, int],
+    baseline: tuple[int, int, int, int, int, int],
 ) -> None:
     """Assign one plan's semantic counters as deltas over the shared handle.
 
@@ -54,6 +61,7 @@ def _apply_semantic_deltas(
     stats.semantic_saves = totals[2] - baseline[2]
     stats.semantic_corrupt_records = totals[3] - baseline[3]
     stats.semantic_version_mismatches = totals[4] - baseline[4]
+    stats.semantic_stale_candidates = totals[5] - baseline[5]
 
 
 @dataclass(frozen=True, slots=True)

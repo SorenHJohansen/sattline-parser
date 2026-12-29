@@ -324,14 +324,21 @@ class ProjectLoader:
         baseline_hits, baseline_misses = self._lookup_cache_baseline
         return (self._lookup_cache.hits - baseline_hits, self._lookup_cache.misses - baseline_misses)
 
-    def _semantic_cache_totals(self) -> tuple[int, int, int, int, int]:
+    def _semantic_cache_totals(self) -> tuple[int, int, int, int, int, int]:
         """The shared semantic handle's lifetime counters, or zeros when bypassed."""
         cache = self._semantic_cache
         if cache is None:
-            return 0, 0, 0, 0, 0
-        return (cache.hits, cache.misses, cache.saves, cache.corrupt_records, cache.version_mismatches)
+            return 0, 0, 0, 0, 0, 0
+        return (
+            cache.hits,
+            cache.misses,
+            cache.saves,
+            cache.corrupt_records,
+            cache.version_mismatches,
+            cache.stale_candidates,
+        )
 
-    def _semantic_cache_counts(self) -> tuple[int, int, int, int, int]:
+    def _semantic_cache_counts(self) -> tuple[int, int, int, int, int, int]:
         """This load's semantic cache activity as deltas over the shared handle.
 
         Like the lookup counters, the deltas keep a handle shared across loads
@@ -347,6 +354,7 @@ class ProjectLoader:
             totals[2] - baseline[2],
             totals[3] - baseline[3],
             totals[4] - baseline[4],
+            totals[5] - baseline[5],
         )
 
     def _current_load_stats(self) -> LoadStats:
@@ -359,6 +367,7 @@ class ProjectLoader:
             self._stats.semantic_saves,
             self._stats.semantic_corrupt_records,
             self._stats.semantic_version_mismatches,
+            self._stats.semantic_stale_candidates,
         ) = self._semantic_cache_counts()
         return self._stats.snapshot()
 

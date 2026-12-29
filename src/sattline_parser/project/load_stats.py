@@ -47,8 +47,8 @@ class LoadStats:
     tree in place.
 
     ``semantic_hits``, ``semantic_misses``, ``semantic_saves``,
-    ``semantic_corrupt_records``, and ``semantic_version_mismatches`` count one
-    load's activity against a shared
+    ``semantic_corrupt_records``, ``semantic_version_mismatches``, and
+    ``semantic_stale_candidates`` count one load's activity against a shared
     :class:`~sattline_parser.project.semantic_cache.UnitSemanticCache` handle,
     measured as deltas over the handle's lifetime counters the same way the
     lookup counters are, so a handle shared across loads reports per-load
@@ -57,7 +57,7 @@ class LoadStats:
     drives the handle during the load. Semantic cache enablement is separate
     from the lookup and AST cache semantics above: it never changes
     ``cache_enabled`` or :class:`~sattline_parser.project.models.CacheInfo`.
-    These five fields are declared last so every pre-existing positional
+    These six fields are declared last so every pre-existing positional
     construction prefix keeps its original field meaning.
     """
 
@@ -88,6 +88,7 @@ class LoadStats:
     semantic_saves: int = 0
     semantic_corrupt_records: int = 0
     semantic_version_mismatches: int = 0
+    semantic_stale_candidates: int = 0
 
 
 class LoadStatsTracker:
@@ -118,6 +119,7 @@ class LoadStatsTracker:
         "semantic_hits",
         "semantic_misses",
         "semantic_saves",
+        "semantic_stale_candidates",
         "semantic_version_mismatches",
         "sidecar_reads",
         "validation_seconds",
@@ -141,6 +143,7 @@ class LoadStatsTracker:
         self.semantic_saves = 0
         self.semantic_corrupt_records = 0
         self.semantic_version_mismatches = 0
+        self.semantic_stale_candidates = 0
         self.discovery_seconds = 0.0
         self.parse_seconds = 0.0
         self.ast_read_seconds = 0.0
@@ -171,6 +174,7 @@ class LoadStatsTracker:
         self.semantic_saves = 0
         self.semantic_corrupt_records = 0
         self.semantic_version_mismatches = 0
+        self.semantic_stale_candidates = 0
         self.discovery_seconds = 0.0
         self.parse_seconds = 0.0
         self.ast_read_seconds = 0.0
@@ -219,6 +223,7 @@ class LoadStatsTracker:
             semantic_saves=self.semantic_saves,
             semantic_corrupt_records=self.semantic_corrupt_records,
             semantic_version_mismatches=self.semantic_version_mismatches,
+            semantic_stale_candidates=self.semantic_stale_candidates,
             discovery_seconds=self.discovery_seconds,
             parse_seconds=self.parse_seconds,
             ast_read_seconds=self.ast_read_seconds,
@@ -250,6 +255,7 @@ class LoadStatsTracker:
         self.semantic_saves += stats.semantic_saves
         self.semantic_corrupt_records += stats.semantic_corrupt_records
         self.semantic_version_mismatches += stats.semantic_version_mismatches
+        self.semantic_stale_candidates += stats.semantic_stale_candidates
         self.discovery_seconds += stats.discovery_seconds
         self.parse_seconds += stats.parse_seconds
         self.ast_read_seconds += stats.ast_read_seconds

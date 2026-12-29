@@ -71,13 +71,14 @@ def _tree(tmp_path: Path) -> Path:
     return root
 
 
-def _semantic_counts(stats: LoadStats) -> tuple[int, int, int, int, int]:
+def _semantic_counts(stats: LoadStats) -> tuple[int, int, int, int, int, int]:
     return (
         stats.semantic_hits,
         stats.semantic_misses,
         stats.semantic_saves,
         stats.semantic_corrupt_records,
         stats.semantic_version_mismatches,
+        stats.semantic_stale_candidates,
     )
 
 
@@ -88,6 +89,7 @@ def _drive_handle(handle: UnitSemanticCache) -> None:
     handle._saves += 1
     handle._corrupt_records += 1
     handle._version_mismatches += 1
+    handle._stale_candidates += 4
 
 
 def _resolve_and_drive(handle: UnitSemanticCache) -> Callable[[ProjectPlanner, Sequence[str]], None]:
@@ -168,7 +170,7 @@ def test_injected_semantic_cache_is_borrowed_and_stays_open(tmp_path: Path) -> N
         project = SattLineProject.load([root], LoadMode.DRAFT, ["Main"], session=session)
         assert set(project.programs()) == {"lib", "main"}
         # The load itself performs no semantic cache work.
-        assert _semantic_counts(project.load_stats) == (0, 0, 0, 0, 0)
+        assert _semantic_counts(project.load_stats) == (0, 0, 0, 0, 0, 0)
         assert (handle.hits, handle.misses, handle.saves) == (0, 0, 0)
         session.close()
         # A borrowed handle is not closed by the session.
@@ -210,7 +212,7 @@ def test_no_cache_dir_and_no_handle_bypasses_the_semantic_cache(tmp_path: Path) 
         assert session.semantic_cache is None
         assert session.owns_semantic_cache is False
         project = SattLineProject.load([root], LoadMode.DRAFT, ["Main"], session=session)
-        assert _semantic_counts(project.load_stats) == (0, 0, 0, 0, 0)
+        assert _semantic_counts(project.load_stats) == (0, 0, 0, 0, 0, 0)
         loader = ProjectLoader(
             roots=[root],
             mode=LoadMode.DRAFT,
@@ -220,7 +222,7 @@ def test_no_cache_dir_and_no_handle_bypasses_the_semantic_cache(tmp_path: Path) 
         )
         assert loader.semantic_cache is None
         loader.resolve(["Main"])
-        assert _semantic_counts(loader.load_stats) == (0, 0, 0, 0, 0)
+        assert _semantic_counts(loader.load_stats) == (0, 0, 0, 0, 0, 0)
         loader.close()
     finally:
         session.close()
@@ -238,7 +240,7 @@ def test_injected_disabled_handle_is_an_explicit_bypass_that_never_touches_disk(
         assert session.owns_semantic_cache is False
         project = SattLineProject.load([root], LoadMode.DRAFT, ["Main"], session=session)
         assert set(project.programs()) == {"lib", "main"}
-        assert _semantic_counts(project.load_stats) == (0, 0, 0, 0, 0)
+        assert _semantic_counts(project.load_stats) == (0, 0, 0, 0, 0, 0)
         assert (handle.hits, handle.misses, handle.saves) == (0, 0, 0)
         # The disabled handle never created its directory or key.
         assert not cache_dir.exists()
@@ -312,22 +314,23 @@ def test_load_stats_tracker_resets_snapshots_and_accumulates_semantic_counters()
     tracker.semantic_saves = 3
     tracker.semantic_corrupt_records = 4
     tracker.semantic_version_mismatches = 5
+    tracker.semantic_stale_candidates = 6
     snapshot = tracker.snapshot()
-    assert _semantic_counts(snapshot) == (1, 2, 3, 4, 5)
+    assert _semantic_counts(snapshot) == (1, 2, 3, 4, 5, 6)
 
     tracker.reset()
     assert tracker.snapshot() == LoadStats()
-    assert _semantic_counts(tracker.snapshot()) == (0, 0, 0, 0, 0)
+    assert _semantic_counts(tracker.snapshot()) == (0, 0, 0, 0, 0, 0)
 
     tracker.add_stats(snapshot)
     tracker.add_stats(snapshot)
-    assert _semantic_counts(tracker.snapshot()) == (2, 4, 6, 8, 10)
+    assert _semantic_counts(tracker.snapshot()) == (2, 4, 6, 8, 10, 12)
 
 
 def test_load_stats_positional_prefix_keeps_original_field_meaning() -> None:
     """Existing positional construction prefixes keep their original meaning.
 
-    ``LoadStats`` is a public frozen dataclass, so the five semantic fields are
+    ``LoadStats`` is a public frozen dataclass, so the semantic fields are
     declared after every pre-existing field: a caller that constructed the
     original fields positionally still maps each argument to the same field,
     and the semantic counters default to zero.
@@ -357,11 +360,18 @@ def test_load_stats_positional_prefix_keeps_original_field_meaning() -> None:
         stats.assembly_seconds,
         stats.validation_seconds,
     ) == (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
-    assert _semantic_counts(stats) == (0, 0, 0, 0, 0)
+    assert _semantic_counts(stats) == (0, 0, 0, 0, 0, 0)
 
     prefix = LoadStats(7, 8, 9)
     assert (prefix.root_listings, prefix.files_stat_ed, prefix.sidecar_reads) == (7, 8, 9)
     assert prefix == LoadStats(root_listings=7, files_stat_ed=8, sidecar_reads=9)
+
+    # The five earlier semantic fields also keep their positional meaning, and
+    # the stale counter is appended after them and defaults to zero.
+    semantic_prefix = LoadStats(
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 13, 14, 15, 16, 17
+    )
+    assert _semantic_counts(semantic_prefix) == (13, 14, 15, 16, 17, 0)
 
 
 def test_shared_handle_reports_per_load_semantic_deltas(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -372,12 +382,12 @@ def test_shared_handle_reports_per_load_semantic_deltas(tmp_path: Path, monkeypa
     try:
         # A load with no analysis consumer reports honest zeros.
         first = SattLineProject.load([root], LoadMode.DRAFT, ["Main"], session=session)
-        assert _semantic_counts(first.load_stats) == (0, 0, 0, 0, 0)
+        assert _semantic_counts(first.load_stats) == (0, 0, 0, 0, 0, 0)
 
         # Activity between loads is outside the next load's baseline deltas.
         _drive_handle(handle)
         second = SattLineProject.load([root], LoadMode.DRAFT, ["Main"], session=session)
-        assert _semantic_counts(second.load_stats) == (0, 0, 0, 0, 0)
+        assert _semantic_counts(second.load_stats) == (0, 0, 0, 0, 0, 0)
 
         # Activity during a load, after its baseline, is reported per load.
         original_begin_load = ProjectLoader._begin_load
@@ -389,14 +399,15 @@ def test_shared_handle_reports_per_load_semantic_deltas(tmp_path: Path, monkeypa
         with monkeypatch.context() as context:
             context.setattr(ProjectLoader, "_begin_load", begin_load_and_drive)
             third = SattLineProject.load([root], LoadMode.DRAFT, ["Main"], session=session)
-        assert _semantic_counts(third.load_stats) == (2, 3, 1, 1, 1)
+        assert _semantic_counts(third.load_stats) == (2, 3, 1, 1, 1, 4)
 
         # The next load resets: the same shared handle reports zeros again.
         fourth = SattLineProject.load([root], LoadMode.DRAFT, ["Main"], session=session)
-        assert _semantic_counts(fourth.load_stats) == (0, 0, 0, 0, 0)
+        assert _semantic_counts(fourth.load_stats) == (0, 0, 0, 0, 0, 0)
         # The handle keeps its lifetime counters across all four loads.
         assert (handle.hits, handle.misses, handle.saves) == (4, 6, 2)
         assert (handle.corrupt_records, handle.version_mismatches) == (2, 2)
+        assert handle.stale_candidates == 8
     finally:
         session.close()
 
@@ -515,7 +526,7 @@ def test_project_load_forwards_semantic_cache(tmp_path: Path, monkeypatch: pytes
             project = SattLineProject.load([root], LoadMode.DRAFT, ["Main"], semantic_cache=handle)
         assert captured["semantic_cache"] is handle
         assert set(project.programs()) == {"lib", "main"}
-        assert _semantic_counts(project.load_stats) == (0, 0, 0, 0, 0)
+        assert _semantic_counts(project.load_stats) == (0, 0, 0, 0, 0, 0)
         assert (handle.hits, handle.misses, handle.saves) == (0, 0, 0)
 
         session = ProjectLoadSession([root], LoadMode.DRAFT)
@@ -544,7 +555,7 @@ def test_project_load_shallow_forwards_semantic_cache(tmp_path: Path, monkeypatc
             shallow = SattLineProject.load_shallow([root], LoadMode.DRAFT, "Main", semantic_cache=handle)
         assert captured["semantic_cache"] is handle
         assert set(shallow.project.programs()) == {"lib", "main"}
-        assert _semantic_counts(shallow.load_stats) == (0, 0, 0, 0, 0)
+        assert _semantic_counts(shallow.load_stats) == (0, 0, 0, 0, 0, 0)
 
         session = ProjectLoadSession([root], LoadMode.DRAFT)
         try:
@@ -574,7 +585,7 @@ def test_project_load_many_forwards_semantic_cache(tmp_path: Path, monkeypatch: 
         assert results["Main"].ok and results["Lib"].ok
         main_project = results["Main"].project
         assert main_project is not None
-        assert _semantic_counts(main_project.load_stats) == (0, 0, 0, 0, 0)
+        assert _semantic_counts(main_project.load_stats) == (0, 0, 0, 0, 0, 0)
 
         session = ProjectLoadSession([root], LoadMode.DRAFT)
         try:
@@ -631,7 +642,7 @@ def test_plan_project_forwards_semantic_cache(tmp_path: Path, monkeypatch: pytes
             plan = plan_project([root], LoadMode.DRAFT, ["Main"], semantic_cache=handle)
         assert captured["semantic_cache"] is handle
         assert [artifact.name for artifact in plan.artifacts] == ["Lib", "Main"]
-        assert _semantic_counts(plan.load_stats) == (0, 0, 0, 0, 0)
+        assert _semantic_counts(plan.load_stats) == (0, 0, 0, 0, 0, 0)
         # The temporary session is closed while the injected handle stays open.
         assert handle.enabled is True
 
@@ -653,7 +664,7 @@ def test_session_plan_project_shares_the_session_semantic_cache(tmp_path: Path) 
         assert handle is not None
         plan = session.plan_project(["Main"])
         assert [artifact.name for artifact in plan.artifacts] == ["Lib", "Main"]
-        assert _semantic_counts(plan.load_stats) == (0, 0, 0, 0, 0)
+        assert _semantic_counts(plan.load_stats) == (0, 0, 0, 0, 0, 0)
         assert (handle.hits, handle.misses, handle.saves) == (0, 0, 0)
         assert session.closed is False
     finally:
@@ -667,20 +678,20 @@ def test_session_plan_project_reports_per_plan_semantic_deltas(tmp_path: Path, m
     assert handle is not None
     try:
         # Planning itself performs no semantic reads or writes: honest zeros.
-        assert _semantic_counts(session.plan_project(["Main"]).load_stats) == (0, 0, 0, 0, 0)
+        assert _semantic_counts(session.plan_project(["Main"]).load_stats) == (0, 0, 0, 0, 0, 0)
 
         # Activity between plans is outside the next plan's baseline deltas.
         _drive_handle(handle)
-        assert _semantic_counts(session.plan_project(["Main"]).load_stats) == (0, 0, 0, 0, 0)
+        assert _semantic_counts(session.plan_project(["Main"]).load_stats) == (0, 0, 0, 0, 0, 0)
 
         # Activity during planning, after the baseline, is reported per plan.
         with monkeypatch.context() as context:
             context.setattr(ProjectPlanner, "resolve", _resolve_and_drive(handle))
             driven = session.plan_project(["Main"])
-        assert _semantic_counts(driven.load_stats) == (2, 3, 1, 1, 1)
+        assert _semantic_counts(driven.load_stats) == (2, 3, 1, 1, 1, 4)
 
         # The next plan resets over the same shared handle.
-        assert _semantic_counts(session.plan_project(["Main"]).load_stats) == (0, 0, 0, 0, 0)
+        assert _semantic_counts(session.plan_project(["Main"]).load_stats) == (0, 0, 0, 0, 0, 0)
     finally:
         session.close()
 
@@ -693,18 +704,18 @@ def test_module_level_plan_project_reports_per_plan_semantic_deltas(
     try:
         # A temporary session borrowing the injected handle: honest zeros first.
         plan = plan_project([root], LoadMode.DRAFT, ["Main"], semantic_cache=handle)
-        assert _semantic_counts(plan.load_stats) == (0, 0, 0, 0, 0)
+        assert _semantic_counts(plan.load_stats) == (0, 0, 0, 0, 0, 0)
 
         # Activity between plans is excluded from the next plan's deltas.
         _drive_handle(handle)
         between = plan_project([root], LoadMode.DRAFT, ["Main"], semantic_cache=handle)
-        assert _semantic_counts(between.load_stats) == (0, 0, 0, 0, 0)
+        assert _semantic_counts(between.load_stats) == (0, 0, 0, 0, 0, 0)
 
         # Activity during planning is reported for the temporary session too.
         with monkeypatch.context() as context:
             context.setattr(ProjectPlanner, "resolve", _resolve_and_drive(handle))
             driven = plan_project([root], LoadMode.DRAFT, ["Main"], semantic_cache=handle)
-        assert _semantic_counts(driven.load_stats) == (2, 3, 1, 1, 1)
+        assert _semantic_counts(driven.load_stats) == (2, 3, 1, 1, 1, 4)
 
         # The module-level form over a supplied session behaves the same.
         session = ProjectLoadSession([root], LoadMode.DRAFT, semantic_cache=handle)
@@ -712,7 +723,7 @@ def test_module_level_plan_project_reports_per_plan_semantic_deltas(
             with monkeypatch.context() as context:
                 context.setattr(ProjectPlanner, "resolve", _resolve_and_drive(handle))
                 driven = plan_project([root], LoadMode.DRAFT, ["Main"], session=session)
-            assert _semantic_counts(driven.load_stats) == (2, 3, 1, 1, 1)
+            assert _semantic_counts(driven.load_stats) == (2, 3, 1, 1, 1, 4)
         finally:
             session.close()
     finally:
