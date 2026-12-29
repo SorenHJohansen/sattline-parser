@@ -5,7 +5,8 @@ The core :mod:`sattline_parser.revisions` module derives facts from a parsed
 project ownership context and verifies that the exact bytes and decoded text
 belong to the loaded AST before returning trusted facts. A missing or
 mismatched source proof raises :class:`StaleProjectError` instead of combining
-mismatched data.
+mismatched data. A load-time recorded inventory is reused only after that
+proof succeeds and the resolved context exactly equals the recorded context.
 """
 
 from __future__ import annotations
@@ -79,9 +80,22 @@ def project_declaration_revisions(
     bytes are decoded with the parse pipeline's decoding rules, and a supplied
     *source_text* must equal that decoded text. A missing snapshot, unreadable
     source, changed bytes, or mismatched text raises :class:`StaleProjectError`
-    before any facts are returned.
+    before any facts are returned. This proof runs on every call, including
+    calls that reuse a recording.
+
+    When the load recorded a declaration revision inventory for the unit (see
+    :attr:`~sattline_parser.project.SattLineProject.declaration_revision_inventories`)
+    and the resolved context exactly equals the recorded inventory's context,
+    the recorded inventory is returned instead of deriving again. Any
+    difference in unit kind, owner or context overrides, or display metadata,
+    a missing recording, or a project built without semantic reuse follows the
+    ordinary derivation path, so a recording never weakens the freshness proof
+    or the derive-or-raise behavior.
     """
     program = project.get(unit) if isinstance(unit, str) else unit
     decoded = _verified_source_text(project, program, source_text=source_text)
     resolved_context = context if context is not None else unit_revision_context(program, unit_kind=unit_kind)
+    recorded = project.declaration_revision_inventory(program)
+    if recorded is not None and recorded.context == resolved_context:
+        return recorded
     return declaration_revisions(program.code, decoded, context=resolved_context)

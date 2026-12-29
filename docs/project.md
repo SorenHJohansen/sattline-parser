@@ -854,8 +854,18 @@ source re-read bytes alongside the semantic misses and saves.
 immutable mapping from public view key to `DeclarationRevisionInventory`,
 filled by `resolve` when a semantic cache handle is attached. The mapping is
 empty when no semantic cache is attached, when the handle is disabled, and
-after `resolve_shallow` or `resolve_many`. Project attachment is not done
-yet: `SattLineProject` does not consume this mapping.
+after `resolve_shallow` or `resolve_many`.
+
+`SattLineProject.load` attaches the loader's inventories to the project as a
+read-only `declaration_revision_inventories` property keyed by public view
+key, and `declaration_revision_inventory(unit)` answers one unit's recording.
+The property is a load-time snapshot: it is never revalidated against disk,
+and the accessor performs no freshness check. `from_programs`, `combine`,
+`load_shallow`, and `load_many` leave the mapping empty, as does a load with
+no semantic cache handle or a disabled handle. `project_declaration_revisions`
+still performs its full source proof on every call and reuses a recording only
+when the resolved context exactly equals the recorded context; any difference
+falls back to the ordinary derivation path.
 
 ## Snapshot adapter
 
@@ -1254,7 +1264,13 @@ recorded size and SHA-256, and decodes them with `decode_source_bytes` so
 header, coded-stream, and UTF-8 BOM handling match the parse pipeline. A
 supplied `source_text` must equal that decoded text. A missing snapshot,
 unreadable path, changed bytes, or mismatched text raises `StaleProjectError`
-instead of returning facts for mismatched data. The core
+instead of returning facts for mismatched data. This proof runs on every
+call, including calls that reuse a recording. When the load recorded a
+declaration revision inventory for the unit and the resolved context exactly
+equals the recorded inventory's context, the recorded inventory is returned
+instead of deriving again; any difference in unit kind, owner or context
+overrides, or display metadata, a missing recording, or a project built
+without semantic reuse follows the ordinary derivation path. The core
 `declaration_revisions` function derives the same facts from an AST and exact
 text without that project proof.
 

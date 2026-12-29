@@ -17,6 +17,7 @@ from typing import cast
 
 from sattline_parser.models.ast_model import BasePicture
 from sattline_parser.models.freeze import copy_frozen_ast, freeze_ast
+from sattline_parser.revisions import DeclarationRevisionInventory
 from sattline_parser.validation.context import ValidationLoadContext
 
 from ._cycles import dependency_cycles
@@ -77,6 +78,7 @@ class SattLineProject:
         self._load_stats = LoadStats()
         self._source_scope: SourceDiscoveryScope | None = None
         self._source_snapshots: Mapping[Path, SourceSnapshot] = MappingProxyType({})
+        self._declaration_revision_inventories: Mapping[str, DeclarationRevisionInventory] = MappingProxyType({})
 
     def _attach(
         self,
@@ -86,6 +88,7 @@ class SattLineProject:
         identity_views: Mapping[str, str] | None = None,
         validation_context: ValidationLoadContext | None = None,
         source_snapshots: Mapping[Path, SourceSnapshot] | None = None,
+        declaration_revision_inventories: Mapping[str, DeclarationRevisionInventory] | None = None,
     ) -> float:
         """Install the registry as an immutable snapshot.
 
@@ -93,7 +96,10 @@ class SattLineProject:
         place. ``from_programs`` receives trees the caller still owns, so it
         copies first. The copy is built and frozen in one iterative pass, so a
         tree at the depth the parser accepts is copied without growing the
-        Python call stack. Returns the measured freeze time in seconds.
+        Python call stack. ``declaration_revision_inventories`` records the
+        load-time declaration revision inventory of each public view key beside
+        the source snapshots; paths that bypass semantic reuse leave it empty.
+        Returns the measured freeze time in seconds.
         """
         started = time.perf_counter()
         registry: dict[str, SattLineProgram] = {}
@@ -106,6 +112,7 @@ class SattLineProject:
             self._identity_views.setdefault(identity, view)
         self._validation_context = validation_context
         self._source_snapshots = MappingProxyType(dict(source_snapshots or {}))
+        self._declaration_revision_inventories = MappingProxyType(dict(declaration_revision_inventories or {}))
         return time.perf_counter() - started
 
     @classmethod
@@ -300,6 +307,7 @@ class SattLineProject:
             identity_views=loader.identity_views,
             validation_context=loader.validation_context,
             source_snapshots=loader.source_snapshots,
+            declaration_revision_inventories=loader.declaration_revision_inventories,
         )
         project._diagnostics = loader.diagnostics
         project._cache_info = loader.cache_info
@@ -599,6 +607,45 @@ class SattLineProject:
         Projects built directly with :meth:`from_programs` have no load proof.
         """
         return self._source_snapshots
+
+    @property
+    def declaration_revision_inventories(self) -> Mapping[str, DeclarationRevisionInventory]:
+        """Load-time declaration revision inventories keyed by public view key.
+
+        :meth:`load` records the loader's semantic-reuse inventories here when
+        a semantic cache handle drove the load: each entry is the stored
+        record's inventory on a cache hit or the freshly derived inventory on a
+        miss. The mapping is empty for :meth:`from_programs`, :meth:`combine`,
+        :meth:`load_shallow`, and :meth:`load_many`, which bypass semantic
+        reuse, and when no semantic cache was attached. It is a read-only
+        snapshot of what the load recorded and is never revalidated against
+        disk; :func:`~sattline_parser.project.project_declaration_revisions`
+        revalidates the source and context before reusing a recording.
+        """
+        return self._declaration_revision_inventories
+
+    def declaration_revision_inventory(self, unit: str | SattLineProgram) -> DeclarationRevisionInventory | None:
+        """The load-time recorded inventory for *unit*, or ``None`` when unrecorded.
+
+        *unit* resolves like :meth:`get`: a name designates the loaded unit it
+        names, and a :class:`SattLineProgram` must be the exact program object
+        this project holds under its view key, so a foreign program that merely
+        shares a name records nothing. This accessor performs no disk freshness
+        check: it returns what the load recorded even when the source changed
+        afterwards. Callers that need source-proven facts must go through
+        :func:`~sattline_parser.project.project_declaration_revisions`, which
+        re-reads, hashes, and decodes the source on every call and reuses a
+        recording only when the resolved context exactly equals it.
+        """
+        if isinstance(unit, SattLineProgram):
+            view = self._resolve_view(unit.name)
+            if view is None or self._programs.get(view) is not unit:
+                return None
+        else:
+            view = self._resolve_view(unit)
+            if view is None:
+                return None
+        return self._declaration_revision_inventories.get(view)
 
     @property
     def validation_context(self) -> ValidationLoadContext:
