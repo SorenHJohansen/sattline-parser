@@ -1,14 +1,24 @@
 """Loader-side pre-ProjectIndex declaration revision inventory reuse.
 
 This module is the Phase 3C consumer of the version 2 semantic cache: it runs
-inside a full single-target :meth:`ProjectLoader.resolve` after assembly and
-the registry post-order assertion, before validation, and reuses a cached
-:class:`~sattline_parser.revisions.DeclarationRevisionInventory` when the
-current load proofs match the proofs a stored record was built from. It never
-builds a ``ProjectIndex``: the inventory is derived from the assembled AST and
-the exact source bytes alone, so a warm hit attaches the stored inventory with
-no source re-read and no derivation, and a cold miss derives and saves without
-any index construction.
+inside :meth:`ProjectLoader.resolve` and :meth:`ProjectLoader.resolve_many`
+after assembly and the registry post-order assertion, before validation, and
+reuses a cached :class:`~sattline_parser.revisions.DeclarationRevisionInventory`
+when the current load proofs match the proofs a stored record was built from.
+It never builds a ``ProjectIndex``: the inventory is derived from the
+assembled AST and the exact source bytes alone, so a warm hit attaches the
+stored inventory with no source re-read and no derivation, and a cold miss
+derives and saves without any index construction.
+
+The core entry point is
+:func:`reuse_declaration_revisions_by_plan`, which returns inventories keyed
+by plan key. The registry composition proofs still need the actual union
+:meth:`~ProjectLoader._name_registry` view, so the caller supplies
+``view_of_plan`` even though the results are plan-keyed; target-local view
+keys can differ from the union view for shared-casefold groups, and only the
+plan key is stable across both. :func:`reuse_declaration_revisions` is the
+view-keyed wrapper for full single-target resolve: it calls the by-plan core
+and re-keys the results through the supplied ``view_of_plan``.
 
 For every planned unit the consumer builds the cheap pre-index
 :class:`~sattline_parser.project.snapshot_keys.UnitLoadProofKey` from the
@@ -30,7 +40,9 @@ counter changes. A proof construction failure skips the affected unit
 fail-closed: a loaded companion present without a content snapshot, a content
 proof without its load flag, a missing executor snapshot, or an inconsistency
 in the registry view all bypass semantic work for that unit without failing
-the project load.
+the project load. In a batch resolve, a plan whose assembly failed is absent
+from the registry, so its dependents are skipped fail-closed through the
+incomplete-closure check.
 
 On a cache hit the stored record's inventory is attached directly. On a miss
 the consumer re-reads the source bytes, hashes them with
@@ -83,7 +95,7 @@ from .snapshot_keys import (
 )
 from .source_proof import SourceSnapshot, source_snapshot
 
-__all__ = ["reuse_declaration_revisions"]
+__all__ = ["reuse_declaration_revisions", "reuse_declaration_revisions_by_plan"]
 
 
 def _transitive_closure(
@@ -229,7 +241,7 @@ def _derive_on_miss(
     return inventory
 
 
-def reuse_declaration_revisions(
+def reuse_declaration_revisions_by_plan(
     *,
     cache: UnitSemanticCache | None,
     plans: Sequence[Plan],
@@ -244,15 +256,21 @@ def reuse_declaration_revisions(
     load_distribution: bool,
     stats: LoadStatsTracker,
 ) -> Mapping[str, DeclarationRevisionInventory]:
-    """Reuse or derive declaration revision inventories for a full resolve.
+    """Reuse or derive declaration revision inventories, keyed by plan key.
 
-    Returns an immutable mapping from public view key to the unit's
-    :class:`~sattline_parser.revisions.DeclarationRevisionInventory`. A
-    ``None`` or disabled *cache* returns an empty mapping immediately without
-    proof work or counter changes. Units whose proof construction fails, whose
-    transitive closure has an unproven member, or whose miss-path re-read,
-    hash, decode, or derivation fails are skipped fail-closed; the project
-    load itself never fails because of semantic reuse.
+    Returns an immutable mapping from plan key to the unit's
+    :class:`~sattline_parser.revisions.DeclarationRevisionInventory`. The
+    actual union *view_of_plan* is still required: the registry composition
+    proofs hash the loaded-registry view, and target-local view keys can
+    differ from the union view for shared-casefold groups, so only the plan
+    key is a stable result key across both. A ``None`` or disabled *cache*
+    returns an empty mapping immediately without proof work or counter
+    changes. Units whose proof construction fails, whose transitive closure
+    has an unproven member, or whose miss-path re-read, hash, decode, or
+    derivation fails are skipped fail-closed; the project load itself never
+    fails because of semantic reuse. Plans absent from *registry* (failed
+    assembly in a batch resolve) are skipped, and their dependents are skipped
+    through the incomplete-closure check.
     """
     if cache is None or not cache.enabled:
         return MappingProxyType({})
@@ -309,17 +327,17 @@ def reuse_declaration_revisions(
         proof_key = proof_keys.get(plan.key)
         if proof_key is None:
             continue
-        view_key = view_of_plan.get(plan.key)
         program = registry.get(plan.key)
         context = contexts.get(plan.key)
         source = sources.get(plan.key)
-        if view_key is None or program is None or context is None or source is None:
+        if program is None or context is None or source is None:
             continue
         closure = _transitive_closure(plan.key, planner.resolved_dependencies)
         closure_proofs = [proof_keys[key] for key in closure if key in proof_keys]
         if len(closure_proofs) != len(closure):
-            # A closure member failed proof construction: the input proof
-            # would be incomplete, so this unit is skipped fail-closed.
+            # A closure member failed proof construction or was not assembled:
+            # the input proof would be incomplete, so this unit is skipped
+            # fail-closed.
             continue
         try:
             input_proof = compute_unit_input_proof(closure_proofs)
@@ -328,7 +346,7 @@ def reuse_declaration_revisions(
 
         record = cache.load(proof_key, source, context, input_proof)
         if record is not None:
-            inventories[view_key] = record.inventory
+            inventories[plan.key] = record.inventory
             continue
 
         inventory = _derive_on_miss(
@@ -341,6 +359,48 @@ def reuse_declaration_revisions(
             stats=stats,
         )
         if inventory is not None:
-            inventories[view_key] = inventory
+            inventories[plan.key] = inventory
 
     return MappingProxyType(inventories)
+
+
+def reuse_declaration_revisions(
+    *,
+    cache: UnitSemanticCache | None,
+    plans: Sequence[Plan],
+    outcomes: Mapping[str, ParseOutcome],
+    planner: ProjectPlanner,
+    assembler: ProjectAssembler,
+    registry: Mapping[str, SattLineProgram],
+    view_of_plan: Mapping[str, str],
+    mode: LoadMode,
+    strict: bool,
+    load_graphics: bool,
+    load_distribution: bool,
+    stats: LoadStatsTracker,
+) -> Mapping[str, DeclarationRevisionInventory]:
+    """Reuse or derive declaration revision inventories, keyed by public view key.
+
+    This is the view-keyed wrapper for full single-target resolve: it calls
+    :func:`reuse_declaration_revisions_by_plan` and re-keys the plan-keyed
+    results through *view_of_plan*. Plans missing from *view_of_plan* are
+    dropped. All fail-closed and counter behavior is inherited from the
+    by-plan core.
+    """
+    by_plan = reuse_declaration_revisions_by_plan(
+        cache=cache,
+        plans=plans,
+        outcomes=outcomes,
+        planner=planner,
+        assembler=assembler,
+        registry=registry,
+        view_of_plan=view_of_plan,
+        mode=mode,
+        strict=strict,
+        load_graphics=load_graphics,
+        load_distribution=load_distribution,
+        stats=stats,
+    )
+    return MappingProxyType(
+        {view_of_plan[plan_key]: inventory for plan_key, inventory in by_plan.items() if plan_key in view_of_plan}
+    )

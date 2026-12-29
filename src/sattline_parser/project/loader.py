@@ -19,16 +19,16 @@ module:
 ``ProjectLoader`` wires them together, owns the non-fatal load diagnostics, and
 runs the three cross-phase invariants: registry post-order, module-type
 recursion, and validation. Cache handles come from the shared or loader-created
-load session. The optional semantic cache handle is driven only by a full
-single-target :meth:`resolve`, which runs the pre-ProjectIndex declaration
-revision inventory consumer after assembly and before validation;
-:meth:`resolve_shallow` and :meth:`resolve_many` bypass semantic reuse
-entirely. The per-load semantic counters are baseline deltas over the shared
-handle. ``resolve`` is all or nothing: a missing or unparseable artifact
-raises, and the two structural errors (a recursive sidecar chain and a
-self-instantiating module type) are fatal in the same way. ``resolve_many``
-shares the planning and parse pass, then reports each target's failure
-separately so healthy targets still load.
+load session. The optional semantic cache handle is driven by
+:meth:`resolve` and :meth:`resolve_many`, which run the pre-ProjectIndex
+declaration revision inventory consumer after assembly and before validation;
+:meth:`resolve_shallow` bypasses semantic reuse entirely. The per-load
+semantic counters are baseline deltas over the shared handle. ``resolve`` is
+all or nothing: a missing or unparseable artifact raises, and the two
+structural errors (a recursive sidecar chain and a self-instantiating module
+type) are fatal in the same way. ``resolve_many`` shares the planning, parse,
+and semantic-reuse pass over the union registry, then reports each target's
+failure separately so healthy targets still load.
 
 A ``ProjectLoader`` resolves one load. Discovery plans, parse outcomes, and the
 registry are per-load state, so a second ``resolve()`` call raises rather than
@@ -68,7 +68,7 @@ from .models import (
 )
 from .plan import Plan
 from .planner import ProjectPlanner, UnresolvedPlanDependency, read_dependency_declarations, read_dependency_names
-from .revision_reuse import reuse_declaration_revisions
+from .revision_reuse import reuse_declaration_revisions, reuse_declaration_revisions_by_plan
 from .scope import ProjectValidator
 from .semantic_cache import UnitSemanticCache
 from .shallow import ProjectUnresolvedFact, unresolved_fact_for_entry
@@ -84,6 +84,7 @@ __all__ = [
 
 
 _EMPTY_SOURCE_SNAPSHOTS: Mapping[Path, SourceSnapshot] = MappingProxyType({})
+_EMPTY_DECLARATION_REVISION_INVENTORIES: Mapping[str, DeclarationRevisionInventory] = MappingProxyType({})
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +103,13 @@ class LoadedTarget:
     load_stats: LoadStats
     #: Exact source proof of every artifact read for this target's closure.
     source_snapshots: Mapping[Path, SourceSnapshot] = _EMPTY_SOURCE_SNAPSHOTS
+    #: Target-local public view key -> declaration revision inventory for this
+    #: target's closure. Empty when semantic reuse is bypassed or a unit was
+    #: skipped fail-closed. Keys are target-local view keys, which can differ
+    #: from the union view for shared-casefold groups.
+    declaration_revision_inventories: Mapping[str, DeclarationRevisionInventory] = (
+        _EMPTY_DECLARATION_REVISION_INVENTORIES
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,11 +197,17 @@ class ProjectLoader:
         self._semantic_cache = self._session.semantic_cache
         self._defer_validation = defer_validation
         self._load_graphics, self._load_distribution = load_graphics, load_distribution
-        #: Public view key -> declaration revision inventory, filled by
-        #: :meth:`resolve` for the dependent project-attachment consumer.
-        #: Shallow and batch resolves leave it empty: they bypass semantic
+        #: Plan key -> declaration revision inventory, filled by
+        #: :meth:`resolve_many` for per-target closure filtering; and union
+        #: public view key -> inventory for the project-attachment consumer.
+        #: The plan key is stable across union and target-local views, unlike
+        #: view keys which can differ for shared-casefold groups.
+        #: :meth:`resolve_shallow` leaves both empty: it bypasses semantic
         #: reuse entirely.
-        self._declaration_revision_inventories: Mapping[str, DeclarationRevisionInventory] = MappingProxyType({})
+        self._declaration_revision_inventories_by_plan, self._declaration_revision_inventories = (
+            _EMPTY_DECLARATION_REVISION_INVENTORIES,
+            _EMPTY_DECLARATION_REVISION_INVENTORIES,
+        )
         lookup = self._session.lookup
         #: The parser logs a failure with its traceback. A plain load reports the
         #: problem once as a structured finding, so only a debug run asks for the
@@ -352,10 +366,10 @@ class ProjectLoader:
         """This load's semantic cache activity as deltas over the shared handle.
 
         Like the lookup counters, the deltas keep a handle shared across loads
-        reporting per-load values. Only a full single-target :meth:`resolve`
-        drives the handle, through the declaration revision inventory consumer
-        between this load's baseline and its snapshot; shallow and batch
-        resolves leave the counts at zero.
+        reporting per-load values. :meth:`resolve` and :meth:`resolve_many`
+        drive the handle through the declaration revision inventory consumer
+        between this load's baseline and its snapshot; :meth:`resolve_shallow`
+        leaves the counts at zero.
         """
         totals = self._semantic_cache_totals()
         baseline = self._semantic_cache_baseline
@@ -421,12 +435,12 @@ class ProjectLoader:
     def semantic_cache(self) -> UnitSemanticCache | None:
         """The attached semantic cache handle, when any.
 
-        A full single-target :meth:`resolve` drives the handle through the
-        pre-ProjectIndex declaration revision inventory consumer; shallow and
-        batch resolves never touch it. The per-load semantic counters in
-        :attr:`load_stats` report the handle's activity as baseline deltas.
-        ``None`` means bypass; an injected ``enabled=False`` handle is an
-        explicit bypass that never touches disk.
+        :meth:`resolve` and :meth:`resolve_many` drive the handle through the
+        pre-ProjectIndex declaration revision inventory consumer;
+        :meth:`resolve_shallow` never touches it. The per-load semantic
+        counters in :attr:`load_stats` report the handle's activity as
+        baseline deltas. ``None`` means bypass; an injected ``enabled=False``
+        handle is an explicit bypass that never touches disk.
         """
         return self._semantic_cache
 
@@ -489,15 +503,18 @@ class ProjectLoader:
 
     @property
     def declaration_revision_inventories(self) -> Mapping[str, DeclarationRevisionInventory]:
-        """Public view key -> declaration revision inventory for this load.
+        """Union public view key -> declaration revision inventory for this load.
 
-        Filled by :meth:`resolve` when a semantic cache handle is attached:
-        each entry is either the stored record's inventory on a cache hit or
-        the freshly derived inventory on a miss. The mapping is empty when no
+        Filled by :meth:`resolve` and :meth:`resolve_many` when a semantic
+        cache handle is attached: each entry is either the stored record's
+        inventory on a cache hit or the freshly derived inventory on a miss.
+        For :meth:`resolve_many` the keys are union view keys over every
+        successfully assembled unit; per-target slices with target-local view
+        keys are on each :class:`LoadedTarget`. The mapping is empty when no
         semantic cache is attached, when the handle is disabled, and after
-        :meth:`resolve_shallow` or :meth:`resolve_many`, which bypass semantic
-        reuse entirely. A dependent project-attachment consumer reads this
-        mapping to attach inventories without building a ``ProjectIndex``.
+        :meth:`resolve_shallow`, which bypasses semantic reuse entirely. A
+        dependent project-attachment consumer reads this mapping to attach
+        inventories without building a ``ProjectIndex``.
         """
         return self._declaration_revision_inventories
 
@@ -674,6 +691,33 @@ class ProjectLoader:
                 with self._stats.timed_phase("assembly"):
                     assembly_failures = self._assembler.assemble_collecting(self._planner.plans, outcomes=outcomes)
                     self._assert_registry_post_order()
+                    # Run the by-plan consumer once over the union registry
+                    # before per-target validation. Successfully assembled
+                    # units only: failed plans are absent from the registry,
+                    # and their dependents are skipped fail-closed through the
+                    # incomplete-closure check inside the consumer.
+                    _, union_view_of_plan = self._name_registry(self._registry)
+                    self._declaration_revision_inventories_by_plan = reuse_declaration_revisions_by_plan(
+                        cache=self._semantic_cache,
+                        plans=self._planner.plans,
+                        outcomes=outcomes,
+                        planner=self._planner,
+                        assembler=self._assembler,
+                        registry=self._registry,
+                        view_of_plan=union_view_of_plan,
+                        mode=self._session.mode,
+                        strict=self._session.strict,
+                        load_graphics=self._load_graphics,
+                        load_distribution=self._load_distribution,
+                        stats=self._stats,
+                    )
+                    self._declaration_revision_inventories = MappingProxyType(
+                        {
+                            union_view_of_plan[plan_key]: inventory
+                            for plan_key, inventory in self._declaration_revision_inventories_by_plan.items()
+                            if plan_key in union_view_of_plan
+                        }
+                    )
                 for target, target_key in successes.items():
                     closure = self._closure(target_key)
                     failure = self._closure_failure(target, target_key, closure, assembly_failures)
@@ -797,6 +841,16 @@ class ProjectLoader:
         finally:
             self._stats.validation_seconds += time.perf_counter() - started
         programs, view_of_plan = self._name_registry(registry)
+        # Map only this closure's plan keys through the by-plan inventories
+        # into target-local view keys. The plan key is stable across union and
+        # target-local views; the view key is not, because a shared-casefold
+        # group that collides in the union view may be unambiguous inside one
+        # target's closure.
+        target_inventories: dict[str, DeclarationRevisionInventory] = {}
+        for plan_key, view_key in view_of_plan.items():
+            inventory = self._declaration_revision_inventories_by_plan.get(plan_key)
+            if inventory is not None:
+                target_inventories[view_key] = inventory
         return LoadedTarget(
             programs=programs,
             identity_views=self._identity_view_registry(registry, view_of_plan),
@@ -804,6 +858,7 @@ class ProjectLoader:
             cache_info=self.cache_info,
             load_stats=self._current_load_stats(),
             source_snapshots=self._proof_for(closure),
+            declaration_revision_inventories=MappingProxyType(target_inventories),
         )
 
     def _diagnostics_for(self, closure: frozenset[str], target_key: str) -> tuple[LoadDiagnostic, ...]:

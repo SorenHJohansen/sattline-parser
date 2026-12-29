@@ -7,15 +7,21 @@ guard: a cold load attaches inventories equal to direct derivation, a warm
 load reuses its recording with zero new derivation, an exact context mismatch
 forces derivation, a post-load edit still raises :class:`StaleProjectError`
 despite a recording, the accessors are read-only and keep the load-time data
-without any disk freshness check, and the no-cache, shallow, batch,
-``from_programs``, and ``combine`` paths fall back to the existing
-derive-or-raise behavior. Loaded-project regressions cover two language-distinct
-units sharing one ``str.casefold`` key (each identity-keyed view serves only
-its own recording) and a sidecar alias spelling resolved through the identity
-views (the alias serves the canonical unit's single recording). A fresh-process
-probe proves cold and warm behavior across interpreters. Spies monkeypatch the
-project revisions module's ``declaration_revisions`` reference; no production
-test hooks are involved.
+without any disk freshness check, and the no-cache, shallow, ``from_programs``,
+and ``combine`` paths fall back to the existing derive-or-raise behavior, as
+does a batch load without a semantic cache.
+Batch :meth:`SattLineProject.load_many` projects carry their own target-local
+closure recordings: each target receives only its own closure's recordings, a
+shared dependency is recorded equally in both targets, shared-casefold units
+keyed differently per target-local view map to the right AST, and a deliberately
+broader mapping passed to ``_attach`` is filtered to the attached registry.
+Loaded-project regressions cover two language-distinct units sharing one
+``str.casefold`` key (each identity-keyed view serves only its own recording)
+and a sidecar alias spelling resolved through the identity views (the alias
+serves the canonical unit's single recording). A fresh-process probe proves
+cold and warm behavior across interpreters. Spies monkeypatch the project
+revisions module's ``declaration_revisions`` reference; no production test
+hooks are involved.
 """
 
 from __future__ import annotations
@@ -83,6 +89,11 @@ _FOOTER = "ENDDEF (*BasePicture*);\n"
 def _source(name: str, body: str = "") -> str:
     """One loadable source whose unit name comes from its file stem."""
     return _HEADER.format(name=name) + body + _FOOTER
+
+
+def _record(name: str, datecode: int) -> str:
+    """One record declaration body with a distinguishing name and datecode."""
+    return f"TYPEDEFINITIONS\n   {name} = RECORD DateCode_ {datecode}\n      Value: integer;\n   ENDDEF (*{name}*);\n"
 
 
 def _write_main(root: Path, *, name: str = "Main", content: str = _CODE) -> Path:
@@ -477,8 +488,8 @@ def test_load_without_semantic_cache_falls_back_to_derivation(tmp_path: Path, mo
     assert proven_disabled == _direct(disabled, "Main")
 
 
-def test_shallow_and_batch_loads_fall_back_to_derivation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Shallow and batch loads bypass semantic reuse and derive on demand."""
+def test_shallow_load_falls_back_to_derivation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shallow loads bypass semantic reuse and derive on demand."""
     root = tmp_path / "libs"
     _write_main(root)
     cache_dir = tmp_path / "cache"
@@ -496,22 +507,6 @@ def test_shallow_and_batch_loads_fall_back_to_derivation(tmp_path: Path, monkeyp
     proven_shallow = project_declaration_revisions(shallow, "Main")
     assert spy.calls == 1
     assert proven_shallow == _direct(shallow, "Main")
-
-    batch = SattLineProject.load_many(
-        [root],
-        mode=LoadMode.DRAFT,
-        targets=("Main",),
-        validate=LoadValidation.NONE,
-        cache_dir=cache_dir,
-    )
-    assert set(batch) == {"Main"}
-    batched = batch["Main"].project
-    assert batched is not None
-    assert batched.declaration_revision_inventories == {}
-    assert batched.declaration_revision_inventory("Main") is None
-    proven_batch = project_declaration_revisions(batched, "Main")
-    assert spy.calls == 2
-    assert proven_batch == _direct(batched, "Main")
 
 
 def test_from_programs_and_combine_fall_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -568,6 +563,220 @@ def test_from_programs_and_combine_fall_back(tmp_path: Path, monkeypatch: pytest
         _CODE.replace("name: Main", "name: Other"),
         context=unit_revision_context(combined.get("Other")),
     )
+
+
+# ---------------------------------------------------------------------------
+# Batch load_many recordings
+# ---------------------------------------------------------------------------
+
+
+def _load_many(root: Path, targets: tuple[str, ...], *, cache_dir: Path | None = None) -> dict[str, SattLineProject]:
+    """Load several targets and return each successful target's project."""
+    results = SattLineProject.load_many(
+        [root],
+        mode=LoadMode.DRAFT,
+        targets=targets,
+        validate=LoadValidation.NONE,
+        cache_dir=cache_dir,
+    )
+    projects: dict[str, SattLineProject] = {}
+    for target, result in results.items():
+        assert result.error is None, f"target {target} failed: {result.error}"
+        assert result.project is not None
+        projects[target] = result.project
+    return projects
+
+
+def test_batch_targets_receive_only_their_own_closure_recordings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each batch target project keeps only its own closure's recordings."""
+    root = tmp_path / "libs"
+    root.mkdir(parents=True, exist_ok=True)
+    lib_a_body = _record("RecA", 1)
+    lib_b_body = _record("RecB", 2)
+    (root / "LibA.s").write_text(_source("LibA", lib_a_body), encoding="cp1252")
+    (root / "LibB.s").write_text(_source("LibB", lib_b_body), encoding="cp1252")
+    (root / "MainA.s").write_text(_source("MainA"), encoding="cp1252")
+    (root / "MainA.l").write_text("LibA\n", encoding="cp1252")
+    (root / "MainB.s").write_text(_source("MainB"), encoding="cp1252")
+    (root / "MainB.l").write_text("LibB\n", encoding="cp1252")
+
+    projects = _load_many(root, ("MainA", "MainB"), cache_dir=tmp_path / "cache")
+    project_a = projects["MainA"]
+    project_b = projects["MainB"]
+
+    # Each project holds exactly its own closure's view keys.
+    assert set(project_a.declaration_revision_inventories) == {"maina", "liba"}
+    assert set(project_b.declaration_revision_inventories) == {"mainb", "libb"}
+    assert project_a.declaration_revision_inventory("LibB") is None
+    assert project_a.declaration_revision_inventory("MainB") is None
+    assert project_b.declaration_revision_inventory("LibA") is None
+    assert project_b.declaration_revision_inventory("MainA") is None
+
+    # Every recording equals a direct derivation over its own unit's AST.
+    for project, unit, name, body in (
+        (project_a, "MainA", "MainA", ""),
+        (project_a, "LibA", "LibA", lib_a_body),
+        (project_b, "MainB", "MainB", ""),
+        (project_b, "LibB", "LibB", lib_b_body),
+    ):
+        program = project.get(unit)
+        recorded = project.declaration_revision_inventory(unit)
+        assert recorded is not None
+        assert recorded == declaration_revisions(
+            program.code,
+            _source(name, body),
+            context=unit_revision_context(program),
+        )
+
+    # The facts reuse the batch recordings with no new derivation.
+    spy = _DerivationSpy(monkeypatch)
+    assert project_declaration_revisions(project_a, "LibA") is project_a.declaration_revision_inventory("LibA")
+    assert project_declaration_revisions(project_b, "LibB") is project_b.declaration_revision_inventory("LibB")
+    assert spy.calls == 0
+
+
+def test_batch_shared_dependency_reuses_one_recording(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dependency shared by two batch targets is recorded in both projects."""
+    root = tmp_path / "libs"
+    root.mkdir(parents=True, exist_ok=True)
+    shared_body = _record("SharedRec", 4)
+    (root / "Shared.s").write_text(_source("Shared", shared_body), encoding="cp1252")
+    (root / "MainA.s").write_text(_source("MainA"), encoding="cp1252")
+    (root / "MainA.l").write_text("Shared\n", encoding="cp1252")
+    (root / "MainB.s").write_text(_source("MainB"), encoding="cp1252")
+    (root / "MainB.l").write_text("Shared\n", encoding="cp1252")
+
+    projects = _load_many(root, ("MainA", "MainB"), cache_dir=tmp_path / "cache")
+    project_a = projects["MainA"]
+    project_b = projects["MainB"]
+
+    assert set(project_a.declaration_revision_inventories) == {"maina", "shared"}
+    assert set(project_b.declaration_revision_inventories) == {"mainb", "shared"}
+
+    # One shared body, one set of facts: both targets carry an equal recording.
+    shared_a = project_a.declaration_revision_inventory("Shared")
+    shared_b = project_b.declaration_revision_inventory("Shared")
+    assert shared_a is not None
+    assert shared_b is not None
+    assert shared_a == shared_b
+    assert [revision.name for revision in shared_a.revisions] == ["BasePicture", "SharedRec"]
+    program = project_a.get("Shared")
+    assert shared_a == declaration_revisions(
+        program.code,
+        _source("Shared", shared_body),
+        context=unit_revision_context(program),
+    )
+
+    # The facts reuse the shared recording in both projects, with no derivation.
+    spy = _DerivationSpy(monkeypatch)
+    assert project_declaration_revisions(project_a, "Shared") is shared_a
+    assert project_declaration_revisions(project_b, "Shared") is shared_b
+    assert spy.calls == 0
+
+
+def test_batch_shared_casefold_target_local_views_map_to_right_ast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One unit keyed differently per target-local view keeps its own AST facts.
+
+    MainBoth's closure holds Straße and STRASSE together, so both are keyed by
+    language identity; MainUpper's closure holds only STRASSE, keyed by the
+    plain casefold view. Each target-local view must map to the STRASSE AST
+    inventory, and Straße must not be served in MainUpper's project.
+    """
+    root = tmp_path / "libs"
+    root.mkdir(parents=True, exist_ok=True)
+    sharp_body = _record("RecSharp", 2)
+    upper_body = _record("RecUpper", 7)
+    (root / "Straße.s").write_text(_source("Sharp", sharp_body), encoding="cp1252")
+    (root / "STRASSE.s").write_text(_source("Upper", upper_body), encoding="cp1252")
+    (root / "MainBoth.s").write_text(_source("MainBoth"), encoding="cp1252")
+    (root / "MainBoth.l").write_text("Straße\nSTRASSE\n", encoding="cp1252")
+    (root / "MainUpper.s").write_text(_source("MainUpper"), encoding="cp1252")
+    (root / "MainUpper.l").write_text("STRASSE\n", encoding="cp1252")
+
+    projects = _load_many(root, ("MainBoth", "MainUpper"), cache_dir=tmp_path / "cache")
+    both = projects["MainBoth"]
+    upper_only = projects["MainUpper"]
+
+    sharp_key = UnitIdentity.of("Straße").key
+    upper_key = UnitIdentity.of("STRASSE").key
+    assert sharp_key != upper_key
+
+    # Target-local view keys differ for the same unit across the two projects.
+    assert set(both.programs()) == {sharp_key, upper_key, "mainboth"}
+    assert set(upper_only.programs()) == {"mainupper", "strasse"}
+    assert set(both.declaration_revision_inventories) == {sharp_key, upper_key, "mainboth"}
+    assert set(upper_only.declaration_revision_inventories) == {"mainupper", "strasse"}
+
+    # Each target-local view maps to the right AST inventory.
+    both_upper = both.declaration_revision_inventories[upper_key]
+    local_upper = upper_only.declaration_revision_inventories["strasse"]
+    assert [revision.name for revision in both_upper.revisions] == ["BasePicture", "RecUpper"]
+    assert [revision.name for revision in local_upper.revisions] == ["BasePicture", "RecUpper"]
+    assert both_upper == local_upper
+    sharp_recording = both.declaration_revision_inventory("Straße")
+    assert sharp_recording is not None
+    assert [revision.name for revision in sharp_recording.revisions] == ["BasePicture", "RecSharp"]
+    # Straße is not loaded in MainUpper's closure and must not be served there.
+    assert upper_only.declaration_revision_inventory("Straße") is None
+
+    # The facts answer each target-local view with the right AST, no derivation.
+    spy = _DerivationSpy(monkeypatch)
+    proven_both_upper = project_declaration_revisions(both, "STRASSE")
+    proven_local_upper = project_declaration_revisions(upper_only, "STRASSE")
+    proven_sharp = project_declaration_revisions(both, "Straße")
+    assert spy.calls == 0
+    assert proven_both_upper is both_upper
+    assert proven_local_upper is local_upper
+    assert proven_sharp is sharp_recording
+    assert [revision.name for revision in proven_both_upper.revisions] == ["BasePicture", "RecUpper"]
+    assert [revision.name for revision in proven_local_upper.revisions] == ["BasePicture", "RecUpper"]
+    assert [revision.name for revision in proven_sharp.revisions] == ["BasePicture", "RecSharp"]
+    rec_upper = next(revision for revision in proven_local_upper.revisions if revision.name == "RecUpper")
+    assert rec_upper.datecode == 7
+    assert rec_upper.owner_key == upper_key
+
+
+def test_batch_without_semantic_cache_falls_back_to_derivation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A batch load with no semantic cache records nothing and derives."""
+    root = tmp_path / "libs"
+    _write_main(root)
+
+    projects = _load_many(root, ("Main",))
+    batched = projects["Main"]
+    assert batched.declaration_revision_inventories == {}
+    assert batched.declaration_revision_inventory("Main") is None
+
+    spy = _DerivationSpy(monkeypatch)
+    proven = project_declaration_revisions(batched, "Main")
+    assert spy.calls == 1
+    assert proven == _direct(batched, "Main")
+
+
+def test_attach_filters_broader_inventory_mapping(tmp_path: Path) -> None:
+    """_attach keeps only recordings whose view key names an attached unit."""
+    root = tmp_path / "libs"
+    _write_main(root)
+    loaded = _load(root, cache_dir=tmp_path / "cache")
+    program = loaded.get("Main")
+    recorded = loaded.declaration_revision_inventory("Main")
+    assert recorded is not None
+
+    # A deliberately broader mapping: an extra-target key and a stale-view key
+    # beside the valid one must not leak into the attached project.
+    broader = {"main": recorded, "ghost": recorded, "Main": recorded}
+    project = SattLineProject()
+    project._attach({"main": program}, copy_ast=False, declaration_revision_inventories=broader)
+
+    assert set(project.declaration_revision_inventories) == {"main"}
+    assert project.declaration_revision_inventories["main"] is recorded
+    assert project.declaration_revision_inventory("Main") is recorded
+    assert project.declaration_revision_inventory("ghost") is None
+    with pytest.raises(TypeError, match="does not support item assignment"):
+        invalid_value(project.declaration_revision_inventories)["ghost"] = recorded
 
 
 # ---------------------------------------------------------------------------

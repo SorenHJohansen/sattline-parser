@@ -31,6 +31,7 @@ from sattline_parser.project import (
 )
 from sattline_parser.project import revision_reuse as _rr
 from sattline_parser.project.assembler import CompanionFacts, ProjectAssembler
+from sattline_parser.project.errors import PlanFailureError
 from sattline_parser.project.executor import ParseOutcome
 from sattline_parser.project.index import ProjectIndex
 from sattline_parser.project.load_stats import LoadPhase, LoadStatsTracker
@@ -654,20 +655,190 @@ def test_resolve_shallow_remains_semantic_zero(tmp_path: Path, monkeypatch: pyte
     assert loader.declaration_revision_inventories == {}
 
 
-def test_resolve_many_remains_semantic_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Batch resolves bypass the consumer entirely."""
+def test_resolve_many_cold_miss_derives_and_saves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A batch cold load derives and saves inventories for the union registry."""
     root = _write_with_dependency(tmp_path / "src")
     cache_dir = tmp_path / "cache"
     derivation = _DerivationSpy(monkeypatch)
+    index_spy = _ProjectIndexSpy(monkeypatch)
 
     loader = _make_loader(root, cache_dir, defer_validation=True)
     loaded, failures = loader.resolve_many(["Main"])
 
     assert not failures
     assert "Main" in loaded
-    assert _semantic_counts(loader) == (0, 0, 0, 0, 0, 0)
+    hits, misses, saves, corrupt, version, stale = _semantic_counts(loader)
+    assert hits == 0
+    assert misses == 2  # Main and Lib
+    assert saves == 2
+    assert corrupt == 0
+    assert version == 0
+    assert stale == 0
+    assert derivation.calls == 2
+    assert index_spy.constructed == 0
+
+    # The union-view property covers every assembled unit.
+    assert set(loader.declaration_revision_inventories) == {"main", "lib"}
+
+    # The LoadedTarget carries target-local view-keyed inventories.
+    target = loaded["Main"]
+    assert set(target.declaration_revision_inventories) == {"main", "lib"}
+    for key in ("main", "lib"):
+        assert target.declaration_revision_inventories[key] == loader.declaration_revision_inventories[key]
+
+
+def test_resolve_many_warm_hit_zero_derivation_zero_rereads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A batch warm load serves stored inventories with no derivation or re-read."""
+    root = _write_with_dependency(tmp_path / "src")
+    cache_dir = tmp_path / "cache"
+
+    # Cold batch load: derive and save.
+    first = _make_loader(root, cache_dir, defer_validation=True)
+    first_loaded, first_failures = first.resolve_many(["Main"])
+    assert not first_failures
+    first_inventories = first_loaded["Main"].declaration_revision_inventories
+    assert set(first_inventories) == {"main", "lib"}
+
+    # Warm batch load: spy on derivation, source re-reads, and index construction.
+    derivation = _DerivationSpy(monkeypatch)
+    reads = _SourceReadSpy(monkeypatch, root)
+    index_spy = _ProjectIndexSpy(monkeypatch)
+
+    second = _make_loader(root, cache_dir, defer_validation=True)
+    second_loaded, second_failures = second.resolve_many(["Main"])
+
+    assert not second_failures
+    hits, misses, saves, _corrupt, _version, stale = _semantic_counts(second)
+    assert hits == 2
+    assert misses == 0
+    assert saves == 0
+    assert stale == 0
+    assert derivation.calls == 0
+    assert reads.calls == 0
+    assert index_spy.constructed == 0
+
+    second_inventories = second_loaded["Main"].declaration_revision_inventories
+    assert set(second_inventories) == set(first_inventories)
+    for key in first_inventories:
+        assert second_inventories[key] == first_inventories[key]
+
+
+def test_resolve_many_per_target_filtering_no_cross_target_leakage(tmp_path: Path) -> None:
+    """Each LoadedTarget carries only its own closure's inventories."""
+    root = tmp_path / "src"
+    root.mkdir()
+    # Main depends on Lib; Other is independent.
+    write_file(root, "Main.s", _code("Main"))
+    write_file(root, "Main.l", "Lib\n")
+    write_file(root, "Lib.s", _code("Lib"))
+    write_file(root, "Other.s", _code("Other"))
+    cache_dir = tmp_path / "cache"
+
+    loader = _make_loader(root, cache_dir, defer_validation=True)
+    loaded, failures = loader.resolve_many(["Main", "Other"])
+
+    assert not failures
+    assert set(loaded) == {"Main", "Other"}
+
+    # The union property covers all three units.
+    assert set(loader.declaration_revision_inventories) == {"main", "lib", "other"}
+
+    # Main's target sees Main and Lib but not Other.
+    main_target = loaded["Main"]
+    assert set(main_target.programs) == {"main", "lib"}
+    assert set(main_target.declaration_revision_inventories) == {"main", "lib"}
+    assert "other" not in main_target.declaration_revision_inventories
+
+    # Other's target sees only Other.
+    other_target = loaded["Other"]
+    assert set(other_target.programs) == {"other"}
+    assert set(other_target.declaration_revision_inventories) == {"other"}
+    assert "main" not in other_target.declaration_revision_inventories
+    assert "lib" not in other_target.declaration_revision_inventories
+
+
+def test_resolve_many_assembly_failure_skips_dependents_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed assembly skips the failed unit and its dependents fail-closed."""
+    root = _write_with_dependency(tmp_path / "src")
+    cache_dir = tmp_path / "cache"
+
+    # Make Lib's assembly fail by breaking its parse outcome.
+    original_assemble = ProjectAssembler._assemble_one
+
+    def failing_assemble(self: ProjectAssembler, plan: Plan, outcome: ParseOutcome) -> None:
+        if plan.name == "Lib":
+            raise PlanFailureError("parse", plan.name, plan.artifact.code_path, cause=RuntimeError("boom"))
+        original_assemble(self, plan, outcome)
+
+    monkeypatch.setattr(ProjectAssembler, "_assemble_one", failing_assemble)
+    derivation = _DerivationSpy(monkeypatch)
+
+    loader = _make_loader(root, cache_dir, defer_validation=True)
+    loaded, failures = loader.resolve_many(["Main"])
+
+    # Main's closure contains the failed Lib, so Main fails too.
+    assert "Main" in failures
+    assert "Main" not in loaded
+    # No semantic work happened for any unit: Lib failed assembly, and Main's
+    # closure is incomplete so it is skipped fail-closed.
     assert derivation.calls == 0
     assert loader.declaration_revision_inventories == {}
+
+
+def test_resolve_many_shared_casefold_target_local_vs_union_views(tmp_path: Path) -> None:
+    """Target-local view keys can differ from union view keys for shared casefolds.
+
+    Two language-distinct units share one casefold key in the union view, so
+    the union keys them by language identity. Each target's closure contains
+    only one of them, so the target-local view keys it by the plain casefold
+    name. The by-plan mapping must route each inventory to the correct
+    target-local view key.
+    """
+    root = tmp_path / "src"
+    root.mkdir()
+    # "Straße" and "STRASSE" share a casefold key but are language-distinct.
+    # Content stays ASCII-only; the unit name comes from the file stem.
+    write_file(root, "Straße.s", _code("Sharp"))
+    write_file(root, "STRASSE.s", _code("Upper"))
+    cache_dir = tmp_path / "cache"
+
+    loader = _make_loader(root, cache_dir, defer_validation=True)
+    loaded, failures = loader.resolve_many(["Straße", "STRASSE"])
+
+    assert not failures
+    assert set(loaded) == {"Straße", "STRASSE"}
+
+    # In the union view both units collide on the casefold key "strasse", so
+    # both are keyed by their language identity instead.
+    union_keys = set(loader.declaration_revision_inventories)
+    assert len(union_keys) == 2
+    assert "strasse" not in union_keys  # the shared casefold key is not used
+
+    # Each target's closure contains only one unit, so the target-local view
+    # has no collision and keys the unit by the plain casefold name.
+    sharp_target = loaded["Straße"]
+    upper_target = loaded["STRASSE"]
+
+    assert set(sharp_target.programs) == {"strasse"}
+    assert set(sharp_target.declaration_revision_inventories) == {"strasse"}
+    assert set(upper_target.programs) == {"strasse"}
+    assert set(upper_target.declaration_revision_inventories) == {"strasse"}
+
+    # The inventories under the same target-local view key are different
+    # units (different contexts), proving the by-plan routing is correct.
+    sharp_inventory = sharp_target.declaration_revision_inventories["strasse"]
+    upper_inventory = upper_target.declaration_revision_inventories["strasse"]
+    assert sharp_inventory.context.owner_spelling == "Straße"
+    assert upper_inventory.context.owner_spelling == "STRASSE"
+    assert sharp_inventory != upper_inventory
+
+    # The union-view inventories are keyed by language identity and match the
+    # target-local inventories for the same underlying units.
+    union_by_spelling = {inv.context.owner_spelling: inv for inv in loader.declaration_revision_inventories.values()}
+    assert union_by_spelling["Straße"] == sharp_inventory
+    assert union_by_spelling["STRASSE"] == upper_inventory
 
 
 # ---------------------------------------------------------------------------

@@ -66,7 +66,7 @@
 | `src/sattline_parser/project/unit_records.py` | Strict versioned JSON codec for persisted version 2 unit analysis records pairing a load-proof key digest with source proof, full revision context, input-proof mapping, advisory analysis key digest, and declaration inventory |
 | `src/sattline_parser/project/semantic_cache.py` | Signed per-proof-key semantic cache for version 2 unit records with stale-candidate detection, fail-closed misses, read-only and disabled handles, and path plus SHA-256 proof |
 | `src/sattline_parser/project/snapshot_adapter.py` | Adapters from a loaded `SattLineProject` to snapshot key inputs with fail-closed source proof and explicit trust states |
-| `src/sattline_parser/project/revision_reuse.py` | Loader-side pre-ProjectIndex declaration revision inventory reuse through the version 2 semantic cache, driven only by full single-target resolve |
+| `src/sattline_parser/project/revision_reuse.py` | Loader-side pre-ProjectIndex declaration revision inventory reuse through the version 2 semantic cache, driven by resolve and resolve_many |
 | `src/sattline_parser/project/revisions.py` | Source-proven project declaration revision facts; `unit_revision_context` now lives in `ownership.py` |
 | `src/sattline_parser/project/fragment_cache.py` | Signed per-path incremental layout and fragment AST cache with read-only worker handles |
 | `src/sattline_parser/project/incremental.py` | Incremental source assembly from cached declaration fragments with full-parse fallback |

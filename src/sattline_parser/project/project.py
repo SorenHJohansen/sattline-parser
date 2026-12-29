@@ -99,7 +99,9 @@ class SattLineProject:
         Python call stack. ``declaration_revision_inventories`` records the
         load-time declaration revision inventory of each public view key beside
         the source snapshots; paths that bypass semantic reuse leave it empty.
-        Returns the measured freeze time in seconds.
+        Only keys that name an attached unit are kept, so a broader supplied
+        mapping cannot leak extra-target or stale-view recordings into the
+        project. Returns the measured freeze time in seconds.
         """
         started = time.perf_counter()
         registry: dict[str, SattLineProgram] = {}
@@ -112,7 +114,9 @@ class SattLineProject:
             self._identity_views.setdefault(identity, view)
         self._validation_context = validation_context
         self._source_snapshots = MappingProxyType(dict(source_snapshots or {}))
-        self._declaration_revision_inventories = MappingProxyType(dict(declaration_revision_inventories or {}))
+        self._declaration_revision_inventories = MappingProxyType(
+            {key: inventory for key, inventory in (declaration_revision_inventories or {}).items() if key in registry}
+        )
         return time.perf_counter() - started
 
     @classmethod
@@ -435,7 +439,10 @@ class SattLineProject:
         target set when ``targets`` is omitted or ``None``. Each successful
         project retains the load's shared source discovery scope for session
         freshness. A cache that cannot be established is reported through
-        :attr:`cache_info` on each returned project.
+        :attr:`cache_info` on each returned project. When the loader recorded
+        declaration revision inventories for a target's closure, the project
+        retains them keyed by that target's local public view keys; see
+        :attr:`declaration_revision_inventories`.
         """
         default_targets = targets is None or isinstance(targets, DefaultTargetSet)
         selected = discover_targets(roots, mode=mode, strict=strict) if targets is None else targets
@@ -492,6 +499,7 @@ class SattLineProject:
                 identity_views=payload.identity_views,
                 validation_context=loader.validation_context,
                 source_snapshots=payload.source_snapshots,
+                declaration_revision_inventories=payload.declaration_revision_inventories,
             )
             project._diagnostics = payload.diagnostics
             project._cache_info = payload.cache_info
@@ -615,11 +623,14 @@ class SattLineProject:
         :meth:`load` records the loader's semantic-reuse inventories here when
         a semantic cache handle drove the load: each entry is the stored
         record's inventory on a cache hit or the freshly derived inventory on a
-        miss. The mapping is empty for :meth:`from_programs`, :meth:`combine`,
-        :meth:`load_shallow`, and :meth:`load_many`, which bypass semantic
-        reuse, and when no semantic cache was attached. It is a read-only
-        snapshot of what the load recorded and is never revalidated against
-        disk; :func:`~sattline_parser.project.project_declaration_revisions`
+        miss. :meth:`load_many` records each successful target's own closure
+        inventories the same way, keyed by that target's local public view
+        keys. The mapping is empty for :meth:`from_programs`, :meth:`combine`,
+        and :meth:`load_shallow`, which bypass semantic reuse, and when no
+        semantic cache was attached. It is a read-only snapshot of what the
+        load recorded, filtered to the attached units, and is never
+        revalidated against disk;
+        :func:`~sattline_parser.project.project_declaration_revisions`
         revalidates the source and context before reusing a recording.
         """
         return self._declaration_revision_inventories

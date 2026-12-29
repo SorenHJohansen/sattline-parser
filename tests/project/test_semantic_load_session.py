@@ -609,7 +609,11 @@ def test_project_load_many_forwards_semantic_cache(tmp_path: Path, monkeypatch: 
         assert results["Main"].ok and results["Lib"].ok
         main_project = results["Main"].project
         assert main_project is not None
-        assert _semantic_counts(main_project.load_stats) == (0, 0, 0, 0, 0, 0)
+        # The forwarded handle sees the real consumer's cold batch load: two
+        # misses and two saves across the union registry, with no hits,
+        # corruption, version mismatches, or stale candidates.
+        assert _semantic_counts(main_project.load_stats) == (0, 2, 2, 0, 0, 0)
+        assert (handle.hits, handle.misses, handle.saves) == (0, 2, 2)
 
         session = ProjectLoadSession([root], LoadMode.DRAFT)
         try:

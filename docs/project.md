@@ -381,16 +381,16 @@ strictness. A `session=` cannot be combined with direct handles or `cache_dir`.
 
 The semantic cache handle is forwarded through every entry point:
 `SattLineProject.load`, `load_shallow`, `load_many`, `ProjectLoader`, and
-`plan_project` all accept `semantic_cache=`. A full single-target
-`ProjectLoader.resolve` drives the handle through the pre-ProjectIndex
+`plan_project` all accept `semantic_cache=`. `ProjectLoader.resolve` and
+`ProjectLoader.resolve_many` drive the handle through the pre-ProjectIndex
 declaration revision inventory consumer after assembly and before validation;
-`resolve_shallow`, `resolve_many`, and `plan_project` bypass semantic reuse
-entirely and their counters stay zero. The per-load semantic counters in
-`LoadStats` report the handle's activity as deltas over the shared handle's
-lifetime counters. With no `cache_dir` and no injected semantic handle, the
-semantic cache is bypassed entirely. An injected `enabled=False` handle is an
-explicit bypass that never touches disk. Semantic enablement is separate from
-`CacheInfo`, which describes the lookup and AST
+`resolve_shallow` and `plan_project` bypass semantic reuse entirely and their
+counters stay zero. The per-load semantic counters in `LoadStats` report the
+handle's activity as deltas over the shared handle's lifetime counters. With
+no `cache_dir` and no injected semantic handle, the semantic cache is
+bypassed entirely. An injected `enabled=False` handle is an explicit bypass
+that never touches disk. Semantic enablement is separate from `CacheInfo`,
+which describes the lookup and AST
 caches only.
 
 A session's `close()` is idempotent: it flushes the lookup cache and closes cache
@@ -687,8 +687,8 @@ explicitly, no key graph is serialized, and the store compares the proof key
 digest, the current input proofs, and the exact display context after
 decoding. Version 1 payloads are discarded; there is no compatibility shim.
 The codec is the payload format for the semantic cache handle, driven by the
-full single-target resolve consumer documented under Semantic cache; shallow,
-batch, and planning paths perform no semantic reads or writes.
+full single-target and batch resolve consumers documented under Semantic cache;
+shallow and planning paths perform no semantic reads or writes.
 
 The record-level `context` carries the full `RevisionUnitContext`, including
 display spellings, the source file name, and the source key. Those
@@ -749,10 +749,10 @@ entries are discarded, never decoded: the envelope magic, the identity
 material, and the record schema all changed, so a v1 entry is unreachable by
 name and unreadable by magic. The handle is forwarded through
 `ProjectLoadSession`, `ProjectLoader`, and every `SattLineProject` load entry
-point. A full single-target `ProjectLoader.resolve` drives it through the
-pre-ProjectIndex declaration revision inventory consumer after assembly and
-before validation; `resolve_shallow`, `resolve_many`, and `plan_project`
-bypass semantic reuse entirely. The per-load semantic counters in `LoadStats`
+point. `ProjectLoader.resolve` and `ProjectLoader.resolve_many` drive it
+through the pre-ProjectIndex declaration revision inventory consumer after
+assembly and before validation; `resolve_shallow` and `plan_project` bypass
+semantic reuse entirely. The per-load semantic counters in `LoadStats`
 report the handle's activity as deltas.
 
 The payload is the canonical JSON unit record from `project/unit_records.py`,
@@ -810,15 +810,33 @@ handle removes nothing.
 ### Declaration revision inventory reuse
 
 `project/revision_reuse.py` is the loader-side consumer of the version 2
-semantic cache. It runs inside a full single-target `ProjectLoader.resolve`
-after assembly and the registry post-order assertion, before validation, and
-reuses a cached `DeclarationRevisionInventory` when the current load proofs
-match the proofs a stored record was built from. It never builds a
-`ProjectIndex`: the inventory is derived from the assembled AST and the exact
-source bytes alone, so a warm hit attaches the stored inventory with no
-source re-read and no derivation, and a cold miss derives and saves without
-any index construction. `resolve_shallow`, `resolve_many`, and `plan_project`
+semantic cache. It runs inside `ProjectLoader.resolve` and
+`ProjectLoader.resolve_many` after assembly and the registry post-order
+assertion, before validation, and reuses a cached `DeclarationRevisionInventory`
+when the current load proofs match the proofs a stored record was built from.
+It never builds a `ProjectIndex`: the inventory is derived from the assembled
+AST and the exact source bytes alone, so a warm hit attaches the stored
+inventory with no source re-read and no derivation, and a cold miss derives
+and saves without any index construction. `resolve_shallow` and `plan_project`
 bypass semantic reuse entirely and their semantic counters stay zero.
+
+The core entry point is `reuse_declaration_revisions_by_plan`, which returns
+inventories keyed by plan key. The registry composition proofs still need the
+actual union view, so the caller supplies `view_of_plan` even though the
+results are plan-keyed; target-local view keys can differ from the union view
+for shared-casefold groups, and only the plan key is stable across both.
+`reuse_declaration_revisions` is the view-keyed wrapper for full single-target
+resolve: it calls the by-plan core and re-keys the results through the
+supplied `view_of_plan`.
+
+In a batch resolve (`resolve_many`), the consumer runs once over the union
+registry before per-target validation. Successfully assembled units only:
+plans whose assembly failed are absent from the registry, and their dependents
+are skipped fail-closed through the incomplete-closure check. Each
+`LoadedTarget` then carries only its own closure's inventories, keyed by
+target-local public view keys, which can differ from the union view for
+shared-casefold groups that collide in the union view but are unambiguous
+inside one target's closure.
 
 For every planned unit the consumer builds the cheap pre-index
 `UnitLoadProofKey` from the canonical `UnitIdentity`, the executor outcome's
@@ -850,22 +868,29 @@ project load. The miss re-read increments the shared `LoadStatsTracker`
 `bytes_read` and `bytes_hashed` counters, so a cold resolve reports real
 source re-read bytes alongside the semantic misses and saves.
 
-`ProjectLoader.declaration_revision_inventories` exposes the result as an
-immutable mapping from public view key to `DeclarationRevisionInventory`,
-filled by `resolve` when a semantic cache handle is attached. The mapping is
-empty when no semantic cache is attached, when the handle is disabled, and
-after `resolve_shallow` or `resolve_many`.
+`ProjectLoader.declaration_revision_inventories` exposes the union-view result
+as an immutable mapping from public view key to `DeclarationRevisionInventory`,
+filled by `resolve` and `resolve_many` when a semantic cache handle is
+attached. For `resolve_many` the keys are union view keys over every
+successfully assembled unit; per-target slices with target-local view keys are
+on each `LoadedTarget.declaration_revision_inventories`. The mapping is empty
+when no semantic cache is attached, when the handle is disabled, and after
+`resolve_shallow`.
 
 `SattLineProject.load` attaches the loader's inventories to the project as a
 read-only `declaration_revision_inventories` property keyed by public view
 key, and `declaration_revision_inventory(unit)` answers one unit's recording.
+`SattLineProject.load_many` attaches each successful target's own closure
+inventories the same way, keyed by that target's local public view keys; the
+`_attach` step filters the supplied mapping to keys that name an attached
+unit, so a broader mapping cannot leak extra-target or stale-view recordings.
 The property is a load-time snapshot: it is never revalidated against disk,
-and the accessor performs no freshness check. `from_programs`, `combine`,
-`load_shallow`, and `load_many` leave the mapping empty, as does a load with
-no semantic cache handle or a disabled handle. `project_declaration_revisions`
-still performs its full source proof on every call and reuses a recording only
-when the resolved context exactly equals the recorded context; any difference
-falls back to the ordinary derivation path.
+and the accessor performs no freshness check. `from_programs`, `combine`, and
+`load_shallow` leave the mapping empty, as does a load with no semantic cache
+handle or a disabled handle. `project_declaration_revisions` still performs
+its full source proof on every call and reuses a recording only when the
+resolved context exactly equals the recorded context; any difference falls
+back to the ordinary derivation path.
 
 ## Snapshot adapter
 
@@ -2494,13 +2519,12 @@ by the loader and session bindings; normal callers consume the immutable
 `LoadStats` snapshot. The six semantic counters (`semantic_hits`,
 `semantic_misses`, `semantic_saves`, `semantic_corrupt_records`,
 `semantic_version_mismatches`, `semantic_stale_candidates`) follow the same
-delta model over a shared `UnitSemanticCache` handle. A full single-target
-`ProjectLoader.resolve` drives the handle through the declaration revision
-inventory consumer, so a cold resolve reports misses and saves and a warm
-resolve reports hits; `resolve_shallow`, `resolve_many`, and `plan_project`
-bypass semantic reuse and their counters stay zero. Semantic cache
-enablement never changes `CacheInfo`, which describes the lookup and AST
-caches only.
+delta model over a shared `UnitSemanticCache` handle. `ProjectLoader.resolve`
+and `ProjectLoader.resolve_many` drive the handle through the declaration
+revision inventory consumer, so a cold resolve reports misses and saves and a
+warm resolve reports hits; `resolve_shallow` and `plan_project` bypass
+semantic reuse and their counters stay zero. Semantic cache enablement never
+changes `CacheInfo`, which describes the lookup and AST caches only.
 
 ### Lookup cache
 
