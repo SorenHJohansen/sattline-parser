@@ -148,6 +148,9 @@ ALLOWLIST: dict[str, dict[str, int]] = {
     "src/sattline_parser/project/semantic_cache.py": {
         "noqa": 3,  # cache load, write, and maintenance failures treated as miss or non-fatal
     },
+    "src/sattline_parser/project/revision_reuse.py": {
+        "noqa": 1,  # derivation failure skips semantic work for one unit, never fails the load
+    },
     "src/sattline_parser/project/incremental.py": {
         "cast": 13,  # typed AST union narrowing and recursive declaration traversal
         "noqa": 4,  # decode, preprocess, fallback, and state-build exception boundaries

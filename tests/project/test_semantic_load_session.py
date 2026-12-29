@@ -1,18 +1,21 @@
 """Semantic cache ownership, bypass, forwarding, and per-load counters.
 
-The load path performs no semantic cache reads or writes, so these tests prove
-the plumbing only: owned creation under a validated ``cache_dir``, borrowed
-injected handles, close ownership, bypass and disabled handles, privacy
-refusal, counter reset and baseline deltas, and forwarding through every
-public entry point that accepts a semantic cache handle.
+A full single-target resolve has a real semantic cache consumer
+(:mod:`sattline_parser.project.revision_reuse`, covered in
+``test_revision_reuse.py``). These tests cover the plumbing around it:
+owned creation under a validated ``cache_dir``, borrowed injected handles,
+close ownership, bypass and disabled handles, privacy refusal, forwarding
+through every public entry point that accepts a semantic cache handle, and
+counter reset plus baseline deltas isolated from the real consumer.
 """
 
 from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 
@@ -32,9 +35,11 @@ from sattline_parser.project import (
     plan_project,
 )
 from sattline_parser.project import load_session as load_session_module
+from sattline_parser.project import loader as loader_module
 from sattline_parser.project import project as project_module
 from sattline_parser.project.load_stats import LoadStatsTracker
 from sattline_parser.project.planner import ProjectPlanner
+from sattline_parser.revisions import DeclarationRevisionInventory
 
 from ._support import write_file
 
@@ -103,6 +108,17 @@ def _resolve_and_drive(handle: UnitSemanticCache) -> Callable[[ProjectPlanner, S
     return resolve_and_drive
 
 
+def _no_op_revision_reuse(**kwargs: object) -> Mapping[str, DeclarationRevisionInventory]:
+    """No-op stand-in for the full-resolve revision consumer.
+
+    Real consumer behavior is covered in ``test_revision_reuse.py``; this
+    isolates the manual baseline-delta simulation from real cache activity.
+    """
+    del kwargs
+    empty: dict[str, DeclarationRevisionInventory] = {}
+    return MappingProxyType(empty)
+
+
 # ---------------------------------------------------------------------------
 # Owned creation, exclusion, and close ownership
 # ---------------------------------------------------------------------------
@@ -169,9 +185,11 @@ def test_injected_semantic_cache_is_borrowed_and_stays_open(tmp_path: Path) -> N
         assert session.owns_semantic_cache is False
         project = SattLineProject.load([root], LoadMode.DRAFT, ["Main"], session=session)
         assert set(project.programs()) == {"lib", "main"}
-        # The load itself performs no semantic cache work.
-        assert _semantic_counts(project.load_stats) == (0, 0, 0, 0, 0, 0)
-        assert (handle.hits, handle.misses, handle.saves) == (0, 0, 0)
+        # The full-resolve consumer cold-loads both units: two misses and two
+        # saves, with no hits, corruption, version mismatches, or stale candidates.
+        assert _semantic_counts(project.load_stats) == (0, 2, 2, 0, 0, 0)
+        assert (handle.hits, handle.misses, handle.saves) == (0, 2, 2)
+        assert (handle.corrupt_records, handle.version_mismatches, handle.stale_candidates) == (0, 0, 0)
         session.close()
         # A borrowed handle is not closed by the session.
         assert handle.enabled is True
@@ -375,12 +393,15 @@ def test_load_stats_positional_prefix_keeps_original_field_meaning() -> None:
 
 
 def test_shared_handle_reports_per_load_semantic_deltas(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Isolate this manual baseline-delta simulation from the real full-resolve
+    # consumer; real consumer behavior is covered in test_revision_reuse.py.
+    monkeypatch.setattr(loader_module, "reuse_declaration_revisions", _no_op_revision_reuse)
     root = _tree(tmp_path)
     session = ProjectLoadSession([root], LoadMode.DRAFT, cache_dir=tmp_path / "cache")
     handle = session.semantic_cache
     assert handle is not None
     try:
-        # A load with no analysis consumer reports honest zeros.
+        # A load with the consumer isolated reports honest zeros.
         first = SattLineProject.load([root], LoadMode.DRAFT, ["Main"], session=session)
         assert _semantic_counts(first.load_stats) == (0, 0, 0, 0, 0, 0)
 
@@ -526,8 +547,11 @@ def test_project_load_forwards_semantic_cache(tmp_path: Path, monkeypatch: pytes
             project = SattLineProject.load([root], LoadMode.DRAFT, ["Main"], semantic_cache=handle)
         assert captured["semantic_cache"] is handle
         assert set(project.programs()) == {"lib", "main"}
-        assert _semantic_counts(project.load_stats) == (0, 0, 0, 0, 0, 0)
-        assert (handle.hits, handle.misses, handle.saves) == (0, 0, 0)
+        # The forwarded handle sees the real consumer's cold load: two misses
+        # and two saves, with no hits, corruption, version mismatches, or stale.
+        assert _semantic_counts(project.load_stats) == (0, 2, 2, 0, 0, 0)
+        assert (handle.hits, handle.misses, handle.saves) == (0, 2, 2)
+        assert (handle.corrupt_records, handle.version_mismatches, handle.stale_candidates) == (0, 0, 0)
 
         session = ProjectLoadSession([root], LoadMode.DRAFT)
         try:

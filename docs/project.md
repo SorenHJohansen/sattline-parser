@@ -379,15 +379,18 @@ accept direct `lookup=`, `companions=`, `lookup_cache=`, `ast_cache=`, and
 cache handles, and a supplied lookup must match the session roots, mode, and
 strictness. A `session=` cannot be combined with direct handles or `cache_dir`.
 
-The semantic cache handle is forwarded untouched through every entry point:
+The semantic cache handle is forwarded through every entry point:
 `SattLineProject.load`, `load_shallow`, `load_many`, `ProjectLoader`, and
-`plan_project` all accept `semantic_cache=`. The load path itself performs no
-semantic cache reads or writes; a later analysis consumer drives the handle,
-and the per-load semantic counters in `LoadStats` report its activity as
-deltas over the shared handle's lifetime counters. With no `cache_dir` and no
-injected semantic handle, the semantic cache is bypassed entirely. An injected
-`enabled=False` handle is an explicit bypass that never touches disk. Semantic
-enablement is separate from `CacheInfo`, which describes the lookup and AST
+`plan_project` all accept `semantic_cache=`. A full single-target
+`ProjectLoader.resolve` drives the handle through the pre-ProjectIndex
+declaration revision inventory consumer after assembly and before validation;
+`resolve_shallow`, `resolve_many`, and `plan_project` bypass semantic reuse
+entirely and their counters stay zero. The per-load semantic counters in
+`LoadStats` report the handle's activity as deltas over the shared handle's
+lifetime counters. With no `cache_dir` and no injected semantic handle, the
+semantic cache is bypassed entirely. An injected `enabled=False` handle is an
+explicit bypass that never touches disk. Semantic enablement is separate from
+`CacheInfo`, which describes the lookup and AST
 caches only.
 
 A session's `close()` is idempotent: it flushes the lookup cache and closes cache
@@ -683,9 +686,9 @@ payload is plain JSON with frozen schema names: every field is written
 explicitly, no key graph is serialized, and the store compares the proof key
 digest, the current input proofs, and the exact display context after
 decoding. Version 1 payloads are discarded; there is no compatibility shim.
-The codec is plumbed through the load session as the payload format for the
-semantic cache handle, but no analysis consumer performs semantic reads or
-writes during a load yet.
+The codec is the payload format for the semantic cache handle, driven by the
+full single-target resolve consumer documented under Semantic cache; shallow,
+batch, and planning paths perform no semantic reads or writes.
 
 The record-level `context` carries the full `RevisionUnitContext`, including
 display spellings, the source file name, and the source key. Those
@@ -746,9 +749,11 @@ entries are discarded, never decoded: the envelope magic, the identity
 material, and the record schema all changed, so a v1 entry is unreachable by
 name and unreadable by magic. The handle is forwarded through
 `ProjectLoadSession`, `ProjectLoader`, and every `SattLineProject` load entry
-point, but the load path performs no semantic cache reads or writes; a later
-analysis consumer drives the handle, and the per-load semantic counters in
-`LoadStats` report its activity as deltas.
+point. A full single-target `ProjectLoader.resolve` drives it through the
+pre-ProjectIndex declaration revision inventory consumer after assembly and
+before validation; `resolve_shallow`, `resolve_many`, and `plan_project`
+bypass semantic reuse entirely. The per-load semantic counters in `LoadStats`
+report the handle's activity as deltas.
 
 The payload is the canonical JSON unit record from `project/unit_records.py`,
 never the AST codec and never a pickle. Entry names are the parser identity
@@ -801,6 +806,56 @@ and never fails a project load, and a partial record is never exposed.
 `prune()` removes foreign-identity, vanished-source, temporary, and excess
 entries past `MAX_SEMANTIC_CACHE_ENTRIES` (1024); a disabled or read-only
 handle removes nothing.
+
+### Declaration revision inventory reuse
+
+`project/revision_reuse.py` is the loader-side consumer of the version 2
+semantic cache. It runs inside a full single-target `ProjectLoader.resolve`
+after assembly and the registry post-order assertion, before validation, and
+reuses a cached `DeclarationRevisionInventory` when the current load proofs
+match the proofs a stored record was built from. It never builds a
+`ProjectIndex`: the inventory is derived from the assembled AST and the exact
+source bytes alone, so a warm hit attaches the stored inventory with no
+source re-read and no derivation, and a cold miss derives and saves without
+any index construction. `resolve_shallow`, `resolve_many`, and `plan_project`
+bypass semantic reuse entirely and their semantic counters stay zero.
+
+For every planned unit the consumer builds the cheap pre-index
+`UnitLoadProofKey` from the canonical `UnitIdentity`, the executor outcome's
+exact source snapshot, the plan sidecar, the planner's lookup dependencies as
+canonical edges and lookup order, the assembler's per-role companion presence
+and content proofs (`CompanionFacts`), the load mode and strict and companion
+flags, the full `unit_revision_context` (now living in `ownership.py`) plus
+its `compute_revision_context_proof`, and the
+`compute_registry_composition_proof` over the full loaded registry view. It
+then computes the transitive-closure `UnitInputProof` so a change in any
+dependency invalidates every dependent record coarsely.
+
+A `None` or disabled cache handle returns an empty mapping immediately
+without proof work or counter changes. A proof construction failure skips the
+affected unit fail-closed: a loaded companion present without a content
+snapshot, a content proof without its load flag, a missing executor snapshot,
+or an inconsistency in the registry view all bypass semantic work for that
+unit without failing the project load.
+
+On a cache hit the stored record's inventory is attached directly. On a miss
+the consumer re-reads the source bytes, hashes them with `source_snapshot`,
+requires SHA equality with the executor outcome snapshot, decodes with
+`decode_source_bytes`, strips one leading BOM character exactly as
+`parse_source_text` does, derives the inventory from the assembled AST and
+the exact context, saves with `analysis_key_digest=None`, and attaches the
+derived inventory even when the save returns `False`. Any read, hash, decode,
+or derivation failure skips semantic work for that unit without failing the
+project load. The miss re-read increments the shared `LoadStatsTracker`
+`bytes_read` and `bytes_hashed` counters, so a cold resolve reports real
+source re-read bytes alongside the semantic misses and saves.
+
+`ProjectLoader.declaration_revision_inventories` exposes the result as an
+immutable mapping from public view key to `DeclarationRevisionInventory`,
+filled by `resolve` when a semantic cache handle is attached. The mapping is
+empty when no semantic cache is attached, when the handle is disabled, and
+after `resolve_shallow` or `resolve_many`. Project attachment is not done
+yet: `SattLineProject` does not consume this mapping.
 
 ## Snapshot adapter
 
@@ -2423,11 +2478,13 @@ by the loader and session bindings; normal callers consume the immutable
 `LoadStats` snapshot. The six semantic counters (`semantic_hits`,
 `semantic_misses`, `semantic_saves`, `semantic_corrupt_records`,
 `semantic_version_mismatches`, `semantic_stale_candidates`) follow the same
-delta model over a shared `UnitSemanticCache` handle. The load and planning
-paths themselves perform no semantic cache reads or writes, so these counters
-honestly stay zero until a later analysis consumer drives the handle during
-the operation. Semantic cache enablement never changes `CacheInfo`, which
-describes the lookup and AST caches only.
+delta model over a shared `UnitSemanticCache` handle. A full single-target
+`ProjectLoader.resolve` drives the handle through the declaration revision
+inventory consumer, so a cold resolve reports misses and saves and a warm
+resolve reports hits; `resolve_shallow`, `resolve_many`, and `plan_project`
+bypass semantic reuse and their counters stay zero. Semantic cache
+enablement never changes `CacheInfo`, which describes the lookup and AST
+caches only.
 
 ### Lookup cache
 

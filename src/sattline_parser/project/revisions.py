@@ -14,7 +14,6 @@ import hashlib
 from typing import TYPE_CHECKING
 
 from sattline_parser.errors import PARSE_FAILURES
-from sattline_parser.names import fold_identifier
 from sattline_parser.revisions import (
     DeclarationRevisionInventory,
     RevisionUnitContext,
@@ -24,7 +23,7 @@ from sattline_parser.revisions import (
 from sattline_parser.source_io import decode_source_bytes
 
 from .models import SattLineProgram
-from .ownership import program_ownership
+from .ownership import unit_revision_context
 from .session import StaleProjectError
 from .source_proof import SourceSnapshot
 
@@ -35,39 +34,6 @@ __all__ = [
     "project_declaration_revisions",
     "unit_revision_context",
 ]
-
-
-def unit_revision_context(
-    program: SattLineProgram,
-    *,
-    unit_kind: UnitKind = UnitKind.UNKNOWN,
-    owner_key: str | None = None,
-    owner_spelling: str | None = None,
-) -> RevisionUnitContext:
-    """Build the owner, library, file, and source context of *program*.
-
-    The owner defaults to ``program.identity`` and the library, file, and
-    source label come from the shared project ownership helpers. A caller may
-    override the folded owner key and its display spelling explicitly.
-    """
-    identity = program.identity
-    file_name, library, source_key = program_ownership(program)
-    resolved_key = identity.key if owner_key is None else fold_identifier(owner_key)
-    if owner_spelling is not None:
-        resolved_spelling = owner_spelling
-    elif owner_key is None:
-        resolved_spelling = identity.spelling
-    else:
-        resolved_spelling = owner_key
-    return RevisionUnitContext(
-        owner_key=resolved_key,
-        owner_spelling=resolved_spelling,
-        library_key=None if library is None else fold_identifier(library),
-        library_spelling=library,
-        file_name=file_name,
-        source_key=source_key,
-        unit_kind=unit_kind,
-    )
 
 
 def _verified_source_text(

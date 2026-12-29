@@ -19,10 +19,12 @@ module:
 ``ProjectLoader`` wires them together, owns the non-fatal load diagnostics, and
 runs the three cross-phase invariants: registry post-order, module-type
 recursion, and validation. Cache handles come from the shared or loader-created
-load session. The optional semantic cache handle is forwarded untouched: a load
-performs no semantic cache reads or writes, and the per-load semantic counters
-are baseline deltas over the shared handle for a later analysis consumer.
-``resolve`` is all or nothing: a missing or unparseable artifact
+load session. The optional semantic cache handle is driven only by a full
+single-target :meth:`resolve`, which runs the pre-ProjectIndex declaration
+revision inventory consumer after assembly and before validation;
+:meth:`resolve_shallow` and :meth:`resolve_many` bypass semantic reuse
+entirely. The per-load semantic counters are baseline deltas over the shared
+handle. ``resolve`` is all or nothing: a missing or unparseable artifact
 raises, and the two structural errors (a recursive sidecar chain and a
 self-instantiating module type) are fatal in the same way. ``resolve_many``
 shares the planning and parse pass, then reports each target's failure
@@ -42,6 +44,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
 
+from sattline_parser.revisions import DeclarationRevisionInventory
 from sattline_parser.validation.context import ValidationLoadContext
 
 from . import parallel as _parallel
@@ -65,6 +68,7 @@ from .models import (
 )
 from .plan import Plan
 from .planner import ProjectPlanner, UnresolvedPlanDependency, read_dependency_declarations, read_dependency_names
+from .revision_reuse import reuse_declaration_revisions
 from .scope import ProjectValidator
 from .semantic_cache import UnitSemanticCache
 from .shallow import ProjectUnresolvedFact, unresolved_fact_for_entry
@@ -184,6 +188,12 @@ class ProjectLoader:
         self._fragment_cache = self._session.fragment_cache
         self._semantic_cache = self._session.semantic_cache
         self._defer_validation = defer_validation
+        self._load_graphics, self._load_distribution = load_graphics, load_distribution
+        #: Public view key -> declaration revision inventory, filled by
+        #: :meth:`resolve` for the dependent project-attachment consumer.
+        #: Shallow and batch resolves leave it empty: they bypass semantic
+        #: reuse entirely.
+        self._declaration_revision_inventories: Mapping[str, DeclarationRevisionInventory] = MappingProxyType({})
         lookup = self._session.lookup
         #: The parser logs a failure with its traceback. A plain load reports the
         #: problem once as a structured finding, so only a debug run asks for the
@@ -342,9 +352,10 @@ class ProjectLoader:
         """This load's semantic cache activity as deltas over the shared handle.
 
         Like the lookup counters, the deltas keep a handle shared across loads
-        reporting per-load values. The load itself performs no semantic cache
-        work, so the counts stay zero until an analysis consumer drives the
-        handle between this load's baseline and its snapshot.
+        reporting per-load values. Only a full single-target :meth:`resolve`
+        drives the handle, through the declaration revision inventory consumer
+        between this load's baseline and its snapshot; shallow and batch
+        resolves leave the counts at zero.
         """
         totals = self._semantic_cache_totals()
         baseline = self._semantic_cache_baseline
@@ -410,11 +421,12 @@ class ProjectLoader:
     def semantic_cache(self) -> UnitSemanticCache | None:
         """The attached semantic cache handle, when any.
 
-        Read-only for future consumers: the loader never reads or writes it
-        during a load, so an analysis consumer drives the handle and the
-        per-load semantic counters in :attr:`load_stats` report its activity as
-        deltas. ``None`` means bypass; an injected ``enabled=False`` handle is
-        an explicit bypass that never touches disk.
+        A full single-target :meth:`resolve` drives the handle through the
+        pre-ProjectIndex declaration revision inventory consumer; shallow and
+        batch resolves never touch it. The per-load semantic counters in
+        :attr:`load_stats` report the handle's activity as baseline deltas.
+        ``None`` means bypass; an injected ``enabled=False`` handle is an
+        explicit bypass that never touches disk.
         """
         return self._semantic_cache
 
@@ -475,6 +487,20 @@ class ProjectLoader:
         """Exact source proof of every artifact read by the completed load."""
         return self._source_snapshots
 
+    @property
+    def declaration_revision_inventories(self) -> Mapping[str, DeclarationRevisionInventory]:
+        """Public view key -> declaration revision inventory for this load.
+
+        Filled by :meth:`resolve` when a semantic cache handle is attached:
+        each entry is either the stored record's inventory on a cache hit or
+        the freshly derived inventory on a miss. The mapping is empty when no
+        semantic cache is attached, when the handle is disabled, and after
+        :meth:`resolve_shallow` or :meth:`resolve_many`, which bypass semantic
+        reuse entirely. A dependent project-attachment consumer reads this
+        mapping to attach inventories without building a ``ProjectIndex``.
+        """
+        return self._declaration_revision_inventories
+
     def _plan_source_snapshots(self, plan: Plan) -> tuple[SourceSnapshot, ...]:
         """Source proofs one planned unit contributed to the load."""
         snapshots: list[SourceSnapshot] = []
@@ -525,11 +551,29 @@ class ProjectLoader:
                 with self._stats.timed_phase("assembly"):
                     self._assembler.assemble(self._planner.plans, outcomes=outcomes)
                     self._assert_registry_post_order()
+                    _, view_of_plan = self._name_registry(self._registry)
+                    self._declaration_revision_inventories = reuse_declaration_revisions(
+                        cache=self._semantic_cache,
+                        plans=self._planner.plans,
+                        outcomes=outcomes,
+                        planner=self._planner,
+                        assembler=self._assembler,
+                        registry=self._registry,
+                        view_of_plan=view_of_plan,
+                        mode=self._session.mode,
+                        strict=self._session.strict,
+                        load_graphics=self._load_graphics,
+                        load_distribution=self._load_distribution,
+                        stats=self._stats,
+                    )
                 with self._stats.timed_phase("validation"):
                     self._validator.assert_no_moduletype_cycles()
                     if self._validate is LoadValidation.INVOKED:
                         self._validator.validate_invoked()
-                programs, view_of_plan = self._name_registry(self._registry)
+                # Validation replaces registry entries with copies that carry
+                # the appended diagnostics, so the public registry is rebuilt
+                # from the updated registry under the same view keys.
+                programs = {view_of_plan[key]: self._registry[key] for key in self._registry}
                 self._identity_views = self._identity_view_registry(self._registry, view_of_plan)
                 self._source_snapshots = self._proof_for(plan.key for plan in self._planner.plans)
                 return programs
