@@ -33,6 +33,7 @@ from sattline_parser.project import (
     SnapshotProofState,
     SourceSnapshot,
     TypeOwnerState,
+    UnitAnalysisKey,
     UnitSnapshotKey,
     compute_closure_snapshot_key,
     compute_dependency_edges_fingerprint,
@@ -40,6 +41,7 @@ from sattline_parser.project import (
     compute_project_snapshot_revision,
     compute_referenced_boundary_fingerprint,
     compute_sidecar_fingerprint,
+    compute_unit_analysis_key,
     compute_unit_snapshot_key,
 )
 from sattline_parser.revisions import (
@@ -232,6 +234,7 @@ def test_snapshot_key_symbols_are_public_through_the_project_surface() -> None:
         "SidecarFingerprint",
         "SnapshotProofState",
         "TypeOwnerState",
+        "UnitAnalysisKey",
         "UnitSnapshotKey",
         "compute_closure_snapshot_key",
         "compute_dependency_edges_fingerprint",
@@ -239,6 +242,7 @@ def test_snapshot_key_symbols_are_public_through_the_project_surface() -> None:
         "compute_project_snapshot_revision",
         "compute_referenced_boundary_fingerprint",
         "compute_sidecar_fingerprint",
+        "compute_unit_analysis_key",
         "compute_unit_snapshot_key",
     }
     assert expected <= set(sattline_parser.project.__all__)
@@ -1066,6 +1070,82 @@ def test_target_set_and_closure_change_the_revision_digest() -> None:
     assert compute_project_snapshot_revision(other_closure, ("Main",)).digest != baseline
 
 
+def test_unit_analysis_key_equal_but_distinct_inputs_produce_identical_digests() -> None:
+    def build() -> UnitAnalysisKey:
+        unit = _unit_key("Main", definitions=_boundary_definitions())
+        boundary = compute_referenced_boundary_fingerprint(_boundary_definitions(), ("def:a",), ())
+        return compute_unit_analysis_key(unit, boundary)
+
+    first = build()
+    second = build()
+    assert first == second
+    assert first is not second
+    assert first.digest == second.digest
+    assert first.usable
+
+
+def test_unit_analysis_key_unit_and_boundary_changes_change_the_digest() -> None:
+    unit = _unit_key("Main")
+    boundary = compute_referenced_boundary_fingerprint(_boundary_definitions(), ("def:a",), ())
+    baseline = compute_unit_analysis_key(unit, boundary)
+    other_unit = _unit_key("Main", raw=b"other source")
+    assert compute_unit_analysis_key(other_unit, boundary).digest != baseline.digest
+    other_boundary = compute_referenced_boundary_fingerprint(_boundary_definitions(), ("def:b",), ())
+    assert compute_unit_analysis_key(unit, other_boundary).digest != baseline.digest
+
+
+def test_unit_analysis_key_usable_flag_and_digest_for_missing_and_untrusted_boundaries() -> None:
+    unit = _unit_key("Main")
+    clean = compute_referenced_boundary_fingerprint(_boundary_definitions(), ("def:a",), ())
+    clean_key = compute_unit_analysis_key(unit, clean)
+    assert clean_key.usable
+    missing = compute_referenced_boundary_fingerprint(_boundary_definitions(), ("def:a", "def:missing"), ())
+    assert missing.missing_definition_keys == ("def:missing",)
+    missing_key = compute_unit_analysis_key(unit, missing)
+    assert not missing_key.usable
+    assert missing_key.digest != clean_key.digest
+    untrusted_definitions = (
+        _exported(_declaration("def:a", ordinal=0, trust_state=DeclarationTrustState.UNTRUSTED)),
+        *_boundary_definitions()[1:],
+    )
+    untrusted = compute_referenced_boundary_fingerprint(untrusted_definitions, ("def:a",), ())
+    assert untrusted.untrusted_definition_keys == ("def:a",)
+    untrusted_key = compute_unit_analysis_key(unit, untrusted)
+    assert not untrusted_key.usable
+    assert untrusted_key.digest != clean_key.digest
+    assert untrusted_key.digest != missing_key.digest
+    both = compute_referenced_boundary_fingerprint(untrusted_definitions, ("def:a", "def:missing"), ())
+    both_key = compute_unit_analysis_key(unit, both)
+    assert not both_key.usable
+    assert both_key.digest not in {clean_key.digest, missing_key.digest, untrusted_key.digest}
+
+
+def test_unit_analysis_key_schema_versions_must_match() -> None:
+    unit_v1 = _unit_key("Main", schema_version=1)
+    unit_v2 = _unit_key("Main")
+    boundary_v1 = compute_referenced_boundary_fingerprint(_boundary_definitions(), ("def:a",), (), schema_version=1)
+    boundary_v2 = compute_referenced_boundary_fingerprint(_boundary_definitions(), ("def:a",), ())
+    # a unit snapshot mismatch is rejected before the boundary is checked
+    with pytest.raises(ValueError, match="analysis key and unit snapshot schema versions must match"):
+        compute_unit_analysis_key(unit_v1, boundary_v2)
+    with pytest.raises(ValueError, match="analysis key and unit snapshot schema versions must match"):
+        compute_unit_analysis_key(unit_v2, boundary_v2, schema_version=1)
+    with pytest.raises(ValueError, match="analysis key and unit snapshot schema versions must match"):
+        UnitAnalysisKey(unit_snapshot=unit_v1, referenced_boundary=boundary_v1)
+    # a boundary mismatch is rejected when the unit snapshot version matches
+    with pytest.raises(ValueError, match="analysis key and referenced boundary schema versions must match"):
+        compute_unit_analysis_key(unit_v2, boundary_v1)
+    with pytest.raises(ValueError, match="analysis key and referenced boundary schema versions must match"):
+        UnitAnalysisKey(unit_snapshot=unit_v2, referenced_boundary=boundary_v1)
+    # consistent version 1 keys are accepted and hash differently from version 2
+    key_v1 = compute_unit_analysis_key(unit_v1, boundary_v1, schema_version=1)
+    assert key_v1.schema_version == 1
+    assert key_v1.usable
+    key_v2 = compute_unit_analysis_key(unit_v2, boundary_v2)
+    assert key_v2.schema_version == SNAPSHOT_KEY_SCHEMA_VERSION
+    assert key_v1.digest != key_v2.digest
+
+
 def test_unit_snapshot_fingerprint_schema_versions_must_match() -> None:
     with pytest.raises(ValueError, match="schema versions must match"):
         UnitSnapshotKey(
@@ -1142,6 +1222,7 @@ from sattline_parser.project import (
     compute_project_snapshot_revision,
     compute_referenced_boundary_fingerprint,
     compute_sidecar_fingerprint,
+    compute_unit_analysis_key,
     compute_unit_snapshot_key,
 )
 from sattline_parser.revisions import DeclarationKind, DeclarationRevisionIdentity, UnitKind
@@ -1223,6 +1304,7 @@ boundary = compute_referenced_boundary_fingerprint(
     ),
     dependency_order,
 )
+analysis = compute_unit_analysis_key(unit, boundary)
 revision = compute_project_snapshot_revision(closure, tuple({"Main", "Lib"}))
 print(compute_sidecar_fingerprint(sidecar).sha256)
 print(compute_dependency_edges_fingerprint(edges).sha256)
@@ -1233,6 +1315,7 @@ print(boundary.untrusted_definition_keys)
 print(unit.digest)
 print(closure.digest)
 print(revision.digest)
+print(analysis.digest)
 """
 
 
@@ -1300,6 +1383,7 @@ def _expected_hash_seed_lines() -> list[str]:
         ),
         dependency_order,
     )
+    analysis = compute_unit_analysis_key(unit, boundary)
     revision = compute_project_snapshot_revision(closure, ("Lib", "Main"))
     return [
         compute_sidecar_fingerprint(sidecar).sha256,
@@ -1311,6 +1395,7 @@ def _expected_hash_seed_lines() -> list[str]:
         unit.digest,
         closure.digest,
         revision.digest,
+        analysis.digest,
     ]
 
 

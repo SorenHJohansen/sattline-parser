@@ -522,6 +522,7 @@ The key models form a chain:
 | `ExportFingerprint` | Exported declaration signatures and dependency precedence |
 | `ReferencedBoundaryFingerprint` | Only the definitions and lookup data a unit references, with explicit `missing_definition_keys` and `untrusted_definition_keys` |
 | `UnitSnapshotKey` | One canonical planned unit's source content proof plus its sidecar, dependency-edge, and export fingerprints |
+| `UnitAnalysisKey` | One unit snapshot paired with the exact referenced boundary used to analyze it, with an explicit `usable` flag and a persistent-record `digest` |
 | `ClosureSnapshotKey` | The sorted canonical unit keys and module type usage edges in one closure |
 | `ProjectSnapshotRevision` | An immutable project generation token over a closure key, a target unit set, and an explicit `SnapshotProofState`, defaulting to `UNPROVEN` |
 
@@ -573,6 +574,98 @@ Project revisions default to `SnapshotProofState.UNPROVEN`. Callers select
 All keys and fingerprints carry a `schema_version` (currently
 `SNAPSHOT_KEY_SCHEMA_VERSION` = 2), and nested fingerprints must share the
 same schema version as their parent key.
+
+`compute_unit_analysis_key` pairs one `UnitSnapshotKey` with the exact
+`ReferencedBoundaryFingerprint` used to analyze that unit, producing a
+`UnitAnalysisKey`. Its `usable` property is false when the boundary reports
+missing or untrusted definitions, so a later cache layer can fail closed
+instead of treating an incomplete boundary as a warm hit. Its `digest` is the
+canonical persistent-record key over the unit snapshot digest, the boundary
+digest, and the explicit missing and untrusted key tuples. The unit snapshot
+and referenced boundary schema versions must match the analysis key schema
+version.
+
+## Unit analysis records
+
+`project/unit_records.py` defines the strict versioned JSON codec for
+persisted unit analysis records. A `UnitRecord` pairs one analysis key digest
+with the exact source proof and the full declaration revision inventory the
+record was produced from. The payload is plain JSON with frozen schema names:
+every field is written explicitly, the key graph itself is never serialized,
+and the store compares the key digest and the current source proof after
+decoding. No loader wiring uses this codec yet.
+
+`encode_unit_record(key, source, inventory)` requires a usable
+`UnitAnalysisKey` and a `SourceSnapshot` whose SHA-256 matches the key's unit
+snapshot; either violation raises `ValueError`. The payload carries the record
+schema version (`UNIT_RECORD_SCHEMA_VERSION` = 1), the key digest, the exact
+source proof, and the full declaration inventory. Before returning, the
+encoder validates the finished payload through `decode_unit_record`, so an
+invalid source proof or inventory is refused with `ValueError` instead of
+being written as an entry that every later load would reject. Input is never
+normalized or repaired.
+
+`decode_unit_record(payload, *, expected_schema=UNIT_RECORD_SCHEMA_VERSION)`
+is strict at every nesting level. Unknown keys and missing required keys are
+rejected, optional nullable keys may be absent or null, every enumeration is
+rebuilt through its constructor, and occurrence indices and counts, span
+shape, range completeness, and optional end positions are validated. The
+effective datecode is recomputed from the written datecode and a mismatch is
+rejected. Any malformed input raises `JsonShapeError` (a `ValueError`
+subclass) and never yields a partial record. A payload written with a
+different schema version is rejected instead of being decoded into the
+current model.
+
+## Semantic cache
+
+`project/semantic_cache.py` defines `UnitSemanticCache`, a parser-owned signed
+semantic cache for unit declaration revision inventories. It is a peer of
+`FileASTCache` and `FragmentASTCache` under `<cache_dir>/semantic` with its
+own signed-envelope magic (`SATTLINE-PARSER-SEMANTIC-V1`), HMAC key file
+(`.semantic-hmac-key`), cache identity, and schema version
+(`SEMANTIC_CACHE_VERSION` = 1). It stores one record per `UnitAnalysisKey`:
+the full `DeclarationRevisionInventory` the analysis produced from that exact
+key and source proof. No loader wiring uses this cache yet.
+
+The payload is the canonical JSON unit record from `project/unit_records.py`,
+never the AST codec and never a pickle. Entry names are the parser identity
+prefix plus `key.digest`; source paths are proof metadata carried in the
+signed header and the record, never key input, so identical content at two
+paths shares one key digest and the path proof is what keeps the two display
+contexts apart.
+
+Every entry is wrapped in the same signed, header-prefixed envelope shape as
+the sibling caches. The signed JSON header records the cache version, the
+record schema version, the key schema version, the key digest, the source
+path, and the source SHA-256, so a load can reject a stale, foreign, or
+wrong-version entry from its header before decoding the payload, and pruning
+can drop an entry whose recorded source path has vanished without decoding
+anything. The header is covered by its own HMAC and the payload signature
+covers both, so a header cannot be paired with a different payload.
+
+A load verifies the current source proof against both the signed header and
+the decoded record: `current_source.path` and `current_source.sha256` must
+match the record, and `current_source.sha256` must match
+`key.unit_snapshot.source_sha256`. Because the key digest deliberately
+excludes paths, this path plus SHA-256 proof is what prevents one path's
+display context from being served for identical content at another path.
+Every miss is fail-closed: a disabled handle, an unusable key, a source proof
+mismatch, a missing entry, or any validation failure returns `None` and never
+a partial inventory. Corruption and version mismatches are counted separately
+(`corrupt_records` and `version_mismatches`) on top of the plain hit/miss
+counters.
+
+The cache root is opened through `PrivateDirectory` with the same privacy and
+revalidation rules as the sibling caches; a privacy refusal disables the
+handle fail-closed. A read-only handle (`read_only=True`, for worker
+processes) reads entries but never creates a directory or key, writes,
+touches, or prunes. A disabled handle (`enabled=False`) skips reads and
+writes entirely. Cache writes are best effort and atomic: a validation,
+encoding, key, or filesystem failure returns `False` from `save` and never
+fails a project load, and a partial record is never exposed. `prune()`
+removes foreign-identity, vanished-source, temporary, and excess entries past
+`MAX_SEMANTIC_CACHE_ENTRIES` (1024); a disabled or read-only handle removes
+nothing.
 
 ## Dependencies and direct visibility
 

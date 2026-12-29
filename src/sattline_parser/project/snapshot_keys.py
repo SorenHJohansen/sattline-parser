@@ -52,6 +52,7 @@ __all__ = [
     "SidecarFingerprint",
     "SnapshotProofState",
     "TypeOwnerState",
+    "UnitAnalysisKey",
     "UnitSnapshotKey",
     "compute_closure_snapshot_key",
     "compute_dependency_edges_fingerprint",
@@ -59,6 +60,7 @@ __all__ = [
     "compute_project_snapshot_revision",
     "compute_referenced_boundary_fingerprint",
     "compute_sidecar_fingerprint",
+    "compute_unit_analysis_key",
     "compute_unit_snapshot_key",
 ]
 
@@ -745,6 +747,41 @@ class UnitSnapshotKey:
         return _digest("unit-snapshot", self.schema_version, _unit_payload(self))
 
 
+@dataclass(frozen=True, slots=True)
+class UnitAnalysisKey:
+    """The unit snapshot and referenced boundary that key one analysis record."""
+
+    unit_snapshot: UnitSnapshotKey
+    referenced_boundary: ReferencedBoundaryFingerprint
+    schema_version: int = SNAPSHOT_KEY_SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "schema_version", _schema_version(self.schema_version))
+        if self.unit_snapshot.schema_version != self.schema_version:
+            raise ValueError("analysis key and unit snapshot schema versions must match")
+        if self.referenced_boundary.schema_version != self.schema_version:
+            raise ValueError("analysis key and referenced boundary schema versions must match")
+
+    @property
+    def usable(self) -> bool:
+        """Whether the boundary is complete and trusted enough for a cache hit."""
+        return not (
+            self.referenced_boundary.missing_definition_keys or self.referenced_boundary.untrusted_definition_keys
+        )
+
+    @property
+    def digest(self) -> str:
+        """The canonical persistent-record digest for this analysis input."""
+        payload: JsonObject = {
+            "unit_snapshot_sha256": self.unit_snapshot.digest,
+            "referenced_boundary_sha256": self.referenced_boundary.sha256,
+            "missing_definition_keys": _json_list(self.referenced_boundary.missing_definition_keys),
+            "untrusted_definition_keys": _json_list(self.referenced_boundary.untrusted_definition_keys),
+            "schema_version": self.schema_version,
+        }
+        return _digest("unit-analysis", self.schema_version, payload)
+
+
 def _closure_payload(key: ClosureSnapshotKey) -> JsonObject:
     return {
         "unit_keys": _json_list(unit_key.digest for unit_key in key.unit_keys),
@@ -862,6 +899,21 @@ def compute_unit_snapshot_key(
             dependency_order,
             schema_version=version,
         ),
+        schema_version=version,
+    )
+
+
+def compute_unit_analysis_key(
+    unit_snapshot: UnitSnapshotKey,
+    referenced_boundary: ReferencedBoundaryFingerprint,
+    *,
+    schema_version: int = SNAPSHOT_KEY_SCHEMA_VERSION,
+) -> UnitAnalysisKey:
+    """Pair one unit snapshot with the exact boundary used to analyze it."""
+    version = _schema_version(schema_version)
+    return UnitAnalysisKey(
+        unit_snapshot=unit_snapshot,
+        referenced_boundary=referenced_boundary,
         schema_version=version,
     )
 

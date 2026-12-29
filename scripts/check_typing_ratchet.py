@@ -145,6 +145,9 @@ ALLOWLIST: dict[str, dict[str, int]] = {
         "cast": 9,  # signed cache record parsing, identity narrowing, and declaration fragment recovery
         "noqa": 4,  # cache header, payload, load, and write failures treated as miss or non-fatal
     },
+    "src/sattline_parser/project/semantic_cache.py": {
+        "noqa": 3,  # cache load, write, and maintenance failures treated as miss or non-fatal
+    },
     "src/sattline_parser/project/incremental.py": {
         "cast": 13,  # typed AST union narrowing and recursive declaration traversal
         "noqa": 4,  # decode, preprocess, fallback, and state-build exception boundaries

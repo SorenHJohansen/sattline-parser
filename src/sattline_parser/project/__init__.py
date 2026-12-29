@@ -309,6 +309,7 @@ from .search import (
     search_structural,
     structural_node_catalog,
 )
+from .semantic_cache import MAX_SEMANTIC_CACHE_ENTRIES, SEMANTIC_CACHE_VERSION, UnitSemanticCache
 from .semantic_facts import (
     EVENT_CONDITION_NAME_LIMIT_BYTES,
     EVENT_PENDING_TIME_FILTER_STATUS,
@@ -406,6 +407,7 @@ from .snapshot_keys import (
     SidecarFingerprint,
     SnapshotProofState,
     TypeOwnerState,
+    UnitAnalysisKey,
     UnitSnapshotKey,
     compute_closure_snapshot_key,
     compute_dependency_edges_fingerprint,
@@ -413,6 +415,7 @@ from .snapshot_keys import (
     compute_project_snapshot_revision,
     compute_referenced_boundary_fingerprint,
     compute_sidecar_fingerprint,
+    compute_unit_analysis_key,
     compute_unit_snapshot_key,
 )
 from .source_proof import SourceSnapshot, source_snapshot
@@ -431,6 +434,7 @@ from .storage import (
     StorageUnresolvedReason,
 )
 from .targets import TargetDiscoveryError, discover_targets
+from .unit_records import UNIT_RECORD_SCHEMA_VERSION, UnitRecord, decode_unit_record, encode_unit_record
 
 __all__ = [
     "DEFAULT_LOOKUP_CACHE_FLUSH_INTERVAL",
@@ -455,8 +459,11 @@ __all__ = [
     "MAX_FRAGMENT_CACHE_ENTRIES",
     "MAX_GRAPHICS_BINDING_TEXT_BYTES",
     "MAX_GRAPHICS_COMPANION_BYTES",
+    "MAX_SEMANTIC_CACHE_ENTRIES",
     "MAX_SYSTEM_NAME_BYTES",
+    "SEMANTIC_CACHE_VERSION",
     "SNAPSHOT_KEY_SCHEMA_VERSION",
+    "UNIT_RECORD_SCHEMA_VERSION",
     "ASTCacheProfile",
     "AccessMode",
     "AccessRole",
@@ -744,7 +751,10 @@ __all__ = [
     "TargetLoadResult",
     "TargetView",
     "TypeOwnerState",
+    "UnitAnalysisKey",
     "UnitIdentity",
+    "UnitRecord",
+    "UnitSemanticCache",
     "UnitSnapshotKey",
     "UnresolvedReason",
     "body_mode",
@@ -764,9 +774,11 @@ __all__ = [
     "compute_project_snapshot_revision",
     "compute_referenced_boundary_fingerprint",
     "compute_sidecar_fingerprint",
+    "compute_unit_analysis_key",
     "compute_unit_snapshot_key",
     "datatype_resolver",
     "declaration_identity",
+    "decode_unit_record",
     "dependency_entries_from_pairs",
     "dependency_entries_from_programs",
     "deps_ext",
@@ -776,6 +788,7 @@ __all__ = [
     "distribution_ext",
     "distribution_ext_candidates",
     "distribution_extensions_for_code",
+    "encode_unit_record",
     "event_condition_name_fact",
     "find_companion_beside",
     "find_related",
