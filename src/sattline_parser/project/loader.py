@@ -55,6 +55,7 @@ from .errors import PlanFailureError, ProjectLoadError, clone_load_error
 from .executor import ParseExecutor
 from .formats import CompanionIndex
 from .identity import UnitIdentity
+from .load_revision import UnitReuseKind
 from .load_session import ProjectLoadSession, validate_roots
 from .load_stats import LoadStats, LoadStatsTracker
 from .lookup_cache import FileLookupCache
@@ -85,6 +86,7 @@ __all__ = [
 
 _EMPTY_SOURCE_SNAPSHOTS: Mapping[Path, SourceSnapshot] = MappingProxyType({})
 _EMPTY_DECLARATION_REVISION_INVENTORIES: Mapping[str, DeclarationRevisionInventory] = MappingProxyType({})
+_EMPTY_UNIT_REUSE_KINDS: Mapping[str, UnitReuseKind] = MappingProxyType({})
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +112,9 @@ class LoadedTarget:
     declaration_revision_inventories: Mapping[str, DeclarationRevisionInventory] = (
         _EMPTY_DECLARATION_REVISION_INVENTORIES
     )
+    #: Target-local public view key -> how the unit's body reached the registry.
+    #: Empty when no executor outcome recorded reuse provenance.
+    unit_reuse_kinds: Mapping[str, UnitReuseKind] = _EMPTY_UNIT_REUSE_KINDS
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +135,8 @@ class LoadedShallowTarget:
     load_stats: LoadStats
     #: Exact source proof of every artifact read for the shallow subset.
     source_snapshots: Mapping[Path, SourceSnapshot] = _EMPTY_SOURCE_SNAPSHOTS
+    #: Public view key -> how the unit's body reached the registry.
+    unit_reuse_kinds: Mapping[str, UnitReuseKind] = _EMPTY_UNIT_REUSE_KINDS
 
 
 class ProjectLoader:
@@ -202,11 +209,16 @@ class ProjectLoader:
         #: public view key -> inventory for the project-attachment consumer.
         #: The plan key is stable across union and target-local views, unlike
         #: view keys which can differ for shared-casefold groups.
-        #: :meth:`resolve_shallow` leaves both empty: it bypasses semantic
+        #: :meth:`resolve_shallow` leaves all three empty: it bypasses semantic
         #: reuse entirely.
-        self._declaration_revision_inventories_by_plan, self._declaration_revision_inventories = (
+        (
+            self._declaration_revision_inventories_by_plan,
+            self._declaration_revision_inventories,
+            self._unit_reuse_kinds,
+        ) = (
             _EMPTY_DECLARATION_REVISION_INVENTORIES,
             _EMPTY_DECLARATION_REVISION_INVENTORIES,
+            _EMPTY_UNIT_REUSE_KINDS,
         )
         lookup = self._session.lookup
         #: The parser logs a failure with its traceback. A plain load reports the
@@ -518,6 +530,49 @@ class ProjectLoader:
         """
         return self._declaration_revision_inventories
 
+    @property
+    def unit_reuse_kinds(self) -> Mapping[str, UnitReuseKind]:
+        """Union public view key -> how the unit's body reached the registry.
+
+        Filled by :meth:`resolve`, :meth:`resolve_many`, and
+        :meth:`resolve_shallow` from the executor outcomes after the registry
+        is named. Each entry classifies the unit as served from the AST cache,
+        assembled from cached fragments, or parsed fresh. For
+        :meth:`resolve_many` the keys are union view keys; per-target slices
+        with target-local view keys are on each :class:`LoadedTarget`.
+        """
+        return self._unit_reuse_kinds
+
+    def _compute_unit_reuse_kinds(
+        self,
+        registry: Mapping[str, SattLineProgram],
+        view_of_plan: Mapping[str, str],
+    ) -> Mapping[str, UnitReuseKind]:
+        """Classify each registry unit by how its body reached the load.
+
+        Reads the executor outcomes keyed by plan key: an outcome with
+        ``cached=True`` was served from the AST cache, an outcome with a
+        fragment state was assembled incrementally from cached fragments, and
+        any other successful outcome was parsed fresh. Plans absent from the
+        outcomes (failed assembly in a batch resolve) are skipped. Returns a
+        mapping from public view key to reuse kind.
+        """
+        kinds: dict[str, UnitReuseKind] = {}
+        for plan_key in registry:
+            view_key = view_of_plan.get(plan_key)
+            if view_key is None:
+                continue
+            outcome = self._executor.outcomes.get(plan_key)
+            if outcome is None:
+                continue
+            if outcome.cached:
+                kinds[view_key] = UnitReuseKind.AST_CACHE
+            elif outcome.fragment_state is not None:
+                kinds[view_key] = UnitReuseKind.FRAGMENT_CACHE
+            else:
+                kinds[view_key] = UnitReuseKind.FRESH_PARSE
+        return MappingProxyType(kinds)
+
     def _plan_source_snapshots(self, plan: Plan) -> tuple[SourceSnapshot, ...]:
         """Source proofs one planned unit contributed to the load."""
         snapshots: list[SourceSnapshot] = []
@@ -593,6 +648,7 @@ class ProjectLoader:
                 programs = {view_of_plan[key]: self._registry[key] for key in self._registry}
                 self._identity_views = self._identity_view_registry(self._registry, view_of_plan)
                 self._source_snapshots = self._proof_for(plan.key for plan in self._planner.plans)
+                self._unit_reuse_kinds = self._compute_unit_reuse_kinds(self._registry, view_of_plan)
                 return programs
         finally:
             self._finish_load()
@@ -637,6 +693,8 @@ class ProjectLoader:
                 unresolved = tuple(self._build_unresolved(item) for item in self._planner.unresolved_dependencies)
                 source_snapshots = self._proof_for(plan.key for plan in self._planner.plans)
                 self._source_snapshots = source_snapshots
+                unit_reuse_kinds = self._compute_unit_reuse_kinds(self._registry, view_of_plan)
+                self._unit_reuse_kinds = unit_reuse_kinds
                 return LoadedShallowTarget(
                     target=target,
                     programs=programs,
@@ -646,6 +704,7 @@ class ProjectLoader:
                     cache_info=self.cache_info,
                     load_stats=self._current_load_stats(),
                     source_snapshots=source_snapshots,
+                    unit_reuse_kinds=unit_reuse_kinds,
                 )
         finally:
             self._finish_load()
@@ -718,6 +777,7 @@ class ProjectLoader:
                             if plan_key in union_view_of_plan
                         }
                     )
+                    self._unit_reuse_kinds = self._compute_unit_reuse_kinds(self._registry, union_view_of_plan)
                 for target, target_key in successes.items():
                     closure = self._closure(target_key)
                     failure = self._closure_failure(target, target_key, closure, assembly_failures)
@@ -851,6 +911,7 @@ class ProjectLoader:
             inventory = self._declaration_revision_inventories_by_plan.get(plan_key)
             if inventory is not None:
                 target_inventories[view_key] = inventory
+        target_reuse_kinds = self._compute_unit_reuse_kinds(registry, view_of_plan)
         return LoadedTarget(
             programs=programs,
             identity_views=self._identity_view_registry(registry, view_of_plan),
@@ -859,6 +920,7 @@ class ProjectLoader:
             load_stats=self._current_load_stats(),
             source_snapshots=self._proof_for(closure),
             declaration_revision_inventories=MappingProxyType(target_inventories),
+            unit_reuse_kinds=target_reuse_kinds,
         )
 
     def _diagnostics_for(self, closure: frozenset[str], target_key: str) -> tuple[LoadDiagnostic, ...]:

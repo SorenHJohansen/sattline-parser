@@ -203,6 +203,14 @@ from .introspection import (
     UnresolvedReason,
 )
 from .inventory import FileMetadata, InventoryFile, NameCollision, RootInventory, classify_extension
+from .load_revision import (
+    LOAD_REVISION_SCHEMA_VERSION,
+    LoadReuseReport,
+    ProjectLoadRevision,
+    UnitReuseEntry,
+    UnitReuseKind,
+    compute_project_load_revision,
+)
 from .load_session import ProjectLoadSession, plan_project
 from .load_stats import LoadStats, LoadStatsTracker
 from .loader import (
@@ -492,6 +500,7 @@ __all__ = [
     "GRAPHICS_SELECTOR_EDITOR_LIMIT",
     "JOURNAL_DICTIONARY_TAG",
     "JOURNAL_TAG_KEY_BYTES",
+    "LOAD_REVISION_SCHEMA_VERSION",
     "LOOKUP_CACHE_VERSION",
     "MAX_ACCESS_CACHE_ENTRIES",
     "MAX_DEPENDENCY_NAME_BYTES",
@@ -704,6 +713,7 @@ __all__ = [
     "LoadDiagnosticKind",
     "LoadMode",
     "LoadProofMode",
+    "LoadReuseReport",
     "LoadStats",
     "LoadStatsTracker",
     "LoadValidation",
@@ -738,6 +748,7 @@ __all__ = [
     "ProgramFormat",
     "ProjectIndex",
     "ProjectLoadError",
+    "ProjectLoadRevision",
     "ProjectLoadSession",
     "ProjectLoader",
     "ProjectLookup",
@@ -813,6 +824,8 @@ __all__ = [
     "UnitInputProofEntry",
     "UnitLoadProofKey",
     "UnitRecord",
+    "UnitReuseEntry",
+    "UnitReuseKind",
     "UnitSemanticCache",
     "UnitSnapshotKey",
     "UnresolvedReason",
@@ -832,6 +845,7 @@ __all__ = [
     "compute_companion_proof",
     "compute_dependency_edges_fingerprint",
     "compute_export_fingerprint",
+    "compute_project_load_revision",
     "compute_project_snapshot_revision",
     "compute_referenced_boundary_fingerprint",
     "compute_registry_composition_proof",

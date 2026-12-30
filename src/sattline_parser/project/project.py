@@ -29,6 +29,13 @@ from .identity import UnitIdentity
 from .index import ProjectIndex
 from .instance_scope import ConcreteInstanceScopes
 from .instantiation import ModuleInstantiationGraph
+from .load_revision import (
+    LoadReuseReport,
+    ProjectLoadRevision,
+    UnitReuseEntry,
+    UnitReuseKind,
+    compute_project_load_revision,
+)
 from .load_session import ProjectLoadSession
 from .load_stats import LoadStats
 from .loader import ProjectLoader
@@ -48,6 +55,7 @@ from .resolution import dependency_entries_from_programs, lookup_dependencies_fr
 from .semantic_cache import UnitSemanticCache
 from .semantic_facts import SemanticFacts
 from .shallow import ShallowLoadResult
+from .snapshot_keys import SnapshotProofState
 from .source_proof import SourceSnapshot
 from .storage import ResolvedParameterBinding, StorageBudget, StorageExpansionScope
 from .targets import DefaultTargetSet, SourceDiscoveryScope, discover_targets, source_discovery_scope
@@ -79,6 +87,7 @@ class SattLineProject:
         self._source_scope: SourceDiscoveryScope | None = None
         self._source_snapshots: Mapping[Path, SourceSnapshot] = MappingProxyType({})
         self._declaration_revision_inventories: Mapping[str, DeclarationRevisionInventory] = MappingProxyType({})
+        self._unit_reuse_kinds: Mapping[str, UnitReuseKind] = MappingProxyType({})
 
     def _attach(
         self,
@@ -89,6 +98,7 @@ class SattLineProject:
         validation_context: ValidationLoadContext | None = None,
         source_snapshots: Mapping[Path, SourceSnapshot] | None = None,
         declaration_revision_inventories: Mapping[str, DeclarationRevisionInventory] | None = None,
+        unit_reuse_kinds: Mapping[str, UnitReuseKind] | None = None,
     ) -> float:
         """Install the registry as an immutable snapshot.
 
@@ -99,9 +109,12 @@ class SattLineProject:
         Python call stack. ``declaration_revision_inventories`` records the
         load-time declaration revision inventory of each public view key beside
         the source snapshots; paths that bypass semantic reuse leave it empty.
-        Only keys that name an attached unit are kept, so a broader supplied
-        mapping cannot leak extra-target or stale-view recordings into the
-        project. Returns the measured freeze time in seconds.
+        ``unit_reuse_kinds`` records how each public view key's body reached
+        the registry (AST cache, fragment cache, or fresh parse); paths without
+        loader provenance leave it empty. Only keys that name an attached unit
+        are kept, so a broader supplied mapping cannot leak extra-target or
+        stale-view recordings into the project. Returns the measured freeze
+        time in seconds.
         """
         started = time.perf_counter()
         registry: dict[str, SattLineProgram] = {}
@@ -116,6 +129,9 @@ class SattLineProject:
         self._source_snapshots = MappingProxyType(dict(source_snapshots or {}))
         self._declaration_revision_inventories = MappingProxyType(
             {key: inventory for key, inventory in (declaration_revision_inventories or {}).items() if key in registry}
+        )
+        self._unit_reuse_kinds = MappingProxyType(
+            {key: kind for key, kind in (unit_reuse_kinds or {}).items() if key in registry}
         )
         return time.perf_counter() - started
 
@@ -312,6 +328,7 @@ class SattLineProject:
             validation_context=loader.validation_context,
             source_snapshots=loader.source_snapshots,
             declaration_revision_inventories=loader.declaration_revision_inventories,
+            unit_reuse_kinds=loader.unit_reuse_kinds,
         )
         project._diagnostics = loader.diagnostics
         project._cache_info = loader.cache_info
@@ -380,6 +397,7 @@ class SattLineProject:
             identity_views=loaded.identity_views,
             validation_context=loader.validation_context,
             source_snapshots=loaded.source_snapshots,
+            unit_reuse_kinds=loaded.unit_reuse_kinds,
         )
         project._diagnostics = loaded.diagnostics
         project._cache_info = loaded.cache_info
@@ -500,6 +518,7 @@ class SattLineProject:
                 validation_context=loader.validation_context,
                 source_snapshots=payload.source_snapshots,
                 declaration_revision_inventories=payload.declaration_revision_inventories,
+                unit_reuse_kinds=payload.unit_reuse_kinds,
             )
             project._diagnostics = payload.diagnostics
             project._cache_info = payload.cache_info
@@ -672,6 +691,86 @@ class SattLineProject:
             if view is None:
                 return None
         return self._declaration_revision_inventories.get(view)
+
+    @property
+    def snapshot_revision(self) -> ProjectLoadRevision | None:
+        """Stable deterministic revision token for this project snapshot.
+
+        The token digest aggregates the canonical folded language identity and
+        the exact source SHA-256 of every loaded unit, sorted by unit key, plus
+        the proof state. It is stable across processes and changes when any
+        unit's body source content changes or a unit is added or removed.
+        Filesystem paths, Python object IDs, display spellings, and stat
+        metadata never enter the digest.
+
+        Returns ``None`` for projects built by :meth:`from_programs` or
+        :meth:`combine`, which record no per-unit load proof. The token covers
+        unit body source content only; sidecar-only edits, companion content
+        changes, and dependency-topology changes surface through
+        :attr:`reuse_report` counters and fallback flags rather than through
+        the token digest. See docs/incremental-loader-api.md.
+        """
+        if not self._source_snapshots:
+            return None
+        unit_proofs: list[tuple[str, str]] = []
+        all_proven = True
+        for program in self._programs.values():
+            unit_key = UnitIdentity.of(program.name).key
+            path = program.source_path
+            snapshot = self._source_snapshots.get(path) if path is not None else None
+            if snapshot is None:
+                all_proven = False
+                continue
+            unit_proofs.append((unit_key, snapshot.sha256))
+        if not unit_proofs:
+            return None
+        proof_state = SnapshotProofState.PROVEN if all_proven else SnapshotProofState.UNPROVEN
+        return compute_project_load_revision(tuple(unit_proofs), proof_state)
+
+    @property
+    def reuse_report(self) -> LoadReuseReport:
+        """Consumer-facing reuse summary for this project's load.
+
+        Classifies each unit by how its body reached the registry (AST cache,
+        fragment cache, or fresh parse), surfaces the load's cache activity
+        counters, and flags any unit that fell back to a full load. Projects
+        built by :meth:`from_programs` or :meth:`combine` report zero counters
+        and empty unit lists because no load provenance was recorded. See
+        docs/incremental-loader-api.md.
+        """
+        stats = self._load_stats
+        unit_reuse: list[UnitReuseEntry] = []
+        units_reused: list[str] = []
+        units_fresh: list[str] = []
+        fallback_units: list[str] = []
+        for view_key, program in self._programs.items():
+            unit_key = UnitIdentity.of(program.name).key
+            kind = self._unit_reuse_kinds.get(view_key, UnitReuseKind.FRESH_PARSE)
+            unit_reuse.append(UnitReuseEntry(unit_key=unit_key, view_key=view_key, reuse_kind=kind))
+            if kind is UnitReuseKind.FRESH_PARSE:
+                units_fresh.append(view_key)
+            else:
+                units_reused.append(view_key)
+        has_fallback = stats.semantic_corrupt_records > 0 or stats.semantic_version_mismatches > 0
+        if has_fallback:
+            fallback_units.extend(units_fresh)
+        revision = self.snapshot_revision
+        return LoadReuseReport(
+            revision=revision,
+            units_reused=tuple(sorted(units_reused)),
+            units_fresh=tuple(sorted(units_fresh)),
+            unit_reuse=tuple(unit_reuse),
+            full_load_fallback=has_fallback,
+            fallback_units=tuple(sorted(fallback_units)),
+            ast_hits=stats.ast_hits,
+            ast_misses=stats.ast_misses,
+            semantic_hits=stats.semantic_hits,
+            semantic_misses=stats.semantic_misses,
+            semantic_saves=stats.semantic_saves,
+            semantic_corrupt_records=stats.semantic_corrupt_records,
+            semantic_version_mismatches=stats.semantic_version_mismatches,
+            semantic_stale_candidates=stats.semantic_stale_candidates,
+        )
 
     @property
     def validation_context(self) -> ValidationLoadContext:

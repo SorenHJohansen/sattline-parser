@@ -93,6 +93,7 @@ flowchart LR
 | Change the AST or transformer | [ast.md](ast.md), [transformer.md](transformer.md) |
 | Add or change validation rules | [validation.md](validation.md) |
 | Work on project loading or dependencies | [project.md](project.md) |
+| Consume the incremental loader API | [incremental-loader-api.md](incremental-loader-api.md) |
 | Work on graphics companions | [graphics.md](graphics.md) |
 | Work on distribution companions | [project.md](project.md#distribution-companion) |
 | Change the CLI or JSON output | [cli.md](cli.md) |
