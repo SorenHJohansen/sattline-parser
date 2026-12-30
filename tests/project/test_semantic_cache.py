@@ -1,9 +1,9 @@
-"""Tests for the proof-based version 2 semantic cache (``project/semantic_cache.py``).
+"""Tests for the proof-based semantic cache (``project/semantic_cache.py``).
 
 All inputs are synthetic but fully proven: real source files under ``tmp_path``
 with real :class:`SourceSnapshot` proofs, synthetic load proof keys, revision
 contexts, input-proof mappings, and declaration revision inventories that
-satisfy the version 2 record invariants. The store is exercised through direct
+satisfy the version 3 record invariants. The store is exercised through direct
 ``save``/``load``/``prune`` calls only; no project loader is involved.
 """
 
@@ -139,6 +139,7 @@ def _identity(
     *,
     kind: DeclarationKind = DeclarationKind.RECORD,
     path_key: tuple[str, ...] = ("Widget",),
+    qualified_path_key: tuple[tuple[str, int], ...] | None = None,
     path_spelling: tuple[str, ...] = ("Widget",),
     instance_type_key: str | None = None,
     instance_type_spelling: str | None = None,
@@ -149,6 +150,9 @@ def _identity(
         unit_kind=context.unit_kind,
         kind=kind,
         path_key=path_key,
+        qualified_path_key=(
+            tuple((segment, 0) for segment in path_key) if qualified_path_key is None else qualified_path_key
+        ),
         instance_type_key=instance_type_key,
         owner_spelling=context.owner_spelling,
         library_spelling=context.library_spelling,
@@ -410,7 +414,7 @@ def test_stored_payload_is_canonical_record_json_with_a_signed_v2_header(tmp_pat
 
 def test_the_v2_magic_identity_and_directory_are_distinct() -> None:
     assert SEMANTIC_CACHE_VERSION == 2
-    assert UNIT_RECORD_SCHEMA_VERSION == 2
+    assert UNIT_RECORD_SCHEMA_VERSION == 3
     assert UNIT_LOAD_PROOF_SCHEMA_VERSION == 1
     assert sc._CACHE_MAGIC == b"SATTLINE-PARSER-SEMANTIC-V2\n"
     assert sc._CACHE_MAGIC not in (

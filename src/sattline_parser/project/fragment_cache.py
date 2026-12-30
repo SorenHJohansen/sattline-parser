@@ -88,10 +88,10 @@ __all__ = [
     "fragment_identity",
 ]
 
-FRAGMENT_CACHE_VERSION = 1
+FRAGMENT_CACHE_VERSION = 2
 FRAGMENT_COORD_VERSION = 1
 
-_CACHE_MAGIC = b"SATTLINE-PARSER-FRAGMENT-V1\n"
+_CACHE_MAGIC = b"SATTLINE-PARSER-FRAGMENT-V2\n"
 _KEY_DIR_NAME = "fragments"
 _ENTRY_SUFFIX = ".pickle"
 _IDENTITY_MARKER_NAME = ".parser-identity"
@@ -137,7 +137,7 @@ _FRAGMENT_TYPES: dict[DeclarationKind, type[object]] = {
     DeclarationKind.MODULE_INSTANCE: ModuleTypeInstance,
 }
 
-type FragmentIdentity = tuple[DeclarationKind, tuple[str, ...], str | None]
+type FragmentIdentity = tuple[DeclarationKind, tuple[tuple[str, int], ...], str | None]
 
 _DISCARD_STATS = LoadStatsTracker()
 
@@ -159,18 +159,18 @@ def _codec_version() -> int:
 
 def fragment_identity(
     kind: DeclarationKind,
-    path_key: Sequence[str],
+    qualified_path_key: Sequence[tuple[str, int]],
     instance_type_key: str | None = None,
 ) -> FragmentIdentity:
     """Build a canonical declaration identity with folded path and type keys.
 
-    ``path_key`` segments and ``instance_type_key`` are folded with
-    :func:`fold_identifier` so annotations, aliases, and case changes keep one
-    cache identity.
+    ``qualified_path_key`` name segments and ``instance_type_key`` are folded
+    with :func:`fold_identifier` so annotations, aliases, and case changes keep
+    one cache identity. Occurrence indices distinguish repeated siblings.
     """
-    if isinstance(path_key, str):
-        raise TypeError("fragment identity path_key must be a sequence of strings")
-    folded_path = tuple(fold_identifier(segment) for segment in path_key)
+    if isinstance(qualified_path_key, str):
+        raise TypeError("fragment identity qualified_path_key must be a sequence of name and occurrence pairs")
+    folded_path = tuple((fold_identifier(segment), occurrence) for segment, occurrence in qualified_path_key)
     folded_type = None if instance_type_key is None else fold_identifier(instance_type_key)
     return kind, folded_path, folded_type
 
@@ -179,7 +179,7 @@ def declaration_identity(declaration: ScannedDeclaration) -> FragmentIdentity:
     """Return the canonical cache identity of one scanned declaration."""
     return fragment_identity(
         declaration.kind,
-        declaration.path_key,
+        declaration.qualified_path_key,
         declaration.moduletype_name,
     )
 
@@ -267,8 +267,8 @@ def _root_shell_check(root_shell: BasePicture) -> str:
     return hashlib.sha256(_ROOT_SHELL_CHECK_DOMAIN + encoded).hexdigest()
 
 
-def _path_key_meta(path_key: tuple[str, ...]) -> str:
-    return json.dumps(list(path_key), ensure_ascii=True, separators=(",", ":"))
+def _qualified_path_key_meta(qualified_path_key: tuple[tuple[str, int], ...]) -> str:
+    return json.dumps(list(qualified_path_key), ensure_ascii=True, separators=(",", ":"))
 
 
 def _optional_int_meta(meta: dict[str, object], key: str, value: int | None) -> None:
@@ -282,12 +282,12 @@ def _fragment_meta(
     fingerprint: str,
     ref: _FragmentRef,
 ) -> dict[str, object]:
-    kind, path_key, instance_type = ref.identity
+    kind, qualified_path_key, instance_type = ref.identity
     meta = _base_meta("declaration", code_path, mode, fingerprint)
     meta.update(
         {
             "kind": kind.value,
-            "path_key": _path_key_meta(path_key),
+            "qualified_path_key": _qualified_path_key_meta(qualified_path_key),
             "section_index": ref.section_index,
             "section_kind": ref.section_kind,
             "content_check": ref.content_check,
@@ -724,11 +724,26 @@ def _expect_str_tuple(value: object, label: str) -> tuple[str, ...]:
     return tuple(_expect_str(item, label) for item in items)
 
 
+def _expect_qualified_path_tuple(value: object, label: str) -> tuple[tuple[str, int], ...]:
+    items = _expect_sequence(value, label)
+    result: list[tuple[str, int]] = []
+    for item in items:
+        pair = _expect_sequence(item, label)
+        if len(pair) != 2:
+            raise _FragmentCacheError(f"{label} entries must be name and occurrence pairs")
+        occurrence = _expect_int(pair[1], label)
+        if occurrence < 0:
+            raise _FragmentCacheError(f"{label} occurrence indices must be non-negative")
+        result.append((_expect_str(pair[0], label), occurrence))
+    return tuple(result)
+
+
 def _declaration_to_plain(declaration: ScannedDeclaration) -> dict[str, object]:
     return {
         "kind": declaration.kind.value,
         "name": declaration.name,
         "path_key": list(declaration.path_key),
+        "qualified_path_key": list(declaration.qualified_path_key),
         "path_spelling": list(declaration.path_spelling),
         "start": declaration.start,
         "end": declaration.end,
@@ -743,6 +758,7 @@ _DECLARATION_KEYS = (
     "kind",
     "name",
     "path_key",
+    "qualified_path_key",
     "path_spelling",
     "start",
     "end",
@@ -766,6 +782,10 @@ def _declaration_from_plain(value: object) -> ScannedDeclaration:
         kind=kind,
         name=_expect_str(data["name"], "scanned declaration name"),
         path_key=_expect_str_tuple(data["path_key"], "scanned declaration path_key"),
+        qualified_path_key=_expect_qualified_path_tuple(
+            data["qualified_path_key"],
+            "scanned declaration qualified_path_key",
+        ),
         path_spelling=_expect_str_tuple(data["path_spelling"], "scanned declaration path_spelling"),
         start=_expect_int(data["start"], "scanned declaration start"),
         end=_expect_int(data["end"], "scanned declaration end"),
@@ -872,20 +892,27 @@ def _layout_from_plain(value: object) -> ScannedLayout:
 # ---------------------------------------------------------------------------
 
 
-def _identity_from_plain(kind_value: object, path_value: object, instance_value: object) -> FragmentIdentity:
+def _identity_from_plain(
+    kind_value: object,
+    qualified_path_value: object,
+    instance_value: object,
+) -> FragmentIdentity:
     kind_str = _expect_str(kind_value, "fragment reference kind")
     try:
         kind = DeclarationKind(kind_str)
     except ValueError as exc:
         raise _FragmentCacheError("fragment reference kind is unknown") from exc
-    path_key = _expect_str_tuple(path_value, "fragment reference path_key")
+    qualified_path_key = _expect_qualified_path_tuple(
+        qualified_path_value,
+        "fragment reference qualified_path_key",
+    )
     instance_type = _expect_optional_str(instance_value, "fragment reference instance_type_key")
-    return kind, path_key, instance_type
+    return kind, qualified_path_key, instance_type
 
 
 _REF_KEYS = (
     "kind",
-    "path_key",
+    "qualified_path_key",
     "instance_type_key",
     "section_index",
     "section_kind",
@@ -897,10 +924,10 @@ _REF_KEYS = (
 
 
 def _ref_to_plain(ref: _FragmentRef) -> dict[str, object]:
-    kind, path_key, instance_type = ref.identity
+    kind, qualified_path_key, instance_type = ref.identity
     return {
         "kind": kind.value,
-        "path_key": list(path_key),
+        "qualified_path_key": list(qualified_path_key),
         "instance_type_key": instance_type,
         "section_index": ref.section_index,
         "section_kind": ref.section_kind,
@@ -913,7 +940,11 @@ def _ref_to_plain(ref: _FragmentRef) -> dict[str, object]:
 
 def _ref_from_plain(value: object) -> _FragmentRef:
     data = _expect_mapping(value, _REF_KEYS, "fragment reference")
-    identity = _identity_from_plain(data["kind"], data["path_key"], data["instance_type_key"])
+    identity = _identity_from_plain(
+        data["kind"],
+        data["qualified_path_key"],
+        data["instance_type_key"],
+    )
     return _FragmentRef(
         identity=identity,
         section_index=_expect_int(data["section_index"], "fragment reference section_index"),
@@ -982,14 +1013,12 @@ def _coerce_identity(value: object) -> FragmentIdentity:
     if not isinstance(raw_kind, DeclarationKind):
         raise _FragmentCacheError("fragment identity kind must be a DeclarationKind")
     if not isinstance(raw_path, tuple):
-        raise _FragmentCacheError("fragment identity path_key must be a tuple of strings")
-    path_items = cast("tuple[object, ...]", raw_path)
-    if not all(isinstance(segment, str) for segment in path_items):
-        raise _FragmentCacheError("fragment identity path_key must be a tuple of strings")
-    path_key = cast("tuple[str, ...]", raw_path)
+        raise _FragmentCacheError("fragment identity qualified_path_key must be a tuple of pairs")
+    raw_path_items = cast("tuple[object, ...]", raw_path)
+    qualified_path_key = _expect_qualified_path_tuple(raw_path_items, "fragment identity qualified_path_key")
     if raw_instance is not None and not isinstance(raw_instance, str):
         raise _FragmentCacheError("fragment identity instance_type_key must be a string or None")
-    return raw_kind, path_key, raw_instance
+    return raw_kind, qualified_path_key, raw_instance
 
 
 def _build_refs(
@@ -1225,13 +1254,13 @@ class FragmentASTCache:
         return f"{self._identity}-{digest}{_ENTRY_SUFFIX}"
 
     def fragment_entry_name(self, code_path: Path, mode: str, ref: _FragmentRef) -> str:
-        kind, path_key, instance_type = ref.identity
+        kind, qualified_path_key, instance_type = ref.identity
         fields = [
             "declaration",
             _code_path_key(code_path),
             mode,
             kind.value,
-            _path_key_meta(path_key),
+            _qualified_path_key_meta(qualified_path_key),
             "" if instance_type is None else instance_type,
             "" if ref.datecode is None else str(ref.datecode),
             "" if ref.effective_datecode is None else str(ref.effective_datecode),
@@ -1320,10 +1349,10 @@ class FragmentASTCache:
     ) -> bool:
         if not self._base_meta_matches(meta, "declaration", code_path, mode):
             return False
-        kind, path_key, instance_type = ref.identity
+        kind, qualified_path_key, instance_type = ref.identity
         return (
             meta.get("kind") == kind.value
-            and meta.get("path_key") == _path_key_meta(path_key)
+            and meta.get("qualified_path_key") == _qualified_path_key_meta(qualified_path_key)
             and self._optional_str_meta_matches(meta, "instance_type_key", instance_type)
             and self._optional_int_meta_matches(meta, "datecode", ref.datecode)
             and self._optional_int_meta_matches(meta, "effective_datecode", ref.effective_datecode)

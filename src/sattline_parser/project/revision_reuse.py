@@ -1,7 +1,7 @@
 """Loader-side pre-ProjectIndex declaration revision inventory reuse.
 
-This module is the Phase 3C consumer of the version 2 semantic cache: it runs
-inside :meth:`ProjectLoader.resolve` and :meth:`ProjectLoader.resolve_many`
+This module is the Phase 3C consumer of version 3 records through the
+semantic cache: it runs inside :meth:`ProjectLoader.resolve` and :meth:`ProjectLoader.resolve_many`
 after assembly and the registry post-order assertion, before validation, and
 reuses a cached :class:`~sattline_parser.revisions.DeclarationRevisionInventory`
 when the current load proofs match the proofs a stored record was built from.

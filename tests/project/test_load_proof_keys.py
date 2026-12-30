@@ -168,7 +168,7 @@ def test_load_proof_symbols_are_public_in_the_snapshot_keys_module() -> None:
     }
     assert expected <= set(snapshot_keys.__all__)
     assert UNIT_LOAD_PROOF_SCHEMA_VERSION == 1
-    assert SNAPSHOT_KEY_SCHEMA_VERSION == 2
+    assert SNAPSHOT_KEY_SCHEMA_VERSION == 3
 
 
 def _identity() -> DeclarationRevisionIdentity:
@@ -178,14 +178,15 @@ def _identity() -> DeclarationRevisionIdentity:
         unit_kind=UnitKind.PROGRAM,
         kind=DeclarationKind.RECORD,
         path_key=("WIDGET",),
+        qualified_path_key=(("WIDGET", 0),),
         owner_spelling="Main",
         library_spelling="Lib",
         path_spelling=("Widget",),
     )
 
 
-def test_existing_snapshot_key_digests_are_unchanged() -> None:
-    """Golden digests of the settled snapshot-key API, captured before load proofs landed."""
+def test_snapshot_key_golden_digests_match_schema_v3() -> None:
+    """Golden digests of the versioned snapshot-key API."""
     identity = _identity()
     definition = DeclarationSignature(definition_key="def:widget", identity=identity, ordinal=0)
     exported = ExportedDefinition(definition=definition, dependency_ordinal=0)
@@ -204,19 +205,19 @@ def test_existing_snapshot_key_digests_are_unchanged() -> None:
     closure = snapshot_keys.compute_closure_snapshot_key((unit,))
     revision = snapshot_keys.compute_project_snapshot_revision(closure, ("Main",))
     assert snapshot_keys.compute_sidecar_fingerprint(sidecar).sha256 == (
-        "a0d82660aa1ad5d96b140ee7fc58e673572a0e6dfeb3f4ecbae6248efa5de0b7"
+        "97b228a786cba006db199f441e9f806f6922a70c9b9a0b331cc7f879682f652b"
     )
     assert snapshot_keys.compute_dependency_edges_fingerprint(edges).sha256 == (
-        "fbf17ddbfc9baa0aa72d4aabda811d0629ac217a670dd5b2c8bfd449b9d2f4eb"
+        "b4d3a85b913e1cfeea9ca5e7bb5629f548b4a0bcfd0b5b4df29c7161a4030758"
     )
     assert snapshot_keys.compute_export_fingerprint((exported,), ("LibA",)).sha256 == (
-        "f830f6b4969cb4f1199ba413af630c9997476a8430ac425c5b10012eeba64113"
+        "2a9e6b8f4ffdfee737a0cfa25fddea60b34ea86ae57ef9a612ef6092fa3ffc4c"
     )
-    assert boundary.sha256 == "88c064ca7adbbd140591561a60ad23be057f3176c5ba07b73566425fb2852e14"
-    assert unit.digest == "a1cec5589b2dbbae0a26055ef07cef4e50c7d3e6d05ae51ba76c9b21ddda657d"
-    assert analysis.digest == "5a533a4d88c6e37fcaba3c76b92cb505a8a4e7afc52ca234054217bc35dc2f84"
-    assert closure.digest == "09400845e1ec9cff0e27de01aea0d7a37791ec97c087d4352e53159d0e35ca3d"
-    assert revision.digest == "7e5f62d6f95cfbaa286e671e22edac293c5db18f8f0ade5025e482e42e3a5793"
+    assert boundary.sha256 == "2aa9a405ceacac950795b958c65b0d26ea84df71188f3c1c2dff22d81eda5e73"
+    assert unit.digest == "a5c75d7a285ce8f48b5c3f6cd87c9f4ef3f8372de1af1346c8ce5e55e74a8ad0"
+    assert analysis.digest == "4bf617f60e28a20ce8b8aeeec9f13b4018646ef2b40fd21562b054941672dcc8"
+    assert closure.digest == "4cf239102b771dbc802f5a30301a60a57cb1b14e189d5ed15d46ac691347aafc"
+    assert revision.digest == "29870bd46ed2b81a5a31f65c733426934fb38e8d5b5750c4976709acfc1753e2"
 
 
 def test_equal_but_distinct_input_graphs_produce_identical_digests() -> None:

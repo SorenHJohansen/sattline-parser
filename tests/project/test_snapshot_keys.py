@@ -55,6 +55,7 @@ from sattline_parser.revisions import (
 def _identity(
     path_key: tuple[str, ...] = ("Widget",),
     *,
+    qualified_path_key: tuple[tuple[str, int], ...] | None = None,
     owner_key: str = "Main",
     library_key: str | None = "Lib",
     unit_kind: UnitKind = UnitKind.PROGRAM,
@@ -71,6 +72,9 @@ def _identity(
         unit_kind=unit_kind,
         kind=kind,
         path_key=path_key,
+        qualified_path_key=(
+            tuple((segment, 0) for segment in path_key) if qualified_path_key is None else qualified_path_key
+        ),
         instance_type_key=instance_type_key,
         owner_spelling=owner_spelling,
         library_spelling=library_spelling,
@@ -246,7 +250,7 @@ def test_snapshot_key_symbols_are_public_through_the_project_surface() -> None:
         "compute_unit_snapshot_key",
     }
     assert expected <= set(sattline_parser.project.__all__)
-    assert SNAPSHOT_KEY_SCHEMA_VERSION == 2
+    assert SNAPSHOT_KEY_SCHEMA_VERSION == 3
 
 
 def test_equal_but_distinct_input_graphs_produce_identical_digests() -> None:
@@ -1233,6 +1237,7 @@ identity = DeclarationRevisionIdentity(
     unit_kind=UnitKind.PROGRAM,
     kind=DeclarationKind.RECORD,
     path_key=("Widget",),
+    qualified_path_key=(("Widget", 0),),
 )
 alpha = ExportedDefinition(
     definition=DeclarationSignature(

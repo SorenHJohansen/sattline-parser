@@ -33,6 +33,8 @@ from sattline_parser.project.source_proof import source_snapshot
 from sattline_parser.revisions import DeclarationKind
 from sattline_parser.source_document import SourceDocument
 
+from .._typing_support import invalid_value
+
 _SOURCE = "\n".join(
     [
         '"Syntax version 2.23"',
@@ -70,11 +72,11 @@ _SOURCE = "\n".join(
 )
 
 _ALL_IDENTITIES = (
-    (DeclarationKind.RECORD, ("TYPEDEF:OUTERREC",), None),
-    (DeclarationKind.MODULE_TYPE, ("TYPEDEF:OUTERTYPE",), None),
-    (DeclarationKind.MODULE, ("SINGLEA",), None),
-    (DeclarationKind.FRAME_MODULE, ("FRAMEA",), None),
-    (DeclarationKind.MODULE_INSTANCE, ("INSTA",), "OUTERTYPE"),
+    (DeclarationKind.RECORD, (("TYPEDEF:OUTERREC", 0),), None),
+    (DeclarationKind.MODULE_TYPE, (("TYPEDEF:OUTERTYPE", 0),), None),
+    (DeclarationKind.MODULE, (("SINGLEA", 0),), None),
+    (DeclarationKind.FRAME_MODULE, (("FRAMEA", 0),), None),
+    (DeclarationKind.MODULE_INSTANCE, (("INSTA", 0),), "OUTERTYPE"),
 )
 
 
@@ -114,18 +116,18 @@ def _localize_section(section: ModuleSection, start: int, source: str) -> Module
     return map_ast_spans(section, mapper)
 
 
-def _state_and_picture() -> tuple[FragmentCacheState, BasePicture, ScannedLayout]:
-    picture = parse_source_text(_SOURCE, log_failures=False)
-    layout = layout_from_parsed(picture, _SOURCE)
+def _state_and_picture(source: str = _SOURCE) -> tuple[FragmentCacheState, BasePicture, ScannedLayout]:
+    picture = parse_source_text(source, log_failures=False)
+    layout = layout_from_parsed(picture, source)
     assert layout.unsafe_reason is None
     sections = tuple(
-        _localize_section(section, scanned.start, _SOURCE)
+        _localize_section(section, scanned.start, source)
         for section, scanned in zip(picture.sections, layout.sections, strict=True)
     )
     declarations: dict[fc.FragmentIdentity, DeclarationFragment] = {}
     for scanned_section in layout.sections:
         for declaration in scanned_section.declarations:
-            declaration_text = _SOURCE[declaration.start : declaration.end]
+            declaration_text = source[declaration.start : declaration.end]
             declarations[declaration_identity(declaration)] = parse_fragment_source(
                 declaration_text,
                 declaration.kind,
@@ -246,6 +248,34 @@ def test_save_and_load_state_round_trip_preserves_layout_shell_sections_and_frag
     assert cache.misses == 1
 
 
+def test_round_trip_accepts_same_named_top_level_modules(tmp_path: Path) -> None:
+    lines = ["SUBMODULES"]
+    for index in range(4):
+        lines.extend(
+            [
+                f"   CHANGELOG1 Invocation : MODULEDEFINITION DateCode_ {index + 1}",
+                "   SUBMODULES",
+                f"      L1 Invocation : MODULEDEFINITION DateCode_ {index + 11} (Frame_Module)",
+                "      ENDDEF (*L1*);",
+                f"   ENDDEF (*parent {index}*);",
+            ]
+        )
+    prefix = _SOURCE.split("TYPEDEFINITIONS", 1)[0]
+    body = "\n".join(lines)
+    source = f"{prefix}{body}\nENDDEF (*BasePicture*);\n"
+    state, _picture, _layout = _state_and_picture(source)
+    code_path = tmp_path / "Prog.s"
+    code_path.write_text(source, encoding="utf-8")
+    cache = FragmentASTCache(tmp_path / "cache")
+
+    assert cache.save_state(code_path, "draft", state) is True
+    loaded = cache.load_state(code_path, "draft")
+
+    assert loaded is not None
+    assert len(loaded.declarations) == 4
+    assert [identity[1] for identity in loaded.declarations] == [(("CHANGELOG1", index),) for index in range(4)]
+
+
 def test_load_state_is_a_miss_after_the_source_changes(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     state = _state()
@@ -258,18 +288,18 @@ def test_load_state_is_a_miss_after_the_source_changes(tmp_path: Path) -> None:
 def test_fragment_identity_folds_path_and_instance_type() -> None:
     first = fragment_identity(
         DeclarationKind.MODULE_INSTANCE,
-        ("TypeDef:OuterType", "InnerInst"),
+        (("TypeDef:OuterType", 0), ("InnerInst", 1)),
         "OuterType",
     )
     second = fragment_identity(
         DeclarationKind.MODULE_INSTANCE,
-        ("typedef:outertype", "innerinst"),
+        (("typedef:outertype", 0), ("innerinst", 1)),
         "outertype",
     )
     assert first == second
-    assert first[1] == ("TYPEDEF:OUTERTYPE", "INNERINST")
+    assert first[1] == (("TYPEDEF:OUTERTYPE", 0), ("INNERINST", 1))
     assert first[2] == "OUTERTYPE"
-    assert fragment_identity(DeclarationKind.RECORD, ("TypeDef:X",))[2] is None
+    assert fragment_identity(DeclarationKind.RECORD, (("TypeDef:X", 0),))[2] is None
 
 
 def test_read_only_handle_loads_without_mutating_and_refuses_writes(tmp_path: Path) -> None:
@@ -751,9 +781,9 @@ class _FingerprintEntry:
         return self._is_file
 
 
-def test_fragment_identity_rejects_string_path_key() -> None:
+def test_fragment_identity_rejects_string_qualified_path_key() -> None:
     with pytest.raises(TypeError):
-        fragment_identity(DeclarationKind.RECORD, "TYPEDEF:X")
+        fragment_identity(DeclarationKind.RECORD, invalid_value("TYPEDEF:X"))
 
 
 def test_fragment_cache_state_default_declarations() -> None:
@@ -989,7 +1019,7 @@ def test_declaration_node_validation_errors() -> None:
     record_node = state.declarations[record_identity]
     with pytest.raises(fc._FragmentCacheError):
         fc._validate_declaration_node(record_identity, object(), record_declaration)
-    base_identity: fc.FragmentIdentity = (DeclarationKind.BASE_PICTURE, ("ROOT",), None)
+    base_identity: fc.FragmentIdentity = (DeclarationKind.BASE_PICTURE, (("ROOT", 0),), None)
     with pytest.raises(fc._FragmentCacheError):
         fc._validate_declaration_node(base_identity, record_node, record_declaration)
     wrong_date = dataclasses.replace(record_declaration, datecode=(record_declaration.datecode or 0) + 1)
@@ -1020,6 +1050,8 @@ def test_coerce_identity_and_build_refs_rejections(tmp_path: Path) -> None:
         ("record", (), None),
         (DeclarationKind.RECORD, "PATH", None),
         (DeclarationKind.RECORD, (1,), None),
+        (DeclarationKind.RECORD, (("ONLY_NAME",),), None),
+        (DeclarationKind.RECORD, (("NAME", -1),), None),
         (DeclarationKind.RECORD, (), 1),
     )
     for bad in bad_values:
@@ -1037,7 +1069,11 @@ def test_coerce_identity_and_build_refs_rejections(tmp_path: Path) -> None:
     )
     with pytest.raises(fc._FragmentCacheError, match="duplicate declaration"):
         fc._build_refs(cache, code_path, "draft", duplicate_state)
-    extra_identity: fc.FragmentIdentity = (DeclarationKind.RECORD, ("TYPEDEF:NOTINLAYOUT",), None)
+    extra_identity: fc.FragmentIdentity = (
+        DeclarationKind.RECORD,
+        (("TYPEDEF:NOTINLAYOUT", 0),),
+        None,
+    )
     missing_declarations: dict[fc.FragmentIdentity, DeclarationFragment] = dict(state.declarations)
     missing_declarations[extra_identity] = node
     missing_state = dataclasses.replace(state, declarations=missing_declarations)

@@ -18,7 +18,7 @@ input must use its canonical planned identity after alias resolution.
 The module also defines the cheap pre-ProjectIndex load proof: versioned
 :class:`UnitLoadProofKey` lookup identities with their own schema version and
 digest domain, plus the immutable :class:`UnitInputProof` mapping from
-canonical unit key to full proof digest that version 2 records carry for
+canonical unit key to full proof digest that version 3 records carry for
 current-input comparisons. Load proofs cover the canonical unit identity after
 alias resolution, exact own source proofs, caller-attested companion presence
 with content proofs, sidecar and resolved
@@ -97,7 +97,7 @@ __all__ = [
     "compute_unit_snapshot_key",
 ]
 
-SNAPSHOT_KEY_SCHEMA_VERSION: Final = 2
+SNAPSHOT_KEY_SCHEMA_VERSION: Final = 3
 
 UNIT_LOAD_PROOF_SCHEMA_VERSION: Final = 1
 
@@ -221,7 +221,9 @@ def _identity_payload(identity: DeclarationRevisionIdentity) -> JsonObject:
         "library_key": identity.library_key,
         "unit_kind": identity.unit_kind.value,
         "kind": identity.kind.value,
-        "path_key": _json_list(identity.path_key),
+        "qualified_path_key": _json_list(
+            _json_list((segment, occurrence)) for segment, occurrence in identity.qualified_path_key
+        ),
         "instance_type_key": identity.instance_type_key,
     }
     return payload
@@ -1271,7 +1273,7 @@ class UnitInputProofEntry:
 class UnitInputProof:
     """An immutable mapping from canonical unit key to full load-proof digest.
 
-    Version 2 records carry the current input-proof mapping so a fresh process
+    Version 3 records carry the current input-proof mapping so a fresh process
     can compare current inputs against the proofs a stored record was built
     from. Entries are sorted by unit key. Identical revisions of one unit are
     deduplicated; conflicting digests for one unit raise ``ValueError``.

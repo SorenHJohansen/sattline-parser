@@ -1722,12 +1722,7 @@ def test_unit_datecode_digest_skips_not_applicable(tmp_path: Path) -> None:
     assert digest is not None
 
 
-def test_unit_datecode_digest_includes_same_named_siblings(tmp_path: Path) -> None:
-    """Same-named declarations with different datecodes are distinct modules.
-
-    Each occurrence contributes its own entry keyed by identity+occurrence
-    index. The digest succeeds and changes when either datecode changes.
-    """
+def test_unit_datecode_digest_fails_closed_on_duplicate_records(tmp_path: Path) -> None:
     root = tmp_path / "libs"
     write_file(
         root,
@@ -1739,26 +1734,40 @@ def test_unit_datecode_digest_includes_same_named_siblings(tmp_path: Path) -> No
             "   Rec = RECORD DateCode_ 3\n      Value: integer;\n   ENDDEF (*Rec*);\n",
         ),
     )
+    adapter = SnapshotAdapter(_load(root))
+
+    assert adapter.unit_datecode_digest("Main") is None
+
+
+def test_unit_datecode_digest_distinguishes_qualified_occurrences(tmp_path: Path) -> None:
+    def body(child_datecodes: tuple[int, int, int, int]) -> str:
+        lines = ["SUBMODULES"]
+        for index in range(4):
+            lines.extend(
+                [
+                    f"   CHANGELOG1 Invocation : MODULEDEFINITION DateCode_ {index + 1}",
+                    "   SUBMODULES",
+                    f"      L1 Invocation : MODULEDEFINITION DateCode_ {child_datecodes[index]} (Frame_Module)",
+                    "      ENDDEF (*L1*);",
+                    f"   ENDDEF (*parent {index}*);",
+                ]
+            )
+        return "\n".join(lines) + "\n"
+
+    root = tmp_path / "libs"
+    write_file(root, "Main.s", _source("Main", body((11, 12, 13, 14))))
     project = _load(root)
     adapter = SnapshotAdapter(project)
 
     digest = adapter.unit_datecode_digest("Main")
     assert digest is not None
+    children = [revision for revision in adapter.revision_inventory("Main").revisions if revision.name == "L1"]
+    assert len(children) == 4
+    assert len({revision.identity_key for revision in children}) == 4
+    assert all(revision.trusted_for_reuse and not revision.duplicate for revision in children)
 
-    # Bump one of the two same-named records; the digest must change.
-    write_file(
-        root,
-        "Main.s",
-        _source(
-            "Main",
-            "TYPEDEFINITIONS\n"
-            "   Rec = RECORD DateCode_ 2\n      Value: integer;\n   ENDDEF (*Rec*);\n"
-            "   Rec = RECORD DateCode_ 4\n      Value: integer;\n   ENDDEF (*Rec*);\n",
-        ),
-    )
-    project2 = _load(root)
-    adapter2 = SnapshotAdapter(project2)
-    digest2 = adapter2.unit_datecode_digest("Main")
+    write_file(root, "Main.s", _source("Main", body((11, 99, 13, 14))))
+    digest2 = SnapshotAdapter(_load(root)).unit_datecode_digest("Main")
     assert digest2 is not None
     assert digest2 != digest
 

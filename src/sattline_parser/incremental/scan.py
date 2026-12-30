@@ -29,7 +29,7 @@ from sattline_parser.grammar import constants as const
 from sattline_parser.models import ast_model as m
 from sattline_parser.names import fold_identifier
 from sattline_parser.preprocessing.compressed import closed_comment_spans, scan_opaque_regions
-from sattline_parser.revisions import DeclarationKind
+from sattline_parser.revisions import DeclarationKind, next_qualified_path
 
 __all__ = [
     "ScannedDeclaration",
@@ -103,6 +103,7 @@ class ScannedDeclaration:
     kind: DeclarationKind
     name: str
     path_key: tuple[str, ...]
+    qualified_path_key: tuple[tuple[str, int], ...]
     path_spelling: tuple[str, ...]
     start: int
     end: int
@@ -430,6 +431,8 @@ def _declaration_from_ast(
     *,
     parent_path_key: tuple[str, ...],
     parent_path_spelling: tuple[str, ...],
+    parent_qualified_path_key: tuple[tuple[str, int], ...],
+    sibling_occurrences: dict[str, int],
     section_index: int,
     source_length: int,
     container_start: int,
@@ -444,16 +447,21 @@ def _declaration_from_ast(
         end_limit=container_end,
         label=label,
     )
-    path_key = (*parent_path_key, fold_identifier(info.path_segment))
+    folded_segment = fold_identifier(info.path_segment)
+    path_key = (*parent_path_key, folded_segment)
     path_spelling = (*parent_path_spelling, info.path_segment)
+    qualified_path_key = next_qualified_path(parent_qualified_path_key, folded_segment, sibling_occurrences)
     children: list[ScannedDeclaration] = []
     if info.container is not None:
         previous_end = start
+        child_occurrences: dict[str, int] = {}
         for child_node in _ast_container_children(info.container):
             child = _declaration_from_ast(
                 child_node,
                 parent_path_key=path_key,
                 parent_path_spelling=path_spelling,
+                parent_qualified_path_key=qualified_path_key,
+                sibling_occurrences=child_occurrences,
                 section_index=section_index,
                 source_length=source_length,
                 container_start=start,
@@ -467,6 +475,7 @@ def _declaration_from_ast(
         kind=info.kind,
         name=info.name,
         path_key=path_key,
+        qualified_path_key=qualified_path_key,
         path_spelling=path_spelling,
         start=start,
         end=end,
@@ -501,6 +510,7 @@ def _ast_declarations_in_order(
     nodes: Iterable[object],
     *,
     expected_type: type[object] | None,
+    sibling_occurrences: dict[str, int],
     section_index: int,
     source_length: int,
     section_start: int,
@@ -515,6 +525,8 @@ def _ast_declarations_in_order(
             node,
             parent_path_key=(),
             parent_path_spelling=(),
+            parent_qualified_path_key=(),
+            sibling_occurrences=sibling_occurrences,
             section_index=section_index,
             source_length=source_length,
             container_start=section_start,
@@ -530,6 +542,7 @@ def _ast_declarations_in_order(
 def _section_ast_declarations(
     section: m.ModuleSection,
     *,
+    sibling_occurrences: dict[str, int],
     section_index: int,
     source_length: int,
     section_start: int,
@@ -543,6 +556,7 @@ def _section_ast_declarations(
         declarations = _ast_declarations_in_order(
             section.declarations,
             expected_type=expected,
+            sibling_occurrences=sibling_occurrences,
             section_index=section_index,
             source_length=source_length,
             section_start=section_start,
@@ -553,6 +567,7 @@ def _section_ast_declarations(
         declarations = _ast_declarations_in_order(
             section.submodules,
             expected_type=None,
+            sibling_occurrences=sibling_occurrences,
             section_index=section_index,
             source_length=source_length,
             section_start=section_start,
@@ -578,6 +593,7 @@ def _layout_from_parsed(picture: m.BasePicture, source_text: str) -> ScannedLayo
 
     sections: list[ScannedSection] = []
     previous_section_end = root_start
+    root_occurrences: dict[str, int] = {}
     for section_index, section in enumerate(picture.sections):
         section_start, section_end = _ast_span_bounds(
             section.span,
@@ -591,6 +607,7 @@ def _layout_from_parsed(picture: m.BasePicture, source_text: str) -> ScannedLayo
         previous_section_end = section_end
         definitions_kind, declarations = _section_ast_declarations(
             section,
+            sibling_occurrences=root_occurrences,
             section_index=section_index,
             source_length=source_length,
             section_start=section_start,
@@ -952,6 +969,8 @@ class _Scanner:
         *,
         parent_path_key: tuple[str, ...],
         parent_path_spelling: tuple[str, ...],
+        parent_qualified_path_key: tuple[tuple[str, int], ...],
+        sibling_occurrences: dict[str, int],
         section_index: int,
     ) -> tuple[ScannedDeclaration, DefinitionsKind]:
         name_token = self._consume_name(cursor, "declaration name")
@@ -977,8 +996,14 @@ class _Scanner:
                 raise _ScanError(f"invalid record header at offset {name_token.start}")
             cursor.advance()
             path_segment = f"TypeDef:{name}"
-            path_key = (*parent_path_key, fold_identifier(path_segment))
+            folded_segment = fold_identifier(path_segment)
+            path_key = (*parent_path_key, folded_segment)
             path_spelling = (*parent_path_spelling, path_segment)
+            qualified_path_key = next_qualified_path(
+                parent_qualified_path_key,
+                folded_segment,
+                sibling_occurrences,
+            )
             datecode = self._parse_datecode(cursor)
             self._parse_record_variables(cursor)
             self._expect_keyword(cursor, const.GRAMMAR_VALUE_ENDDEF_KW)
@@ -990,6 +1015,7 @@ class _Scanner:
                     kind=DeclarationKind.RECORD,
                     name=name,
                     path_key=path_key,
+                    qualified_path_key=qualified_path_key,
                     path_spelling=path_spelling,
                     start=name_token.start,
                     end=semicolon.end,
@@ -1005,14 +1031,21 @@ class _Scanner:
                 raise _ScanError(f"invalid module type header at offset {name_token.start}")
             cursor.advance()
             path_segment = f"TypeDef:{name}"
-            path_key = (*parent_path_key, fold_identifier(path_segment))
+            folded_segment = fold_identifier(path_segment)
+            path_key = (*parent_path_key, folded_segment)
             path_spelling = (*parent_path_spelling, path_segment)
+            qualified_path_key = next_qualified_path(
+                parent_qualified_path_key,
+                folded_segment,
+                sibling_occurrences,
+            )
             datecode = self._parse_datecode(cursor)
             self._parse_module_options(cursor, allow_frame=False, max_groups=1)
             body_sections = self._parse_body(
                 cursor,
                 parent_path_key=path_key,
                 parent_path_spelling=path_spelling,
+                parent_qualified_path_key=qualified_path_key,
                 top_level=False,
                 section_index=section_index,
             )
@@ -1026,6 +1059,7 @@ class _Scanner:
                     kind=DeclarationKind.MODULE_TYPE,
                     name=name,
                     path_key=path_key,
+                    qualified_path_key=qualified_path_key,
                     path_spelling=path_spelling,
                     start=name_token.start,
                     end=semicolon.end,
@@ -1044,6 +1078,8 @@ class _Scanner:
         *,
         parent_path_key: tuple[str, ...],
         parent_path_spelling: tuple[str, ...],
+        parent_qualified_path_key: tuple[tuple[str, int], ...],
+        sibling_occurrences: dict[str, int],
         section_index: int,
     ) -> ScannedDeclaration:
         name_token = self._parse_module_header(cursor)
@@ -1051,8 +1087,10 @@ class _Scanner:
         if after_colon is None:
             raise _ScanError("missing submodule invocation after ':'")
         name = name_token.value
-        path_key = (*parent_path_key, fold_identifier(name))
+        folded_segment = fold_identifier(name)
+        path_key = (*parent_path_key, folded_segment)
         path_spelling = (*parent_path_spelling, name)
+        qualified_path_key = next_qualified_path(parent_qualified_path_key, folded_segment, sibling_occurrences)
         if _is_keyword(after_colon, const.GRAMMAR_VALUE_MODULEDEFINITION):
             cursor.advance()
             datecode = self._parse_datecode(cursor)
@@ -1061,6 +1099,7 @@ class _Scanner:
                 cursor,
                 parent_path_key=path_key,
                 parent_path_spelling=path_spelling,
+                parent_qualified_path_key=qualified_path_key,
                 top_level=False,
                 section_index=section_index,
             )
@@ -1073,6 +1112,7 @@ class _Scanner:
                 kind=DeclarationKind.FRAME_MODULE if frame_module else DeclarationKind.MODULE,
                 name=name,
                 path_key=path_key,
+                qualified_path_key=qualified_path_key,
                 path_spelling=path_spelling,
                 start=name_token.start,
                 end=end,
@@ -1089,6 +1129,7 @@ class _Scanner:
             kind=DeclarationKind.MODULE_INSTANCE,
             name=name,
             path_key=path_key,
+            qualified_path_key=qualified_path_key,
             path_spelling=path_spelling,
             start=name_token.start,
             end=end,
@@ -1104,6 +1145,8 @@ class _Scanner:
         *,
         parent_path_key: tuple[str, ...],
         parent_path_spelling: tuple[str, ...],
+        parent_qualified_path_key: tuple[tuple[str, int], ...],
+        sibling_occurrences: dict[str, int],
         section_index: int,
     ) -> _ParsedSection:
         keyword = cursor.advance()
@@ -1123,6 +1166,8 @@ class _Scanner:
                 cursor,
                 parent_path_key=parent_path_key,
                 parent_path_spelling=parent_path_spelling,
+                parent_qualified_path_key=parent_qualified_path_key,
+                sibling_occurrences=sibling_occurrences,
                 section_index=section_index,
             )
             if definitions_kind is None:
@@ -1146,6 +1191,8 @@ class _Scanner:
         *,
         parent_path_key: tuple[str, ...],
         parent_path_spelling: tuple[str, ...],
+        parent_qualified_path_key: tuple[tuple[str, int], ...],
+        sibling_occurrences: dict[str, int],
         section_index: int,
     ) -> _ParsedSection:
         keyword = cursor.advance()
@@ -1169,6 +1216,8 @@ class _Scanner:
                 cursor,
                 parent_path_key=parent_path_key,
                 parent_path_spelling=parent_path_spelling,
+                parent_qualified_path_key=parent_qualified_path_key,
+                sibling_occurrences=sibling_occurrences,
                 section_index=section_index,
             )
             declarations.append(declaration)
@@ -1262,10 +1311,12 @@ class _Scanner:
         *,
         parent_path_key: tuple[str, ...],
         parent_path_spelling: tuple[str, ...],
+        parent_qualified_path_key: tuple[tuple[str, int], ...],
         top_level: bool,
         section_index: int | None,
     ) -> list[_ParsedSection]:
         sections: list[_ParsedSection] = []
+        sibling_occurrences: dict[str, int] = {}
         while True:
             token = cursor.peek()
             if token is None:
@@ -1286,6 +1337,8 @@ class _Scanner:
                     cursor,
                     parent_path_key=parent_path_key,
                     parent_path_spelling=parent_path_spelling,
+                    parent_qualified_path_key=parent_qualified_path_key,
+                    sibling_occurrences=sibling_occurrences,
                     section_index=index,
                 )
             elif kind == "submodules":
@@ -1293,6 +1346,8 @@ class _Scanner:
                     cursor,
                     parent_path_key=parent_path_key,
                     parent_path_spelling=parent_path_spelling,
+                    parent_qualified_path_key=parent_qualified_path_key,
+                    sibling_occurrences=sibling_occurrences,
                     section_index=index,
                 )
             elif kind in ("moduleparameters", "localvariables"):
@@ -1371,6 +1426,7 @@ class _Scanner:
             cursor,
             parent_path_key=(),
             parent_path_spelling=(),
+            parent_qualified_path_key=(),
             top_level=True,
             section_index=None,
         )
@@ -1417,9 +1473,9 @@ class _Scanner:
 
 def _declaration_identity(
     declaration: ScannedDeclaration,
-) -> tuple[DeclarationKind, tuple[str, ...], str | None]:
+) -> tuple[DeclarationKind, tuple[tuple[str, int], ...], str | None]:
     instance_type = None if declaration.moduletype_name is None else fold_identifier(declaration.moduletype_name)
-    return declaration.kind, declaration.path_key, instance_type
+    return declaration.kind, declaration.qualified_path_key, instance_type
 
 
 def _layout_mismatch(previous: ScannedLayout, current: ScannedLayout) -> str | None:

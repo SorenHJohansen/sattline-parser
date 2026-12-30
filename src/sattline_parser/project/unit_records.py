@@ -1,6 +1,6 @@
 """Strict versioned JSON codec for persisted unit analysis records.
 
-A version 2 unit record pairs one load-proof key digest with the exact source
+A version 3 unit record pairs one load-proof key digest with the exact source
 proof, the full revision unit context, the current input-proof mapping, an
 optional advisory analysis key digest, and the full declaration revision
 inventory the record was produced from. The payload is plain JSON with frozen
@@ -28,10 +28,11 @@ enumeration is rebuilt through its constructor, duplicate input-proof unit
 entries are rejected, and occurrence indices and counts, span shape, range
 completeness, and optional end positions are validated. The effective
 datecode is recomputed from the written datecode and a mismatch is rejected.
+The folded qualified path segments must also match the display path key.
 Any malformed input raises :class:`JsonShapeError` (a :class:`ValueError`
 subclass) and never yields a partial record. The record schema is versioned:
 a payload written with a different schema version is rejected instead of
-being decoded into the current model. Version 1 payloads are discarded; there
+being decoded into the current model. Version 2 payloads are discarded; there
 is no compatibility shim.
 
 Encoding shares that one invariant path: the finished payload is validated
@@ -77,7 +78,7 @@ __all__ = [
     "encode_unit_record",
 ]
 
-UNIT_RECORD_SCHEMA_VERSION: Final = 2
+UNIT_RECORD_SCHEMA_VERSION: Final = 3
 
 _HEX_DIGITS: Final = frozenset("0123456789abcdef")
 
@@ -114,6 +115,7 @@ _IDENTITY_KEYS: Final = frozenset(
         "unit_kind",
         "kind",
         "path_key",
+        "qualified_path_key",
         "instance_type_key",
         "owner_spelling",
         "library_spelling",
@@ -121,7 +123,9 @@ _IDENTITY_KEYS: Final = frozenset(
         "instance_type_spelling",
     }
 )
-_IDENTITY_REQUIRED: Final = frozenset({"owner_key", "unit_kind", "kind", "path_key", "owner_spelling", "path_spelling"})
+_IDENTITY_REQUIRED: Final = frozenset(
+    {"owner_key", "unit_kind", "kind", "path_key", "qualified_path_key", "owner_spelling", "path_spelling"}
+)
 _REVISION_KEYS: Final = frozenset(
     {
         "identity",
@@ -237,6 +241,9 @@ def _encode_identity(identity: DeclarationRevisionIdentity) -> JsonObject:
         "unit_kind": identity.unit_kind.value,
         "kind": identity.kind.value,
         "path_key": _json_list(identity.path_key),
+        "qualified_path_key": _json_list(
+            _json_list((segment, occurrence)) for segment, occurrence in identity.qualified_path_key
+        ),
         "instance_type_key": identity.instance_type_key,
         "owner_spelling": identity.owner_spelling,
         "library_spelling": identity.library_spelling,
@@ -421,6 +428,21 @@ def _req_str_tuple(data: JsonObject, key: str, *, path: str) -> tuple[str, ...]:
     return tuple(_as_str(item, path=f"{path}.{key}[{index}]") for index, item in enumerate(items))
 
 
+def _req_qualified_path_tuple(data: JsonObject, key: str, *, path: str) -> tuple[tuple[str, int], ...]:
+    items = _as_list(_required(data, key, path=path), path=f"{path}.{key}")
+    result: list[tuple[str, int]] = []
+    for index, item in enumerate(items):
+        item_path = f"{path}.{key}[{index}]"
+        pair = _as_list(item, path=item_path)
+        if len(pair) != 2:
+            raise JsonShapeError(f"{item_path}: expected a name and occurrence pair")
+        occurrence = _as_int(pair[1], path=f"{item_path}[1]")
+        if occurrence < 0:
+            raise JsonShapeError(f"{item_path}[1]: occurrence index must be non-negative")
+        result.append((_as_str(pair[0], path=f"{item_path}[0]"), occurrence))
+    return tuple(result)
+
+
 def _opt_str(data: JsonObject, key: str, *, path: str) -> str | None:
     value = data.get(key)
     if value is None:
@@ -537,6 +559,7 @@ def _decode_identity(value: JsonValue, *, path: str) -> DeclarationRevisionIdent
         unit_kind=_as_enum(_required(data, "unit_kind", path=path), UnitKind, path=f"{path}.unit_kind"),
         kind=_as_enum(_required(data, "kind", path=path), DeclarationKind, path=f"{path}.kind"),
         path_key=_req_str_tuple(data, "path_key", path=path),
+        qualified_path_key=_req_qualified_path_tuple(data, "qualified_path_key", path=path),
         instance_type_key=_opt_str(data, "instance_type_key", path=path),
         owner_spelling=_req_str(data, "owner_spelling", path=path),
         library_spelling=_opt_str(data, "library_spelling", path=path),
@@ -650,8 +673,10 @@ def _validate_context_consistency(
     identity's owner_key, library_key, unit_kind, owner_spelling, and
     library_spelling must exactly match that context. Each revision's kind
     must equal its identity's kind: the two are read independently from the
-    payload and a contradiction between them is corrupt. Display metadata is
-    compared exactly: a payload that pairs proof context A with inventory
+    payload and a contradiction between them is corrupt. The folded segments
+    of ``qualified_path_key`` must exactly match ``path_key`` so display and
+    matching identities cannot diverge. Display metadata is compared exactly:
+    a payload that pairs proof context A with inventory
     context B is corrupt even when the folded identity inputs agree, because
     the store would later compare A and serve B.
     """
@@ -667,6 +692,9 @@ def _validate_context_consistency(
                 f"{revision_path}.kind: revision kind {revision.kind.value!r} "
                 f"does not match identity kind {identity.kind.value!r}"
             )
+        qualified_names = tuple(segment for segment, _occurrence in identity.qualified_path_key)
+        if qualified_names != identity.path_key:
+            raise JsonShapeError(f"{revision_path}.identity.qualified_path_key: folded segments do not match path_key")
         if identity.owner_key != context.owner_key:
             raise JsonShapeError(f"{revision_path}.identity.owner_key: does not match the record context owner_key")
         if identity.library_key != context.library_key:
@@ -694,8 +722,9 @@ def decode_unit_record(payload: JsonObject, *, expected_schema: int = UNIT_RECOR
     recomputed from the written datecode. The record context must exactly
     equal the inventory context, every revision context must exactly equal
     the record context, each revision identity's owner, library, unit kind,
-    and display spellings must exactly match that context, and each
-    revision's kind must equal its identity's kind. Any mismatch raises
+    and display spellings must exactly match that context, each revision's
+    kind must equal its identity's kind, and each identity's qualified path
+    segments must match its display path key. Any mismatch raises
     :class:`JsonShapeError`; no partial record is ever returned.
     """
     if isinstance(expected_schema, bool) or expected_schema < 1:
