@@ -102,7 +102,7 @@ from .introspection import (
     UnresolvedReason,
 )
 from .models import GraphicsModel, SattLineProgram
-from .ownership import program_library_name, program_ownership, program_source_key
+from .ownership import graphics_origin, program_library_name, program_ownership
 from .resolution import (
     DefinitionNamespace,
     DefinitionResolver,
@@ -866,6 +866,12 @@ class ProjectIndex:
                 library=library,
                 kind=RecordOwnerKind.UNIT,
             )
+        canonical_units: dict[str, list[str]] = {}
+        for unit_key, program in self._program_by_unit.items():
+            canonical_units.setdefault(program.identity.key, []).append(unit_key)
+        self._unit_key_by_canonical: dict[str, str] = {
+            canonical: units[0] for canonical, units in canonical_units.items() if len(units) == 1
+        }
 
     def _initialize_resolvers(self, resolve_spelling: Callable[[str], str | None] | None) -> None:
         self._merge_view_cache: dict[str, OrderedMergeView] = {}
@@ -980,6 +986,7 @@ class ProjectIndex:
         self._unit_references: dict[str, tuple[ResolvedReference, ...]] = {}
         self._unit_calls: dict[str, tuple[ResolvedCall, ...]] = {}
         self._unit_accesses: dict[str, tuple[ResolvedAccess, ...]] = {}
+        self._access_derivation_count = 0
         self._unit_definition_query_indexes: dict[str, _DefinitionQueryIndex] = {}
         self._unit_reference_location_indexes: dict[str, _LocationIndex[ResolvedReference]] = {}
         self._unit_access_location_indexes: dict[str, _LocationIndex[ResolvedAccess]] = {}
@@ -1362,6 +1369,7 @@ class ProjectIndex:
             return cached
         references = self._ensure_unit_references(unit_key)
         accesses = self._accesses_from_references(references)
+        self._access_derivation_count += 1
         self._unit_accesses[unit_key] = accesses
         return accesses
 
@@ -2432,22 +2440,12 @@ class ProjectIndex:
 
     @staticmethod
     def _graphics_origin(program: SattLineProgram) -> tuple[str, str, str | None] | None:
-        source_path = program.source_path
-        if source_path is None:
-            return None
-        extension = program.format.graphics_ext
-        if extension is None:
-            suffix = source_path.suffix.lower()
-            if suffix == ".s":
-                extension = ".g"
-            elif suffix == ".x":
-                extension = ".y"
-            else:
-                return None
-        graphics_path = source_path.with_suffix(extension)
-        file = graphics_path.name
-        library = program_library_name(program)
-        return program_source_key(file, library), file, library
+        """The derived graphics origin triple, shared with the access gate listing.
+
+        The derivation lives in :func:`sattline_parser.project.ownership.graphics_origin`
+        so the index and the access gate listing cannot drift apart.
+        """
+        return graphics_origin(program)
 
     def _resolve_reference(self, ctx: _UnitContext, raw: _RawReference) -> ResolvedReference:
         if raw.kind is SymbolKind.MODULETYPE:
@@ -2875,6 +2873,66 @@ class ProjectIndex:
             self._ensure_accesses()
             return self._accesses
         return self._ensure_unit_accesses(unit_key)
+
+    def attach_unit_accesses(self, unit_key: str, accesses: tuple[ResolvedAccess, ...]) -> bool:
+        """Attach a previously derived per-unit access tuple, failing closed.
+
+        *unit_key* is the index-internal unit key, the same key
+        :meth:`internal_unit_key` maps a canonical unit key to. Every access
+        must name *unit_key* as its owner and *unit_key* must be a loaded
+        unit; any mismatch returns ``False`` without mutating the index. On
+        success the tuple replaces the unit's current per-unit accesses, the
+        unit's cached location index is dropped, and an already-built
+        project-wide union is invalidated so aggregate queries rebuild from
+        the current per-unit tuples. Attaching never counts as a derivation,
+        and it is correct both before and after project-wide finalization.
+        """
+        if unit_key not in self._program_by_unit:
+            return False
+        for access in accesses:
+            if access.owner != unit_key:
+                return False
+        self._unit_accesses[unit_key] = accesses
+        self._unit_access_location_indexes.pop(unit_key, None)
+        if self._accesses_built:
+            self._accesses_built = False
+            self._accesses = ()
+        return True
+
+    @property
+    def access_derivations(self) -> int:
+        """How many per-unit access tuples were genuinely derived from references.
+
+        Serving an attached or previously derived tuple never increments the
+        count, so a consumer can distinguish derived state from attached
+        state.
+        """
+        return self._access_derivation_count
+
+    @property
+    def materialized_unit_accesses(self) -> Mapping[str, tuple[ResolvedAccess, ...]]:
+        """The per-unit access tuples currently materialized, derived or attached.
+
+        The mapping is a read-only copy of the current per-unit state, keyed
+        by index-internal unit key, and reading it never derives anything. A
+        consumer can save a complete record opportunistically once every
+        loaded unit is present.
+        """
+        return MappingProxyType(dict(self._unit_accesses))
+
+    def internal_unit_key(self, canonical_key: str) -> str | None:
+        """The index-internal unit key for a canonical unit key, or ``None``.
+
+        Persistent records key units by their canonical language identity
+        (``program.identity.key``), while per-unit index state is keyed by the
+        internal unit key allocated in ``_initialize_unit_maps``. The two
+        coincide unless a shared-casefold group forced a collision-suffixed
+        internal key, and one canonical key shared by several loaded units
+        cannot designate any one of them, so it fails closed to ``None``
+        exactly like an unknown key. The lookup is exact: keys are compared as
+        stored, never re-folded.
+        """
+        return self._unit_key_by_canonical.get(canonical_key)
 
     def accesses_to(
         self,
