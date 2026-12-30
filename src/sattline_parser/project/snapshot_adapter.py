@@ -50,6 +50,7 @@ from sattline_parser.revisions import (
     DeclarationRevisionInventory,
     RevisionFallbackReason,
     UnitKind,
+    next_qualified_path,
 )
 from sattline_parser.validation.typing import is_anytype_datatype
 
@@ -144,24 +145,34 @@ def _container_children(
 def _walk_declaration_paths(
     node: object,
     parent_path_key: tuple[str, ...],
-) -> Iterator[tuple[DeclarationKind, tuple[str, ...], object]]:
-    """Yield ``(kind, path_key, node)`` for every declaration under *node*.
+    parent_qualified_path_key: tuple[tuple[str, int], ...],
+    sibling_occurrences: dict[str, int],
+) -> Iterator[tuple[DeclarationKind, tuple[str, ...], tuple[tuple[str, int], ...], object]]:
+    """Yield display and qualified paths with each declaration node.
 
-    The path computation mirrors :func:`sattline_parser.revisions.declaration_revisions`
-    so the resulting ``path_key`` matches the revision inventory's identity
-    path for the same node.
+    The computation mirrors :func:`sattline_parser.revisions.declaration_revisions`
+    so both path forms match the revision inventory for the same node.
     """
     kind = _kind_for(node)
     if kind is None:
         return
     if isinstance(node, BasePicture):
         path_key: tuple[str, ...] = ()
+        qualified_path_key: tuple[tuple[str, int], ...] = ()
     else:
-        path_key = (*parent_path_key, fold_identifier(_path_segment_for(node)))
-    yield kind, path_key, node
+        folded_segment = fold_identifier(_path_segment_for(node))
+        path_key = (*parent_path_key, folded_segment)
+        qualified_path_key = next_qualified_path(parent_qualified_path_key, folded_segment, sibling_occurrences)
+    yield kind, path_key, qualified_path_key, node
     if isinstance(node, (BasePicture, SingleModule, FrameModule, ModuleTypeDef)):
+        child_occurrences: dict[str, int] = {}
         for child in _container_children(node):
-            yield from _walk_declaration_paths(child, path_key)
+            yield from _walk_declaration_paths(
+                child,
+                path_key,
+                qualified_path_key,
+                child_occurrences,
+            )
 
 
 def _fallback_reasons_for(revision: DeclarationRevision) -> tuple[RevisionFallbackReason, ...]:
@@ -515,7 +526,7 @@ class SnapshotAdapter:
             revisions_by_span[span_start] = revision
 
         nodes_by_span: dict[int, DataType | ModuleTypeDef] = {}
-        for _kind, _path_key, node in _walk_declaration_paths(program.code, ()):
+        for _kind, _path_key, _qualified_path_key, node in _walk_declaration_paths(program.code, (), (), {}):
             if not isinstance(node, (DataType, ModuleTypeDef)):
                 continue
             if node.declaration_span is None:
@@ -732,26 +743,21 @@ class SnapshotAdapter:
     def unit_datecode_digest(self, unit: str | SattLineProgram) -> str | None:
         """Datecode-based content digest for *unit*, or ``None`` when untrusted.
 
-        Hashes the sorted ``(identity_key#occurrence, effective_datecode)``
-        pairs of every declaration revision in the unit that carries a
-        datecode. Datecodes are the authoritative version token: when a
-        declaration's effective datecode is unchanged, its content is
-        unchanged. This avoids hashing source text or walking definition
-        signatures.
-
-        The occurrence index distinguishes same-named siblings (frame modules
-        named ``L1`` can legitimately appear multiple times under the same
-        parent; each occurrence is a distinct module with its own datecode).
-        Duplicate and datecode-conflict flags are not fail-closed conditions
-        for the digest: same-named modules with different datecodes are
-        different modules, and each contributes its own entry.
+        Hashes the sorted ``(identity_key, effective_datecode)`` pairs of every
+        declaration revision in the unit that carries a datecode. Datecodes are
+        the authoritative version token: when a declaration's effective
+        datecode is unchanged, its content is unchanged. This avoids hashing
+        source text or walking definition signatures. Qualified identity keys
+        include occurrence indices, so repeated sibling occurrences remain
+        distinct without a separate digest suffix.
 
         Revisions whose datecode presence is ``NOT_APPLICABLE`` (module
         instances, whose content is covered by the parent module's datecode)
         are skipped. Returns ``None`` (fail closed) when any datecode-carrying
-        revision has no effective datecode or an incomplete source range.
-        Callers must treat ``None`` as "cache bypass" rather than computing a
-        fallback digest.
+        revision is not ``trusted_for_reuse``: missing datecode, datecode
+        conflict, duplicate identity, or incomplete source range. Callers must
+        treat ``None`` as "cache bypass" rather than computing a fallback
+        digest.
         """
         program = self._resolve_program(unit)
         inventory = self.revision_inventory(program)
@@ -759,11 +765,10 @@ class SnapshotAdapter:
         for revision in inventory.revisions:
             if revision.datecode_presence is DatecodePresence.NOT_APPLICABLE:
                 continue
-            if revision.effective_datecode is None or not revision.complete:
+            if not revision.trusted_for_reuse or revision.effective_datecode is None:
                 return None
             identity_key = ".".join(str(part) for part in revision.identity_key)
-            key_with_occurrence = f"{identity_key}#{revision.occurrence_index}"
-            entries.append((key_with_occurrence, revision.effective_datecode))
+            entries.append((identity_key, revision.effective_datecode))
         entries.sort()
         payload = json.dumps(entries, separators=(",", ":"), ensure_ascii=True)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()

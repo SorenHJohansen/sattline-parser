@@ -590,7 +590,7 @@ Project revisions default to `SnapshotProofState.UNPROVEN`. Callers select
 `PROVEN` only after every required source proof is present.
 
 All keys and fingerprints carry a `schema_version` (currently
-`SNAPSHOT_KEY_SCHEMA_VERSION` = 2), and nested fingerprints must share the
+`SNAPSHOT_KEY_SCHEMA_VERSION` = 3), and nested fingerprints must share the
 same schema version as their parent key.
 
 `compute_unit_analysis_key` pairs one `UnitSnapshotKey` with the exact
@@ -610,9 +610,9 @@ proof: versioned `UnitLoadProofKey` lookup identities with their own schema
 version (`UNIT_LOAD_PROOF_SCHEMA_VERSION` = 1) and digest domain
 (`unit-load-proof`), plus the immutable `UnitInputProof` mapping from
 canonical unit key to full proof digest. These pure models are now consumed by
-the version 2 record codec and semantic cache store. The existing
-`UnitSnapshotKey`, `UnitAnalysisKey`, and `SNAPSHOT_KEY_SCHEMA_VERSION` = 2
-are unchanged. No loader adapter computes load proofs during a load yet.
+the version 3 record codec and semantic cache store. The existing
+`UnitSnapshotKey` and `UnitAnalysisKey` inputs use
+`SNAPSHOT_KEY_SCHEMA_VERSION` = 3. No loader adapter computes load proofs during a load yet.
 
 A load proof covers the canonical unit identity after alias resolution, the
 exact own source SHA-256, the own sidecar fingerprint, the resolved direct
@@ -677,15 +677,15 @@ raise `ValueError`.
 ## Unit analysis records
 
 `project/unit_records.py` defines the strict versioned JSON codec for
-persisted unit analysis records at `UNIT_RECORD_SCHEMA_VERSION` = 2. A
-version 2 `UnitRecord` pairs one load-proof key digest with the exact source
+persisted unit analysis records at `UNIT_RECORD_SCHEMA_VERSION` = 3. A
+version 3 `UnitRecord` pairs one load-proof key digest with the exact source
 proof, the full revision unit context (including display metadata), the
 current input-proof mapping, an optional advisory analysis key digest, and
 the full declaration revision inventory the record was produced from. The
 payload is plain JSON with frozen schema names: every field is written
 explicitly, no key graph is serialized, and the store compares the proof key
 digest, the current input proofs, and the exact display context after
-decoding. Version 1 payloads are discarded; there is no compatibility shim.
+decoding. Version 2 payloads are discarded; there is no compatibility shim.
 The codec is the payload format for the semantic cache handle, driven by the
 full single-target and batch resolve consumers documented under Semantic cache;
 shallow and planning paths perform no semantic reads or writes.
@@ -727,7 +727,9 @@ rejected, optional nullable keys may be absent or null, every enumeration is
 rebuilt through its constructor, duplicate input-proof unit entries are
 rejected, and occurrence indices and counts, span shape, range completeness,
 and optional end positions are validated. The effective datecode is
-recomputed from the written datecode and a mismatch is rejected. The record
+recomputed from the written datecode and a mismatch is rejected. The folded
+segments of each identity's `qualified_path_key` must exactly match its
+`path_key`, so display and matching identities cannot diverge. The record
 context must exactly equal the inventory context, every revision context must
 exactly equal the record context, and each revision identity's owner,
 library, unit kind, and display spellings must exactly match that context.
@@ -738,16 +740,16 @@ version is rejected instead of being decoded into the current model.
 ## Semantic cache
 
 `project/semantic_cache.py` defines `UnitSemanticCache`, a parser-owned signed
-semantic cache for version 2 unit declaration revision records. It is a peer
+semantic cache for version 3 unit declaration revision records. It is a peer
 of `FileASTCache` and `FragmentASTCache` under `<cache_dir>/semantic` with its
 own signed-envelope magic (`SATTLINE-PARSER-SEMANTIC-V2`), HMAC key file
 (`.semantic-hmac-key`), cache identity, and schema version
 (`SEMANTIC_CACHE_VERSION` = 2). It stores one record per `UnitLoadProofKey`:
-the full version 2 `UnitRecord` the analysis produced from that exact load
-proof, source proof, revision context, and input-proof mapping. Version 1
-entries are discarded, never decoded: the envelope magic, the identity
-material, and the record schema all changed, so a v1 entry is unreachable by
-name and unreadable by magic. The handle is forwarded through
+the full version 3 `UnitRecord` the analysis produced from that exact load
+proof, source proof, revision context, and input-proof mapping. Entries with
+older record schemas are discarded, never decoded. Record and snapshot schema
+versions join the cache identity, so older entries are unreachable by name and
+rejected by header validation even though the envelope magic remains V2. The handle is forwarded through
 `ProjectLoadSession`, `ProjectLoader`, and every `SattLineProject` load entry
 point. `ProjectLoader.resolve` and `ProjectLoader.resolve_many` drive it
 through the pre-ProjectIndex declaration revision inventory consumer after
@@ -809,7 +811,7 @@ handle removes nothing.
 
 ### Declaration revision inventory reuse
 
-`project/revision_reuse.py` is the loader-side consumer of the version 2
+`project/revision_reuse.py` is the loader-side consumer of the version 3
 semantic cache. It runs inside `ProjectLoader.resolve` and
 `ProjectLoader.resolve_many` after assembly and the registry post-order
 assertion, before validation, and reuses a cached `DeclarationRevisionInventory`
@@ -1359,7 +1361,13 @@ instead of deriving again; any difference in unit kind, owner or context
 overrides, or display metadata, a missing recording, or a project built
 without semantic reuse follows the ordinary derivation path. The core
 `declaration_revisions` function derives the same facts from an AST and exact
-text without that project proof.
+text without that project proof. Revision identities retain `path_key` for
+display and use `qualified_path_key` for matching, with one occurrence index
+per same-named sibling scope. Repeated modules under same-named parents thus
+have distinct identities for comparison, incremental reuse, and fragment
+caching. Records and module types keep their unit-wide duplicate grouping.
+See [api.md](api.md#declaration-revision-facts) for the grouping and comparison
+rules.
 
 ## Models
 
@@ -2447,7 +2455,10 @@ transform, or depth-check failure; structural check failure; or tree-shape
 mismatch. A full parse returns fresh fragment state for plain identity source
 when its layout is safe. Layout and fragment records persist in the cache
 directory across process restarts, so a later load reuses unchanged fragments
-without an in-memory previous project.
+without an in-memory previous project. Fragment identities use the same
+qualified occurrence paths at `FRAGMENT_CACHE_VERSION` = 2, giving repeated
+top-level modules distinct cache entries. Older fragment entries are
+discarded.
 
 The compiled Lark grammar cache is separate: it lives under the temporary
 directory and may still be written on the first parse, as

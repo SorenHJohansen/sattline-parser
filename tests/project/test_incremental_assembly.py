@@ -314,6 +314,54 @@ def test_unchanged_file_reuses_all_sections_without_fragment_parsing(
     _assert_exact_equivalence(result.picture, _parse_full(source))
 
 
+def test_same_named_parents_reuse_independent_fragments(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def repeated_source(
+        parent_datecodes: tuple[int, int, int, int],
+        child_datecodes: tuple[int, int, int, int],
+    ) -> str:
+        lines = ["SUBMODULES"]
+        for index in range(4):
+            lines.extend(
+                [
+                    f"   CHANGELOG1 Invocation : MODULEDEFINITION DateCode_ {parent_datecodes[index]}",
+                    "   SUBMODULES",
+                    f"      L1 Invocation : MODULEDEFINITION DateCode_ {child_datecodes[index]} (Frame_Module)",
+                    "      ENDDEF (*L1*);",
+                    f"   ENDDEF (*parent {index}*);",
+                ]
+            )
+        prefix = _source().split("TYPEDEFINITIONS", 1)[0]
+        body = "\n".join(lines)
+        return f"{prefix}{body}\nENDDEF (*BasePicture*);\n"
+
+    old_source = repeated_source((1, 2, 3, 4), (11, 12, 13, 14))
+    path, cache, seeded = _seed_cache(tmp_path, old_source)
+    assert seeded.state is not None
+    calls = _spy_fragment_parser(monkeypatch)
+    new_source = repeated_source((1, 20, 3, 4), (11, 99, 13, 14))
+
+    result = _incremental_edit(path, cache, new_source)
+
+    assert result.used_incremental is True
+    assert result.fallback_reason is None
+    assert [decision.identity[1] for decision in result.decisions] == [(("CHANGELOG1", index),) for index in range(4)]
+    assert [decision.outcome for decision in result.decisions] == [
+        "reused",
+        "reparsed",
+        "reused",
+        "reused",
+    ]
+    assert result.reparsed_count == 1
+    assert result.reused_count == 3
+    assert len(calls) == 1
+    assert calls[0][0] is DeclarationKind.MODULE
+    assert calls[0][1].startswith("CHANGELOG1 Invocation : MODULEDEFINITION DateCode_ 20")
+    _assert_exact_equivalence(result.picture, _parse_full(new_source))
+
+
 def test_changed_record_reparses_once_and_reuses_siblings(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1077,15 +1125,32 @@ def test_build_fragment_state_rejects_section_node_mismatches(
         context.setattr(incmod, "layout_from_parsed", original_layout)
         assert build_fragment_state(changed_picture, source) is None
 
-    duplicate_source = _source(extra_record=True).replace(
-        "   RecC = RECORD DateCode_ 10",
-        "   RecA = RECORD DateCode_ 10",
-        1,
+    scanned_section = layout.sections[0]
+    first_descriptor = scanned_section.declarations[0]
+    colliding_descriptor = dataclasses.replace(
+        scanned_section.declarations[1],
+        qualified_path_key=first_descriptor.qualified_path_key,
     )
-    duplicate_picture = _parse_full(duplicate_source)
+    colliding_section = dataclasses.replace(
+        scanned_section,
+        declarations=(first_descriptor, colliding_descriptor, *scanned_section.declarations[2:]),
+    )
+    colliding_layout = dataclasses.replace(
+        layout,
+        sections=(colliding_section, *layout.sections[1:]),
+    )
+
+    def colliding_layout_from_parsed(_picture: BasePicture, _source_text: str) -> ScannedLayout:
+        return colliding_layout
+
     with monkeypatch.context() as context:
+        context.setattr(incmod, "layout_from_parsed", colliding_layout_from_parsed)
+        assert build_fragment_state(picture, source) is None
+
+    with monkeypatch.context() as context:
+        context.setattr(incmod, "layout_from_parsed", colliding_layout_from_parsed)
         context.setattr(incmod, "_layout_reuse_problem", no_layout_problem)
-        assert build_fragment_state(duplicate_picture, duplicate_source) is None
+        assert build_fragment_state(picture, source) is None
 
     def fail_localize(*_args: object, **_kwargs: object) -> ModuleSection:
         raise RuntimeError("localize exploded")
@@ -1170,7 +1235,11 @@ def test_reuse_and_rebuild_section_reject_mismatched_descriptors() -> None:
     with pytest.raises(incmod._IncrementalFallbackError, match="declaration count changed in unchanged section"):
         reuse(count_changed, state, definitions)
 
-    changed_identity = dataclasses.replace(old_declaration, path_key=(*old_declaration.path_key, "EXTRA"))
+    changed_identity = dataclasses.replace(
+        old_declaration,
+        path_key=(*old_declaration.path_key, "EXTRA"),
+        qualified_path_key=(*old_declaration.qualified_path_key, ("EXTRA", 0)),
+    )
     identity_changed = dataclasses.replace(
         definitions,
         declarations=(changed_identity, *definitions.declarations[1:]),

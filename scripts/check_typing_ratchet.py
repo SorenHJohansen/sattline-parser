@@ -142,7 +142,7 @@ ALLOWLIST: dict[str, dict[str, int]] = {
         "noqa": 3,  # cache read, stale-entry verification, and write failures treated as miss or no-op
     },
     "src/sattline_parser/project/fragment_cache.py": {
-        "cast": 9,  # signed cache record parsing, identity narrowing, and declaration fragment recovery
+        "cast": 8,  # signed cache record parsing, identity narrowing, and declaration fragment recovery
         "noqa": 4,  # cache header, payload, load, and write failures treated as miss or non-fatal
     },
     "src/sattline_parser/project/semantic_cache.py": {

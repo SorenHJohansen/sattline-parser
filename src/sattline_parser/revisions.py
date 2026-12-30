@@ -53,6 +53,16 @@ _LINE_BREAK_RE = re.compile(r"\r\n|\r|\n")
 GroupKey = tuple[object, ...]
 
 
+def next_qualified_path(
+    parent_qualified_path_key: tuple[tuple[str, int], ...],
+    folded_segment: str,
+    sibling_occurrences: dict[str, int],
+) -> tuple[tuple[str, int], ...]:
+    occurrence_index = sibling_occurrences.get(folded_segment, 0)
+    sibling_occurrences[folded_segment] = occurrence_index + 1
+    return (*parent_qualified_path_key, (folded_segment, occurrence_index))
+
+
 class DeclarationKind(StrEnum):
     """The closed declaration kinds carried by revision facts."""
 
@@ -133,9 +143,11 @@ class RevisionUnitContext:
 class DeclarationRevisionIdentity:
     """The cross-version matching identity of one declaration.
 
-    The identity key is ``(owner_key, library_key, unit_kind, kind, path_key)``
-    followed by ``instance_type_key`` only for module type instance nodes.
-    Every key component is folded with
+    The identity key is ``(owner_key, library_key, unit_kind, kind,
+    qualified_path_key)`` followed by ``instance_type_key`` only for module
+    type instance nodes. ``path_key`` retains the folded names for display and
+    ``qualified_path_key`` adds each name's occurrence index within its parent
+    scope. Every key component is folded with
     :func:`~sattline_parser.names.fold_identifier`; the matching spelling
     fields retain the written names and paths separately.
     """
@@ -145,6 +157,7 @@ class DeclarationRevisionIdentity:
     unit_kind: UnitKind
     kind: DeclarationKind
     path_key: tuple[str, ...]
+    qualified_path_key: tuple[tuple[str, int], ...]
     instance_type_key: str | None = None
     owner_spelling: str = field(default="", compare=False)
     library_spelling: str | None = field(default=None, compare=False)
@@ -156,6 +169,11 @@ class DeclarationRevisionIdentity:
         if self.library_key is not None:
             object.__setattr__(self, "library_key", fold_identifier(self.library_key))
         object.__setattr__(self, "path_key", tuple(fold_identifier(segment) for segment in self.path_key))
+        object.__setattr__(
+            self,
+            "qualified_path_key",
+            tuple((fold_identifier(segment), occurrence) for segment, occurrence in self.qualified_path_key),
+        )
         if self.instance_type_key is not None:
             object.__setattr__(self, "instance_type_key", fold_identifier(self.instance_type_key))
 
@@ -167,7 +185,7 @@ class DeclarationRevisionIdentity:
             self.library_key,
             self.unit_kind,
             self.kind,
-            self.path_key,
+            self.qualified_path_key,
         )
         if self.instance_type_key is not None:
             return (*parts, self.instance_type_key)
@@ -256,7 +274,7 @@ class DeclarationRevisionInventory:
 
     @property
     def by_identity_key(self) -> Mapping[tuple[object, ...], DeclarationRevision]:
-        """Revisions keyed by identity; duplicate members keep the first one."""
+        """Revisions keyed by qualified identity; exact duplicates keep the first one."""
         first: dict[tuple[object, ...], DeclarationRevision] = {}
         for revision in self.revisions:
             first.setdefault(revision.identity_key, revision)
@@ -309,15 +327,17 @@ def declaration_group_key(
     unit_kind: UnitKind,
     kind: DeclarationKind,
     name: str,
-    parent_path_key: Sequence[str] = (),
+    qualified_path_key: Sequence[tuple[str, int]] = (),
     instance_type_key: str | None = None,
 ) -> GroupKey:
     """The within-unit grouping key for duplicate and conflict detection.
 
-    Records and module types group unit-wide by folded name. Modules and frame
-    modules group by parent path, kind, and folded name. Module type instances
-    add their folded module type name, matching sibling submodule scopes.
-    A base picture groups by its owner context.
+    Records and module types group unit-wide by folded name. Modules, frame
+    modules, and module type instances group by their full qualified path and
+    folded name, including each segment's occurrence index, so repeated sibling
+    occurrences have distinct revision identities. Language validation owns any rule that
+    forbids a repeated sibling name. Module type instances add their folded
+    module type name. A base picture groups by its owner context.
     """
     folded_owner = fold_identifier(owner_key)
     folded_library = None if library_key is None else fold_identifier(library_key)
@@ -326,11 +346,11 @@ def declaration_group_key(
     folded_name = fold_identifier(name)
     if kind in (DeclarationKind.RECORD, DeclarationKind.MODULE_TYPE):
         return (folded_owner, folded_library, unit_kind, kind, folded_name)
-    folded_parent = tuple(fold_identifier(segment) for segment in parent_path_key)
+    folded_qualified_path = tuple((fold_identifier(segment), occurrence) for segment, occurrence in qualified_path_key)
     if kind is DeclarationKind.MODULE_INSTANCE:
         folded_instance = None if instance_type_key is None else fold_identifier(instance_type_key)
-        return (folded_owner, folded_library, unit_kind, kind, folded_parent, folded_name, folded_instance)
-    return (folded_owner, folded_library, unit_kind, kind, folded_parent, folded_name)
+        return (folded_owner, folded_library, unit_kind, kind, folded_qualified_path, folded_name, folded_instance)
+    return (folded_owner, folded_library, unit_kind, kind, folded_qualified_path, folded_name)
 
 
 def datecode_version_groups(
@@ -566,19 +586,30 @@ def _walk_declaration(
     node: object,
     parent_path_key: tuple[str, ...],
     parent_path_spelling: tuple[str, ...],
-) -> Iterable[tuple[_DeclarationNode, tuple[str, ...], tuple[str, ...]]]:
+    parent_qualified_path_key: tuple[tuple[str, int], ...],
+    sibling_occurrences: dict[str, int],
+) -> Iterable[tuple[_DeclarationNode, tuple[str, ...], tuple[str, ...], tuple[tuple[str, int], ...]]]:
     declaration = _node_declaration(node)
     if isinstance(node, m.BasePicture):
         path_key: tuple[str, ...] = ()
         path_spelling: tuple[str, ...] = ()
+        qualified_path_key: tuple[tuple[str, int], ...] = ()
     else:
         folded_segment = fold_identifier(declaration.path_segment)
         path_key = (*parent_path_key, folded_segment)
         path_spelling = (*parent_path_spelling, declaration.path_segment)
-    yield declaration, path_key, path_spelling
+        qualified_path_key = next_qualified_path(parent_qualified_path_key, folded_segment, sibling_occurrences)
+    yield declaration, path_key, path_spelling, qualified_path_key
     if isinstance(node, (m.BasePicture, m.SingleModule, m.FrameModule, m.ModuleTypeDef)):
+        child_occurrences: dict[str, int] = {}
         for child in _container_children(node):
-            yield from _walk_declaration(child, path_key, path_spelling)
+            yield from _walk_declaration(
+                child,
+                path_key,
+                path_spelling,
+                qualified_path_key,
+                child_occurrences,
+            )
 
 
 def _range_facts(
@@ -616,7 +647,7 @@ def declaration_revisions(
     source_length = len(source_text)
     entries: list[tuple[DeclarationRevision, GroupKey]] = []
 
-    for declaration, path_key, path_spelling in _walk_declaration(picture, (), ()):
+    for declaration, path_key, path_spelling, qualified_path_key in _walk_declaration(picture, (), (), (), {}):
         instance_type_spelling = declaration.moduletype_name
         instance_type_key = None if instance_type_spelling is None else fold_identifier(instance_type_spelling)
         identity = DeclarationRevisionIdentity(
@@ -625,20 +656,20 @@ def declaration_revisions(
             unit_kind=unit_context.unit_kind,
             kind=declaration.kind,
             path_key=path_key,
+            qualified_path_key=qualified_path_key,
             instance_type_key=instance_type_key,
             owner_spelling=unit_context.owner_spelling,
             library_spelling=unit_context.library_spelling,
             path_spelling=path_spelling,
             instance_type_spelling=instance_type_spelling,
         )
-        parent_path_key = path_key[:-1]
         group_key = declaration_group_key(
             owner_key=unit_context.owner_key,
             library_key=unit_context.library_key,
             unit_kind=unit_context.unit_kind,
             kind=declaration.kind,
             name=declaration.name,
-            parent_path_key=parent_path_key,
+            qualified_path_key=qualified_path_key,
             instance_type_key=instance_type_spelling,
         )
         end_line, end_column, range_complete = _range_facts(declaration.span, source_length, starts)

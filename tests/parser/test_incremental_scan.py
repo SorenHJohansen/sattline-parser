@@ -219,11 +219,51 @@ def test_scanner_declarations_and_paths_match_revision_facts() -> None:
         assert declaration.kind is revision.kind
         assert declaration.name == revision.name
         assert declaration.path_key == revision.identity.path_key
+        assert declaration.qualified_path_key == revision.identity.qualified_path_key
         assert declaration.path_spelling == revision.identity.path_spelling
         assert declaration.datecode == revision.datecode
         assert declaration.moduletype_name == revision.moduletype_name
         assert revision.full_range is not None
         assert (declaration.start, declaration.end) == (revision.full_range.start, revision.full_range.end)
+
+
+def test_repeated_parent_occurrences_span_sections_and_match_rescan() -> None:
+    lines = ["SUBMODULES"]
+    for index in range(4):
+        if index == 2:
+            lines.append("SUBMODULES")
+        lines.extend(
+            [
+                f"   CHANGELOG1 Invocation : MODULEDEFINITION DateCode_ {index + 1}",
+                "   SUBMODULES",
+                f"      L1 Invocation : MODULEDEFINITION DateCode_ {index + 11} (Frame_Module)",
+                "      ENDDEF (*L1*);",
+                f"   ENDDEF (*parent {index}*);",
+            ]
+        )
+    source = _source(tuple(lines))
+    picture = parse_source_text(source, log_failures=False)
+    layout = layout_from_parsed(picture, source)
+    assert layout.unsafe_reason is None
+
+    parents = [declaration for section in layout.sections for declaration in section.declarations]
+    children = [parent.children[0] for parent in parents]
+    assert [parent.qualified_path_key for parent in parents] == [(("CHANGELOG1", index),) for index in range(4)]
+    assert [child.qualified_path_key for child in children] == [
+        (("CHANGELOG1", index), ("L1", 0)) for index in range(4)
+    ]
+
+    rescanned = scan_layout(source, layout)
+    assert rescanned.unsafe_reason is None
+    assert rescanned == layout
+    revisions = [
+        revision
+        for revision in declaration_revisions(picture, source).revisions
+        if revision.kind is not DeclarationKind.BASE_PICTURE
+    ]
+    assert [declaration.qualified_path_key for declaration in _section_declarations(layout)] == [
+        revision.identity.qualified_path_key for revision in revisions
+    ]
 
 
 def test_crlf_and_lone_cr_offsets_and_checks_agree() -> None:
@@ -799,6 +839,7 @@ def test_section_checks_rejects_overlapping_declarations() -> None:
         kind=DeclarationKind.RECORD,
         name="First",
         path_key=("TYPEDEF:FIRST",),
+        qualified_path_key=(("TYPEDEF:FIRST", 0),),
         path_spelling=("TypeDef:First",),
         start=0,
         end=4,
@@ -870,6 +911,7 @@ def test_parse_body_requires_nested_section_index() -> None:
             cursor,
             parent_path_key=(),
             parent_path_spelling=(),
+            parent_qualified_path_key=(),
             top_level=False,
             section_index=None,
         )
@@ -1220,7 +1262,11 @@ def test_layout_mismatch_reports_each_structural_difference(default_layout: Scan
         )
         == "declaration count changed in section 0"
     )
-    changed_declaration = dataclasses.replace(record_section.declarations[0], path_key=("CHANGED",))
+    changed_declaration = dataclasses.replace(
+        record_section.declarations[0],
+        path_key=("CHANGED",),
+        qualified_path_key=(("CHANGED", 0),),
+    )
     assert (
         mismatch(
             dataclasses.replace(

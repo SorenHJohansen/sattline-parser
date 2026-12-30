@@ -659,7 +659,7 @@ def _layout_reuse_problem(layout: ScannedLayout, source_length: int) -> str | No
             unit_kind=UnitKind.UNKNOWN,
             kind=declaration.kind,
             name=declaration.name,
-            parent_path_key=declaration.path_key[:-1],
+            qualified_path_key=declaration.qualified_path_key,
             instance_type_key=declaration.moduletype_name,
         )
         counts[group_key] = counts.get(group_key, 0) + 1

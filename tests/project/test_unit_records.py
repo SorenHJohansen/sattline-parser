@@ -1,11 +1,11 @@
-"""Tests for the strict versioned unit record codec (load-proof-based v2).
+"""Tests for the strict versioned unit record codec (load-proof-based v3).
 
-Version 2 records pair a load-proof key digest with the exact source proof,
+Version 3 records pair a load-proof key digest with the exact source proof,
 the full revision unit context (including display metadata), the current
 input-proof mapping, an optional advisory analysis key digest, and the full
 declaration revision inventory. These tests prove round trips with null and
 present advisory digests, exact display-context preservation, encode-time
-own/input proof validation, version 1 rejection, strictness at every nesting
+own/input proof validation, version 2 rejection, strictness at every nesting
 level (including the new record context and input-proof levels), all previous
 inventory/source/span/occurrence/datecode strictness, and cross-process
 canonical determinism.
@@ -128,6 +128,7 @@ def _identity(
     *,
     kind: DeclarationKind = DeclarationKind.RECORD,
     path_key: tuple[str, ...] = ("Widget",),
+    qualified_path_key: tuple[tuple[str, int], ...] | None = None,
     path_spelling: tuple[str, ...] = ("Widget",),
     instance_type_key: str | None = None,
     instance_type_spelling: str | None = None,
@@ -140,6 +141,9 @@ def _identity(
         unit_kind=UnitKind.PROGRAM,
         kind=kind,
         path_key=path_key,
+        qualified_path_key=(
+            tuple((segment, 0) for segment in path_key) if qualified_path_key is None else qualified_path_key
+        ),
         instance_type_key=instance_type_key,
         owner_spelling="Main",
         library_spelling=library_spelling,
@@ -493,6 +497,7 @@ def test_round_trip_display_context_varies_while_identity_stays_fixed() -> None:
             unit_kind=context.unit_kind,
             kind=DeclarationKind.RECORD,
             path_key=("Widget",),
+            qualified_path_key=(("Widget", 0),),
             owner_spelling=context.owner_spelling,
             library_spelling=context.library_spelling,
             path_spelling=("Widget",),
@@ -647,7 +652,7 @@ def test_payload_contains_exact_v2_fields() -> None:
         "inventory",
     }
     assert payload["schema_version"] == UNIT_RECORD_SCHEMA_VERSION
-    assert UNIT_RECORD_SCHEMA_VERSION == 2
+    assert UNIT_RECORD_SCHEMA_VERSION == 3
     assert payload["proof_key_digest"] == key.digest
     assert set(_source_payload(payload)) == {"path", "size", "mtime_ns", "ctime_ns", "sha256"}
     assert set(_context_payload(payload)) == {
@@ -907,7 +912,15 @@ def test_missing_required_fields_are_rejected_at_every_level() -> None:
         with pytest.raises(JsonShapeError):
             decode_unit_record(payload)
 
-    for key_name in ("owner_key", "unit_kind", "kind", "path_key", "owner_spelling", "path_spelling"):
+    for key_name in (
+        "owner_key",
+        "unit_kind",
+        "kind",
+        "path_key",
+        "qualified_path_key",
+        "owner_spelling",
+        "path_spelling",
+    ):
         payload = fresh()
         del _identity_payload(payload)[key_name]
         with pytest.raises(JsonShapeError):
@@ -1365,6 +1378,21 @@ def test_invalid_field_types_are_rejected() -> None:
         decode_unit_record(payload)
 
     payload = fresh()
+    _identity_payload(payload)["qualified_path_key"] = "Widget"
+    with pytest.raises(JsonShapeError):
+        decode_unit_record(payload)
+
+    payload = fresh()
+    _identity_payload(payload)["qualified_path_key"] = [["Widget"]]
+    with pytest.raises(JsonShapeError):
+        decode_unit_record(payload)
+
+    payload = fresh()
+    _identity_payload(payload)["qualified_path_key"] = [["Widget", -1]]
+    with pytest.raises(JsonShapeError, match="non-negative"):
+        decode_unit_record(payload)
+
+    payload = fresh()
     _context_payload(payload)["owner_key"] = None
     with pytest.raises(JsonShapeError):
         decode_unit_record(payload)
@@ -1553,6 +1581,7 @@ def test_encode_rejects_inventory_whose_identity_differs_from_context() -> None:
         unit_kind=context.unit_kind,
         kind=DeclarationKind.RECORD,
         path_key=("Widget",),
+        qualified_path_key=(("Widget", 0),),
         owner_spelling=context.owner_spelling,
         library_spelling=context.library_spelling,
         path_spelling=("Widget",),
@@ -1568,6 +1597,7 @@ def test_encode_rejects_inventory_whose_identity_differs_from_context() -> None:
         unit_kind=context.unit_kind,
         kind=DeclarationKind.RECORD,
         path_key=("Widget",),
+        qualified_path_key=(("Widget", 0),),
         owner_spelling="Different",
         library_spelling=context.library_spelling,
         path_spelling=("Widget",),
@@ -1601,6 +1631,20 @@ def test_decode_rejects_revision_kind_that_differs_from_identity_kind() -> None:
         decode_unit_record(payload)
 
 
+def test_identity_qualified_path_must_match_display_path() -> None:
+    payload = _encode_standard()
+    _identity_payload(payload, 0)["qualified_path_key"] = [["Other", 0]]
+    with pytest.raises(JsonShapeError, match="folded segments do not match path_key"):
+        decode_unit_record(payload)
+
+    key, source, context, input_proof, _standard = _standard_parts()
+    identity = _identity(qualified_path_key=(("Other", 0),))
+    revision = _complete_revision(context, identity=identity)
+    inventory = DeclarationRevisionInventory(context=context, revisions=(revision,))
+    with pytest.raises(ValueError, match="folded segments do not match path_key"):
+        encode_unit_record(key, source, context, input_proof, None, inventory)
+
+
 def test_encode_rejects_revision_kind_that_differs_from_identity_kind() -> None:
     """Encoding inherits the kind consistency check through the shared decode path."""
     key, source, context, input_proof, _ = _standard_parts()
@@ -1610,6 +1654,7 @@ def test_encode_rejects_revision_kind_that_differs_from_identity_kind() -> None:
         unit_kind=context.unit_kind,
         kind=DeclarationKind.MODULE,
         path_key=("Widget",),
+        qualified_path_key=(("Widget", 0),),
         owner_spelling=context.owner_spelling,
         library_spelling=context.library_spelling,
         path_spelling=("Widget",),
@@ -1690,6 +1735,7 @@ identity = DeclarationRevisionIdentity(
     unit_kind=UnitKind.PROGRAM,
     kind=DeclarationKind.RECORD,
     path_key=("Widget",),
+    qualified_path_key=(("Widget", 0),),
     owner_spelling="Main",
     library_spelling="Lib",
     path_spelling=("Widget",),

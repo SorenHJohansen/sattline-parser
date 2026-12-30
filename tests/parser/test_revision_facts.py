@@ -25,6 +25,7 @@ from sattline_parser.revisions import (
     RevisionUnitContext,
     UnitKind,
     compare_declaration_revisions,
+    declaration_group_key,
 )
 
 _FULL_BODY = (
@@ -216,6 +217,8 @@ def test_declaration_paths_and_inventory_views() -> None:
         ("FRAMEA",),
         ("INSTA",),
     ]
+    for revision in inventory.revisions:
+        assert revision.identity.qualified_path_key == tuple((segment, 0) for segment in revision.identity.path_key)
     inst = _one(inventory, "InstA")
     assert inst.display_path == "InstA"
     assert inst.module_path == "InstA"
@@ -349,12 +352,11 @@ def test_duplicate_and_conflict_groups_mark_every_member_without_winner() -> Non
     assert sorted(member.occurrence_index for member in members) == [0, 1]
     assert len(conflict_inventory.conflicts) == 2
     assert len(conflict_inventory.duplicates) == 2
-    conflict_comparison = compare_declaration_revisions(
-        next(member for member in members if member.name == "Rec"),
-        next(member for member in members if member.name == "rec"),
-    )
+    conflict_comparison = compare_declaration_revisions(members[0], members[0])
     assert conflict_comparison.status is RevisionComparisonStatus.FALLBACK
     assert conflict_comparison.reason is RevisionFallbackReason.CONFLICT
+    different_occurrences = compare_declaration_revisions(members[0], members[1])
+    assert different_occurrences.reason is RevisionFallbackReason.IDENTITY_MISMATCH
 
     same_datecode = _record_inventory((("Rec", 1), ("REC", 1)))
     duplicate_members = _by_name(same_datecode, "Rec") + _by_name(same_datecode, "REC")
@@ -363,7 +365,7 @@ def test_duplicate_and_conflict_groups_mark_every_member_without_winner() -> Non
         assert member.duplicate is True
         assert member.datecode_conflict is DatecodeConflictState.NONE
         assert member.trusted_for_reuse is False
-    duplicate_comparison = compare_declaration_revisions(duplicate_members[0], duplicate_members[1])
+    duplicate_comparison = compare_declaration_revisions(duplicate_members[0], duplicate_members[0])
     assert duplicate_comparison.status is RevisionComparisonStatus.FALLBACK
     assert duplicate_comparison.reason is RevisionFallbackReason.DUPLICATE
 
@@ -421,7 +423,25 @@ def test_duplicate_names_in_different_owners_and_libraries_stay_distinct() -> No
     assert mismatch.reason is RevisionFallbackReason.IDENTITY_MISMATCH
 
 
-def test_sibling_module_and_instance_duplicates_follow_scopes() -> None:
+def test_module_group_keys_keep_names_with_an_empty_qualified_path() -> None:
+    first = declaration_group_key(
+        owner_key="Main",
+        library_key=None,
+        unit_kind=UnitKind.PROGRAM,
+        kind=DeclarationKind.MODULE,
+        name="First",
+    )
+    second = declaration_group_key(
+        owner_key="Main",
+        library_key=None,
+        unit_kind=UnitKind.PROGRAM,
+        kind=DeclarationKind.MODULE,
+        name="Second",
+    )
+    assert first != second
+
+
+def test_sibling_module_and_instance_occurrences_follow_scopes() -> None:
     source = _source(
         (
             "TYPEDEFINITIONS",
@@ -447,16 +467,27 @@ def test_sibling_module_and_instance_duplicates_follow_scopes() -> None:
     inventory = declaration_revisions(_parse(source), source)
     children = [revision for revision in inventory.revisions if revision.name.lower() == "child"]
     assert len(children) == 2
+    assert [child.identity.path_key for child in children] == [("CHILD",), ("CHILD",)]
+    assert [child.identity.qualified_path_key for child in children] == [
+        (("CHILD", 0),),
+        (("CHILD", 1),),
+    ]
+    assert children[0].identity_key != children[1].identity_key
     for child in children:
-        assert child.duplicate is True
-        assert child.datecode_conflict is DatecodeConflictState.CONFLICT
-        assert child.identity.path_key == ("CHILD",)
+        assert child.duplicate is False
+        assert child.datecode_conflict is DatecodeConflictState.NONE
+        assert child.occurrence_count == 1
+        assert child.trusted_for_reuse is True
 
     mixes = [revision for revision in inventory.revisions if revision.name == "Mix"]
     assert len(mixes) == 2
     assert [mix.kind for mix in mixes] == [
         DeclarationKind.MODULE,
         DeclarationKind.FRAME_MODULE,
+    ]
+    assert [mix.identity.qualified_path_key for mix in mixes] == [
+        (("MIX", 0),),
+        (("MIX", 1),),
     ]
     for mix in mixes:
         assert mix.duplicate is False
@@ -465,18 +496,84 @@ def test_sibling_module_and_instance_duplicates_follow_scopes() -> None:
 
     instances = [revision for revision in inventory.revisions if revision.name == "Inst"]
     assert len(instances) == 3
+    assert [inst.identity.qualified_path_key for inst in instances] == [
+        (("INST", 0),),
+        (("INST", 1),),
+        (("INST", 2),),
+    ]
     type_a = [inst for inst in instances if inst.moduletype_name == "TypeA"]
     type_b = [inst for inst in instances if inst.moduletype_name == "TypeB"]
     assert len(type_a) == 2 and len(type_b) == 1
-    for inst in type_a:
-        assert inst.duplicate is True
-        assert inst.occurrence_count == 2
+    for inst in instances:
+        assert inst.duplicate is False
+        assert inst.occurrence_count == 1
         assert inst.datecode_conflict is DatecodeConflictState.NONE
         assert inst.datecode_presence is DatecodePresence.NOT_APPLICABLE
         assert inst.trusted_for_reuse is False
-    assert type_b[0].duplicate is False
-    assert type_b[0].occurrence_count == 1
+    assert type_a[0].identity_key != type_a[1].identity_key
     assert type_a[0].identity_key != type_b[0].identity_key
+
+
+def test_same_named_parents_and_children_have_qualified_identities() -> None:
+    def source_for(child_datecodes: tuple[int, ...]) -> str:
+        lines = ["SUBMODULES"]
+        for index, child_datecode in enumerate(child_datecodes):
+            lines.extend(
+                [
+                    f"   CHANGELOG1 Invocation : MODULEDEFINITION DateCode_ {index + 1}",
+                    "   SUBMODULES",
+                    f"      L1 Invocation : MODULEDEFINITION DateCode_ {child_datecode} (Frame_Module)",
+                    "      ENDDEF (*L1*);",
+                    f"   ENDDEF (*parent {index}*);",
+                ]
+            )
+        return _source(tuple(lines))
+
+    def children_of(inventory: DeclarationRevisionInventory) -> list[DeclarationRevision]:
+        return [revision for revision in inventory.revisions if revision.name == "L1"]
+
+    source = source_for((11, 12, 13, 14))
+    inventory = declaration_revisions(_parse(source), source)
+    parents = [revision for revision in inventory.revisions if revision.name == "CHANGELOG1"]
+    children = children_of(inventory)
+    assert len(parents) == len(children) == 4
+    assert [parent.identity.qualified_path_key for parent in parents] == [
+        (("CHANGELOG1", index),) for index in range(4)
+    ]
+    assert [child.identity.qualified_path_key for child in children] == [
+        (("CHANGELOG1", index), ("L1", 0)) for index in range(4)
+    ]
+    assert {parent.identity.path_key for parent in parents} == {("CHANGELOG1",)}
+    assert {child.identity.path_key for child in children} == {("CHANGELOG1", "L1")}
+    assert len({parent.identity_key for parent in parents}) == 4
+    assert len({child.identity_key for child in children}) == 4
+    for revision in (*parents, *children):
+        assert revision.duplicate is False
+        assert revision.datecode_conflict is DatecodeConflictState.NONE
+        assert revision.occurrence_count == 1
+        assert revision.trusted_for_reuse is True
+
+    same_children = children_of(declaration_revisions(_parse(source), source))
+    for before, after in zip(children, same_children, strict=True):
+        assert compare_declaration_revisions(before, after).status is RevisionComparisonStatus.UNCHANGED
+
+    changed_source = source_for((11, 99, 13, 14))
+    changed_children = children_of(declaration_revisions(_parse(changed_source), changed_source))
+    assert [
+        compare_declaration_revisions(before, after).status
+        for before, after in zip(children, changed_children, strict=True)
+    ] == [
+        RevisionComparisonStatus.UNCHANGED,
+        RevisionComparisonStatus.CHANGED,
+        RevisionComparisonStatus.UNCHANGED,
+        RevisionComparisonStatus.UNCHANGED,
+    ]
+
+    expanded_source = source_for((99, 11, 12, 13, 14))
+    expanded_children = children_of(declaration_revisions(_parse(expanded_source), expanded_source))
+    shifted = compare_declaration_revisions(children[0], expanded_children[1])
+    assert shifted.status is RevisionComparisonStatus.FALLBACK
+    assert shifted.reason is RevisionFallbackReason.IDENTITY_MISMATCH
 
 
 def test_record_duplicates_are_unit_wide_across_nesting() -> None:
@@ -676,14 +773,15 @@ def test_comparison_fallback_reasons_and_not_applicable_instance() -> None:
     assert mismatch.reason is RevisionFallbackReason.IDENTITY_MISMATCH
 
 
-def test_duplicate_identity_mapping_keeps_first_and_rejects_non_declarations() -> None:
+def test_occurrence_identity_mapping_and_non_declarations() -> None:
     source = _source(_record_body((("Rec", 1), ("Rec", 2))))
     inventory = declaration_revisions(_parse(source), source)
     duplicates = _by_name(inventory, "Rec")
     assert len(duplicates) == 2
     assert duplicates[0].duplicate is True and duplicates[1].duplicate is True
-    assert duplicates[0].identity_key == duplicates[1].identity_key
+    assert duplicates[0].identity_key != duplicates[1].identity_key
     assert inventory.by_identity_key[duplicates[0].identity_key] is duplicates[0]
+    assert inventory.by_identity_key[duplicates[1].identity_key] is duplicates[1]
     with pytest.raises(TypeError, match="not a declaration node"):
         revisions_module._node_declaration(object())
 

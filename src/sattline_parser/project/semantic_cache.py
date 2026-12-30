@@ -3,13 +3,14 @@
 This is a peer of :class:`~sattline_parser.project.ast_cache.FileASTCache` and
 :class:`~sattline_parser.project.fragment_cache.FragmentASTCache` under
 ``<cache_dir>/semantic`` with its own signed-envelope magic, HMAC key name,
-cache identity, and schema version. Version 2 stores one record per
+cache identity, and schema version. The store holds one record per
 :class:`~sattline_parser.project.snapshot_keys.UnitLoadProofKey`: the full
-version 2 :class:`~sattline_parser.project.unit_records.UnitRecord` the
+version 3 :class:`~sattline_parser.project.unit_records.UnitRecord` the
 analysis produced from that exact load proof, source proof, revision context,
-and input-proof mapping. Version 1 entries are discarded, never decoded: the
-envelope magic, the identity material, and the record schema all changed, so a
-v1 entry is unreachable by name and unreadable by magic.
+and input-proof mapping. Entries with older record schemas are discarded,
+never decoded. Record and snapshot schema versions join the cache identity,
+so older entries are unreachable by name and rejected by header validation
+even though the envelope magic remains V2.
 
 The payload is the canonical JSON unit record from
 :mod:`~sattline_parser.project.unit_records` (``encode_unit_record`` /
@@ -256,7 +257,7 @@ _encode_body = encode_body
 
 
 class UnitSemanticCache:
-    """Signed per-proof-key store of version 2 unit records.
+    """Signed per-proof-key store of version 3 unit records.
 
     The backing store lives under ``<cache_dir>/semantic`` with its own signed
     envelope magic, HMAC key name, and cache identity. A read-only handle never
@@ -658,7 +659,7 @@ class UnitSemanticCache:
         analysis_key_digest: str | None,
         inventory: DeclarationRevisionInventory,
     ) -> bool:
-        """Store one version 2 record, returning whether it was stored.
+        """Store one version 3 record, returning whether it was stored.
 
         Validation runs through ``encode_unit_record``: the source SHA-256, the
         folded context identity, the input-proof schema version and own unit

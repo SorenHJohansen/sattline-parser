@@ -90,7 +90,7 @@ def test_kind_for_unknown_node_returns_none() -> None:
 
 def test_walk_declaration_paths_skips_unknown_nodes() -> None:
     """Line 152: _walk_declaration_paths returns early when kind is None."""
-    results = list(_walk_declaration_paths(object(), ()))
+    results = list(_walk_declaration_paths(object(), (), (), {}))
     assert results == []
 
 
@@ -397,12 +397,19 @@ def test_exported_definitions_fails_closed_on_ast_node_missing_span(tmp_path: Pa
     def corrupted_walk(
         node: object,
         parent_path_key: tuple[str, ...],
-    ) -> Iterator[tuple[DeclarationKind, tuple[str, ...], object]]:
-        for kind, path_key, child in original_walk(node, parent_path_key):
+        parent_qualified_path_key: tuple[tuple[str, int], ...],
+        sibling_occurrences: dict[str, int],
+    ) -> Iterator[tuple[DeclarationKind, tuple[str, ...], tuple[tuple[str, int], ...], object]]:
+        for kind, path_key, qualified_path_key, child in original_walk(
+            node,
+            parent_path_key,
+            parent_qualified_path_key,
+            sibling_occurrences,
+        ):
             if isinstance(child, DataType):
-                yield kind, path_key, replace(child, declaration_span=None)
+                yield kind, path_key, qualified_path_key, replace(child, declaration_span=None)
             else:
-                yield kind, path_key, child
+                yield kind, path_key, qualified_path_key, child
 
     with (
         patch(
@@ -440,8 +447,15 @@ def test_exported_definitions_fails_closed_on_duplicate_ast_node_spans(tmp_path:
     def corrupted_walk(
         node: object,
         parent_path_key: tuple[str, ...],
-    ) -> Iterator[tuple[DeclarationKind, tuple[str, ...], object]]:
-        for kind, path_key, child in original_walk(node, parent_path_key):
+        parent_qualified_path_key: tuple[tuple[str, int], ...],
+        sibling_occurrences: dict[str, int],
+    ) -> Iterator[tuple[DeclarationKind, tuple[str, ...], tuple[tuple[str, int], ...], object]]:
+        for kind, path_key, qualified_path_key, child in original_walk(
+            node,
+            parent_path_key,
+            parent_qualified_path_key,
+            sibling_occurrences,
+        ):
             if isinstance(child, DataType) and child.declaration_span is not None:
                 span = child.declaration_span
                 captured_starts.append(span.start)
@@ -456,7 +470,7 @@ def test_exported_definitions_fails_closed_on_duplicate_ast_node_spans(tmp_path:
                             column=span.column,
                         ),
                     )
-            yield kind, path_key, child
+            yield kind, path_key, qualified_path_key, child
 
     with (
         patch(
