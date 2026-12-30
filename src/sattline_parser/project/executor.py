@@ -755,7 +755,7 @@ class ParseExecutor:
         program_name = plan.declared_by if plan.declared_by is not None else plan.name
         dependency = None if plan.declared_by is None else plan.name
         try:
-            ast, snapshot = self._load_ast(
+            ast, snapshot, cached, fragment_state = self._load_ast(
                 artifact.code_path,
                 program_name=program_name,
                 dependency=dependency,
@@ -771,7 +771,7 @@ class ParseExecutor:
                 error=exc.__cause__ or exc,
                 source_line=exc.source_line,
             )
-        return ParseOutcome(ast=ast, snapshot=snapshot)
+        return ParseOutcome(ast=ast, snapshot=snapshot, cached=cached, fragment_state=fragment_state)
 
     def _save_cached(self, plan: Plan, outcome: ParseOutcome) -> None:
         """Store a body the worker parsed and did not cache itself.
@@ -842,7 +842,7 @@ class ParseExecutor:
         program_name: str,
         dependency: str | None,
         skip_cache_lookup: bool = False,
-    ) -> tuple[BasePicture, SourceSnapshot | None]:
+    ) -> tuple[BasePicture, SourceSnapshot | None, bool, FragmentCacheState | None]:
         cache = self._ast_cache
         if cache is not None and cache.enabled and not skip_cache_lookup:
             loaded = cache.load_with_snapshot(code_path, self._mode.value)
@@ -851,7 +851,7 @@ class ParseExecutor:
                 self.ast_hits += 1
                 self._stats.ast_hits += 1
                 self._dbg(f"Using cached AST for: {code_path}")
-                return cached, snapshot
+                return cached, snapshot, True, None
             self.ast_misses += 1
             self._stats.ast_misses += 1
         # Read the source once. The snapshot always proves the exact bytes a
@@ -926,4 +926,4 @@ class ParseExecutor:
                 # The cache is an optimisation: a failed write must not turn a
                 # successful parse into a load failure.
                 self._dbg(f"Cache write failed for {code_path}: {exc}")
-        return basepicture, snapshot
+        return basepicture, snapshot, False, fragment_state
