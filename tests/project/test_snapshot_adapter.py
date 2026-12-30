@@ -16,6 +16,11 @@ from sattline_parser.project import (
     SattLineProject,
     StaleProjectError,
 )
+from sattline_parser.project.introspection import (
+    ResolvedDefinition,
+    ResolvedReference,
+    SymbolKind,
+)
 from sattline_parser.project.models import SattLineProgram
 from sattline_parser.project.resolution import DefinitionNamespace
 from sattline_parser.project.snapshot_adapter import SnapshotAdapter
@@ -24,7 +29,7 @@ from sattline_parser.project.snapshot_keys import (
     DeclarationTrustState,
     TypeOwnerState,
 )
-from sattline_parser.revisions import UnitKind
+from sattline_parser.revisions import DatecodePresence, UnitKind
 
 from ._support import write_file
 
@@ -1829,3 +1834,402 @@ def test_boundary_datecode_digest_changes_with_dependency_datecode(tmp_path: Pat
 
     assert digest_v11 is not None
     assert digest_v11 != digest_v10
+
+
+# ---------------------------------------------------------------------------
+# Coverage gap tests for datecode digest methods and referenced_boundary
+# ---------------------------------------------------------------------------
+
+
+def test_find_type_owner_anytype_is_builtin(tmp_path: Path) -> None:
+    """ANYTYPE resolves to BUILTIN type owner (covers line 371)."""
+    root = tmp_path / "libs"
+    write_file(root, "Main.s", _source("Main"))
+    project = _load(root)
+    adapter = SnapshotAdapter(project)
+    program = project.get("Main")
+
+    state, key = adapter._find_type_owner("ANYTYPE", program)
+    assert state is TypeOwnerState.BUILTIN
+    assert key is None
+
+    state, key = adapter._find_type_owner("anytype", program)
+    assert state is TypeOwnerState.BUILTIN
+    assert key is None
+
+
+def test_unit_datecode_digest_fails_closed_on_missing_effective_datecode(tmp_path: Path) -> None:
+    """A revision with effective_datecode=None causes None (covers line 763)."""
+    root = tmp_path / "libs"
+    write_file(
+        root,
+        "Main.s",
+        _source(
+            "Main",
+            "TYPEDEFINITIONS\n   Rec = RECORD DateCode_ 2\n      Value: integer;\n   ENDDEF (*Rec*);\n",
+        ),
+    )
+    project = _load(root)
+    adapter = SnapshotAdapter(project)
+
+    original_revision_inventory = adapter.revision_inventory
+
+    def corrupted_inventory(
+        unit: str | SattLineProgram,
+        *,
+        unit_kind: UnitKind = UnitKind.UNKNOWN,
+    ) -> object:
+        inventory = original_revision_inventory(unit, unit_kind=unit_kind)
+        revisions = list(inventory.revisions)
+        for i, revision in enumerate(revisions):
+            if revision.datecode_presence.value == "present":
+                revisions[i] = replace(revision, effective_datecode=None)
+                break
+        return replace(inventory, revisions=tuple(revisions))
+
+    with patch.object(adapter, "revision_inventory", side_effect=corrupted_inventory):
+        assert adapter.unit_datecode_digest("Main") is None
+
+
+def test_unit_datecode_digest_fails_closed_on_incomplete_range(tmp_path: Path) -> None:
+    """A revision with incomplete source range causes None (covers line 763 branch)."""
+    root = tmp_path / "libs"
+    write_file(
+        root,
+        "Main.s",
+        _source(
+            "Main",
+            "TYPEDEFINITIONS\n   Rec = RECORD DateCode_ 2\n      Value: integer;\n   ENDDEF (*Rec*);\n",
+        ),
+    )
+    project = _load(root)
+    adapter = SnapshotAdapter(project)
+
+    original_revision_inventory = adapter.revision_inventory
+
+    def corrupted_inventory(
+        unit: str | SattLineProgram,
+        *,
+        unit_kind: UnitKind = UnitKind.UNKNOWN,
+    ) -> object:
+        inventory = original_revision_inventory(unit, unit_kind=unit_kind)
+        revisions = list(inventory.revisions)
+        for i, revision in enumerate(revisions):
+            if revision.datecode_presence.value == "present":
+                revisions[i] = replace(revision, range_complete=False)
+                break
+        return replace(inventory, revisions=tuple(revisions))
+
+    with patch.object(adapter, "revision_inventory", side_effect=corrupted_inventory):
+        assert adapter.unit_datecode_digest("Main") is None
+
+
+def test_boundary_datecode_digest_skips_own_unit_definitions(tmp_path: Path) -> None:
+    """Own-unit exported definitions are excluded from the boundary digest
+    (covers line 789)."""
+    root = tmp_path / "libs"
+    write_file(
+        root,
+        "Main.s",
+        _source(
+            "Main",
+            "TYPEDEFINITIONS\n   OwnRec = RECORD DateCode_ 5\n      Value: integer;\n   ENDDEF (*OwnRec*);\n",
+        ),
+    )
+    project = _load(root)
+    adapter = SnapshotAdapter(project)
+
+    # Main has its own exported definition (OwnRec). The boundary digest
+    # should skip it (own-unit) and still succeed with an empty boundary.
+    digest = adapter.boundary_datecode_digest("Main")
+    assert digest is not None
+
+
+def test_boundary_datecode_digest_fails_closed_on_untrusted_dependency(tmp_path: Path) -> None:
+    """An untrusted exported definition from a dependency causes None
+    (covers line 791)."""
+    root = tmp_path / "libs"
+    write_file(
+        root,
+        "Lib.s",
+        _source(
+            "Lib",
+            "TYPEDEFINITIONS\n   Shared = RECORD DateCode_ 10\n      Count: integer;\n   ENDDEF (*Shared*);\n",
+        ),
+    )
+    write_file(
+        root,
+        "Main.s",
+        _source_with_code(
+            "Main",
+            "LOCALVARIABLES\n   Item: Shared;\n",
+            "      Item.Count = 5;\n",
+        ),
+    )
+    write_file(root, "Main.l", "Lib\n")
+    project = _load(root)
+    adapter = SnapshotAdapter(project)
+
+    # Patch _all_visible_exported_definitions to return an untrusted definition
+    original = adapter._all_visible_exported_definitions
+
+    def corrupted_definitions(program: object) -> object:
+        all_defs, dep_order = original(program)
+        corrupted = []
+        for item in all_defs:
+            sig = item.definition
+            if sig.identity.owner_key != "MAIN":
+                # Make the dependency definition untrusted
+                corrupted_sig = replace(
+                    sig,
+                    trust_state=DeclarationTrustState.UNTRUSTED,
+                )
+                corrupted.append(replace(item, definition=corrupted_sig))
+            else:
+                corrupted.append(item)
+        return tuple(corrupted), dep_order
+
+    with patch.object(adapter, "_all_visible_exported_definitions", side_effect=corrupted_definitions):
+        assert adapter.boundary_datecode_digest("Main") is None
+
+
+def test_referenced_boundary_skips_builtin_non_exported_target(tmp_path: Path) -> None:
+    """A reference to a builtin non-exported definition is skipped
+    (covers line 664)."""
+    root = tmp_path / "libs"
+    write_file(
+        root,
+        "Main.s",
+        _source_with_code(
+            "Main",
+            "LOCALVARIABLES\n   Value: integer;\n",
+            "      Value = 1;\n",
+        ),
+    )
+    project = _load(root)
+    adapter = SnapshotAdapter(project)
+
+    # Build a fake builtin field definition and reference
+    fake_def = ResolvedDefinition(
+        key="<builtin>|field|field:FAKE|<builtin>/TYPEDEF:FAKEREC|FAKE|0",
+        owner="<builtin>",
+        program="<builtin>",
+        namespace=DefinitionNamespace.FIELD,
+        name="FAKE",
+        kind=SymbolKind.FIELD,
+        datatype="integer",
+        module_path=("<builtin>", "TypeDef:FAKEREC"),
+        display_path="FAKEREC.FAKE",
+        field_path=("FAKE",),
+        file=None,
+        library=None,
+        source="<builtin>",
+        span=None,
+        initializer=None,
+        modifiers=(),
+    )
+
+    real_refs = list(adapter.index.references_for("Main"))
+    fake_ref = replace(
+        real_refs[0]
+        if real_refs
+        else ResolvedReference(
+            source_key="Main",
+            target_key=None,
+            line=1,
+            column=1,
+            scope_key="Main",
+            path_key=(),
+        ),
+        target_key=fake_def.key,
+    )
+
+    original_references_for = adapter.index.references_for
+    original_definition = adapter.index.definition
+
+    def patched_references_for(name: str) -> object:
+        refs = list(original_references_for(name))
+        refs.append(fake_ref)
+        return tuple(refs)
+
+    def patched_definition(key: str) -> object:
+        if key == fake_def.key:
+            return fake_def
+        return original_definition(key)
+
+    with (
+        patch.object(adapter.index, "references_for", side_effect=patched_references_for),
+        patch.object(adapter.index, "definition", side_effect=patched_definition),
+    ):
+        boundary = adapter.referenced_boundary("Main")
+        assert all("<builtin>" not in k for k in boundary.missing_definition_keys)
+
+
+def test_referenced_boundary_skips_own_unit_non_exported_target(tmp_path: Path) -> None:
+    """A reference to an own-unit non-exported target without TypeDef: path
+    is skipped at the own-unit check (covers the own-unit continue)."""
+    root = tmp_path / "libs"
+    write_file(
+        root,
+        "Main.s",
+        _source_with_code(
+            "Main",
+            "LOCALVARIABLES\n   Value: integer;\n   Other: integer;\n",
+            "      Value = Other;\n",
+        ),
+    )
+    project = _load(root)
+    adapter = SnapshotAdapter(project)
+
+    program = project.get("Main")
+    requester_key = program.identity.key
+
+    # Build a fake own-unit variable definition (non-exported, no TypeDef: path)
+    fake_def = ResolvedDefinition(
+        key=f"{requester_key}|variable|variable:SomeVar|{program.name}|SomeVar|0",
+        owner=requester_key,
+        program=program.name,
+        namespace=DefinitionNamespace.VARIABLE,
+        name="SomeVar",
+        kind=SymbolKind.VARIABLE,
+        datatype="integer",
+        module_path=(program.name,),
+        display_path="SomeVar",
+        field_path=(),
+        file=None,
+        library=None,
+        source=program.name,
+        span=None,
+        initializer=None,
+        modifiers=(),
+    )
+
+    real_refs = list(adapter.index.references_for(program.name))
+    fake_ref = replace(real_refs[0], target_key=fake_def.key) if real_refs else None
+    assert fake_ref is not None
+
+    original_references_for = adapter.index.references_for
+    original_definition = adapter.index.definition
+
+    def patched_references_for(name: str) -> object:
+        refs = list(original_references_for(name))
+        refs.append(fake_ref)
+        return tuple(refs)
+
+    def patched_definition(key: str) -> object:
+        if key == fake_def.key:
+            return fake_def
+        return original_definition(key)
+
+    with (
+        patch.object(adapter.index, "references_for", side_effect=patched_references_for),
+        patch.object(adapter.index, "definition", side_effect=patched_definition),
+    ):
+        boundary = adapter.referenced_boundary("Main")
+        assert all("SomeVar" not in k for k in boundary.missing_definition_keys)
+
+
+def test_referenced_boundary_reports_external_non_exported_target(tmp_path: Path) -> None:
+    """A reference to an external non-exported target (different program, no
+    TypeDef: path, not builtin) is reported as missing (covers line 670,
+    the fail-closed boundary_keys.add path)."""
+    root = tmp_path / "libs"
+    write_file(root, "Lib.s", _source("Lib"))
+    write_file(
+        root,
+        "Main.s",
+        _source_with_code(
+            "Main",
+            "LOCALVARIABLES\n   Value: integer;\n",
+            "      Value = 1;\n",
+        ),
+    )
+    write_file(root, "Main.l", "Lib\n")
+    project = _load(root, targets=("Lib", "Main"))
+    adapter = SnapshotAdapter(project)
+
+    # Build a fake external variable definition in a different program (Lib).
+    # Non-exported namespace, no TypeDef: path, not builtin.
+    fake_def = ResolvedDefinition(
+        key="LIB|variable|variable:ExternalVar|Lib|ExternalVar|0",
+        owner="LIB",
+        program="Lib",
+        namespace=DefinitionNamespace.VARIABLE,
+        name="ExternalVar",
+        kind=SymbolKind.VARIABLE,
+        datatype="integer",
+        module_path=("Lib",),
+        display_path="ExternalVar",
+        field_path=(),
+        file=None,
+        library=None,
+        source="Lib",
+        span=None,
+        initializer=None,
+        modifiers=(),
+    )
+
+    real_refs = list(adapter.index.references_for("Main"))
+    fake_ref = replace(real_refs[0], target_key=fake_def.key) if real_refs else None
+    assert fake_ref is not None
+
+    original_references_for = adapter.index.references_for
+    original_definition = adapter.index.definition
+
+    def patched_references_for(name: str) -> object:
+        refs = list(original_references_for(name))
+        refs.append(fake_ref)
+        return tuple(refs)
+
+    def patched_definition(key: str) -> object:
+        if key == fake_def.key:
+            return fake_def
+        return original_definition(key)
+
+    with (
+        patch.object(adapter.index, "references_for", side_effect=patched_references_for),
+        patch.object(adapter.index, "definition", side_effect=patched_definition),
+    ):
+        boundary = adapter.referenced_boundary("Main")
+        # External non-exported target fails closed: it stays explicitly missing.
+        assert fake_def.key in boundary.missing_definition_keys
+
+
+def test_unit_datecode_digest_skips_not_applicable_revision(tmp_path: Path) -> None:
+    """A NOT_APPLICABLE revision in the inventory is skipped in the digest
+    (covers line 761)."""
+    root = tmp_path / "libs"
+    write_file(
+        root,
+        "Main.s",
+        _source(
+            "Main",
+            "TYPEDEFINITIONS\n   Rec = RECORD DateCode_ 2\n      Value: integer;\n   ENDDEF (*Rec*);\n",
+        ),
+    )
+    project = _load(root)
+    adapter = SnapshotAdapter(project)
+
+    original_revision_inventory = adapter.revision_inventory
+
+    def inventory_with_not_applicable(
+        unit: str | SattLineProgram,
+        *,
+        unit_kind: UnitKind = UnitKind.UNKNOWN,
+    ) -> object:
+        inventory = original_revision_inventory(unit, unit_kind=unit_kind)
+        revisions = list(inventory.revisions)
+        # Add a fake NOT_APPLICABLE revision (like a module instance)
+        sample = revisions[0]
+        fake = replace(
+            sample,
+            datecode_presence=DatecodePresence.NOT_APPLICABLE,
+            effective_datecode=None,
+            datecode=None,
+        )
+        revisions.append(fake)
+        return replace(inventory, revisions=tuple(revisions))
+
+    with patch.object(adapter, "revision_inventory", side_effect=inventory_with_not_applicable):
+        digest = adapter.unit_datecode_digest("Main")
+        assert digest is not None
