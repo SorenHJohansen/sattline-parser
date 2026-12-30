@@ -25,6 +25,8 @@ unit.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING
 
@@ -726,3 +728,60 @@ class SnapshotAdapter:
         snapshot = self.unit_snapshot_key(program)
         boundary = self.referenced_boundary(program)
         return compute_unit_analysis_key(snapshot, boundary)
+
+    def unit_datecode_digest(self, unit: str | SattLineProgram) -> str | None:
+        """Datecode-based content digest for *unit*, or ``None`` when untrusted.
+
+        Hashes the sorted ``(identity_key, effective_datecode)`` pairs of every
+        declaration revision in the unit that carries a datecode. Datecodes are
+        the authoritative version token: when a declaration's effective
+        datecode is unchanged, its content is unchanged. This avoids hashing
+        source text or walking definition signatures.
+
+        Revisions whose datecode presence is ``NOT_APPLICABLE`` (module
+        instances, whose content is covered by the parent module's datecode)
+        are skipped. Returns ``None`` (fail closed) when any datecode-carrying
+        revision is not ``trusted_for_reuse``: missing datecode, datecode
+        conflict, duplicate declaration, or incomplete source range. Callers
+        must treat ``None`` as "cache bypass" rather than computing a fallback
+        digest.
+        """
+        program = self._resolve_program(unit)
+        inventory = self.revision_inventory(program)
+        entries: list[tuple[str, int]] = []
+        for revision in inventory.revisions:
+            if revision.datecode_presence is DatecodePresence.NOT_APPLICABLE:
+                continue
+            if not revision.trusted_for_reuse or revision.effective_datecode is None:
+                return None
+            identity_key = ".".join(str(part) for part in revision.identity_key)
+            entries.append((identity_key, revision.effective_datecode))
+        entries.sort()
+        payload = json.dumps(entries, separators=(",", ":"), ensure_ascii=True)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def boundary_datecode_digest(self, unit: str | SattLineProgram) -> str | None:
+        """Datecode-based boundary digest for *unit*'s dependencies, or ``None``.
+
+        Hashes the sorted ``(definition_key, effective_datecode)`` pairs of
+        every visible exported definition from dependency units. Only
+        definitions that are ``trusted_for_reuse`` join the digest; any
+        untrusted definition causes ``None`` (fail closed).
+
+        Own-unit definitions are excluded: they are covered by
+        :meth:`unit_datecode_digest`.
+        """
+        program = self._resolve_program(unit)
+        requester_key = program.identity.key
+        all_definitions, _dependency_order = self._all_visible_exported_definitions(program)
+        entries: list[tuple[str, int]] = []
+        for item in all_definitions:
+            sig = item.definition
+            if sig.identity.owner_key == requester_key:
+                continue
+            if not sig.trusted_for_reuse or sig.effective_datecode is None:
+                return None
+            entries.append((sig.definition_key, sig.effective_datecode))
+        entries.sort()
+        payload = json.dumps(entries, separators=(",", ":"), ensure_ascii=True)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()

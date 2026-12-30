@@ -1634,3 +1634,176 @@ def test_exported_definitions_fails_closed_on_missing_full_range(tmp_path: Path)
         pytest.raises(StaleProjectError, match="no source range"),
     ):
         adapter.exported_definitions("Main")
+
+
+def test_unit_datecode_digest_deterministic(tmp_path: Path) -> None:
+    """The datecode digest is stable across calls for an unchanged unit."""
+    root = tmp_path / "libs"
+    write_file(
+        root,
+        "Main.s",
+        _source(
+            "Main",
+            "TYPEDEFINITIONS\n   Rec = RECORD DateCode_ 2\n      Value: integer;\n   ENDDEF (*Rec*);\n",
+        ),
+    )
+    project = _load(root)
+    adapter = SnapshotAdapter(project)
+
+    first = adapter.unit_datecode_digest("Main")
+    second = adapter.unit_datecode_digest("Main")
+
+    assert first is not None
+    assert first == second
+
+
+def test_unit_datecode_digest_changes_with_datecode(tmp_path: Path) -> None:
+    """Bumping a datecode changes the digest."""
+    root = tmp_path / "libs"
+    write_file(
+        root,
+        "Main.s",
+        _source(
+            "Main",
+            "TYPEDEFINITIONS\n   Rec = RECORD DateCode_ 2\n      Value: integer;\n   ENDDEF (*Rec*);\n",
+        ),
+    )
+    project = _load(root)
+    adapter = SnapshotAdapter(project)
+    digest_v2 = adapter.unit_datecode_digest("Main")
+    assert digest_v2 is not None
+
+    write_file(
+        root,
+        "Main.s",
+        _source(
+            "Main",
+            "TYPEDEFINITIONS\n   Rec = RECORD DateCode_ 3\n      Value: integer;\n   ENDDEF (*Rec*);\n",
+        ),
+    )
+    project2 = _load(root)
+    adapter2 = SnapshotAdapter(project2)
+    digest_v3 = adapter2.unit_datecode_digest("Main")
+
+    assert digest_v3 is not None
+    assert digest_v3 != digest_v2
+
+
+def test_unit_datecode_digest_skips_not_applicable(tmp_path: Path) -> None:
+    """Module instances (datecode not-applicable) are skipped, not failed on."""
+    root = tmp_path / "libs"
+    write_file(
+        root,
+        "Lib.s",
+        _source(
+            "Lib",
+            "TYPEDEFINITIONS\n   MT = MODULEDEFINITION DateCode_ 5\n   ENDDEF (*MT*);\n",
+        ),
+    )
+    write_file(
+        root,
+        "Main.s",
+        _source_with_code(
+            "Main",
+            "LOCALVARIABLES\n   Inst: MT;\n",
+            "      Inst.Value = 1;\n",
+        ),
+    )
+    write_file(root, "Main.l", "Lib\n")
+    project = _load(root)
+    adapter = SnapshotAdapter(project)
+
+    digest = adapter.unit_datecode_digest("Main")
+    assert digest is not None
+
+
+def test_unit_datecode_digest_fails_closed_on_conflict(tmp_path: Path) -> None:
+    """A datecode conflict causes None (fail closed)."""
+    root = tmp_path / "libs"
+    write_file(
+        root,
+        "Main.s",
+        _source(
+            "Main",
+            "TYPEDEFINITIONS\n"
+            "   Rec = RECORD DateCode_ 2\n      Value: integer;\n   ENDDEF (*Rec*);\n"
+            "   Rec = RECORD DateCode_ 3\n      Value: integer;\n   ENDDEF (*Rec*);\n",
+        ),
+    )
+    project = _load(root)
+    adapter = SnapshotAdapter(project)
+
+    assert adapter.unit_datecode_digest("Main") is None
+
+
+def test_boundary_datecode_digest_deterministic(tmp_path: Path) -> None:
+    """The boundary datecode digest is stable across calls."""
+    root = tmp_path / "libs"
+    write_file(
+        root,
+        "Lib.s",
+        _source(
+            "Lib",
+            "TYPEDEFINITIONS\n   Shared = RECORD DateCode_ 10\n      Count: integer;\n   ENDDEF (*Shared*);\n",
+        ),
+    )
+    write_file(
+        root,
+        "Main.s",
+        _source_with_code(
+            "Main",
+            "LOCALVARIABLES\n   Item: Shared;\n",
+            "      Item.Count = 5;\n",
+        ),
+    )
+    write_file(root, "Main.l", "Lib\n")
+    project = _load(root)
+    adapter = SnapshotAdapter(project)
+
+    first = adapter.boundary_datecode_digest("Main")
+    second = adapter.boundary_datecode_digest("Main")
+
+    assert first is not None
+    assert first == second
+
+
+def test_boundary_datecode_digest_changes_with_dependency_datecode(tmp_path: Path) -> None:
+    """Bumping a dependency's export datecode changes the boundary digest."""
+    root = tmp_path / "libs"
+    write_file(
+        root,
+        "Lib.s",
+        _source(
+            "Lib",
+            "TYPEDEFINITIONS\n   Shared = RECORD DateCode_ 10\n      Count: integer;\n   ENDDEF (*Shared*);\n",
+        ),
+    )
+    write_file(
+        root,
+        "Main.s",
+        _source_with_code(
+            "Main",
+            "LOCALVARIABLES\n   Item: Shared;\n",
+            "      Item.Count = 5;\n",
+        ),
+    )
+    write_file(root, "Main.l", "Lib\n")
+    project = _load(root)
+    adapter = SnapshotAdapter(project)
+    digest_v10 = adapter.boundary_datecode_digest("Main")
+    assert digest_v10 is not None
+
+    write_file(
+        root,
+        "Lib.s",
+        _source(
+            "Lib",
+            "TYPEDEFINITIONS\n   Shared = RECORD DateCode_ 11\n      Count: integer;\n   ENDDEF (*Shared*);\n",
+        ),
+    )
+    project2 = _load(root)
+    adapter2 = SnapshotAdapter(project2)
+    digest_v11 = adapter2.boundary_datecode_digest("Main")
+
+    assert digest_v11 is not None
+    assert digest_v11 != digest_v10
