@@ -108,6 +108,13 @@
   reader for an earlier cache shape.
 - Cache formats are versioned. Bump the cache version and discard older entries;
   never decode an older payload into the current model.
+- Datecodes are authoritative. The external SattLine tool guarantees that a
+  changed declaration receives a different datecode. Equal effective datecodes
+  for a matched declaration prove the declaration is unchanged. Do not add
+  per-declaration source hashing to "verify" this guarantee, and do not flag
+  the datecode trust model as fragile or untested. A datecode may be bumped
+  without a semantic content change (different datecodes do not prove a change),
+  but an unchanged datecode always means unchanged content.
 - Every user-visible change adds one `changelog.d/<slug>.<type>.md` fragment. Never
   edit the `[Unreleased]` section of `CHANGELOG.md` by hand. `python
   scripts/build_changelog.py --check` validates fragments, and a release cuts the
