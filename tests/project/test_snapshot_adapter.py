@@ -1717,8 +1717,12 @@ def test_unit_datecode_digest_skips_not_applicable(tmp_path: Path) -> None:
     assert digest is not None
 
 
-def test_unit_datecode_digest_fails_closed_on_conflict(tmp_path: Path) -> None:
-    """A datecode conflict causes None (fail closed)."""
+def test_unit_datecode_digest_includes_same_named_siblings(tmp_path: Path) -> None:
+    """Same-named declarations with different datecodes are distinct modules.
+
+    Each occurrence contributes its own entry keyed by identity+occurrence
+    index. The digest succeeds and changes when either datecode changes.
+    """
     root = tmp_path / "libs"
     write_file(
         root,
@@ -1733,7 +1737,25 @@ def test_unit_datecode_digest_fails_closed_on_conflict(tmp_path: Path) -> None:
     project = _load(root)
     adapter = SnapshotAdapter(project)
 
-    assert adapter.unit_datecode_digest("Main") is None
+    digest = adapter.unit_datecode_digest("Main")
+    assert digest is not None
+
+    # Bump one of the two same-named records; the digest must change.
+    write_file(
+        root,
+        "Main.s",
+        _source(
+            "Main",
+            "TYPEDEFINITIONS\n"
+            "   Rec = RECORD DateCode_ 2\n      Value: integer;\n   ENDDEF (*Rec*);\n"
+            "   Rec = RECORD DateCode_ 4\n      Value: integer;\n   ENDDEF (*Rec*);\n",
+        ),
+    )
+    project2 = _load(root)
+    adapter2 = SnapshotAdapter(project2)
+    digest2 = adapter2.unit_datecode_digest("Main")
+    assert digest2 is not None
+    assert digest2 != digest
 
 
 def test_boundary_datecode_digest_deterministic(tmp_path: Path) -> None:

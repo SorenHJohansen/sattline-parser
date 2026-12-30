@@ -732,19 +732,26 @@ class SnapshotAdapter:
     def unit_datecode_digest(self, unit: str | SattLineProgram) -> str | None:
         """Datecode-based content digest for *unit*, or ``None`` when untrusted.
 
-        Hashes the sorted ``(identity_key, effective_datecode)`` pairs of every
-        declaration revision in the unit that carries a datecode. Datecodes are
-        the authoritative version token: when a declaration's effective
-        datecode is unchanged, its content is unchanged. This avoids hashing
-        source text or walking definition signatures.
+        Hashes the sorted ``(identity_key#occurrence, effective_datecode)``
+        pairs of every declaration revision in the unit that carries a
+        datecode. Datecodes are the authoritative version token: when a
+        declaration's effective datecode is unchanged, its content is
+        unchanged. This avoids hashing source text or walking definition
+        signatures.
+
+        The occurrence index distinguishes same-named siblings (frame modules
+        named ``L1`` can legitimately appear multiple times under the same
+        parent; each occurrence is a distinct module with its own datecode).
+        Duplicate and datecode-conflict flags are not fail-closed conditions
+        for the digest: same-named modules with different datecodes are
+        different modules, and each contributes its own entry.
 
         Revisions whose datecode presence is ``NOT_APPLICABLE`` (module
         instances, whose content is covered by the parent module's datecode)
         are skipped. Returns ``None`` (fail closed) when any datecode-carrying
-        revision is not ``trusted_for_reuse``: missing datecode, datecode
-        conflict, duplicate declaration, or incomplete source range. Callers
-        must treat ``None`` as "cache bypass" rather than computing a fallback
-        digest.
+        revision has no effective datecode or an incomplete source range.
+        Callers must treat ``None`` as "cache bypass" rather than computing a
+        fallback digest.
         """
         program = self._resolve_program(unit)
         inventory = self.revision_inventory(program)
@@ -752,10 +759,11 @@ class SnapshotAdapter:
         for revision in inventory.revisions:
             if revision.datecode_presence is DatecodePresence.NOT_APPLICABLE:
                 continue
-            if not revision.trusted_for_reuse or revision.effective_datecode is None:
+            if revision.effective_datecode is None or not revision.complete:
                 return None
             identity_key = ".".join(str(part) for part in revision.identity_key)
-            entries.append((identity_key, revision.effective_datecode))
+            key_with_occurrence = f"{identity_key}#{revision.occurrence_index}"
+            entries.append((key_with_occurrence, revision.effective_datecode))
         entries.sort()
         payload = json.dumps(entries, separators=(",", ":"), ensure_ascii=True)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
