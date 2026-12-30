@@ -363,5 +363,33 @@ def test_graphics_origin_delegation_propagates_invalid_extensions() -> None:
         graphics_origin(program)
 
 
+def test_batch_attach_is_all_or_nothing() -> None:
+    """One bad row or key in a multi-unit plan attaches nothing at all."""
+    index = _multi_unit_project().index
+    plan = {
+        "MAIN": (_access("MAIN", "Mine"),),
+        "LIB": (_access("MAIN", "WrongOwner"),),
+    }
+    assert index.attach_unit_accesses_many(plan) is False
+    assert index.attach_unit_accesses_many({"NOPE": (_access("NOPE", "Ghost"),)}) is False
+    assert dict(index.materialized_unit_accesses) == {}
+    assert index.access_derivations == 0
+
+
+def test_batch_attach_success_applies_every_unit() -> None:
+    index = _multi_unit_project().index
+    plan = {
+        "MAIN": (_access("MAIN", "Mine"),),
+        "LIB": (_access("LIB", "LibRow", source="Lib"),),
+    }
+    assert index.attach_unit_accesses_many(plan) is True
+    assert set(index.materialized_unit_accesses) == {"MAIN", "LIB"}
+    assert index.access_derivations == 0
+    union = index.accesses
+    assert {"MAIN", "LIB"} <= {row.owner for row in union}
+    # The unattached unit is still derived lazily by the project-wide query.
+    assert index.access_derivations == 1
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

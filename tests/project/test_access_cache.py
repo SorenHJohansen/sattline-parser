@@ -79,6 +79,7 @@ def _make_listing(*view_keys: str) -> AccessGateListing:
     return AccessGateListing(
         schema_version=ACCESS_GATE_SCHEMA_VERSION,
         units=tuple(_make_entry(view_key) for view_key in view_keys),
+        identity_views=tuple((view_key, view_key) for view_key in sorted(view_keys)),
     )
 
 
@@ -310,8 +311,8 @@ def test_stored_payload_is_canonical_record_json_with_a_signed_header(tmp_path: 
 
 def test_the_magic_identity_and_directory_are_distinct() -> None:
     assert ACCESS_CACHE_VERSION == 1
-    assert ACCESS_RECORD_SCHEMA_VERSION == 1
-    assert ACCESS_GATE_SCHEMA_VERSION == 1
+    assert ACCESS_RECORD_SCHEMA_VERSION == 2
+    assert ACCESS_GATE_SCHEMA_VERSION == 2
     assert ac._CACHE_MAGIC == b"SATTLINE-PARSER-ACCESSES-V1\n"
     assert ac._CACHE_MAGIC != _SEMANTIC_MAGIC
     assert ac._KEY_DIR_NAME == "accesses"

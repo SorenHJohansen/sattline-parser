@@ -73,6 +73,7 @@ def _make_listing(*view_keys: str) -> AccessGateListing:
     return AccessGateListing(
         schema_version=ACCESS_GATE_SCHEMA_VERSION,
         units=tuple(_make_entry(view_key) for view_key in view_keys),
+        identity_views=tuple((view_key, view_key) for view_key in sorted(view_keys)),
     )
 
 
@@ -524,6 +525,7 @@ def test_record_rejects_a_listing_with_duplicate_unit_keys() -> None:
                 graphics_sha256=None,
             ),
         ),
+        identity_views=(("ALPHA", "alpha"), ("BETA", "beta")),
     )
     with pytest.raises(ValueError, match="unique"):
         AccessRecord(listing=listing, accesses={"ALPHA": ()})

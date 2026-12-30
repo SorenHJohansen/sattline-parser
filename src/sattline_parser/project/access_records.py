@@ -72,7 +72,7 @@ __all__ = [
     "encode_access_record",
 ]
 
-ACCESS_RECORD_SCHEMA_VERSION: Final = 1
+ACCESS_RECORD_SCHEMA_VERSION: Final = 2
 
 # Frozen schema key sets. ``*_KEYS`` is the allowed key set of one nesting
 # level; ``*_REQUIRED`` is the subset that must be present. Nullable fields

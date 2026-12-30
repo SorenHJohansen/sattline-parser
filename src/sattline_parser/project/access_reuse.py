@@ -53,10 +53,14 @@ snapshot beside a graphics model parsed from the other load's bytes, the
 listing records a companion SHA-256 that the loaded model was not derived
 from, and no post-load check can detect the mis-attribution, because the
 companion content proof exists only as a recorded snapshot and the loaded
-graphics model cannot be re-hashed post-load. The gate's ambiguity check,
-the exact listing equality, and the signed envelope bound the exposure; they
-do not eliminate it. Selective revalidation at the pre-index boundary is the
-planned remedy and remains deferred.
+graphics model cannot be re-hashed post-load. The same hole exists for body
+snapshots: ``combine`` keeps the earliest program per identity but merges
+snapshots setdefault-by-path, so a combined unit's AST can be parsed from one
+load's bytes while the listing records another load's body SHA-256 at the
+same path. The gate's ambiguity check, the exact listing equality, and the
+signed envelope bound the exposure; they do not eliminate it. Selective
+revalidation at the pre-index boundary is the planned remedy and remains
+deferred.
 """
 
 from __future__ import annotations
@@ -67,6 +71,7 @@ from typing import TYPE_CHECKING, Final, Literal
 from .access_cache import AccessCache
 from .access_gate import AccessGateListing, compute_access_gate_listing
 from .access_records import AccessRecord
+from .introspection import ReferenceOrigin
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -81,6 +86,7 @@ __all__ = [
     "AccessReuseTracker",
     "consume_access_cache",
     "consume_with_owned_cache",
+    "probe_gate_listing",
     "save_access_record_if_complete",
     "save_with_owned_cache",
 ]
@@ -179,7 +185,7 @@ class AccessReuseTracker:
 # ---------------------------------------------------------------------------
 
 
-def _gate_listing(project: SattLineProject) -> AccessGateListing | None:
+def probe_gate_listing(project: SattLineProject) -> AccessGateListing | None:
     """The current gate listing, or ``None`` when proof computation fails closed."""
     try:
         return compute_access_gate_listing(project)
@@ -195,27 +201,45 @@ def _gate_listing(project: SattLineProject) -> AccessGateListing | None:
 def _plan_attaches(
     index: ProjectIndex,
     record: AccessRecord,
-) -> list[tuple[str, tuple[ResolvedAccess, ...]]] | None:
+) -> dict[str, tuple[ResolvedAccess, ...]] | None:
     """Map every payload key and validate every row, or return ``None``.
 
-    The validation replicates exactly the guards
-    :meth:`~sattline_parser.project.index.ProjectIndex.attach_unit_accesses`
-    applies (a loaded unit and an owner match) against the same immutable
-    index state, so every planned attach succeeds and the attach phase is
-    all-or-nothing by construction: a candidate that would fail any attach
-    is rejected here, before anything is attached.
+    Canonical keys map through :meth:`~sattline_parser.project.index.ProjectIndex.internal_unit_key`
+    and must designate distinct loaded units. Every row is then cross-checked
+    against the listing entry for its unit: the program spelling must match,
+    and the source, file, and library metadata must equal the listed ownership
+    triple for ``SOURCE`` rows or the listed graphics origin triple for
+    ``GRAPHICS`` rows, mirroring exactly how :meth:`ProjectIndex._make_reference`
+    stamps rows. An internally inconsistent but signature-valid payload is
+    rejected here rather than served. Owner and loaded-unit guards live in
+    :meth:`~sattline_parser.project.index.ProjectIndex.attach_unit_accesses_many`,
+    which applies the whole plan all-or-nothing, so this plan carries no
+    hand-copied attach guards that could drift.
     """
+    entries = {entry.unit_key: entry for entry in record.listing.units}
     programs = index.programs_by_unit()
-    plan: list[tuple[str, tuple[ResolvedAccess, ...]]] = []
-    seen: set[str] = set()
+    plan: dict[str, tuple[ResolvedAccess, ...]] = {}
     for canonical_key, rows in record.accesses.items():
         internal_key = index.internal_unit_key(canonical_key)
-        if internal_key is None or internal_key in seen or internal_key not in programs:
+        if internal_key is None or internal_key in plan or internal_key not in programs:
             return None
-        seen.add(internal_key)
-        if any(access.owner != internal_key for access in rows):
+        entry = entries.get(canonical_key)
+        if entry is None:
             return None
-        plan.append((internal_key, rows))
+        for access in rows:
+            if access.program != entry.name:
+                return None
+            if access.origin is ReferenceOrigin.GRAPHICS:
+                if (
+                    not entry.graphics_loaded
+                    or access.source != entry.graphics_source
+                    or access.file != entry.graphics_file
+                    or access.library != entry.graphics_library
+                ):
+                    return None
+            elif access.source != entry.source_key or access.file != entry.file or access.library != entry.library:
+                return None
+        plan[internal_key] = rows
     return plan
 
 
@@ -223,56 +247,64 @@ def consume_access_cache(
     project: SattLineProject,
     index: ProjectIndex,
     cache: AccessCache,
+    *,
+    listing: AccessGateListing | None = None,
 ) -> AccessConsumeOutcome:
     """Consume one cached record into *index*, failing closed everywhere.
 
-    The gate listing is computed first; ``None`` bypasses without touching
-    the store. A store miss derives nothing. A store hit is attached
-    all-or-nothing: any unmappable canonical key, any row whose owner
-    disagrees with its unit, or any attach failure rejects the whole
-    candidate with nothing attached. Any exception in proof computation
-    means bypass; any exception in the attach phase means rejection.
+    The gate listing is computed first unless *listing* supplies the session's
+    already-probed listing; ``None`` bypasses without touching the store. A
+    store miss derives nothing. A store hit is attached all-or-nothing through
+    :meth:`~sattline_parser.project.index.ProjectIndex.attach_unit_accesses_many`:
+    any unmappable canonical key, any row whose metadata disagrees with the
+    listing, or any attach refusal rejects the whole candidate with nothing
+    attached. Any exception within the documented failure set in proof
+    computation, the store read, or the attach phase means bypass, miss, or
+    rejection, never a partial warm state.
     """
-    listing = _gate_listing(project)
+    if listing is None:
+        listing = probe_gate_listing(project)
     if listing is None:
         return AccessConsumeOutcome(status="bypass")
-    # The store never raises: it fails closed to ``None`` and counts the
-    # failure in its own counters.
-    record = cache.load(listing)
+    try:
+        record = cache.load(listing)
+    except _REUSE_FAILURE_EXCEPTIONS:
+        return AccessConsumeOutcome(status="miss")
     if record is None:
         return AccessConsumeOutcome(status="miss")
     try:
         plan = _plan_attaches(index, record)
         if plan is None:
             return AccessConsumeOutcome(status="rejected")
-        attached = 0
-        for internal_key, rows in plan:
-            if not index.attach_unit_accesses(internal_key, rows):
-                # Unreachable after _plan_attaches validated the same guards
-                # against the same immutable state; fail closed rather than
-                # serve a partial warm state if the index ever changes.
-                return AccessConsumeOutcome(status="rejected")
-            attached += 1
+        if not plan:
+            return AccessConsumeOutcome(status="hit", attached_units=0)
+        if not index.attach_unit_accesses_many(plan):
+            return AccessConsumeOutcome(status="rejected")
     except _REUSE_FAILURE_EXCEPTIONS:
         return AccessConsumeOutcome(status="rejected")
-    return AccessConsumeOutcome(status="hit", attached_units=attached)
+    return AccessConsumeOutcome(status="hit", attached_units=len(plan))
 
 
 def consume_with_owned_cache(
     project: SattLineProject,
     index: ProjectIndex,
     cache_dir: Path,
+    *,
+    listing: AccessGateListing | None = None,
 ) -> AccessConsumeOutcome:
     """Run the consumer through an owned handle on *cache_dir*, then close it.
 
-    The gate listing is probed before the handle is constructed, so a bypass
-    project touches nothing: no directory, key, or descriptor is created.
+    The gate listing is probed before the handle is constructed unless
+    *listing* supplies it, so a bypass project touches nothing: no directory,
+    key, or descriptor is created.
     """
-    if _gate_listing(project) is None:
+    if listing is None:
+        listing = probe_gate_listing(project)
+    if listing is None:
         return AccessConsumeOutcome(status="bypass")
     cache = AccessCache(cache_dir)
     try:
-        return consume_access_cache(project, index, cache)
+        return consume_access_cache(project, index, cache, listing=listing)
     finally:
         cache.close()
 
@@ -314,30 +346,49 @@ def save_access_record_if_complete(
     project: SattLineProject,
     index: ProjectIndex,
     cache: AccessCache,
+    *,
+    listing: AccessGateListing | None = None,
 ) -> bool:
     """Save one record when every loaded unit's accesses are materialized.
 
     Never derives anything: when some loaded unit has no materialized tuple
-    the save is skipped, preserving index laziness absolutely. Returns
-    whether a record was stored; the store itself never raises.
+    the save is skipped, preserving index laziness absolutely. *listing*
+    supplies the session's already-probed listing when available. Returns
+    whether a record was stored; store failures within the documented
+    exception set read as ``False``.
     """
-    listing = _gate_listing(project)
+    if listing is None:
+        listing = probe_gate_listing(project)
     if listing is None:
         return False
     record = _build_record(listing, index)
     if record is None:
         return False
-    return cache.save(listing, record)
+    try:
+        return cache.save(listing, record)
+    except _REUSE_FAILURE_EXCEPTIONS:
+        return False
 
 
 def save_with_owned_cache(
     project: SattLineProject,
     index: ProjectIndex,
     cache_dir: Path,
+    *,
+    listing: AccessGateListing | None = None,
 ) -> bool:
-    """Run the opportunistic save through an owned handle, then close it."""
+    """Run the opportunistic save through an owned handle, then close it.
+
+    The gate listing is probed before the handle is constructed unless
+    *listing* supplies it, so a bypass project touches nothing: no directory,
+    key, or descriptor is created.
+    """
+    if listing is None:
+        listing = probe_gate_listing(project)
+    if listing is None:
+        return False
     cache = AccessCache(cache_dir)
     try:
-        return save_access_record_if_complete(project, index, cache)
+        return save_access_record_if_complete(project, index, cache, listing=listing)
     finally:
         cache.close()

@@ -617,6 +617,21 @@ class SattLineProject:
         return self._source_snapshots
 
     @property
+    def identity_views(self) -> Mapping[str, str]:
+        """The language-identity to view-key map this project resolves names through.
+
+        Every loaded unit's own identity maps to its view key, plus any extra
+        spellings the load recorded while planning (target spellings, aliases,
+        symlinked roots) so a declared dependency name can be resolved back to
+        the unit it named. :meth:`combine` merges these maps from its source
+        projects. Resolution-dependent consumers, such as the resolved-access
+        gate listing, must treat this map as exact proof metadata: two projects
+        with equal unit registries but different maps can resolve a declared
+        name differently.
+        """
+        return MappingProxyType(dict(self._identity_views))
+
+    @property
     def declaration_revision_inventories(self) -> Mapping[str, DeclarationRevisionInventory]:
         """Load-time declaration revision inventories keyed by public view key.
 

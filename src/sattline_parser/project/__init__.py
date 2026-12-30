@@ -38,6 +38,7 @@ from .access_reuse import (
     AccessReuseTracker,
     consume_access_cache,
     consume_with_owned_cache,
+    probe_gate_listing,
     save_access_record_if_complete,
     save_with_owned_cache,
 )
@@ -888,6 +889,7 @@ __all__ = [
     "parser_cache_status",
     "plan_project",
     "preferred_extension",
+    "probe_gate_listing",
     "project_declaration_revisions",
     "query_facts",
     "read_dependency_declarations",

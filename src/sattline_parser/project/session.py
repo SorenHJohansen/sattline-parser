@@ -24,11 +24,13 @@ from sattline_parser.source_io import decode_source_bytes
 from sattline_parser.source_slice import SourceSliceResult, source_slice
 
 from .access_cache import AccessCache
+from .access_gate import AccessGateListing
 from .access_reuse import (
     AccessReuseStats,
     AccessReuseTracker,
     consume_access_cache,
     consume_with_owned_cache,
+    probe_gate_listing,
     save_access_record_if_complete,
     save_with_owned_cache,
 )
@@ -96,29 +98,45 @@ class ProjectSession:
         self._access_cache = access_cache
         self._access_cache_dir = access_cache_dir
         self._access_tracker = AccessReuseTracker(self._index)
+        self._access_listing: AccessGateListing | None = None
         self._access_save_check: Callable[[], bool] | None = None
         self._open_access_reuse()
 
     def _open_access_reuse(self) -> None:
         """Run the access cache consumer once, at session open.
 
-        A warm hit attaches before any query runs. A miss or a rejected
-        candidate arms the opportunistic save check that query operations
-        run after they derive; a bypass or a hit arms nothing.
+        The gate listing is probed once here and reused by every later save
+        check, so per-query save attempts never recompute it. A warm hit
+        attaches before any query runs. A miss or a rejected candidate arms
+        the opportunistic save check that :class:`ProjectQuerySession`
+        operations run after they derive; a bypass or a hit arms nothing.
+        Base :class:`ProjectSession` users can run the save entry points
+        directly. Without a configured cache nothing is probed and no
+        counters move.
         """
+        if self._access_cache is None and self._access_cache_dir is None:
+            return
+        listing = probe_gate_listing(self._project)
+        self._access_listing = listing
+        if listing is None:
+            return
         handle = self._access_cache
         if handle is not None:
-            outcome = consume_access_cache(self._project, self._index, handle)
+            outcome = consume_access_cache(self._project, self._index, handle, listing=listing)
             self._access_tracker.record_consume(outcome)
             if outcome.status in ("miss", "rejected"):
-                self._access_save_check = lambda: save_access_record_if_complete(self._project, self._index, handle)
+                self._access_save_check = lambda: save_access_record_if_complete(
+                    self._project, self._index, handle, listing=listing
+                )
             return
         cache_dir = self._access_cache_dir
         if cache_dir is not None:
-            outcome = consume_with_owned_cache(self._project, self._index, cache_dir)
+            outcome = consume_with_owned_cache(self._project, self._index, cache_dir, listing=listing)
             self._access_tracker.record_consume(outcome)
             if outcome.status in ("miss", "rejected"):
-                self._access_save_check = lambda: save_with_owned_cache(self._project, self._index, cache_dir)
+                self._access_save_check = lambda: save_with_owned_cache(
+                    self._project, self._index, cache_dir, listing=listing
+                )
 
     def _run_access_save_check(self) -> None:
         """Run the armed opportunistic save check, disarming it on success."""
@@ -180,6 +198,7 @@ class ProjectSession:
         self._entity_index = None
         self._source_texts = {}
         self._access_tracker = AccessReuseTracker(self._index)
+        self._access_listing = None
         self._access_save_check = None
         self._open_access_reuse()
 

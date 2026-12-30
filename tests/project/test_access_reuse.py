@@ -16,7 +16,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 
@@ -26,6 +26,7 @@ from sattline_parser import parse_source_text
 from sattline_parser.project import (
     LoadMode,
     LoadValidation,
+    ReferenceOrigin,
     ResolvedAccess,
     SattLineProject,
 )
@@ -46,6 +47,7 @@ from sattline_parser.project.access_reuse import (
     consume_access_cache,
     consume_with_owned_cache,
     save_access_record_if_complete,
+    save_with_owned_cache,
 )
 from sattline_parser.project.models import SattLineProgram
 from sattline_parser.project.query_session import ProjectQuerySession
@@ -607,6 +609,7 @@ def test_an_unmappable_canonical_key_rejects_the_whole_candidate(tmp_path: Path)
             _synthetic_entry("beta", "MAIN"),
             _synthetic_entry("gamma", "GHOST"),
         ),
+        identity_views=(("GHOST", "gamma"), ("LIB", "alpha"), ("MAIN", "beta")),
     )
     record = AccessRecord(listing=listing, accesses={**rows, "GHOST": ()})
     cache = _StubCache(tmp_path / "cache", record)
@@ -683,10 +686,10 @@ def test_an_attach_refusal_rejects_the_candidate(tmp_path: Path, monkeypatch: py
     cache = _StubCache(tmp_path / "cache", record)
     project = _load(root)
 
-    def _refuse(unit_key: str, accesses: tuple[ResolvedAccess, ...]) -> bool:
+    def _refuse(attaches: Mapping[str, tuple[ResolvedAccess, ...]]) -> bool:
         return False
 
-    monkeypatch.setattr(project.index, "attach_unit_accesses", _refuse)
+    monkeypatch.setattr(project.index, "attach_unit_accesses_many", _refuse)
     try:
         outcome = consume_access_cache(project, project.index, cache)
     finally:
@@ -704,10 +707,10 @@ def test_an_attach_exception_rejects_the_candidate(tmp_path: Path, monkeypatch: 
     cache = _StubCache(tmp_path / "cache", record)
     project = _load(root)
 
-    def _explode(unit_key: str, accesses: tuple[ResolvedAccess, ...]) -> bool:
+    def _explode(attaches: Mapping[str, tuple[ResolvedAccess, ...]]) -> bool:
         raise RuntimeError("attach exploded")
 
-    monkeypatch.setattr(project.index, "attach_unit_accesses", _explode)
+    monkeypatch.setattr(project.index, "attach_unit_accesses_many", _explode)
     try:
         outcome = consume_access_cache(project, project.index, cache)
     finally:
@@ -823,6 +826,7 @@ def test_the_save_fails_closed_when_the_listing_key_set_disagrees(
     ghost = AccessGateListing(
         schema_version=listing.schema_version,
         units=(*listing.units, _synthetic_entry("zzz", "GHOST")),
+        identity_views=tuple(sorted((*listing.identity_views, ("GHOST", "zzz")))),
     )
 
     def _ghost_listing(project: SattLineProject) -> AccessGateListing:
@@ -835,3 +839,103 @@ def test_the_save_fails_closed_when_the_listing_key_set_disagrees(
         assert cache.saves == 0
     finally:
         cache.close()
+
+
+# ---------------------------------------------------------------------------
+# Review findings: metadata cross-check, batch attach, save probe, load guard
+# ---------------------------------------------------------------------------
+
+
+def test_a_row_with_mismatched_display_metadata_rejects_the_candidate(tmp_path: Path) -> None:
+    root = _write_two_unit_project(tmp_path / "libs")
+    donor = _load(root)
+    listing = compute_access_gate_listing(donor)
+    assert listing is not None
+    rows = _derived_rows(donor)
+    key = next(k for k, v in rows.items() if v)
+    tampered = tuple(replace(row, file="wrong.s") for row in rows[key])
+    record = AccessRecord(listing=listing, accesses={**rows, key: tampered})
+    cache = _StubCache(tmp_path / "cache", record)
+    project = _load(root)
+    try:
+        outcome = consume_access_cache(project, project.index, cache)
+    finally:
+        cache.close()
+    assert outcome == AccessConsumeOutcome(status="rejected")
+    assert project.index.materialized_unit_accesses == {}
+
+
+def test_a_graphics_row_on_a_unit_without_graphics_rejects_the_candidate(tmp_path: Path) -> None:
+    root = _write_two_unit_project(tmp_path / "libs")
+    donor = _load(root)
+    listing = compute_access_gate_listing(donor)
+    assert listing is not None
+    rows = _derived_rows(donor)
+    key = next(k for k, v in rows.items() if v)
+    graphics_row = replace(rows[key][0], origin=ReferenceOrigin.GRAPHICS)
+    record = AccessRecord(listing=listing, accesses={**rows, key: (graphics_row, *rows[key][1:])})
+    cache = _StubCache(tmp_path / "cache", record)
+    project = _load(root)
+    try:
+        outcome = consume_access_cache(project, project.index, cache)
+    finally:
+        cache.close()
+    assert outcome == AccessConsumeOutcome(status="rejected")
+    assert project.index.materialized_unit_accesses == {}
+
+
+def test_a_candidate_with_one_bad_owner_attaches_nothing(tmp_path: Path) -> None:
+    root = _write_two_unit_project(tmp_path / "libs")
+    donor = _load(root)
+    listing = compute_access_gate_listing(donor)
+    assert listing is not None
+    rows = _derived_rows(donor)
+    keys = [k for k, v in rows.items() if v]
+    assert keys
+    source_key = keys[0]
+    other_key = next(k for k in rows if k != source_key)
+    entries = {entry.unit_key: entry for entry in listing.units}
+    source_internal = donor.index.internal_unit_key(source_key)
+    assert source_internal is not None
+    entry = entries[other_key]
+    bad_row = replace(
+        rows[source_key][0],
+        owner=source_internal,
+        program=entry.name,
+        source=entry.source_key,
+        file=entry.file,
+        library=entry.library,
+    )
+    record = AccessRecord(listing=listing, accesses={**rows, other_key: (bad_row,)})
+    cache = _StubCache(tmp_path / "cache", record)
+    project = _load(root)
+    try:
+        outcome = consume_access_cache(project, project.index, cache)
+    finally:
+        cache.close()
+    assert outcome == AccessConsumeOutcome(status="rejected")
+    assert project.index.materialized_unit_accesses == {}
+
+
+def test_save_with_owned_cache_bypasses_without_creating_directories(tmp_path: Path) -> None:
+    project = _from_programs_project()
+    cache_dir = tmp_path / "cache"
+    assert save_with_owned_cache(project, project.index, cache_dir) is False
+    assert not cache_dir.exists()
+
+
+def test_a_store_load_exception_is_a_miss(tmp_path: Path) -> None:
+    root = _write_two_unit_project(tmp_path / "libs")
+    project = _load(root)
+
+    class _ExplodingCache(_StubCache):
+        def load(self, listing: AccessGateListing) -> AccessRecord | None:
+            raise KeyError("boom")
+
+    cache = _ExplodingCache(tmp_path / "cache", None)
+    try:
+        outcome = consume_access_cache(project, project.index, cache)
+    finally:
+        cache.close()
+    assert outcome == AccessConsumeOutcome(status="miss")
+    assert project.index.materialized_unit_accesses == {}

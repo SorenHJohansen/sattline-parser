@@ -911,11 +911,16 @@ exact source path string, body SHA-256 from the recorded source snapshot, the
 sidecar fingerprint of the loaded dependency declarations, file, library,
 source key, stem, the derived graphics origin triple or absence, the
 loaded-graphics flag, and the graphics companion content SHA-256 or absence.
-Identical listed inputs plus a deterministic parser imply identical derivation,
-so a match is sound by construction. Anything underivable post-load fails
-closed to an ordinary miss: projects built by `from_programs` or `combine`
-without recorded source snapshots, missing body or companion snapshots, and
-ambiguous companion fold-matching.
+Beyond the per-unit entries the listing records the project's identity-to-view
+resolution map exactly (`SattLineProject.identity_views`), including
+planning-time alias spellings that `combine` merges, because dependency-name
+resolution reads that map and two projects with equal unit entries but
+different maps can derive different references. Identical listed inputs plus a
+deterministic parser imply identical derivation, so a match is sound by
+construction. Anything underivable post-load fails closed to an ordinary miss:
+projects built by `from_programs` or `combine` without recorded source
+snapshots, missing body or companion snapshots, and ambiguous companion
+fold-matching.
 
 Invalidation is coarse by design: any content or metadata change anywhere in
 the registry misses the whole record and derivation runs normally. Selective
@@ -942,8 +947,12 @@ ambiguous fold-matched pairing. But when the two loads read different companion
 content at the same path and the merge keeps one snapshot beside a graphics
 model parsed from the other load's bytes, the listing records a companion
 SHA-256 the loaded model was not derived from, and no post-load check detects
-the mis-attribution. The ambiguity check, exact listing equality, and signed
-envelope bound the exposure; they do not eliminate it.
+the mis-attribution. The same hole exists for body snapshots: `combine` keeps
+the earliest program per identity but merges snapshots setdefault-by-path, so a
+combined unit's AST can be parsed from one load's bytes while the listing
+records another load's body SHA-256 at the same path. The ambiguity check,
+exact listing equality, and signed envelope bound the exposure; they do not
+eliminate it.
 
 ## Snapshot adapter
 

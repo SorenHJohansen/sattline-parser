@@ -2875,26 +2875,35 @@ class ProjectIndex:
         return self._ensure_unit_accesses(unit_key)
 
     def attach_unit_accesses(self, unit_key: str, accesses: tuple[ResolvedAccess, ...]) -> bool:
-        """Attach a previously derived per-unit access tuple, failing closed.
+        """Attach one previously derived per-unit access tuple, failing closed.
 
-        *unit_key* is the index-internal unit key, the same key
-        :meth:`internal_unit_key` maps a canonical unit key to. Every access
-        must name *unit_key* as its owner and *unit_key* must be a loaded
-        unit; any mismatch returns ``False`` without mutating the index. On
-        success the tuple replaces the unit's current per-unit accesses, the
-        unit's cached location index is dropped, and an already-built
-        project-wide union is invalidated so aggregate queries rebuild from
-        the current per-unit tuples. Attaching never counts as a derivation,
-        and it is correct both before and after project-wide finalization.
+        Convenience form of :meth:`attach_unit_accesses_many` for a single
+        unit; the guards live there so every caller shares one implementation.
         """
-        if unit_key not in self._program_by_unit:
-            return False
-        for access in accesses:
-            if access.owner != unit_key:
+        return self.attach_unit_accesses_many({unit_key: accesses})
+
+    def attach_unit_accesses_many(self, attaches: Mapping[str, tuple[ResolvedAccess, ...]]) -> bool:
+        """Attach several per-unit access tuples all-or-nothing, failing closed.
+
+        Every key must name a loaded unit and every row must name its own unit
+        as owner; any mismatch returns ``False`` with NO mutation, so a rejected
+        candidate never leaves a partial warm state. On success all tuples are
+        stored, each unit's cached location index is dropped, and an
+        already-built project-wide union is invalidated once so aggregate
+        queries rebuild from the current per-unit tuples. Attaching never
+        counts as a derivation, and it is correct both before and after
+        project-wide finalization.
+        """
+        for unit_key, accesses in attaches.items():
+            if unit_key not in self._program_by_unit:
                 return False
-        self._unit_accesses[unit_key] = accesses
-        self._unit_access_location_indexes.pop(unit_key, None)
-        if self._accesses_built:
+            for access in accesses:
+                if access.owner != unit_key:
+                    return False
+        for unit_key, accesses in attaches.items():
+            self._unit_accesses[unit_key] = accesses
+            self._unit_access_location_indexes.pop(unit_key, None)
+        if attaches and self._accesses_built:
             self._accesses_built = False
             self._accesses = ()
         return True

@@ -133,6 +133,7 @@ def _make_listing() -> AccessGateListing:
             _make_entry("alpha", graphics_loaded=True),
             _make_entry("beta", library=None),
         ),
+        identity_views=(("ALPHA", "alpha"), ("BETA", "beta")),
     )
 
 
@@ -144,7 +145,7 @@ def _make_listing() -> AccessGateListing:
 def test_codec_round_trip() -> None:
     listing = _make_listing()
     payload = encode_access_gate_listing(listing)
-    assert set(payload) == {"schema_version", "units"}
+    assert set(payload) == {"schema_version", "units", "identity_views"}
     assert payload["schema_version"] == ACCESS_GATE_SCHEMA_VERSION
     decoded = decode_access_gate_listing(payload)
     assert decoded == listing
@@ -226,6 +227,7 @@ def test_listing_constructor_rejects_wrong_unit_ordering() -> None:
         AccessGateListing(
             schema_version=ACCESS_GATE_SCHEMA_VERSION,
             units=(_make_entry("beta"), _make_entry("alpha")),
+            identity_views=(),
         )
 
 
@@ -242,6 +244,7 @@ def test_listing_constructor_rejects_duplicate_view_key() -> None:
         AccessGateListing(
             schema_version=ACCESS_GATE_SCHEMA_VERSION,
             units=(_make_entry("alpha"), _make_entry("alpha")),
+            identity_views=(),
         )
 
 
@@ -540,3 +543,51 @@ def test_sidecar_fingerprint_changes_when_declarations_change(tmp_path: Path) ->
     assert first_main.sidecar_sha256 != second_main.sidecar_sha256
     assert first_main.source_sha256 == second_main.source_sha256
     assert first.digest != second.digest
+
+
+# ---------------------------------------------------------------------------
+# Identity view map (review finding: alias spellings are gate metadata)
+# ---------------------------------------------------------------------------
+
+
+def test_listing_constructor_rejects_unsorted_identity_views() -> None:
+    with pytest.raises(ValueError, match="sorted"):
+        AccessGateListing(
+            schema_version=ACCESS_GATE_SCHEMA_VERSION,
+            units=(_make_entry("alpha"),),
+            identity_views=(("B", "beta"), ("A", "alpha")),
+        )
+
+
+def test_listing_constructor_rejects_duplicate_identity_views() -> None:
+    with pytest.raises(ValueError, match="duplicate identity"):
+        AccessGateListing(
+            schema_version=ACCESS_GATE_SCHEMA_VERSION,
+            units=(_make_entry("alpha"),),
+            identity_views=(("A", "alpha"), ("A", "other")),
+        )
+
+
+def test_codec_rejects_a_malformed_identity_view_pair() -> None:
+    payload = encode_access_gate_listing(_make_listing())
+    payload["identity_views"] = [["ONLY-ONE"]]
+    with pytest.raises(JsonShapeError, match="pair"):
+        decode_access_gate_listing(payload)
+
+
+def test_the_digest_changes_when_identity_views_change() -> None:
+    listing = _make_listing()
+    changed = AccessGateListing(
+        schema_version=listing.schema_version,
+        units=listing.units,
+        identity_views=(("ALPHA", "alpha"), ("BETA", "other")),
+    )
+    assert changed.digest != listing.digest
+
+
+def test_the_computor_records_the_project_identity_views(tmp_path: Path) -> None:
+    root = _write_project(tmp_path / "libs")
+    project = _load(root)
+    listing = compute_access_gate_listing(project)
+    assert listing is not None
+    assert listing.identity_views == tuple(sorted(project.identity_views.items()))

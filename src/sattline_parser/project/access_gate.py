@@ -7,9 +7,13 @@ mode, exact source path string, body SHA-256 from the recorded source
 snapshot, the pure sidecar fingerprint of the loaded dependency declarations,
 the ownership triple (file, library, source key) with its stem, the derived
 graphics origin triple or absence, the loaded-graphics flag, and the graphics
-companion content SHA-256 or absence. Identical listed inputs plus a
-deterministic parser imply identical index derivation, so a match is sound by
-construction.
+companion content SHA-256 or absence. Beyond the per-unit entries the listing
+records the project's identity-to-view resolution map exactly (including
+planning-time alias spellings that :meth:`~sattline_parser.project.project.SattLineProject.combine`
+merges), because dependency-name resolution reads that map and two projects
+with equal unit entries but different maps can derive different references.
+Identical listed inputs plus a deterministic parser imply identical index
+derivation, so a match is sound by construction.
 
 :func:`compute_access_gate_listing` is a pure post-load computor over a
 :class:`~sattline_parser.project.project.SattLineProject`. It reads no disk:
@@ -69,7 +73,7 @@ __all__ = [
     "encode_access_gate_listing",
 ]
 
-ACCESS_GATE_SCHEMA_VERSION: Final = 1
+ACCESS_GATE_SCHEMA_VERSION: Final = 2
 
 _DOMAIN_PREFIX: Final = b"sattline-parser:project-snapshot\x00"
 _HEX_DIGITS: Final = frozenset("0123456789abcdef")
@@ -77,8 +81,8 @@ _HEX_DIGITS: Final = frozenset("0123456789abcdef")
 # Frozen schema key sets. ``*_KEYS`` is the allowed key set of one nesting
 # level; ``*_REQUIRED`` is the subset that must be present. Nullable fields
 # are optional: they may be absent or null and decode to ``None``.
-_LISTING_KEYS: Final = frozenset({"schema_version", "units"})
-_LISTING_REQUIRED: Final = frozenset({"schema_version", "units"})
+_LISTING_KEYS: Final = frozenset({"schema_version", "units", "identity_views"})
+_LISTING_REQUIRED: Final = frozenset({"schema_version", "units", "identity_views"})
 _ENTRY_KEYS: Final = frozenset(
     {
         "view_key",
@@ -278,16 +282,22 @@ class AccessGateListing:
     """The ordered per-registry listing that gates one cached project record.
 
     ``units`` holds one entry per loaded unit, sorted by ascending view key
-    with no duplicate view keys. A listing that is not in canonical order is
-    rejected rather than normalized, so a non-canonical payload can never
-    decode into a serving gate. ``digest`` is the domain-separated SHA-256
-    over the canonical JSON payload, following the ``snapshot_keys`` digest
-    pattern; the persistent record name joins the parser cache identity with
-    this digest.
+    with no duplicate view keys. ``identity_views`` holds the project's
+    language-identity to view-key resolution map as sorted ``(identity, view)``
+    pairs with no duplicate identities: dependency-name resolution reads this
+    map (including planning-time alias spellings that :meth:`combine` merges),
+    so two projects with equal unit entries but different maps can derive
+    different references, and the map is therefore exact gate metadata. A
+    listing that is not in canonical order is rejected rather than normalized,
+    so a non-canonical payload can never decode into a serving gate. ``digest``
+    is the domain-separated SHA-256 over the canonical JSON payload, following
+    the ``snapshot_keys`` digest pattern; the persistent record name joins the
+    parser cache identity with this digest.
     """
 
     schema_version: int
     units: tuple[UnitAccessGateEntry, ...]
+    identity_views: tuple[tuple[str, str], ...]
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "schema_version", _schema_version(self.schema_version))
@@ -302,6 +312,19 @@ class AccessGateListing:
                 raise ValueError("units must be sorted by ascending view_key")
             previous = entry.view_key
         object.__setattr__(self, "units", units)
+        pairs = tuple(self.identity_views)
+        seen_identities: set[str] = set()
+        previous_identity: str | None = None
+        for identity, view in pairs:
+            if not identity or not view:
+                raise ValueError("identity_views pairs must be non-empty strings")
+            if identity in seen_identities:
+                raise ValueError(f"duplicate identity view key {identity!r}")
+            seen_identities.add(identity)
+            if previous_identity is not None and identity <= previous_identity:
+                raise ValueError("identity_views must be sorted by ascending identity")
+            previous_identity = identity
+        object.__setattr__(self, "identity_views", pairs)
 
     @property
     def digest(self) -> str:
@@ -309,6 +332,7 @@ class AccessGateListing:
         payload: JsonObject = {
             "schema_version": self.schema_version,
             "units": [_entry_payload(entry) for entry in self.units],
+            "identity_views": [[identity, view] for identity, view in self.identity_views],
         }
         return _digest("access-gate", self.schema_version, payload)
 
@@ -450,7 +474,12 @@ def compute_access_gate_listing(project: SattLineProject) -> AccessGateListing |
             return None
         entries.append(entry)
     entries.sort(key=lambda entry: entry.view_key)
-    return AccessGateListing(schema_version=ACCESS_GATE_SCHEMA_VERSION, units=tuple(entries))
+    identity_views = tuple(sorted(project.identity_views.items()))
+    return AccessGateListing(
+        schema_version=ACCESS_GATE_SCHEMA_VERSION,
+        units=tuple(entries),
+        identity_views=identity_views,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -470,6 +499,7 @@ def encode_access_gate_listing(listing: AccessGateListing) -> JsonObject:
     payload: JsonObject = {
         "schema_version": listing.schema_version,
         "units": [_entry_payload(entry) for entry in listing.units],
+        "identity_views": [[identity, view] for identity, view in listing.identity_views],
     }
     try:
         decode_access_gate_listing(payload)
@@ -634,7 +664,22 @@ def decode_access_gate_listing(
         raise JsonShapeError(f"access gate listing.schema_version: expected {expected_schema}, got {schema}")
     items = _as_list(_required(data, "units", path="access gate listing"), path="access gate listing.units")
     entries = tuple(_decode_entry(item, path=f"access gate listing.units[{index}]") for index, item in enumerate(items))
+    raw_pairs = _as_list(
+        _required(data, "identity_views", path="access gate listing"),
+        path="access gate listing.identity_views",
+    )
+    pairs: list[tuple[str, str]] = []
+    for index, item in enumerate(raw_pairs):
+        pair = _as_list(item, path=f"access gate listing.identity_views[{index}]")
+        if len(pair) != 2:
+            raise JsonShapeError(f"access gate listing.identity_views[{index}]: expected a [identity, view] pair")
+        pairs.append(
+            (
+                _as_str(pair[0], path=f"access gate listing.identity_views[{index}][0]"),
+                _as_str(pair[1], path=f"access gate listing.identity_views[{index}][1]"),
+            )
+        )
     try:
-        return AccessGateListing(schema_version=schema, units=entries)
+        return AccessGateListing(schema_version=schema, units=entries, identity_views=tuple(pairs))
     except ValueError as exc:
         raise JsonShapeError(f"access gate listing: {exc}") from exc
