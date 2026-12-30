@@ -18,7 +18,6 @@ from sattline_parser.project import (
 )
 from sattline_parser.project.introspection import (
     ResolvedDefinition,
-    ResolvedReference,
     SymbolKind,
 )
 from sattline_parser.project.models import SattLineProgram
@@ -27,6 +26,7 @@ from sattline_parser.project.snapshot_adapter import SnapshotAdapter
 from sattline_parser.project.snapshot_keys import (
     DeclarationPrivacy,
     DeclarationTrustState,
+    ExportedDefinition,
     TypeOwnerState,
 )
 from sattline_parser.revisions import DatecodePresence, UnitKind
@@ -1973,9 +1973,11 @@ def test_boundary_datecode_digest_fails_closed_on_untrusted_dependency(tmp_path:
     # Patch _all_visible_exported_definitions to return an untrusted definition
     original = adapter._all_visible_exported_definitions
 
-    def corrupted_definitions(program: object) -> object:
+    def corrupted_definitions(
+        program: SattLineProgram,
+    ) -> tuple[tuple[ExportedDefinition, ...], tuple[str, ...]]:
         all_defs, dep_order = original(program)
-        corrupted = []
+        corrupted: list[ExportedDefinition] = []
         for item in all_defs:
             sig = item.definition
             if sig.identity.owner_key != "MAIN":
@@ -2030,19 +2032,8 @@ def test_referenced_boundary_skips_builtin_non_exported_target(tmp_path: Path) -
     )
 
     real_refs = list(adapter.index.references_for("Main"))
-    fake_ref = replace(
-        real_refs[0]
-        if real_refs
-        else ResolvedReference(
-            source_key="Main",
-            target_key=None,
-            line=1,
-            column=1,
-            scope_key="Main",
-            path_key=(),
-        ),
-        target_key=fake_def.key,
-    )
+    assert real_refs, "expected at least one reference in Main"
+    fake_ref = replace(real_refs[0], target_key=fake_def.key)
 
     original_references_for = adapter.index.references_for
     original_definition = adapter.index.definition
