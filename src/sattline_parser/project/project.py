@@ -17,6 +17,7 @@ from typing import cast
 
 from sattline_parser.models.ast_model import BasePicture
 from sattline_parser.models.freeze import copy_frozen_ast, freeze_ast
+from sattline_parser.revisions import DeclarationRevisionInventory
 from sattline_parser.validation.context import ValidationLoadContext
 
 from ._cycles import dependency_cycles
@@ -28,6 +29,13 @@ from .identity import UnitIdentity
 from .index import ProjectIndex
 from .instance_scope import ConcreteInstanceScopes
 from .instantiation import ModuleInstantiationGraph
+from .load_revision import (
+    LoadReuseReport,
+    ProjectLoadRevision,
+    UnitReuseEntry,
+    UnitReuseKind,
+    compute_project_load_revision,
+)
 from .load_session import ProjectLoadSession
 from .load_stats import LoadStats
 from .loader import ProjectLoader
@@ -44,8 +52,10 @@ from .models import (
 )
 from .reachability import invoked_moduletypes as _invoked_moduletypes
 from .resolution import dependency_entries_from_programs, lookup_dependencies_from_programs, moduletype_resolver
+from .semantic_cache import UnitSemanticCache
 from .semantic_facts import SemanticFacts
 from .shallow import ShallowLoadResult
+from .snapshot_keys import SnapshotProofState
 from .source_proof import SourceSnapshot
 from .storage import ResolvedParameterBinding, StorageBudget, StorageExpansionScope
 from .targets import DefaultTargetSet, SourceDiscoveryScope, discover_targets, source_discovery_scope
@@ -76,6 +86,8 @@ class SattLineProject:
         self._load_stats = LoadStats()
         self._source_scope: SourceDiscoveryScope | None = None
         self._source_snapshots: Mapping[Path, SourceSnapshot] = MappingProxyType({})
+        self._declaration_revision_inventories: Mapping[str, DeclarationRevisionInventory] = MappingProxyType({})
+        self._unit_reuse_kinds: Mapping[str, UnitReuseKind] = MappingProxyType({})
 
     def _attach(
         self,
@@ -85,6 +97,8 @@ class SattLineProject:
         identity_views: Mapping[str, str] | None = None,
         validation_context: ValidationLoadContext | None = None,
         source_snapshots: Mapping[Path, SourceSnapshot] | None = None,
+        declaration_revision_inventories: Mapping[str, DeclarationRevisionInventory] | None = None,
+        unit_reuse_kinds: Mapping[str, UnitReuseKind] | None = None,
     ) -> float:
         """Install the registry as an immutable snapshot.
 
@@ -92,7 +106,15 @@ class SattLineProject:
         place. ``from_programs`` receives trees the caller still owns, so it
         copies first. The copy is built and frozen in one iterative pass, so a
         tree at the depth the parser accepts is copied without growing the
-        Python call stack. Returns the measured freeze time in seconds.
+        Python call stack. ``declaration_revision_inventories`` records the
+        load-time declaration revision inventory of each public view key beside
+        the source snapshots; paths that bypass semantic reuse leave it empty.
+        ``unit_reuse_kinds`` records how each public view key's body reached
+        the registry (AST cache, fragment cache, or fresh parse); paths without
+        loader provenance leave it empty. Only keys that name an attached unit
+        are kept, so a broader supplied mapping cannot leak extra-target or
+        stale-view recordings into the project. Returns the measured freeze
+        time in seconds.
         """
         started = time.perf_counter()
         registry: dict[str, SattLineProgram] = {}
@@ -105,6 +127,12 @@ class SattLineProject:
             self._identity_views.setdefault(identity, view)
         self._validation_context = validation_context
         self._source_snapshots = MappingProxyType(dict(source_snapshots or {}))
+        self._declaration_revision_inventories = MappingProxyType(
+            {key: inventory for key, inventory in (declaration_revision_inventories or {}).items() if key in registry}
+        )
+        self._unit_reuse_kinds = MappingProxyType(
+            {key: kind for key, kind in (unit_reuse_kinds or {}).items() if key in registry}
+        )
         return time.perf_counter() - started
 
     @classmethod
@@ -198,6 +226,7 @@ class SattLineProject:
         companions: CompanionIndex | None = None,
         lookup_cache: FileLookupCache | None = None,
         ast_cache: FileASTCache | None = None,
+        semantic_cache: UnitSemanticCache | None = None,
     ) -> SattLineProject:
         """Load a project from ``roots`` plus ``targets``.
 
@@ -241,6 +270,16 @@ class SattLineProject:
         project cache and shares no project cache state; the separate compiled
         Lark grammar cache may still be written.
 
+        ``semantic_cache`` injects a borrowed
+        :class:`~sattline_parser.project.semantic_cache.UnitSemanticCache`
+        handle that a later analysis consumer can drive during the load; the
+        load itself performs no semantic cache reads or writes, and the
+        per-load semantic counters in :attr:`load_stats` report the handle's
+        activity as deltas. An injected ``enabled=False`` handle is an explicit
+        bypass that never touches disk, and no ``cache_dir`` with no injected
+        handle means no semantic cache. Semantic enablement is separate from
+        :attr:`cache_info`, which describes the lookup and AST caches only.
+
         ``workers`` parses program bodies in that many processes. Discovery
         resolves every artifact first, so the closure is complete before any
         parse starts and the result is identical at any worker count; only the
@@ -278,6 +317,7 @@ class SattLineProject:
             companions=companions,
             lookup_cache=lookup_cache,
             ast_cache=ast_cache,
+            semantic_cache=semantic_cache,
         )
         program_registry = loader.resolve(selected)
         project = cls()
@@ -287,6 +327,8 @@ class SattLineProject:
             identity_views=loader.identity_views,
             validation_context=loader.validation_context,
             source_snapshots=loader.source_snapshots,
+            declaration_revision_inventories=loader.declaration_revision_inventories,
+            unit_reuse_kinds=loader.unit_reuse_kinds,
         )
         project._diagnostics = loader.diagnostics
         project._cache_info = loader.cache_info
@@ -318,6 +360,7 @@ class SattLineProject:
         companions: CompanionIndex | None = None,
         lookup_cache: FileLookupCache | None = None,
         ast_cache: FileASTCache | None = None,
+        semantic_cache: UnitSemanticCache | None = None,
     ) -> ShallowLoadResult:
         """Load one target and only the definitions directly needed by it.
 
@@ -328,7 +371,8 @@ class SattLineProject:
         partial :class:`~sattline_parser.project.ShallowLoadResult`. The result
         always reports ``complete=False`` and ``partial=True`` and never
         masquerades as a complete project. Use :meth:`load` for the ordinary
-        all-or-nothing transitive closure.
+        all-or-nothing transitive closure. ``semantic_cache`` has the same
+        meaning as in :meth:`load`.
         """
         loader = ProjectLoader(
             roots=roots,
@@ -343,6 +387,7 @@ class SattLineProject:
             companions=companions,
             lookup_cache=lookup_cache,
             ast_cache=ast_cache,
+            semantic_cache=semantic_cache,
         )
         loaded = loader.resolve_shallow(target)
         project = cls()
@@ -352,6 +397,7 @@ class SattLineProject:
             identity_views=loaded.identity_views,
             validation_context=loader.validation_context,
             source_snapshots=loaded.source_snapshots,
+            unit_reuse_kinds=loaded.unit_reuse_kinds,
         )
         project._diagnostics = loaded.diagnostics
         project._cache_info = loaded.cache_info
@@ -387,6 +433,7 @@ class SattLineProject:
         companions: CompanionIndex | None = None,
         lookup_cache: FileLookupCache | None = None,
         ast_cache: FileASTCache | None = None,
+        semantic_cache: UnitSemanticCache | None = None,
     ) -> dict[str, TargetLoadResult]:
         """Load several targets, keeping the ones that succeed.
 
@@ -405,12 +452,15 @@ class SattLineProject:
         that require one complete dependency closure.
 
         ``cache_dir``, ``validate``, ``workers``, ``debug``, ``strict``,
-        ``load_graphics``, and ``load_distribution`` have the same meaning as
-        in :meth:`load`, including the optional default target set when
-        ``targets`` is omitted or ``None``. Each successful project retains the
-        load's shared source discovery scope for session freshness. A cache
-        that cannot be established is reported through :attr:`cache_info` on
-        each returned project.
+        ``load_graphics``, ``load_distribution``, and ``semantic_cache`` have
+        the same meaning as in :meth:`load`, including the optional default
+        target set when ``targets`` is omitted or ``None``. Each successful
+        project retains the load's shared source discovery scope for session
+        freshness. A cache that cannot be established is reported through
+        :attr:`cache_info` on each returned project. When the loader recorded
+        declaration revision inventories for a target's closure, the project
+        retains them keyed by that target's local public view keys; see
+        :attr:`declaration_revision_inventories`.
         """
         default_targets = targets is None or isinstance(targets, DefaultTargetSet)
         selected = discover_targets(roots, mode=mode, strict=strict) if targets is None else targets
@@ -431,6 +481,7 @@ class SattLineProject:
                 companions=companions,
                 lookup_cache=lookup_cache,
                 ast_cache=ast_cache,
+                semantic_cache=semantic_cache,
             )
         except ProjectLoadError as exc:
             return {target: TargetLoadResult(target=target, error=clone_load_error(exc)) for target in selected}
@@ -466,6 +517,8 @@ class SattLineProject:
                 identity_views=payload.identity_views,
                 validation_context=loader.validation_context,
                 source_snapshots=payload.source_snapshots,
+                declaration_revision_inventories=payload.declaration_revision_inventories,
+                unit_reuse_kinds=payload.unit_reuse_kinds,
             )
             project._diagnostics = payload.diagnostics
             project._cache_info = payload.cache_info
@@ -581,6 +634,143 @@ class SattLineProject:
         Projects built directly with :meth:`from_programs` have no load proof.
         """
         return self._source_snapshots
+
+    @property
+    def identity_views(self) -> Mapping[str, str]:
+        """The language-identity to view-key map this project resolves names through.
+
+        Every loaded unit's own identity maps to its view key, plus any extra
+        spellings the load recorded while planning (target spellings, aliases,
+        symlinked roots) so a declared dependency name can be resolved back to
+        the unit it named. :meth:`combine` merges these maps from its source
+        projects. Resolution-dependent consumers, such as the resolved-access
+        gate listing, must treat this map as exact proof metadata: two projects
+        with equal unit registries but different maps can resolve a declared
+        name differently.
+        """
+        return MappingProxyType(dict(self._identity_views))
+
+    @property
+    def declaration_revision_inventories(self) -> Mapping[str, DeclarationRevisionInventory]:
+        """Load-time declaration revision inventories keyed by public view key.
+
+        :meth:`load` records the loader's semantic-reuse inventories here when
+        a semantic cache handle drove the load: each entry is the stored
+        record's inventory on a cache hit or the freshly derived inventory on a
+        miss. :meth:`load_many` records each successful target's own closure
+        inventories the same way, keyed by that target's local public view
+        keys. The mapping is empty for :meth:`from_programs`, :meth:`combine`,
+        and :meth:`load_shallow`, which bypass semantic reuse, and when no
+        semantic cache was attached. It is a read-only snapshot of what the
+        load recorded, filtered to the attached units, and is never
+        revalidated against disk;
+        :func:`~sattline_parser.project.project_declaration_revisions`
+        revalidates the source and context before reusing a recording.
+        """
+        return self._declaration_revision_inventories
+
+    def declaration_revision_inventory(self, unit: str | SattLineProgram) -> DeclarationRevisionInventory | None:
+        """The load-time recorded inventory for *unit*, or ``None`` when unrecorded.
+
+        *unit* resolves like :meth:`get`: a name designates the loaded unit it
+        names, and a :class:`SattLineProgram` must be the exact program object
+        this project holds under its view key, so a foreign program that merely
+        shares a name records nothing. This accessor performs no disk freshness
+        check: it returns what the load recorded even when the source changed
+        afterwards. Callers that need source-proven facts must go through
+        :func:`~sattline_parser.project.project_declaration_revisions`, which
+        re-reads, hashes, and decodes the source on every call and reuses a
+        recording only when the resolved context exactly equals it.
+        """
+        if isinstance(unit, SattLineProgram):
+            view = self._resolve_view(unit.name)
+            if view is None or self._programs.get(view) is not unit:
+                return None
+        else:
+            view = self._resolve_view(unit)
+            if view is None:
+                return None
+        return self._declaration_revision_inventories.get(view)
+
+    @property
+    def snapshot_revision(self) -> ProjectLoadRevision | None:
+        """Stable deterministic revision token for this project snapshot.
+
+        The token digest aggregates the canonical folded language identity and
+        the exact source SHA-256 of every loaded unit, sorted by unit key, plus
+        the proof state. It is stable across processes and changes when any
+        unit's body source content changes or a unit is added or removed.
+        Filesystem paths, Python object IDs, display spellings, and stat
+        metadata never enter the digest.
+
+        Returns ``None`` for projects built by :meth:`from_programs` or
+        :meth:`combine`, which record no per-unit load proof. The token covers
+        unit body source content only; sidecar-only edits, companion content
+        changes, and dependency-topology changes surface through
+        :attr:`reuse_report` counters and fallback flags rather than through
+        the token digest. See docs/incremental-loader-api.md.
+        """
+        if not self._source_snapshots:
+            return None
+        unit_proofs: list[tuple[str, str]] = []
+        all_proven = True
+        for program in self._programs.values():
+            unit_key = UnitIdentity.of(program.name).key
+            path = program.source_path
+            snapshot = self._source_snapshots.get(path) if path is not None else None
+            if snapshot is None:
+                all_proven = False
+                continue
+            unit_proofs.append((unit_key, snapshot.sha256))
+        if not unit_proofs:
+            return None
+        proof_state = SnapshotProofState.PROVEN if all_proven else SnapshotProofState.UNPROVEN
+        return compute_project_load_revision(tuple(unit_proofs), proof_state)
+
+    @property
+    def reuse_report(self) -> LoadReuseReport:
+        """Consumer-facing reuse summary for this project's load.
+
+        Classifies each unit by how its body reached the registry (AST cache,
+        fragment cache, or fresh parse), surfaces the load's cache activity
+        counters, and flags any unit that fell back to a full load. Projects
+        built by :meth:`from_programs` or :meth:`combine` report zero counters
+        and empty unit lists because no load provenance was recorded. See
+        docs/incremental-loader-api.md.
+        """
+        stats = self._load_stats
+        unit_reuse: list[UnitReuseEntry] = []
+        units_reused: list[str] = []
+        units_fresh: list[str] = []
+        fallback_units: list[str] = []
+        for view_key, program in self._programs.items():
+            unit_key = UnitIdentity.of(program.name).key
+            kind = self._unit_reuse_kinds.get(view_key, UnitReuseKind.FRESH_PARSE)
+            unit_reuse.append(UnitReuseEntry(unit_key=unit_key, view_key=view_key, reuse_kind=kind))
+            if kind is UnitReuseKind.FRESH_PARSE:
+                units_fresh.append(view_key)
+            else:
+                units_reused.append(view_key)
+        has_fallback = stats.semantic_corrupt_records > 0 or stats.semantic_version_mismatches > 0
+        if has_fallback:
+            fallback_units.extend(units_fresh)
+        revision = self.snapshot_revision
+        return LoadReuseReport(
+            revision=revision,
+            units_reused=tuple(sorted(units_reused)),
+            units_fresh=tuple(sorted(units_fresh)),
+            unit_reuse=tuple(unit_reuse),
+            full_load_fallback=has_fallback,
+            fallback_units=tuple(sorted(fallback_units)),
+            ast_hits=stats.ast_hits,
+            ast_misses=stats.ast_misses,
+            semantic_hits=stats.semantic_hits,
+            semantic_misses=stats.semantic_misses,
+            semantic_saves=stats.semantic_saves,
+            semantic_corrupt_records=stats.semantic_corrupt_records,
+            semantic_version_mismatches=stats.semantic_version_mismatches,
+            semantic_stale_candidates=stats.semantic_stale_candidates,
+        )
 
     @property
     def validation_context(self) -> ValidationLoadContext:

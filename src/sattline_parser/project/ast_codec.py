@@ -91,7 +91,7 @@ __all__ = [
 #: Prefix of every compact payload. It is distinct from both the old pickle
 #: envelope magic and the pickle stream marker.
 AST_CODEC_MAGIC = b"SATTLINE-AST-CODEC\n"
-AST_CODEC_VERSION = 2
+AST_CODEC_VERSION = 3
 
 #: A payload larger than this is refused before any decoding work starts.
 MAX_AST_PAYLOAD_BYTES = 64 * 1024 * 1024

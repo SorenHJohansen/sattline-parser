@@ -109,7 +109,7 @@ def test_modules_mixin_reads_one_moduledef_and_modulecode() -> None:
     first_def = ModuleDef()
     first_code = ModuleCode()
 
-    single = mixin.invocation_new_module([True, _module_header("Frm"), 101, first_def, first_code])
+    single = mixin.invocation_new_module(Meta(), [True, _module_header("Frm"), 101, first_def, first_code])
     assert isinstance(single, FrameModule)
     assert single.moduledef is first_def
     assert single.modulecode is first_code
@@ -205,10 +205,11 @@ def test_modules_mixin_wrapper_rules_and_invocation_errors() -> None:
         layer=1, markers=(ModuleMarker("SymbolModule"),)
     )
     assert mixin.frame_module([]) is True
-    assert mixin.invocation_module_type([header, "PumpType", parameter_tree]).moduletype_name == "PumpType"
-    assert isinstance(mixin.invocation_new_module([True, header, 101, ModuleDef(), ModuleCode()]), FrameModule)
+    assert mixin.invocation_module_type(Meta(), [header, "PumpType", parameter_tree]).moduletype_name == "PumpType"
+    assert isinstance(mixin.invocation_new_module(Meta(), [True, header, 101, ModuleDef(), ModuleCode()]), FrameModule)
     assert isinstance(
         mixin.invocation_new_module(
+            Meta(),
             [
                 header,
                 101,
@@ -217,17 +218,17 @@ def test_modules_mixin_wrapper_rules_and_invocation_errors() -> None:
                 parameter_tree,
                 ModuleDef(),
                 ModuleCode(),
-            ]
+            ],
         ),
         SingleModule,
     )
 
     with pytest.raises(ValueError, match="Missing module header"):
-        mixin.invocation_new_module([101])
+        mixin.invocation_new_module(Meta(), [101])
     with pytest.raises(ValueError, match="Missing module header"):
-        mixin.invocation_module_type(["PumpType"])
+        mixin.invocation_module_type(Meta(), ["PumpType"])
     with pytest.raises(ValueError, match="Missing module type name"):
-        mixin.invocation_module_type([header])
+        mixin.invocation_module_type(Meta(), [header])
 
 
 def test_modules_mixin_transfer_and_variable_helpers_cover_fallback_branches() -> None:
@@ -451,7 +452,7 @@ def test_a_frame_module_keeps_its_parameter_mappings() -> None:
     )
     parameter_tree = Tree(parser_const.TREE_TAG_MODULETYPE_PAR_LIST, [mapping])
 
-    frame = mixin.invocation_new_module([True, _module_header("Frame"), ModuleDef(), parameter_tree])
+    frame = mixin.invocation_new_module(Meta(), [True, _module_header("Frame"), ModuleDef(), parameter_tree])
 
     assert isinstance(frame, FrameModule)
     assert frame.parametermappings == [mapping]

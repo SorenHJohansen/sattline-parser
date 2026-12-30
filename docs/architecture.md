@@ -35,9 +35,11 @@ flowchart TB
 
     subgraph L2["Parse core"]
         SOURCE_IO["source_io.py"]
+        INCREMENTAL["incremental/"]
         TRANSFORMER["transformer/"]
         MODELS["models/"]
         DIFF["diff.py"]
+        REVISIONS["revisions.py"]
         ERRORS["errors.py"]
         OUTCOMES["outcomes.py"]
         JSON_DATA["_json_data.py"]
@@ -67,6 +69,7 @@ flowchart TB
     CLI --> JSON_TYPES
     INIT --> API
     INIT --> MODELS
+    INIT --> REVISIONS
     INIT --> PREPROCESS
     INIT --> TRANSFORMER
     INIT --> VALIDATION
@@ -75,6 +78,7 @@ flowchart TB
     INIT -.->|lazy first access| PROJECT
     API --> SOURCE_IO
     API --> DIFF
+    API --> REVISIONS
     API --> ERRORS
     API --> PREPROCESS
     API --> VALIDATION
@@ -87,6 +91,8 @@ flowchart TB
     REVIEW --> NAMES
     REVIEW --> MODULE_SELECTORS
     DIFF --> MODELS
+    REVISIONS --> MODELS
+    REVISIONS --> NAMES
     ASTSURF --> MODELS
     TYPEFACTS --> MODELS
     TYPEFACTS --> VALIDATION
@@ -99,6 +105,7 @@ flowchart TB
     SERIAL --> JSON_DATA
     SERIAL --> MODELS
     PROJECT --> SOURCE_IO
+    PROJECT --> INCREMENTAL
     PROJECT --> VALIDATION
     PROJECT --> MODELS
     PROJECT --> BUILTINS
@@ -107,6 +114,7 @@ flowchart TB
     PROJECT --> PREPROCESS
     PROJECT --> ERRORS
     PROJECT --> NAMES
+    PROJECT --> REVISIONS
     PROJECT --> MODULE_SELECTORS
     PROJECT --> JSON_TYPES
     PROJECT --> LARK_ERRORS
@@ -128,6 +136,15 @@ flowchart TB
     SOURCE_IO --> PREPROCESS
     SOURCE_IO --> SOURCE_DOC
     SOURCE_IO --> CACHE_SECURITY
+    INCREMENTAL --> SOURCE_IO
+    INCREMENTAL --> TRANSFORMER
+    INCREMENTAL --> MODELS
+    INCREMENTAL --> GRAMMAR
+    INCREMENTAL --> PREPROCESS
+    INCREMENTAL --> SOURCE_DOC
+    INCREMENTAL --> REVISIONS
+    INCREMENTAL --> ERRORS
+    INCREMENTAL --> NAMES
     TRANSFORMER --> MODELS
     TRANSFORMER --> GRAMMAR
     TRANSFORMER --> NAMES
@@ -154,8 +171,9 @@ The important import-direction rules:
   `unit_names.py` holds the shared bare unit-name rule, and `resolution.py`
   provides the ordered definition selector used by `scope.py`, `reachability.py`,
   `index.py`, and the project view. `load_session.py` owns the reusable ordered
-  lookup, companion index, sidecar declaration cache, and cache-handle lifecycle
-  for one run; `inventory.py` defines the read-only root inventory value types
+  lookup, companion index, sidecar declaration cache, and lookup, whole-file
+  AST, and fragment cache-handle lifecycle for one run; `inventory.py` defines
+  the read-only root inventory value types
   built from the source index, `sidecar_cache.py` owns the metadata-validated
   sidecar declaration cache, `companion_resolution.py` shares path-only
   companion resolution between assembly and planning, and `planning.py` builds
@@ -172,13 +190,19 @@ The important import-direction rules:
   `instance_semantics.py` specializes module-type call facts. The package
   imports parser-core modules such as `source_io.parse_source_bytes` and
   `validation.validate_basepicture`. It never imports `api`.
-- `api.py` re-exports `source_io`, `diff`, `errors`, `preprocessing`, and
-  `validation`, and owns `parse_and_validate`, the one entry point that composes
-  parsing with the validator. `source_io` therefore stays parse-only and never
-  imports the validation layer. The top-level package resolves every documented
-  export lazily from its defining module, including the graphics and
-  distribution entry points from the project layer, so importing
-  `sattline_parser` or `sattline_parser.api` does not load `project/`.
+- `incremental/` sits beside `source_io` in the parse core: layout scanning,
+  declaration fragment parsing, and immutable span rebasing over `grammar/`,
+  `preprocessing/`, `source_document.py`, `models/`, `transformer/`, and
+  `source_io.py`. It does not import `project/` or `validation/`.
+  `project/incremental.py` owns file assembly and fallback over it, and
+  `project/fragment_cache.py` owns the persisted layout and fragment records.
+- `api.py` re-exports `source_io`, `diff`, `errors`, `preprocessing`,
+  `validation`, and `revisions`, and owns `parse_and_validate`, the one entry
+  point that composes parsing with the validator. `source_io` therefore stays
+  parse-only and never imports the validation layer. The top-level package
+  resolves every documented export lazily from its defining module, including
+  the graphics and distribution entry points from the project layer, so
+  importing `sattline_parser` or `sattline_parser.api` does not load `project/`.
 - `ast.py` is a façade over `models/`: every node, clause, tail, and walker
   name crosses one import door, and it depends on nothing above `models/`.
 - `types.py` is a façade over the pure type facts in `validation/typing.py`.
@@ -234,9 +258,11 @@ The important import-direction rules:
 | `src/sattline_parser/outcomes.py` | Policy-free shared resolution outcomes, origins, candidates, links, and storage snapshots | You consume or adapt resolution results |
 | `src/sattline_parser/_json_data.py` | Lower-layer model-to-JSON conversion core and streaming encoder shared by serialization, CLI, and project projections | You change JSON conversion rules |
 | `src/sattline_parser/semantics.py` | Public façade over shared outcomes, record graph, lexical scopes, and leaf expansion | You import shared semantic APIs |
+| `src/sattline_parser/revisions.py` | Declaration revision facts from datecodes and full source ranges, shared grouping, and guarded comparison | You add or change declaration revision facts or fallback rules |
 | `src/sattline_parser/review.py` | Source-preserving compact review rows and exact source slices | You add review rows or slice source spans |
 | `src/sattline_parser/serialization.py` | JSON-friendly data for the model | You export AST data |
 | `src/sattline_parser/source_io.py` | Parser cache, decoding, the source-to-`BasePicture` pipeline | You change parse orchestration |
+| `src/sattline_parser/incremental/` | Incremental layout scanner, declaration fragment parser, and immutable span rebase pass | You change incremental parse primitives or span rebasing |
 | `src/sattline_parser/source_document.py` | Original/normalized text and offset mapping | You change positions |
 | `src/sattline_parser/_lark_errors.py` | Typed snapshots of parse-failure fields and position writes | You format or remap a parse error |
 | `src/sattline_parser/_json_types.py` | Recursive JSON value types and runtime validation helpers | You decode catalogue, cache, or CLI JSON |
@@ -271,14 +297,27 @@ The important import-direction rules:
 | `src/sattline_parser/project/discovery.py` | Ordered roots, `ProjectLookup`, `SourceIndex`, and path resolution | You change discovery |
 | `src/sattline_parser/project/inventory.py` | Read-only `RootInventory`, `InventoryFile`, `FileMetadata`, `NameCollision`, and extension classification | You change root inventory values |
 | `src/sattline_parser/project/sidecar_cache.py` | Metadata-validated sidecar declaration cache, source proof capture, and workspace sidecar enumeration | You change sidecar declaration caching, proof, or enumeration |
+| `src/sattline_parser/project/snapshot_keys.py` | Pure deterministic snapshot revision, load proof, and key models: versioned unit, analysis, load proof, closure, and project keys with canonical domain-separated SHA-256 over language identity and content proofs | You change snapshot key identity, hashing, or proof state |
+| `src/sattline_parser/project/unit_records.py` | Strict versioned JSON codec for persisted version 2 unit analysis records pairing a load-proof key digest with source proof, full revision context, input-proof mapping, advisory analysis key digest, and declaration inventory | You change unit record encoding, decoding, or schema validation |
+| `src/sattline_parser/project/semantic_cache.py` | Signed per-proof-key semantic cache for version 2 unit records with stale-candidate detection, read-only and disabled handles | You change semantic cache format, identity, pruning, or handle behavior |
+| `src/sattline_parser/project/_store_envelope.py` | Shared signed-envelope machinery (magic and key-file binding, header parsing, signature verification, atomic entry IO) used by the semantic cache and the access cache | You change envelope signing, header shape, or key-file handling |
+| `src/sattline_parser/project/access_gate.py` | Project-level exact content gate listing for the resolved-access cache: per-registry unit identity, content SHA-256, and display metadata with a strict codec and fail-closed post-load computor | You change access cache gate inputs, listing fields, or listing codec |
+| `src/sattline_parser/project/access_records.py` | Strict versioned JSON codec for the project-level resolved-access record pairing the gate listing with per-unit access tuples | You change access record encoding, decoding, or schema validation |
+| `src/sattline_parser/project/access_cache.py` | Signed project-level resolved-access store under `<cache_dir>/accesses` with fail-closed loads, read-only and disabled handles, and pruning | You change access cache format, identity, pruning, or handle behavior |
+| `src/sattline_parser/project/access_reuse.py` | Session-layer consumer and opportunistic save for the resolved-access cache: all-or-nothing attach, per-operation owned handles, and per-session counters | You change access cache consumption, attach behavior, or save timing |
+| `src/sattline_parser/project/snapshot_adapter.py` | Adapters from a loaded `SattLineProject` to snapshot key inputs with fail-closed source proof and trust behavior | You change snapshot key input construction from loaded projects |
+| `src/sattline_parser/project/revision_reuse.py` | Loader-side pre-ProjectIndex declaration revision inventory reuse through the version 2 semantic cache, driven by resolve and resolve_many | You change semantic cache consumption during project loads |
 | `src/sattline_parser/project/source_proof.py` | Immutable `SourceSnapshot` proof of path, metadata, and exact SHA-256 for loaded artifact bytes | You change source proof fields or hashing |
+| `src/sattline_parser/project/revisions.py` | Source-proven project declaration revision facts; `unit_revision_context` now lives in `ownership.py` | You change project revision fact integration or source-proof coupling |
 | `src/sattline_parser/project/planning.py` | Discovery-only `plan_project` and `ProjectPlan` over the shared session | You change public planning results or diagnostics |
 | `src/sattline_parser/project/companion_resolution.py` | Shared path-only graphics and companion resolution diagnostics | You change companion path probing |
-| `src/sattline_parser/project/load_session.py` | Shared per-run lookup, companion index, sidecar cache, cache handles, lifecycle, invalidation, and session planning | You change session reuse or cache ownership |
-| `src/sattline_parser/project/load_stats.py` | Immutable `LoadStats` snapshot and internal load-work accumulator | You change load counters or phase timing fields |
+| `src/sattline_parser/project/load_session.py` | Shared per-run lookup, companion index, sidecar cache, lookup, AST, fragment, and semantic cache handles, lifecycle, invalidation, and session planning | You change session reuse or cache ownership |
+| `src/sattline_parser/project/load_stats.py` | Immutable `LoadStats` snapshot with lookup, AST, and semantic cache counters, and internal load-work accumulator | You change load counters or phase timing fields |
 | `src/sattline_parser/project/formats.py` | Extension tables, mode selection, and companion index | You change artifact format rules |
 | `src/sattline_parser/project/errors.py` | Structured project load errors | You change load failure types |
 | `src/sattline_parser/project/ast_cache.py` | HMAC-signed per-file AST cache and read-only cache status probe | You change AST cache format, keys, pruning, or status |
+| `src/sattline_parser/project/fragment_cache.py` | Signed per-path incremental layout and fragment AST cache with read-only worker handles | You change fragment cache format, identity, pruning, or read-only behavior |
+| `src/sattline_parser/project/incremental.py` | Incremental source assembly from cached declaration fragments with full-parse fallback | You change incremental reuse, fallback, or instrumentation |
 | `src/sattline_parser/project/ast_codec.py` | Compact typed AST cache payload codec with a static class registry and bounded validation | You change AST cache payload encoding or decoding |
 | `src/sattline_parser/project/lookup_cache.py` | JSON lookup cache for ordered artifact resolutions | You change lookup cache behavior |
 | `src/sattline_parser/project/parallel.py` | Worker pool start-method selection and nested-load detection | You change parallel loading |
@@ -296,7 +335,7 @@ The important import-direction rules:
 | `src/sattline_parser/project/unit_names.py` | Shared bare unit-name validation without filesystem checks | You change what a unit name may contain |
 | `src/sattline_parser/project/resolution.py` | Ordered definition selection, privacy status, and direct-visibility lookup maps | You change definition ownership or lookup order |
 | `src/sattline_parser/project/outcome_adapters.py` | Exhaustive project-side adapters from selection, storage, instantiation, journal, and event states into shared outcomes | You map a project fact or status |
-| `src/sattline_parser/project/ownership.py` | Shared program file, library, and source ownership convention for rows and facts | You change how project rows name source ownership |
+| `src/sattline_parser/project/ownership.py` | Shared program file, library, and source ownership convention for rows and facts, plus `unit_revision_context` shared by the loader-side revision reuse consumer and project-level revision facts | You change how project rows name source ownership or revision context |
 | `src/sattline_parser/project/validation_rows.py` | Validation row ownership projection matching inspection row file, library, and source conventions | You change validation row output |
 | `src/sattline_parser/project/module_selectors.py` | Project known-path helpers and instance candidate paths over the shared selector core | You change selector validation or project selector paths |
 | `src/sattline_parser/project/facts.py` | Policy-free fact family query projection with shared outcomes and selectors | You add or change a fact query family |
@@ -305,7 +344,7 @@ The important import-direction rules:
 | `src/sattline_parser/project/search.py` | Conservative structural pattern parser and AST search over loaded projects | You change structural pattern matching or refusals |
 | `src/sattline_parser/project/shallow.py` | Partial single-target project resolution value types and frontier facts | You change shallow result semantics |
 | `src/sattline_parser/project/planner.py` | Resolve names into post-order plans; artifact-keyed cycle detection | You change dependency discovery |
-| `src/sattline_parser/project/executor.py` | Parse planned bodies, worker pool, AST cache, failure records | You change parsing or parallelism |
+| `src/sattline_parser/project/executor.py` | Parse planned bodies, worker pool, whole-file and incremental fragment cache reads, parent cache writes, failure records | You change parsing or parallelism |
 | `src/sattline_parser/project/assembler.py` | Registry entries, origins, companions | You change what a loaded unit carries |
 | `src/sattline_parser/project/scope.py` | Validation scope, datecode conflicts, module-type recursion | You change a project-level rule |
 | `src/sattline_parser/project/identity.py` | Language and filesystem identity types | You compare a name or a path |
@@ -393,7 +432,8 @@ sequenceDiagram
         PL->>PL: append the plan after its dependencies
     end
     L->>X: parse(plans)
-    X->>S: parse_source_bytes(code_path)
+    X->>X: whole-file cache miss -> incremental fragment parse
+    X->>S: parse_source_bytes_incremental / parse_source_bytes
     S-->>X: BasePicture
     L->>A: assemble(plans, outcomes)
     A->>A: record origin, datecodes, sidecar state

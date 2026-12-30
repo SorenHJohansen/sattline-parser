@@ -696,13 +696,21 @@ def _coerce_request(request: ProjectQueryRequest | Mapping[str, object]) -> Proj
 
 
 class ProjectQuerySession(ProjectSession):
-    """Run validated project queries against one loaded project and index."""
+    """Run validated project queries against one loaded project and index.
+
+    When the session was opened with an access cache, every query operation
+    runs the armed opportunistic save check afterwards, so a record is stored
+    once every loaded unit's accesses have been derived.
+    """
 
     def query(self, request: ProjectQueryRequest | Mapping[str, object]) -> tuple[dict[str, object], ...]:
         """Run one query request and return its projected rows."""
         self._require_fresh()
         resolved = _coerce_request(request)
-        return _collect_project_query(self._project, self._index, resolved)
+        try:
+            return _collect_project_query(self._project, self._index, resolved)
+        finally:
+            self._run_access_save_check()
 
     def execute(self, request: ProjectQueryRequest | Mapping[str, object]) -> ProjectQueryOutcome:
         """Run one request, returning rows or a captured query error."""
@@ -711,8 +719,11 @@ class ProjectQuerySession(ProjectSession):
         try:
             rows = _collect_project_query(self._project, self._index, resolved)
         except ProjectQueryError as exc:
-            return ProjectQueryOutcome(request=resolved, error=exc)
-        return ProjectQueryOutcome(request=resolved, rows=rows)
+            outcome = ProjectQueryOutcome(request=resolved, error=exc)
+        else:
+            outcome = ProjectQueryOutcome(request=resolved, rows=rows)
+        self._run_access_save_check()
+        return outcome
 
     def execute_many(
         self,

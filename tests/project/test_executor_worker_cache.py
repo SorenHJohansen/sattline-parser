@@ -128,11 +128,11 @@ def test_worker_outcomes_report_cache_attempts(tmp_path: Path) -> None:
     code.write_text(_CODE, encoding="utf-8", newline="\n")
     cache_root = tmp_path / "cache"
     assert FileASTCache(cache_root).enabled
-    cold = parse_code_file((str(code), LoadMode.DRAFT.value, str(cache_root), False, False, True))
+    cold = parse_code_file((str(code), LoadMode.DRAFT.value, str(cache_root), False, False, True, True))
     assert cold.cache_attempted
     assert not cold.cached
 
-    task = (str(code), LoadMode.DRAFT.value, str(cache_root), False, False, True)
+    task = (str(code), LoadMode.DRAFT.value, str(cache_root), False, False, True, True)
     parsed = parse_code_file(task)
     assert parsed.ast is not None
     cache = FileASTCache(cache_root)
@@ -155,7 +155,7 @@ def test_worker_outcome_without_a_snapshot_reports_no_hash(tmp_path: Path) -> No
         return None
 
     outcome = parse_code_file(
-        (str(code), LoadMode.DRAFT.value, str(cache_root), False, False, True),
+        (str(code), LoadMode.DRAFT.value, str(cache_root), False, False, True, True),
         snapshot=missing_snapshot,
     )
 
@@ -166,7 +166,7 @@ def test_worker_outcome_without_a_snapshot_reports_no_hash(tmp_path: Path) -> No
     assert outcome.stats.bytes_hashed == 0
 
 
-_Task = tuple[str, str, str | None, bool, bool]
+_Task = tuple[str, str, str | None, bool, bool, bool, bool]
 
 
 class _CapturingPool:
@@ -220,6 +220,7 @@ def test_a_disabled_parent_cache_is_not_passed_to_workers(tmp_path: Path, monkey
     executor.parse([_plan(code, "A"), _plan(code, "B")])
 
     assert [task[2] for task in pool.tasks] == [None, None]
+    assert [task[6] for task in pool.tasks] == [False, False]
 
 
 def test_an_enabled_parent_cache_is_passed_to_workers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -243,6 +244,7 @@ def test_an_enabled_parent_cache_is_passed_to_workers(tmp_path: Path, monkeypatc
     executor.parse([_plan(code, "A"), _plan(code, "B")])
 
     assert [task[2] for task in pool.tasks] == [str(good_root), str(good_root)]
+    assert [task[6] for task in pool.tasks] == [False, False]
 
 
 def test_failure_records_bound_messages_and_token_values(tmp_path: Path) -> None:
@@ -254,7 +256,7 @@ def test_failure_records_bound_messages_and_token_values(tmp_path: Path) -> None
         raise ValueError("x" * 200_000)
 
     outcome = parse_code_file(
-        (str(code), LoadMode.DRAFT.value, None, False, False, True),
+        (str(code), LoadMode.DRAFT.value, None, False, False, True, False),
         parse_bytes=_boom,
     )
     record = outcome.failure_record
@@ -362,3 +364,11 @@ def test_pool_initializer_marks_and_warms_the_worker(monkeypatch: pytest.MonkeyP
         assert warmed == [1]
     finally:
         os.environ.pop(parallel_module.POOL_WORKER_ENV, None)
+
+
+def test_worker_accepts_six_field_task_without_cache_path(tmp_path: Path) -> None:
+    code = tmp_path / "Main.s"
+    code.write_text(_CODE, encoding="utf-8", newline="\n")
+    outcome = parse_code_file((str(code), LoadMode.DRAFT.value, None, False, False, True))
+    assert outcome.ast is not None
+    assert outcome.fragment_state is None

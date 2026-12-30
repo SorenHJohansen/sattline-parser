@@ -125,6 +125,7 @@ _FIELD_ROLES: dict[type[object], dict[str, FieldRole]] = {
         "datecode": _S,
         "is_frame_module": _S,
         "sections": _S,
+        "full_range": _P,
     },
     m.DataType: {
         "name": _S,
@@ -157,6 +158,7 @@ _FIELD_ROLES: dict[type[object], dict[str, FieldRole]] = {
         "parametermappings": _S,
         "trailing_comments": _P,
         "sections": _S,
+        "full_range": _P,
     },
     m.GraphObject: {"type": _S, "properties": _S, "span": _P},
     m.GraphicsBinding: {
@@ -234,6 +236,7 @@ _FIELD_ROLES: dict[type[object], dict[str, FieldRole]] = {
         "header": _S,
         "moduletype_name": _S,
         "parametermappings": _S,
+        "full_range": _P,
     },
     m.ParameterMapping: {
         "target": _S,
@@ -276,6 +279,7 @@ _FIELD_ROLES: dict[type[object], dict[str, FieldRole]] = {
         "parametermappings": _S,
         "trailing_comments": _P,
         "sections": _S,
+        "full_range": _P,
     },
     m.SourceSpan: {"start": _P, "end": _P, "line": _P, "column": _P},
     m.Variable: {

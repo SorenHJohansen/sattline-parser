@@ -963,6 +963,7 @@ class _SingleModuleSchema:
     parametermappings: list[ParameterMapping] = field(default_factory=parameter_mapping_list)
     trailing_comments: list[CodeComment] = field(default_factory=code_comment_list)
     sections: list[ModuleSection] = field(default_factory=module_section_list)
+    full_range: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
 @dataclass(frozen=True, slots=True)
@@ -977,6 +978,7 @@ class _FrameModuleSchema:
     parametermappings: list[ParameterMapping] = field(default_factory=parameter_mapping_list)
     trailing_comments: list[CodeComment] = field(default_factory=code_comment_list)
     sections: list[ModuleSection] = field(default_factory=module_section_list)
+    full_range: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
 @dataclass(frozen=True, slots=True)
@@ -1021,6 +1023,7 @@ class _BasePictureSchema:
     datecode: int | None = None
     is_frame_module: bool = False
     sections: list[ModuleSection] = field(default_factory=module_section_list)
+    full_range: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
 
 class _ModuleContainerBase(CanonicalFrozenNode):
@@ -1197,16 +1200,18 @@ class _ModuleContainerBase(CanonicalFrozenNode):
 
 @dataclass(init=False, eq=False, repr=False)
 class SingleModule(_ModuleContainerBase):
-    __slots__ = ("datecode", "header", "parametermappings", "trailing_comments")
+    __slots__ = ("datecode", "full_range", "header", "parametermappings", "trailing_comments")
     header: ModuleHeader
     datecode: int | None
     parametermappings: list[ParameterMapping]
     trailing_comments: list[CodeComment]
+    full_range: SourceSpan | None
     STATE_SLOTS: ClassVar[tuple[str, ...]] = (
         "header",
         "datecode",
         "parametermappings",
         "trailing_comments",
+        "full_range",
         "_sections",
         "_aggregate_state",
     )
@@ -1223,11 +1228,13 @@ class SingleModule(_ModuleContainerBase):
         parametermappings: list[ParameterMapping] | None = None,
         trailing_comments: list[CodeComment] | None = None,
         sections: list[ModuleSection] | None = None,
+        full_range: SourceSpan | None = None,
     ) -> None:
         object.__setattr__(self, "header", header)
         object.__setattr__(self, "datecode", datecode)
         object.__setattr__(self, "parametermappings", _list_arg(parametermappings))
         object.__setattr__(self, "trailing_comments", _list_arg(trailing_comments))
+        object.__setattr__(self, "full_range", full_range)
         omitted = (
             moduleparameters is None
             and localvariables is None
@@ -1281,16 +1288,18 @@ install_public_schema(SingleModule, _SingleModuleSchema)
 
 @dataclass(init=False, eq=False, repr=False)
 class FrameModule(_ModuleContainerBase):
-    __slots__ = ("datecode", "header", "parametermappings", "trailing_comments")
+    __slots__ = ("datecode", "full_range", "header", "parametermappings", "trailing_comments")
     header: ModuleHeader
     datecode: int | None
     parametermappings: list[ParameterMapping]
     trailing_comments: list[CodeComment]
+    full_range: SourceSpan | None
     STATE_SLOTS: ClassVar[tuple[str, ...]] = (
         "header",
         "datecode",
         "parametermappings",
         "trailing_comments",
+        "full_range",
         "_sections",
         "_aggregate_state",
     )
@@ -1307,11 +1316,13 @@ class FrameModule(_ModuleContainerBase):
         parametermappings: list[ParameterMapping] | None = None,
         trailing_comments: list[CodeComment] | None = None,
         sections: list[ModuleSection] | None = None,
+        full_range: SourceSpan | None = None,
     ) -> None:
         object.__setattr__(self, "header", header)
         object.__setattr__(self, "datecode", datecode)
         object.__setattr__(self, "parametermappings", _list_arg(parametermappings))
         object.__setattr__(self, "trailing_comments", _list_arg(trailing_comments))
+        object.__setattr__(self, "full_range", full_range)
         omitted = (
             moduleparameters is None
             and localvariables is None
@@ -1368,6 +1379,7 @@ class ModuleTypeInstance(FrozenNode):
     header: ModuleHeader
     moduletype_name: str
     parametermappings: list[ParameterMapping] = field(default_factory=parameter_mapping_list)
+    full_range: SourceSpan | None = field(default=None, compare=False, metadata={"layout": True})
 
     def __str__(self) -> str:
         return render_moduletype_instance(self)
@@ -1518,6 +1530,7 @@ class ModuleSection(FrozenNode):
 class BasePicture(_ModuleContainerBase):
     __slots__ = (
         "datecode",
+        "full_range",
         "header",
         "header_info",
         "is_frame_module",
@@ -1538,6 +1551,7 @@ class BasePicture(_ModuleContainerBase):
     trailing_comments: list[CodeComment]
     datecode: int | None
     is_frame_module: bool
+    full_range: SourceSpan | None
     STATE_SLOTS: ClassVar[tuple[str, ...]] = (
         "header",
         "name",
@@ -1549,6 +1563,7 @@ class BasePicture(_ModuleContainerBase):
         "trailing_comments",
         "datecode",
         "is_frame_module",
+        "full_range",
         "_sections",
         "_aggregate_state",
     )
@@ -1573,6 +1588,7 @@ class BasePicture(_ModuleContainerBase):
         datecode: int | None = None,
         is_frame_module: bool = False,
         sections: list[ModuleSection] | None = None,
+        full_range: SourceSpan | None = None,
     ) -> None:
         object.__setattr__(self, "header", header)
         object.__setattr__(self, "name", name)
@@ -1584,6 +1600,7 @@ class BasePicture(_ModuleContainerBase):
         object.__setattr__(self, "trailing_comments", _list_arg(trailing_comments))
         object.__setattr__(self, "datecode", datecode)
         object.__setattr__(self, "is_frame_module", is_frame_module)
+        object.__setattr__(self, "full_range", full_range)
         omitted = (
             datatype_defs is None
             and moduletype_defs is None

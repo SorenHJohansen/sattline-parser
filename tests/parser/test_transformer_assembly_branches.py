@@ -36,7 +36,7 @@ def test_base_picture_module_ignores_an_unknown_tree_tag() -> None:
     mixin = _ModulesHarness()
     header = _module_header("Picture")
 
-    picture = mixin.base_picture_module([header, Tree("unknown_tag", [])])
+    picture = mixin.base_picture_module(Meta(), [header, Tree("unknown_tag", [])])
 
     assert picture.header is header
     assert picture.position == header.invoke_coord
@@ -48,7 +48,7 @@ def test_invocation_new_module_ignores_an_unknown_tree_tag() -> None:
     mixin = _ModulesHarness()
     header = _module_header("Child")
 
-    module = mixin.invocation_new_module([header, Tree("unknown_tag", [])])
+    module = mixin.invocation_new_module(Meta(), [header, Tree("unknown_tag", [])])
 
     assert module.header is header
     assert module.submodules == []

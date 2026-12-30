@@ -26,6 +26,7 @@ Draft is `.s`, `.l`, `.g`, `.p`; official is `.x`, `.z`, `.y`, `.q`. See
 | Shared resolution outcomes | `outcomes.py`, `validation/outcome_adapters.py`, `project/outcome_adapters.py` | `sattline_parser.outcomes` |
 | Shared record graph, lexical scopes, and leaf expansion | `semantics.py`, `validation/type_graph.py`, `validation/leaf_expansion.py`, `validation/public_scope.py` | `sattline_parser.semantics` |
 | Source-preserving review rows | `review.py` | `review_source_text`, `review_source_picture`, `review_source_file` |
+| Declaration revision facts | `revisions.py`, `project/revisions.py` | `declaration_revisions`, `project_declaration_revisions` |
 | Graphics and distribution companion parsing and data models | `project/graphics_*.py`, `project/distribution.py`, `project/models.py` | `parse_graphics_file`, `parse_distribution_file` |
 | SattLine project discovery and root inventory | `project/discovery.py`, `project/inventory.py`, `project/formats.py` | `ProjectLookup`, `SourceIndex.inventory` |
 | Draft/official resolution | `project/formats.py` | `LoadMode` |
@@ -92,6 +93,7 @@ flowchart LR
 | Change the AST or transformer | [ast.md](ast.md), [transformer.md](transformer.md) |
 | Add or change validation rules | [validation.md](validation.md) |
 | Work on project loading or dependencies | [project.md](project.md) |
+| Consume the incremental loader API | [incremental-loader-api.md](incremental-loader-api.md) |
 | Work on graphics companions | [graphics.md](graphics.md) |
 | Work on distribution companions | [project.md](project.md#distribution-companion) |
 | Change the CLI or JSON output | [cli.md](cli.md) |

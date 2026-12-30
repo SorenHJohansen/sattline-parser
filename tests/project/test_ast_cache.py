@@ -755,14 +755,14 @@ def test_load_rejects_version_mismatch(tmp_path: Path) -> None:
     assert cache.load(code_path, "draft") is None
 
 
-def test_ast_cache_version_is_19_and_version_18_entries_are_misses(tmp_path: Path) -> None:
+def test_ast_cache_version_is_20_and_version_19_entries_are_misses(tmp_path: Path) -> None:
     code_path = _write_code(tmp_path)
     cache = FileASTCache(tmp_path)
     stat_result = code_path.stat()
     _save_pickle_payload(
         cache._path(code_path, "draft"),
         {
-            "version": 18,
+            "version": 19,
             "meta": {
                 "path": str(code_path),
                 "mode": "draft",
@@ -778,7 +778,7 @@ def test_ast_cache_version_is_19_and_version_18_entries_are_misses(tmp_path: Pat
         },
     )
 
-    assert FILE_AST_CACHE_VERSION == 19
+    assert FILE_AST_CACHE_VERSION == 20
     assert cache.load(code_path, "draft") is None
 
 

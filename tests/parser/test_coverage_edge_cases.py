@@ -185,7 +185,7 @@ def test_coord_type_guards_and_as_float() -> None:
 def test_module_direct_mixin_branches() -> None:
     m = ModuleAssemblyMixin()
     with pytest.raises(ValueError, match="missing ModuleHeader"):
-        m.base_picture_module([object()])
+        m.base_picture_module(Meta(), [object()])
     with pytest.raises(ValueError, match="missing variable name"):
         m.variable_item(invalid_value(None), [])
     assert m.variable_item(invalid_value(None), ["name", "desc"]) == ("name", "desc", None)

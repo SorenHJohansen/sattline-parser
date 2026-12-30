@@ -83,6 +83,12 @@ ALLOWLIST: dict[str, dict[str, int]] = {
     "src/sattline_parser/formatting/source.py": {
         "cast": 1,  # container item tuple after runtime check
     },
+    "src/sattline_parser/incremental/fragment.py": {
+        "cast": 3,  # Lark parser protocol adapter and runtime collection traversal
+    },
+    "src/sattline_parser/incremental/rebase.py": {
+        "cast": 25,  # typed reflection, container traversal, and constructor coercion for AST cloning
+    },
     "src/sattline_parser/grammar/sattline_lexer.py": {
         "cast": 1,  # lexer state narrowing in the custom lexer
     },
@@ -135,9 +141,24 @@ ALLOWLIST: dict[str, dict[str, int]] = {
     "src/sattline_parser/project/ast_cache.py": {
         "noqa": 3,  # cache read, stale-entry verification, and write failures treated as miss or no-op
     },
+    "src/sattline_parser/project/fragment_cache.py": {
+        "cast": 9,  # signed cache record parsing, identity narrowing, and declaration fragment recovery
+        "noqa": 4,  # cache header, payload, load, and write failures treated as miss or non-fatal
+    },
+    "src/sattline_parser/project/semantic_cache.py": {
+        "noqa": 3,  # cache load, write, and maintenance failures treated as miss or non-fatal
+    },
+    "src/sattline_parser/project/revision_reuse.py": {
+        "noqa": 1,  # derivation failure skips semantic work for one unit, never fails the load
+    },
+    "src/sattline_parser/project/incremental.py": {
+        "cast": 13,  # typed AST union narrowing and recursive declaration traversal
+        "noqa": 4,  # decode, preprocess, fallback, and state-build exception boundaries
+    },
     "src/sattline_parser/project/executor.py": {
         "cast": 2,  # private pool worker process map and protocol adapters
         "getattr": 1,  # optional ProcessPoolExecutor worker map probe
+        "noqa": 1,  # fragment cache write failure must not fail a load
     },
     "src/sattline_parser/project/discovery.py": {
         "getattr": 1,  # optional Win32 error number probe on stat failures
@@ -149,6 +170,18 @@ ALLOWLIST: dict[str, dict[str, int]] = {
     "tests/_typing_support.py": {
         "any": 2,  # invalid_value return annotation and cast target
         "cast": 1,  # invalid_value returns Any for deliberate invalid calls
+    },
+    "tests/parser/test_incremental_fragment.py": {
+        "cast": 7,  # recursive AST comparison and serializer shape assertions
+    },
+    "tests/project/test_fragment_cache.py": {
+        "cast": 6,  # decoded cache record and reference inspection
+    },
+    "tests/project/test_incremental_assembly.py": {
+        "getattr": 1,  # recursive span collection over arbitrary AST nodes
+    },
+    "tests/project/test_incremental_loader.py": {
+        "getattr": 1,  # recursive span collection over arbitrary AST nodes
     },
     # Tooling, fuzzing, and platform script boundaries.
     "scripts/gen_builtin_catalogue.py": {

@@ -28,6 +28,7 @@ classDiagram
         trailing_comments: list[CodeComment]
         datecode: int | None
         is_frame_module: bool
+        full_range: SourceSpan | None
     }
 
     class HeaderInfo {
@@ -61,6 +62,7 @@ classDiagram
         parametermappings: list[ParameterMapping]
         trailing_comments: list[CodeComment]
         sections: list[ModuleSection]
+        full_range: SourceSpan | None
     }
 
     class FrameModule {
@@ -74,12 +76,14 @@ classDiagram
         parametermappings: list[ParameterMapping]
         trailing_comments: list[CodeComment]
         sections: list[ModuleSection]
+        full_range: SourceSpan | None
     }
 
     class ModuleTypeInstance {
         header: ModuleHeader
         moduletype_name: str
         parametermappings: list[ParameterMapping]
+        full_range: SourceSpan | None
     }
 
     class ModuleTypeDef {
@@ -315,6 +319,26 @@ over the `name:` field of the program date line, matched case-insensitively.
 `HeaderInfo` reads the written syntax version, original file date, and program
 date as properties. A line it does not recognise keeps its text and yields
 `None` for the field it lacks; the parser never rejects a header for its shape.
+
+`BasePicture.full_range`, `SingleModule.full_range`, `FrameModule.full_range`,
+and `ModuleTypeInstance.full_range` hold the complete grammar-rule span of the
+declaration. `BasePicture.full_range` starts at the module header and excludes
+the quoted `header_lines` before it. `SingleModule` and `FrameModule` spans come
+from `invocation_new_module` and include the body, `ENDDEF`, any trailing
+comment, parameter mappings, and the terminating semicolon.
+`ModuleTypeInstance.full_range` comes from `invocation_module_type` and includes
+the header, the module type name, any parameter mappings, and the semicolon.
+`DataType.declaration_span` and `ModuleTypeDef.declaration_span` already carry
+the full rule span for those declarations, so they have no separate
+`full_range` field. `ModuleHeader.declaration_span` still covers only the
+header. Every full declaration span is layout metadata and is excluded from
+equality and the semantic fingerprint.
+
+Declaration revision facts read these full spans and compute each declaration's
+end line and column from the exact source text with the CRLF, LF, and lone CR
+line rule. A missing or out-of-bounds span makes the revision fact incomplete
+and forces comparison fallback; the spans stay layout metadata and are not
+stored on or derived into the semantic fingerprint.
 
 `ParameterMapping.source_type` is a `MappingSource` member: `VARIABLE` for a
 variable or dotted field reference, `VALUE` for a literal or a
@@ -888,9 +912,11 @@ file AST cache is versioned. When the model shape changes,
 decoded into the current model. The module section and identifier segment
 models bumped the version to 15, the `ModuleCode` ordered-item model bumped the
 version to 16, the slotted canonical storage bumped the version to 17, the
-compact typed cache codec bumped the version to 18, and shared string-table
-references bumped the codec to version 2 and the cache version to 19; older
-entries, including pickle envelopes, are not decoded into the current shape.
+compact typed cache codec bumped the version to 18, shared string-table
+references bumped the codec to version 2 and the cache version to 19, and the
+declaration full-range layout fields bumped the codec to version 3 and the cache
+version to 20; older entries, including pickle envelopes, are not decoded into
+the current shape.
 
 `sattline_parser.serialization.to_jsonable` emits enum members as their plain
 value, including `StrEnum` and `IntEnum` members, and never as a placeholder at
@@ -957,7 +983,7 @@ The presentation categories are:
 
 | Category | Fields |
 | --- | --- |
-| Layout and spans | every `SourceSpan` field, `declaration_span`, `span`, `position`, `size`, `invoke_coord`, and `ClippingClause.bounds` |
+| Layout and spans | every `SourceSpan` field, `declaration_span`, `full_range`, `span`, `position`, `size`, `invoke_coord`, and `ClippingClause.bounds` |
 | Comments | `CodeComment.text`, `trailing_comments`, `description_comments`, and `HeaderInfo.description` |
 | Descriptions | `Variable.description`, `DataType.description`, `Sequence.description`, and `Equation.description` |
 | Header text | `BasePicture.header_info`, `BasePicture.program_name`, and the three `HeaderInfo` lines |
@@ -1264,6 +1290,7 @@ key or write it from its `KEY_*` grammar constant.
 | `tests/parser/test_models_boundary.py` | The model layer imports no Lark module |
 | `tests/parser/test_ast_namespace.py` | Every node type and model dataclass is on the `sattline_parser.ast` surface |
 | `tests/parser/test_layout_metadata.py` | Every span and geometry field is classified as layout |
+| `tests/parser/test_declaration_full_ranges.py` | Exact full declaration ranges, header exclusion, mappings, nesting, CRLF offsets, layout-only fingerprints, and field roles |
 | `tests/parser/test_payload_spans.py` | Spans and bound names on the modelled payloads |
 | `tests/parser/test_grammar_constants.py` | `Final`, `__all__`, unique values, no orphans, resolved grammar |
 | `tests/parser/test_parser_core_deep_structures.py` | Deep-tree walk, clean nesting errors, iterative remapping |

@@ -81,7 +81,7 @@ from .load_stats import LoadStatsTracker
 from .models import CacheDisabledReason
 from .source_proof import SourceSnapshot
 
-FILE_AST_CACHE_VERSION = 19
+FILE_AST_CACHE_VERSION = 20
 
 _CACHE_MAGIC = b"SATTLINE-PARSER-AST-V2\n"
 _HMAC_KEY_NAME = ".pickle-hmac-key"

@@ -12,6 +12,7 @@ knows which dependency edge and which owning unit the message should name.
 from __future__ import annotations
 
 import contextlib
+import stat
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -34,6 +35,8 @@ from sattline_parser.source_io import decode_source_bytes, parse_source_bytes, w
 
 from .ast_cache import FileASTCache
 from .errors import ArtifactLoadError, DependencyParseError, ProjectLoadError
+from .fragment_cache import FragmentASTCache, FragmentCacheState
+from .incremental import parse_source_bytes_incremental
 from .load_stats import LoadStats, LoadStatsTracker
 from .models import LoadMode
 from .parallel import pool_allowed
@@ -111,6 +114,20 @@ def _append_bounded_debug(messages: list[str], message: str) -> None:
         messages.append(message)
 
 
+def _snapshot_matches_disk(code_path: Path, snapshot: SourceSnapshot) -> bool:
+    """Whether the current file metadata still matches *snapshot*."""
+    try:
+        info = code_path.stat()
+    except OSError:
+        return False
+    return (
+        stat.S_ISREG(info.st_mode)
+        and info.st_size == snapshot.size
+        and info.st_mtime_ns == snapshot.mtime_ns
+        and info.st_ctime_ns == snapshot.ctime_ns
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class ParseFailure:
     """A picklable description of a parse failure raised in a worker.
@@ -152,6 +169,10 @@ class ParseOutcome:
     snapshot: SourceSnapshot | None = None
     #: The AST came from the cache, so it has nothing to store.
     cached: bool = False
+    #: The incremental fragment state produced by a successful parse, for the
+    #: parent to store through its fragment cache. A cache hit, a custom parser
+    #: hook, or a failed parse carries no state.
+    fragment_state: FragmentCacheState | None = None
     #: The failing source line, bounded by :data:`MAX_FAILURE_SOURCE_LINE`.
     #: The parent renders it as the load finding's excerpt without re-reading
     #: the file, and a worker sends one line instead of the source buffer.
@@ -274,6 +295,8 @@ def rebuild_parse_failure(record: ParseFailure) -> BaseException:
 #: that use a worker function from multiple threads.
 _WORKER_CACHES: dict[str, FileASTCache] = {}
 _WORKER_CACHES_LOCK = threading.Lock()
+_WORKER_FRAGMENT_CACHES: dict[str, FragmentASTCache] = {}
+_WORKER_FRAGMENT_CACHES_LOCK = threading.Lock()
 
 
 def _worker_cache(cache_text: str) -> FileASTCache:
@@ -297,16 +320,41 @@ def _worker_cache(cache_text: str) -> FileASTCache:
         return created
 
 
+def _worker_fragment_cache(cache_text: str) -> FragmentASTCache:
+    with _WORKER_FRAGMENT_CACHES_LOCK:
+        cache = _WORKER_FRAGMENT_CACHES.get(cache_text)
+        if cache is not None:
+            if cache.enabled and cache.revalidate():
+                _WORKER_FRAGMENT_CACHES.pop(cache_text, None)
+                _WORKER_FRAGMENT_CACHES[cache_text] = cache
+                return cache
+            _WORKER_FRAGMENT_CACHES.pop(cache_text, None)
+            cache.close()
+        created = FragmentASTCache(Path(cache_text), read_only=True)
+        if not created.enabled:
+            return created
+        while len(_WORKER_FRAGMENT_CACHES) >= _MAX_WORKER_CACHES:
+            oldest_key = next(iter(_WORKER_FRAGMENT_CACHES))
+            oldest = _WORKER_FRAGMENT_CACHES.pop(oldest_key)
+            oldest.close()
+        _WORKER_FRAGMENT_CACHES[cache_text] = created
+        return created
+
+
 #: One worker task: code path, mode, cache directory (or ``None``), the parser
-#: log choice, whether the parent wants the worker's debug messages, and whether
-#: the worker performs a cache read before parsing. The parent sets the last flag
-#: false for a plan it already missed, because a worker must not duplicate the
-#: lookup while still computing the source snapshot from the parsed bytes.
-ParseTask = tuple[str, str, str | None, bool, bool, bool]
+#: log choice, whether the parent wants the worker's debug messages, whether
+#: the worker performs a whole-file cache read before parsing, and whether the
+#: parent has an enabled fragment cache for incremental parsing. The parent sets
+#: the lookup flag false for a plan it already missed, because a worker must not
+#: duplicate the lookup while still computing the source snapshot from the
+#: parsed bytes. A non-``None`` cache directory opens read-only whole-file and
+#: fragment cache handles for the worker only when the parent enables them.
+type ParseTask = tuple[str, str, str | None, bool, bool, bool, bool]
+type _ParseTaskInput = ParseTask | tuple[str, str, str | None, bool, bool, bool]
 
 
 def parse_code_file(
-    task: ParseTask,
+    task: _ParseTaskInput,
     *,
     parse_bytes: Callable[..., BasePicture] | None = None,
     snapshot: Callable[..., SourceSnapshot | None] | None = None,
@@ -314,29 +362,43 @@ def parse_code_file(
     """Parse one code file into an AST.
 
     Runs in a child process when ``workers`` is greater than one, so it must not
-    touch the loader or its registry. It reads the AST cache through a read-only
-    handle and never writes it: the parent owns every write, so the per-user
-    cache key is created and the entries are signed by a single process, and a
-    worker neither prunes an entry nor moves its mtime. A task whose parent
-    already missed the cache skips its own lookup; every successful parse still
+    touch the loader or its registry. It reads the whole-file AST cache and the
+    incremental fragment cache through read-only handles and never writes
+    either: the parent owns every write, so the per-user cache keys are created
+    and the entries are signed by a single process, and a worker neither prunes
+    an entry nor moves its mtime. A task whose parent already missed the
+    whole-file cache skips its own lookup; every successful parse still
     snapshots the exact bytes it read, and a cache hit returns the proof its
-    validation checked. A failure comes back as text, because the error type and
-    wording depend on the dependency edge and the parent owns both.
+    validation checked. Without a custom parser hook and when the parent enables
+    its fragment cache, a whole-file miss parses incrementally and returns the
+    new fragment state for the parent to store. A failure comes back as text,
+    because the error type and wording depend on the dependency edge and the
+    parent owns both.
     ``log_failures`` mirrors the parent's choice: a plain load keeps stderr for
     the structured finding, and ``--debug`` keeps the parser traceback.
     ``collect_debug`` asks for the parser's progress messages, which the parent
     replays in plan order; the callback itself is not picklable and is never
     sent.
     """
+    custom_parse = parse_bytes is not None
     if parse_bytes is None:
         parse_bytes = parse_source_bytes
     if snapshot is None:
         snapshot = source_snapshot
-    code_text, mode, cache_text, log_failures, collect_debug, lookup_cache = task
+    if len(task) == 7:
+        code_text, mode, cache_text, log_failures, collect_debug, lookup_cache, use_fragment_cache = task
+    else:
+        code_text, mode, cache_text, log_failures, collect_debug, lookup_cache = task
+        use_fragment_cache = cache_text is not None
     code_path = Path(code_text)
     messages: list[str] = []
     stats = LoadStatsTracker()
     cache = _worker_cache(cache_text) if cache_text is not None else None
+    fragment_cache = (
+        _worker_fragment_cache(cache_text)
+        if cache_text is not None and use_fragment_cache and not custom_parse
+        else None
+    )
     cache_attempted = False
     if cache is not None:
         cache.bind_stats(stats)
@@ -355,6 +417,8 @@ def parse_code_file(
                     cache_attempted=True,
                     stats=stats.snapshot(),
                 )
+    if fragment_cache is not None:
+        fragment_cache.bind_stats(stats)
     try:
         raw_bytes = code_path.read_bytes()
     except OSError as exc:
@@ -372,13 +436,26 @@ def parse_code_file(
     def collect(message: str) -> None:
         _append_bounded_debug(messages, message)
 
+    fragment_state: FragmentCacheState | None = None
     try:
-        picture = parse_bytes(
-            raw_bytes,
-            source_path=code_path,
-            debug=collect if collect_debug else None,
-            log_failures=log_failures,
-        )
+        if fragment_cache is not None and fragment_cache.enabled:
+            result = parse_source_bytes_incremental(
+                raw_bytes,
+                source_path=code_path,
+                mode=mode,
+                cache=fragment_cache,
+                debug=collect if collect_debug else None,
+                log_failures=log_failures,
+            )
+            picture = result.picture
+            fragment_state = result.state
+        else:
+            picture = parse_bytes(
+                raw_bytes,
+                source_path=code_path,
+                debug=collect if collect_debug else None,
+                log_failures=log_failures,
+            )
     except PARSE_FAILURES as exc:
         record = parse_failure_record(exc)
         return ParseOutcome(
@@ -399,6 +476,7 @@ def parse_code_file(
     return ParseOutcome(
         ast=picture,
         snapshot=source_revision,
+        fragment_state=fragment_state,
         debug=tuple(messages),
         cache_attempted=cache_attempted,
         stats=stats.snapshot(),
@@ -441,9 +519,10 @@ def _terminate_pool_workers(workers: Sequence[_WorkerProcess]) -> None:
 class ParseExecutor:
     """Parse every planned body, in this process or in a worker pool.
 
-    The executor owns the outcomes and the AST cache. It is constructed with the
-    pool factory so a caller can substitute a fake pool without reaching into
-    module globals.
+    The executor owns the outcomes, the whole-file AST cache writes, and the
+    parent-side fragment cache writes for worker outcomes. It is constructed
+    with the pool factory so a caller can substitute a fake pool without
+    reaching into module globals.
     """
 
     def __init__(
@@ -456,6 +535,7 @@ class ParseExecutor:
         ast_cache: FileASTCache | None,
         secure_cache_dir: Path | None,
         pool_factory: Callable[[int], ProcessPoolExecutor],
+        fragment_cache: FragmentASTCache | None = None,
         nested: bool = False,
         stats: LoadStatsTracker | None = None,
     ) -> None:
@@ -464,6 +544,7 @@ class ParseExecutor:
         self._log_failures = log_failures
         self._debug = debug
         self._ast_cache = ast_cache
+        self._fragment_cache = fragment_cache
         self._secure_cache_dir = secure_cache_dir
         self._pool_factory = pool_factory
         self._stats = LoadStatsTracker() if stats is None else stats
@@ -543,17 +624,28 @@ class ParseExecutor:
         self, plans: Sequence[Plan], misses: Sequence[Plan], hits: Mapping[str, ParseOutcome]
     ) -> None:
         """Parse only parent-missed plans in a worker pool."""
-        # Only pass the cache directory to workers when this parent's handle is
-        # enabled. A disabled parent must not have workers read cache entries the
-        # parent itself refuses. Workers only receive plans the parent missed and
-        # skip their own duplicate lookup; the directory is still passed so they
-        # can compute the source snapshot from the bytes they parsed.
+        # Only pass the cache directory to workers when a parent cache handle is
+        # enabled. A disabled parent must not have workers read entries the
+        # parent itself refuses. Workers only receive plans the parent missed
+        # and skip their own duplicate whole-file lookup; the directory is still
+        # passed so they can compute the source snapshot from the bytes they
+        # parsed.
         cache_text = None
-        if self._secure_cache_dir is not None and self._ast_cache is not None and self._ast_cache.enabled:
+        ast_cache_usable = self._ast_cache is not None and self._ast_cache.enabled
+        fragment_cache_usable = self._fragment_cache is not None and self._fragment_cache.enabled
+        if self._secure_cache_dir is not None and (ast_cache_usable or fragment_cache_usable):
             cache_text = str(self._secure_cache_dir)
         collect_debug = self._debug is not None
         tasks = [
-            (str(plan.artifact.code_path), self._mode.value, cache_text, self._log_failures, collect_debug, False)
+            (
+                str(plan.artifact.code_path),
+                self._mode.value,
+                cache_text,
+                self._log_failures,
+                collect_debug,
+                False,
+                fragment_cache_usable,
+            )
             for plan in misses
         ]
         workers = min(self._workers, len(tasks))
@@ -663,7 +755,7 @@ class ParseExecutor:
         program_name = plan.declared_by if plan.declared_by is not None else plan.name
         dependency = None if plan.declared_by is None else plan.name
         try:
-            ast, snapshot = self._load_ast(
+            ast, snapshot, cached, fragment_state = self._load_ast(
                 artifact.code_path,
                 program_name=program_name,
                 dependency=dependency,
@@ -679,34 +771,56 @@ class ParseExecutor:
                 error=exc.__cause__ or exc,
                 source_line=exc.source_line,
             )
-        return ParseOutcome(ast=ast, snapshot=snapshot)
+        return ParseOutcome(ast=ast, snapshot=snapshot, cached=cached, fragment_state=fragment_state)
 
     def _save_cached(self, plan: Plan, outcome: ParseOutcome) -> None:
         """Store a body the worker parsed and did not cache itself.
 
-        A worker never writes the cache, so the per-user key and the entry
-        signatures stay single-process. A parse that came from the cache has
-        nothing to store, a disabled cache has nowhere to store it, and a body
-        whose source changed while the worker was reading it is left uncached
-        rather than stored under newer metadata. A worker that could not produce
-        a source proof returns no snapshot, which is also a reason not to store
-        its body.
+        A worker never writes either cache, so the per-user keys and the entry
+        signatures stay single-process. The parent stores the incremental
+        fragment state before freezing the whole-file tree, because the state
+        can share nodes with it and freezing mutates owned nodes in place. A
+        parse that came from the cache has nothing to store, and a body whose
+        source changed while the worker was reading it is left uncached rather
+        than stored under newer metadata. A worker that could not produce a
+        source proof returns no snapshot, which is also a reason not to store
+        either its body or its fragment state.
         """
-        cache = self._ast_cache
-        if outcome.ast is None or outcome.cached or cache is None or not cache.enabled:
-            return
-        # A worker whose snapshot is unavailable must not be stored under the
-        # parent's newer metadata: the AST may have been parsed from older bytes.
-        # Only a snapshot describing the parsed bytes closes the race.
-        if outcome.snapshot is None:
+        if outcome.ast is None or outcome.cached or outcome.snapshot is None:
             return
         code_path = plan.artifact.code_path
+        self._save_fragment_state(code_path, outcome.snapshot, outcome.fragment_state)
+        cache = self._ast_cache
+        if cache is None or not cache.enabled:
+            return
         self._freeze_owned(outcome.ast)
         try:
             cache.save(code_path, self._mode.value, outcome.ast, snapshot=outcome.snapshot)
         except OSError as exc:
             # The cache is an optimisation: a failed write must not turn a
             # successful parse into a load failure.
+            self._dbg(f"Cache write failed for {code_path}: {exc}")
+
+    def _save_fragment_state(
+        self,
+        code_path: Path,
+        snapshot: SourceSnapshot | None,
+        state: FragmentCacheState | None,
+    ) -> None:
+        """Store one incremental fragment state when the parent can write it."""
+        cache = self._fragment_cache
+        if (
+            state is None
+            or snapshot is None
+            or cache is None
+            or not cache.enabled
+            or cache.read_only
+            or not _snapshot_matches_disk(code_path, snapshot)
+        ):
+            return
+        try:
+            cache.save_state(code_path, self._mode.value, state, snapshot=snapshot)
+        except Exception as exc:  # noqa: BLE001 - cache write failure must not fail a load
             self._dbg(f"Cache write failed for {code_path}: {exc}")
 
     def _freeze_owned(self, ast: BasePicture) -> None:
@@ -728,7 +842,7 @@ class ParseExecutor:
         program_name: str,
         dependency: str | None,
         skip_cache_lookup: bool = False,
-    ) -> tuple[BasePicture, SourceSnapshot | None]:
+    ) -> tuple[BasePicture, SourceSnapshot | None, bool, FragmentCacheState | None]:
         cache = self._ast_cache
         if cache is not None and cache.enabled and not skip_cache_lookup:
             loaded = cache.load_with_snapshot(code_path, self._mode.value)
@@ -737,7 +851,7 @@ class ParseExecutor:
                 self.ast_hits += 1
                 self._stats.ast_hits += 1
                 self._dbg(f"Using cached AST for: {code_path}")
-                return cached, snapshot
+                return cached, snapshot, True, None
             self.ast_misses += 1
             self._stats.ast_misses += 1
         # Read the source once. The snapshot always proves the exact bytes a
@@ -755,13 +869,27 @@ class ParseExecutor:
             ) from exc
         self._stats.bytes_read += len(raw_bytes)
         self._dbg(f"Parsing: {code_path}")
+        fragment_cache = self._fragment_cache
+        fragment_state: FragmentCacheState | None = None
         try:
-            basepicture = parse_source_bytes(
-                raw_bytes,
-                source_path=code_path,
-                debug=self._debug,
-                log_failures=self._log_failures,
-            )
+            if fragment_cache is not None and fragment_cache.enabled:
+                result = parse_source_bytes_incremental(
+                    raw_bytes,
+                    source_path=code_path,
+                    mode=self._mode.value,
+                    cache=fragment_cache,
+                    debug=self._debug,
+                    log_failures=self._log_failures,
+                )
+                basepicture = result.picture
+                fragment_state = result.state
+            else:
+                basepicture = parse_source_bytes(
+                    raw_bytes,
+                    source_path=code_path,
+                    debug=self._debug,
+                    log_failures=self._log_failures,
+                )
         except PARSE_FAILURES as exc:
             source_line = failure_source_line(raw_bytes, parse_error_fields(exc).line)
             if dependency is None:
@@ -786,6 +914,10 @@ class ParseExecutor:
         snapshot = source_snapshot(code_path, raw_bytes)
         if snapshot is not None:
             self._stats.bytes_hashed += len(raw_bytes)
+        # Store the fragment state before freezing or writing the whole-file
+        # AST: incremental assembly can share nodes between the state and the
+        # picture, and freezing mutates owned nodes in place.
+        self._save_fragment_state(code_path, snapshot, fragment_state)
         if cache is not None and cache.enabled:
             self._freeze_owned(basepicture)
             try:
@@ -794,4 +926,4 @@ class ParseExecutor:
                 # The cache is an optimisation: a failed write must not turn a
                 # successful parse into a load failure.
                 self._dbg(f"Cache write failed for {code_path}: {exc}")
-        return basepicture, snapshot
+        return basepicture, snapshot, False, fragment_state

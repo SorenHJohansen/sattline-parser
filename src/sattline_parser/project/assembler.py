@@ -14,6 +14,7 @@ must never be reported as "no companion".
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from sattline_parser.models.ast_model import BasePicture
@@ -38,10 +39,30 @@ from .plan import Plan, dependency_of, program_of
 from .scope import ProjectValidator
 from .source_proof import SourceSnapshot
 
-__all__ = ["ProjectAssembler"]
+__all__ = ["CompanionFacts", "ProjectAssembler"]
 
 #: A callback the assembler uses to report a non-fatal load condition.
 Diagnose = Callable[[LoadDiagnosticKind, str, str, Path | None], None]
+
+
+@dataclass(frozen=True, slots=True)
+class CompanionFacts:
+    """Per-role companion presence and content proof facts for one plan.
+
+    ``graphics_present`` and ``distribution_present`` record whether the
+    companion path resolved beside the unit body, independent of whether the
+    companion contents were loaded. Presence comes from the resolved path, not
+    from the parsed content: a present companion whose contents were not
+    loaded (a disabled load flag) is present without a snapshot, and an
+    absent companion is absent without one. ``graphics_snapshot`` and
+    ``distribution_snapshot`` carry the exact source proof of the companion
+    bytes when the contents were read.
+    """
+
+    graphics_present: bool
+    graphics_snapshot: SourceSnapshot | None
+    distribution_present: bool
+    distribution_snapshot: SourceSnapshot | None
 
 
 class ProjectAssembler:
@@ -75,6 +96,8 @@ class ProjectAssembler:
         self._companion_loader = companion_loader or self._load_companion
         #: Plan key -> exact source proof of every companion whose contents were read.
         self._plan_snapshots: dict[str, tuple[SourceSnapshot, ...]] = {}
+        #: Plan key -> per-role companion presence and content proof facts.
+        self._plan_companion_facts: dict[str, CompanionFacts] = {}
 
     def _dbg(self, message: str) -> None:
         if self._debug is not None:
@@ -83,6 +106,10 @@ class ProjectAssembler:
     def snapshots_for(self, plan_key: str) -> tuple[SourceSnapshot, ...]:
         """Return the companion source proofs recorded for one plan."""
         return self._plan_snapshots[plan_key]
+
+    def companion_facts_for(self, plan_key: str) -> CompanionFacts:
+        """Return the per-role companion presence and snapshot facts for one plan."""
+        return self._plan_companion_facts[plan_key]
 
     def assemble(
         self,
@@ -173,6 +200,12 @@ class ProjectAssembler:
         )
         self._plan_snapshots[plan.key] = tuple(
             snapshot for snapshot in (graphics_snapshot, distribution_snapshot) if snapshot is not None
+        )
+        self._plan_companion_facts[plan.key] = CompanionFacts(
+            graphics_present=graphics_path is not None,
+            graphics_snapshot=graphics_snapshot,
+            distribution_present=distribution_path is not None,
+            distribution_snapshot=distribution_snapshot,
         )
         self._registry[plan.key] = SattLineProgram(
             name=name,

@@ -215,7 +215,7 @@ def test_modules_mixin_invocation_new_module_collects_decls_and_frame_marker(
     if frame_marker:
         items.append(True)
 
-    result = mixin.invocation_new_module(items)
+    result = mixin.invocation_new_module(Meta(), items)
 
     assert isinstance(result, expected_type)
     assert result.header.groupconn == VarRef("ScanGroup")
@@ -228,13 +228,14 @@ def test_modules_mixin_invocation_new_module_collects_decls_and_frame_marker(
         assert result.parametermappings == [mapping]
 
     nested_result = mixin.invocation_new_module(
+        Meta(),
         [
             header,
             101,
             Tree(parser_const.TREE_TAG_SUBMODULES, [[child]]),
             ModuleDef(),
             ModuleCode(),
-        ]
+        ],
     )
 
     assert [assert_isinstance(sub, ModuleTypeInstance).moduletype_name for sub in nested_result.submodules] == [
@@ -263,7 +264,7 @@ def test_modules_mixin_base_picture_module_collects_nested_children_and_scan_gro
         ],
     )
     result_items: list[object] = [header, body_tree]
-    result = mixin.base_picture_module(result_items)
+    result = mixin.base_picture_module(Meta(), result_items)
 
     assert isinstance(result, BasePicture)
     assert result.datatype_defs == [datatype]
@@ -274,13 +275,13 @@ def test_modules_mixin_base_picture_module_collects_nested_children_and_scan_gro
     assert header.groupconn == VarRef("ScanRoot")
     assert header.groupconn_global is True
 
-    direct_items_result = mixin.base_picture_module([_module_header("BaseDirect"), datatype, moduletype])
+    direct_items_result = mixin.base_picture_module(Meta(), [_module_header("BaseDirect"), datatype, moduletype])
 
     assert direct_items_result.datatype_defs == [datatype]
     assert direct_items_result.moduletype_defs == [moduletype]
 
     with pytest.raises(ValueError, match="No items in base_picture_module"):
-        mixin.base_picture_module([])
+        mixin.base_picture_module(Meta(), [])
 
 
 def test_modules_mixin_variable_group_and_mapping_helpers_preserve_modifiers_and_state_suffixes() -> None:
@@ -380,8 +381,8 @@ ENDDEF (*BasePicture*);
 def test_base_picture_module_keeps_the_root_frame_marker() -> None:
     mixin = _ModulesHarness()
 
-    framed = mixin.base_picture_module([_module_header("Base"), True, 7, ModuleDef()])
-    plain = mixin.base_picture_module([_module_header("Base"), 7, ModuleDef()])
+    framed = mixin.base_picture_module(Meta(), [_module_header("Base"), True, 7, ModuleDef()])
+    plain = mixin.base_picture_module(Meta(), [_module_header("Base"), 7, ModuleDef()])
 
     assert framed.is_frame_module is True
     assert framed.datecode == 7

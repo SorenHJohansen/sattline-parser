@@ -278,7 +278,8 @@ class ModuleAssemblyMixin(TransformSharingMixin):
             )
         return sections
 
-    def base_picture_module(self, items: list[TransformerItem]) -> BasePicture:
+    @v_args(meta=True)
+    def base_picture_module(self, meta: Meta, items: list[TransformerItem]) -> BasePicture:
         """Grammar base_picture_module -> BasePicture (root module with header + sections)."""
         if not items:
             raise ValueError("No items in base_picture_module")
@@ -317,9 +318,11 @@ class ModuleAssemblyMixin(TransformSharingMixin):
             datecode=datecode,
             is_frame_module=is_frame_module,
             sections=sections,
+            full_range=self._shared_meta_span(meta),
         )
 
-    def invocation_new_module(self, items: list[TransformerItem]) -> FrameModule | SingleModule:
+    @v_args(meta=True)
+    def invocation_new_module(self, meta: Meta, items: list[TransformerItem]) -> FrameModule | SingleModule:
         """Grammar invocation_new_module -> FrameModule or SingleModule."""
         header: ModuleHeader | None = None
         datecode: int | None = None
@@ -357,6 +360,7 @@ class ModuleAssemblyMixin(TransformSharingMixin):
                 parametermappings=param_mappings,
                 trailing_comments=trailing_comments,
                 sections=sections,
+                full_range=self._shared_meta_span(meta),
             )
         return SingleModule(
             header=header,
@@ -364,6 +368,7 @@ class ModuleAssemblyMixin(TransformSharingMixin):
             parametermappings=param_mappings,
             trailing_comments=trailing_comments,
             sections=sections,
+            full_range=self._shared_meta_span(meta),
         )
 
     def module_options(self, items: list[TransformerItem]) -> list[TransformerItem]:
@@ -382,7 +387,8 @@ class ModuleAssemblyMixin(TransformSharingMixin):
         """
         return True
 
-    def invocation_module_type(self, items: list[TransformerItem]) -> ModuleTypeInstance:
+    @v_args(meta=True)
+    def invocation_module_type(self, meta: Meta, items: list[TransformerItem]) -> ModuleTypeInstance:
         """Grammar invocation_module_type -> ModuleTypeInstance (invocation of a module type)."""
         header: ModuleHeader | None = None
         param_mappings: list[ParameterMapping] = []
@@ -405,6 +411,7 @@ class ModuleAssemblyMixin(TransformSharingMixin):
             header=header,
             moduletype_name=moduletype_name,
             parametermappings=param_mappings,
+            full_range=self._shared_meta_span(meta),
         )
 
     @v_args(meta=True)

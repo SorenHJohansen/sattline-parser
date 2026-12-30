@@ -1,0 +1,1 @@
+- **Declaration full ranges.** `BasePicture`, `SingleModule`, `FrameModule`, and `ModuleTypeInstance` expose a layout-only `full_range` span covering their complete declaration, including `ENDDEF`, the trailing comment, and the terminating semicolon; `BasePicture.full_range` excludes the quoted header lines.

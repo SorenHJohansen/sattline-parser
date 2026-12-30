@@ -19,6 +19,13 @@ from sattline_parser.models.ast_model import BasePicture, DataType, ModuleTypeDe
 from sattline_parser.models.datecode import effective_datecode
 from sattline_parser.models.walk import unit_declarations
 from sattline_parser.names import fold_identifier
+from sattline_parser.revisions import (
+    DeclarationKind,
+    UnitKind,
+    datecode_conflict_message,
+    datecode_version_groups,
+    declaration_group_key,
+)
 from sattline_parser.validation import validate_basepicture
 from sattline_parser.validation.context import ValidationLoadContext
 from sattline_parser.validation.declarations import check_type_references
@@ -522,39 +529,66 @@ class ProjectValidator:
         """
         source_label = f"{library}/{file_name}"
         local_datatypes, local_moduletypes = self._load_context.declarations_for(basepicture)
-        moduletype_versions: dict[str, dict[int, set[str]]] = {}
-        for moduletype in local_moduletypes:
-            version = effective_datecode(moduletype.datecode)
-            if version is not None:
-                moduletype_versions.setdefault(fold_identifier(moduletype.name), {}).setdefault(version, set()).add(
-                    source_label
+        moduletype_versions = datecode_version_groups(
+            (
+                (
+                    declaration_group_key(
+                        owner_key=source_label,
+                        library_key=library,
+                        unit_kind=UnitKind.UNKNOWN,
+                        kind=DeclarationKind.MODULE_TYPE,
+                        name=moduletype.name,
+                    ),
+                    moduletype.datecode,
+                    source_label,
                 )
-        datatype_versions: dict[str, dict[int, set[str]]] = {}
-        for datatype in local_datatypes:
-            version = effective_datecode(datatype.datecode)
-            if version is not None:
-                datatype_versions.setdefault(fold_identifier(datatype.name), {}).setdefault(version, set()).add(
-                    source_label
+                for moduletype in local_moduletypes
+            ),
+            effective=effective_datecode,
+        )
+        datatype_versions = datecode_version_groups(
+            (
+                (
+                    declaration_group_key(
+                        owner_key=source_label,
+                        library_key=library,
+                        unit_kind=UnitKind.UNKNOWN,
+                        kind=DeclarationKind.RECORD,
+                        name=datatype.name,
+                    ),
+                    datatype.datecode,
+                    source_label,
                 )
+                for datatype in local_datatypes
+            ),
+            effective=effective_datecode,
+        )
 
         conflicts: list[Diagnostic] = []
-        reported: set[tuple[str, str]] = set()
+        reported: set[tuple[object, ...]] = set()
 
         def conflict_for(
+            declaration_kind: DeclarationKind,
             kind: str,
             name: str,
             datecode: int | None,
-            versions: dict[str, dict[int, set[str]]],
+            versions: dict[tuple[object, ...], dict[int, set[str]]],
             span: SourceSpan | None,
         ) -> None:
-            key = (kind, fold_identifier(name))
+            key = declaration_group_key(
+                owner_key=source_label,
+                library_key=library,
+                unit_kind=UnitKind.UNKNOWN,
+                kind=declaration_kind,
+                name=name,
+            )
             if key in reported:
                 return
             conflict = _datecode_conflict(
                 kind,
                 name,
                 datecode,
-                versions.get(fold_identifier(name)),
+                versions.get(key),
                 source_label=source_label,
                 span=span,
             )
@@ -564,6 +598,7 @@ class ProjectValidator:
 
         for moduletype in local_moduletypes:
             conflict_for(
+                DeclarationKind.MODULE_TYPE,
                 "moduletype",
                 moduletype.name,
                 moduletype.datecode,
@@ -572,6 +607,7 @@ class ProjectValidator:
             )
         for datatype in local_datatypes:
             conflict_for(
+                DeclarationKind.RECORD,
                 "datatype",
                 datatype.name,
                 datatype.datecode,
@@ -643,15 +679,18 @@ def _datecode_conflict(
     if datecode is None or not known:
         return None
     effective = effective_datecode(datecode)
-    if effective is None:
+    message = datecode_conflict_message(
+        kind,
+        name,
+        datecode,
+        known,
+        source_label=source_label,
+        effective=effective,
+    )
+    if message is None:
         return None
-    others = {version: labels for version, labels in known.items() if version != effective}
-    if not others:
-        return None
-    detail = ", ".join(f"{version} in {', '.join(sorted(labels))}" for version, labels in sorted(others.items()))
-    shown = str(datecode) if datecode == effective else f"{datecode} (effective {effective})"
     return Diagnostic(
         code=DiagnosticCode.DATECODE_CONFLICT,
-        message=f"{kind} {name!r} datecode {shown} in {source_label} conflicts with {detail}",
+        message=message,
         span=span,
     )

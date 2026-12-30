@@ -426,6 +426,7 @@ def test_serializer_key_order_and_payload_are_stable() -> None:
         "datecode",
         "is_frame_module",
         "sections",
+        "full_range",
     ]
     header_payload = require_json_object(payload["header"])
     assert list(header_payload) == [
@@ -501,5 +502,6 @@ def valid_header_comments(text: str) -> list[str]:
 
 def test_field_role_registry_still_covers_public_model_fields() -> None:
     assert dataclass_field_names(VarRef("A.B")) == ("name", "state", "span", "segments")
-    assert dataclass_field_names(BasePicture(header=_module_header("Root")))[-1] == "sections"
+    picture_fields = dataclass_field_names(BasePicture(header=_module_header("Root")))
+    assert picture_fields[-2:] == ("sections", "full_range")
     assert _FIELD_ROLES[VarRef]["name"].value == "semantic"

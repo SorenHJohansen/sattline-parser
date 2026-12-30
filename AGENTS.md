@@ -42,7 +42,9 @@
 | `.github/workflows/ci.yml` | Lint, typecheck, tests, coverage, fuzzing, security, docs, packaging, compatibility |
 | `.github/workflows/publish.yml` | Tag validation and PyPI trusted publishing |
 | `.github/workflows/docs.yml` | Docs CI: links, prose, and Mermaid rendering |
-| `src/sattline_parser/api.py` | Public parser-core façade: re-exports the parse pipeline from `source_io`, `diff`, `PARSE_FAILURES`, `ParseErrorDetails`, `SourceTooDeepError`, `source_line_at`, `split_source_lines`, `build_lark_parser`, `decode_source_bytes`, `load_source_text`, `read_text_cp1252`, `source_text_for_parse`, `render_ide_text`, `semantic_fingerprint`, `semantic_diff`, `validate_basepicture`, and owns `parse_and_validate` |
+| `src/sattline_parser/api.py` | Public parser-core façade: re-exports the parse pipeline from `source_io`, `diff`, `revisions`, `PARSE_FAILURES`, `ParseErrorDetails`, `SourceTooDeepError`, `source_line_at`, `split_source_lines`, `build_lark_parser`, `decode_source_bytes`, `load_source_text`, `read_text_cp1252`, `source_text_for_parse`, `render_ide_text`, `semantic_fingerprint`, `semantic_diff`, `validate_basepicture`, and owns `parse_and_validate` |
+| `src/sattline_parser/revisions.py` | Declaration revision facts from datecodes and source ranges, shared conflict grouping and messages, and guarded revision comparison |
+| `src/sattline_parser/incremental/` | Incremental parse primitives: layout scanning, declaration fragment parsing, and immutable span rebasing |
 | `src/sattline_parser/ast.py` | Supported AST surface: every node, clause, tail, `SourceSpan`, and the walker |
 | `src/sattline_parser/source_io.py` | Parser cache, source decoding, and the source→`BasePicture` pipeline |
 | `src/sattline_parser/names.py` | Identifier identity: the CP1252 fold table used by every layer |
@@ -60,6 +62,19 @@
 | `fuzzing/fuzz_harness.py` | Standalone fuzz harness |
 | `src/sattline_parser/cli/` | `sattline` command line (never edits a source tree): one module per subcommand in `cli/cmds/` |
 | `src/sattline_parser/project/` | Project layer: discovery, resolution, `.g`/`.y` graphics and `.p`/`.q` distribution companions, per-program validation, provenance, caches, resolved index, semantic facts, `SattLineProject` |
+| `src/sattline_parser/project/snapshot_keys.py` | Pure deterministic snapshot revision, load proof, and key models: versioned unit, analysis, load proof, closure, and project keys with domain-separated SHA-256 over language identity and content proofs |
+| `src/sattline_parser/project/unit_records.py` | Strict versioned JSON codec for persisted version 2 unit analysis records pairing a load-proof key digest with source proof, full revision context, input-proof mapping, advisory analysis key digest, and declaration inventory |
+| `src/sattline_parser/project/semantic_cache.py` | Signed per-proof-key semantic cache for version 2 unit records with stale-candidate detection, fail-closed misses, read-only and disabled handles, and path plus SHA-256 proof |
+| `src/sattline_parser/project/snapshot_adapter.py` | Adapters from a loaded `SattLineProject` to snapshot key inputs with fail-closed source proof and explicit trust states |
+| `src/sattline_parser/project/revision_reuse.py` | Loader-side pre-ProjectIndex declaration revision inventory reuse through the version 2 semantic cache, driven by resolve and resolve_many |
+| `src/sattline_parser/project/_store_envelope.py` | Shared signed-envelope machinery (magic and key-file binding, header parsing, signature verification, atomic entry IO) used by the semantic cache and the access cache |
+| `src/sattline_parser/project/access_gate.py` | Project-level exact content gate listing for the resolved-access cache: per-registry unit identity, content SHA-256, and display metadata with a strict codec and fail-closed post-load computor |
+| `src/sattline_parser/project/access_records.py` | Strict versioned JSON codec for the project-level resolved-access record pairing the gate listing with per-unit access tuples |
+| `src/sattline_parser/project/access_cache.py` | Signed project-level resolved-access store under `<cache_dir>/accesses` with fail-closed loads, read-only and disabled handles, and pruning |
+| `src/sattline_parser/project/access_reuse.py` | Session-layer consumer and opportunistic save for the resolved-access cache: all-or-nothing attach through the index attach seam, per-operation owned handles, and per-session counters |
+| `src/sattline_parser/project/revisions.py` | Source-proven project declaration revision facts; `unit_revision_context` now lives in `ownership.py` |
+| `src/sattline_parser/project/fragment_cache.py` | Signed per-path incremental layout and fragment AST cache with read-only worker handles |
+| `src/sattline_parser/project/incremental.py` | Incremental source assembly from cached declaration fragments with full-parse fallback |
 | `src/sattline_parser/project/{inventory,sidecar_cache,planning,companion_resolution}.py` | Root inventory, metadata-validated sidecar declaration cache, discovery-only project planning, and shared companion path resolution |
 | `src/sattline_parser/project/storage.py` | Expanded module instances, recursive record storage, effective storage identities/modifiers, aliases, unresolved storage, target scopes and `StorageBudget` |
 | `src/sattline_parser/project/instantiation.py` | Static module-type and concrete expanded instantiation graph types and builders |
@@ -167,4 +182,4 @@ This repository is public. Describe behavior, not origin.
 
 ## Last Updated
 
-2026-12-16
+2026-12-29

@@ -8,7 +8,8 @@ module:
     parsing, no registry.
 :mod:`~sattline_parser.project.executor`
     Parse the planned bodies, in this process or in a worker pool. Owns the AST
-    cache and the picklable failure record.
+    and incremental fragment cache reads, the picklable failure record, and the
+    parent-side cache writes.
 :mod:`~sattline_parser.project.assembler`
     Turn a parsed body into a ``SattLineProgram``: origin, diagnostics,
     companions, registry entry.
@@ -18,11 +19,16 @@ module:
 ``ProjectLoader`` wires them together, owns the non-fatal load diagnostics, and
 runs the three cross-phase invariants: registry post-order, module-type
 recursion, and validation. Cache handles come from the shared or loader-created
-load session. ``resolve`` is all or nothing: a missing or unparseable artifact
-raises, and the two structural errors (a recursive sidecar chain and a
-self-instantiating module type) are fatal in the same way. ``resolve_many``
-shares the planning and parse pass, then reports each target's failure
-separately so healthy targets still load.
+load session. The optional semantic cache handle is driven by
+:meth:`resolve` and :meth:`resolve_many`, which run the pre-ProjectIndex
+declaration revision inventory consumer after assembly and before validation;
+:meth:`resolve_shallow` bypasses semantic reuse entirely. The per-load
+semantic counters are baseline deltas over the shared handle. ``resolve`` is
+all or nothing: a missing or unparseable artifact raises, and the two
+structural errors (a recursive sidecar chain and a self-instantiating module
+type) are fatal in the same way. ``resolve_many`` shares the planning, parse,
+and semantic-reuse pass over the union registry, then reports each target's
+failure separately so healthy targets still load.
 
 A ``ProjectLoader`` resolves one load. Discovery plans, parse outcomes, and the
 registry are per-load state, so a second ``resolve()`` call raises rather than
@@ -38,6 +44,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
 
+from sattline_parser.revisions import DeclarationRevisionInventory
 from sattline_parser.validation.context import ValidationLoadContext
 
 from . import parallel as _parallel
@@ -48,6 +55,7 @@ from .errors import PlanFailureError, ProjectLoadError, clone_load_error
 from .executor import ParseExecutor
 from .formats import CompanionIndex
 from .identity import UnitIdentity
+from .load_revision import UnitReuseKind
 from .load_session import ProjectLoadSession, validate_roots
 from .load_stats import LoadStats, LoadStatsTracker
 from .lookup_cache import FileLookupCache
@@ -61,7 +69,9 @@ from .models import (
 )
 from .plan import Plan
 from .planner import ProjectPlanner, UnresolvedPlanDependency, read_dependency_declarations, read_dependency_names
+from .revision_reuse import reuse_declaration_revisions, reuse_declaration_revisions_by_plan
 from .scope import ProjectValidator
+from .semantic_cache import UnitSemanticCache
 from .shallow import ProjectUnresolvedFact, unresolved_fact_for_entry
 from .source_proof import SourceSnapshot
 
@@ -75,6 +85,8 @@ __all__ = [
 
 
 _EMPTY_SOURCE_SNAPSHOTS: Mapping[Path, SourceSnapshot] = MappingProxyType({})
+_EMPTY_DECLARATION_REVISION_INVENTORIES: Mapping[str, DeclarationRevisionInventory] = MappingProxyType({})
+_EMPTY_UNIT_REUSE_KINDS: Mapping[str, UnitReuseKind] = MappingProxyType({})
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +105,16 @@ class LoadedTarget:
     load_stats: LoadStats
     #: Exact source proof of every artifact read for this target's closure.
     source_snapshots: Mapping[Path, SourceSnapshot] = _EMPTY_SOURCE_SNAPSHOTS
+    #: Target-local public view key -> declaration revision inventory for this
+    #: target's closure. Empty when semantic reuse is bypassed or a unit was
+    #: skipped fail-closed. Keys are target-local view keys, which can differ
+    #: from the union view for shared-casefold groups.
+    declaration_revision_inventories: Mapping[str, DeclarationRevisionInventory] = (
+        _EMPTY_DECLARATION_REVISION_INVENTORIES
+    )
+    #: Target-local public view key -> how the unit's body reached the registry.
+    #: Empty when no executor outcome recorded reuse provenance.
+    unit_reuse_kinds: Mapping[str, UnitReuseKind] = _EMPTY_UNIT_REUSE_KINDS
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +135,8 @@ class LoadedShallowTarget:
     load_stats: LoadStats
     #: Exact source proof of every artifact read for the shallow subset.
     source_snapshots: Mapping[Path, SourceSnapshot] = _EMPTY_SOURCE_SNAPSHOTS
+    #: Public view key -> how the unit's body reached the registry.
+    unit_reuse_kinds: Mapping[str, UnitReuseKind] = _EMPTY_UNIT_REUSE_KINDS
 
 
 class ProjectLoader:
@@ -136,6 +160,7 @@ class ProjectLoader:
         companions: CompanionIndex | None = None,
         lookup_cache: FileLookupCache | None = None,
         ast_cache: FileASTCache | None = None,
+        semantic_cache: UnitSemanticCache | None = None,
     ) -> None:
         # Validate the roots before constructing either cache, so a bad root is
         # reported as a root error instead of a cache side effect.
@@ -146,6 +171,7 @@ class ProjectLoader:
                 or companions is not None
                 or lookup_cache is not None
                 or ast_cache is not None
+                or semantic_cache is not None
                 or cache_dir is not None
             ):
                 raise ValueError(
@@ -166,6 +192,7 @@ class ProjectLoader:
                 companions=companions,
                 lookup_cache=lookup_cache,
                 ast_cache=ast_cache,
+                semantic_cache=semantic_cache,
                 debug=debug,
             )
             self._owns_session = True
@@ -173,7 +200,26 @@ class ProjectLoader:
         self._secure_cache_dir = self._session.secure_cache_dir
         self._lookup_cache = self._session.lookup_cache
         self._ast_cache = self._session.ast_cache
+        self._fragment_cache = self._session.fragment_cache
+        self._semantic_cache = self._session.semantic_cache
         self._defer_validation = defer_validation
+        self._load_graphics, self._load_distribution = load_graphics, load_distribution
+        #: Plan key -> declaration revision inventory, filled by
+        #: :meth:`resolve_many` for per-target closure filtering; and union
+        #: public view key -> inventory for the project-attachment consumer.
+        #: The plan key is stable across union and target-local views, unlike
+        #: view keys which can differ for shared-casefold groups.
+        #: :meth:`resolve_shallow` leaves all three empty: it bypasses semantic
+        #: reuse entirely.
+        (
+            self._declaration_revision_inventories_by_plan,
+            self._declaration_revision_inventories,
+            self._unit_reuse_kinds,
+        ) = (
+            _EMPTY_DECLARATION_REVISION_INVENTORIES,
+            _EMPTY_DECLARATION_REVISION_INVENTORIES,
+            _EMPTY_UNIT_REUSE_KINDS,
+        )
         lookup = self._session.lookup
         #: The parser logs a failure with its traceback. A plain load reports the
         #: problem once as a structured finding, so only a debug run asks for the
@@ -206,6 +252,7 @@ class ProjectLoader:
         self._lookup_cache_baseline = (
             (self._lookup_cache.hits, self._lookup_cache.misses) if self._lookup_cache is not None else (0, 0)
         )
+        self._semantic_cache_baseline = self._semantic_cache_totals()
         self._planner = ProjectPlanner(
             lookup=lookup,
             mode=mode,
@@ -266,24 +313,31 @@ class ProjectLoader:
     def _make_executor(self, *, nested: bool) -> ParseExecutor:
         """Build the parse executor for the current nesting and cache state.
 
-        A disabled parent AST cache must not hand its directory to workers: the
-        workers build a fresh read-only handle, which could be enabled even when
+        A disabled parent cache must not hand its directory to workers: the
+        workers build fresh read-only handles, which could be enabled even when
         the parent handle was disabled, so serial and parallel loads would
         disagree about cache reads. An injected AST cache handle has no
         ``cache_dir`` on the session, so its validated private root (the parent
-        of its ``file_ast`` store) is handed to workers instead.
+        of its ``file_ast`` store) is handed to workers instead. When the AST
+        cache is disabled but the fragment cache remains enabled, the fragment
+        cache root is handed to workers so both paths agree.
         """
+        ast_cache = self._ast_cache
+        fragment_cache = self._fragment_cache
         worker_cache_dir: Path | None = None
-        if self._ast_cache is not None and self._ast_cache.enabled:
+        if ast_cache is not None and ast_cache.enabled:
             worker_cache_dir = self._secure_cache_dir
             if worker_cache_dir is None:
-                worker_cache_dir = self._ast_cache.cache_dir.parent
+                worker_cache_dir = ast_cache.cache_dir.parent
+        elif fragment_cache is not None and fragment_cache.enabled:
+            worker_cache_dir = fragment_cache.cache_dir.parent
         return ParseExecutor(
             mode=self._executor_mode,
             workers=self._executor_workers,
             log_failures=self._executor_log_failures,
             debug=self._executor_debug,
             ast_cache=self._ast_cache,
+            fragment_cache=self._fragment_cache,
             secure_cache_dir=worker_cache_dir,
             pool_factory=_parallel.process_pool,
             nested=nested,
@@ -297,6 +351,7 @@ class ProjectLoader:
             self._lookup_cache_baseline = (self._lookup_cache.hits, self._lookup_cache.misses)
         else:
             self._lookup_cache_baseline = (0, 0)
+        self._semantic_cache_baseline = self._semantic_cache_totals()
         self._session.bind_load(self._stats, self._diagnose)
 
     def _lookup_cache_counts(self) -> tuple[int, int]:
@@ -305,10 +360,52 @@ class ProjectLoader:
         baseline_hits, baseline_misses = self._lookup_cache_baseline
         return (self._lookup_cache.hits - baseline_hits, self._lookup_cache.misses - baseline_misses)
 
+    def _semantic_cache_totals(self) -> tuple[int, int, int, int, int, int]:
+        """The shared semantic handle's lifetime counters, or zeros when bypassed."""
+        cache = self._semantic_cache
+        if cache is None:
+            return 0, 0, 0, 0, 0, 0
+        return (
+            cache.hits,
+            cache.misses,
+            cache.saves,
+            cache.corrupt_records,
+            cache.version_mismatches,
+            cache.stale_candidates,
+        )
+
+    def _semantic_cache_counts(self) -> tuple[int, int, int, int, int, int]:
+        """This load's semantic cache activity as deltas over the shared handle.
+
+        Like the lookup counters, the deltas keep a handle shared across loads
+        reporting per-load values. :meth:`resolve` and :meth:`resolve_many`
+        drive the handle through the declaration revision inventory consumer
+        between this load's baseline and its snapshot; :meth:`resolve_shallow`
+        leaves the counts at zero.
+        """
+        totals = self._semantic_cache_totals()
+        baseline = self._semantic_cache_baseline
+        return (
+            totals[0] - baseline[0],
+            totals[1] - baseline[1],
+            totals[2] - baseline[2],
+            totals[3] - baseline[3],
+            totals[4] - baseline[4],
+            totals[5] - baseline[5],
+        )
+
     def _current_load_stats(self) -> LoadStats:
         lookup_hits, lookup_misses = self._lookup_cache_counts()
         self._stats.lookup_hits = lookup_hits
         self._stats.lookup_misses = lookup_misses
+        (
+            self._stats.semantic_hits,
+            self._stats.semantic_misses,
+            self._stats.semantic_saves,
+            self._stats.semantic_corrupt_records,
+            self._stats.semantic_version_mismatches,
+            self._stats.semantic_stale_candidates,
+        ) = self._semantic_cache_counts()
         return self._stats.snapshot()
 
     def _release_session(self) -> None:
@@ -345,6 +442,19 @@ class ProjectLoader:
     def session(self) -> ProjectLoadSession:
         """The shared or loader-owned load session."""
         return self._session
+
+    @property
+    def semantic_cache(self) -> UnitSemanticCache | None:
+        """The attached semantic cache handle, when any.
+
+        :meth:`resolve` and :meth:`resolve_many` drive the handle through the
+        pre-ProjectIndex declaration revision inventory consumer;
+        :meth:`resolve_shallow` never touches it. The per-load semantic
+        counters in :attr:`load_stats` report the handle's activity as
+        baseline deltas. ``None`` means bypass; an injected ``enabled=False``
+        handle is an explicit bypass that never touches disk.
+        """
+        return self._semantic_cache
 
     def _reset_for_resolve(self) -> None:
         """Refresh per-resolve executor state before planning or parsing starts.
@@ -403,6 +513,66 @@ class ProjectLoader:
         """Exact source proof of every artifact read by the completed load."""
         return self._source_snapshots
 
+    @property
+    def declaration_revision_inventories(self) -> Mapping[str, DeclarationRevisionInventory]:
+        """Union public view key -> declaration revision inventory for this load.
+
+        Filled by :meth:`resolve` and :meth:`resolve_many` when a semantic
+        cache handle is attached: each entry is either the stored record's
+        inventory on a cache hit or the freshly derived inventory on a miss.
+        For :meth:`resolve_many` the keys are union view keys over every
+        successfully assembled unit; per-target slices with target-local view
+        keys are on each :class:`LoadedTarget`. The mapping is empty when no
+        semantic cache is attached, when the handle is disabled, and after
+        :meth:`resolve_shallow`, which bypasses semantic reuse entirely. A
+        dependent project-attachment consumer reads this mapping to attach
+        inventories without building a ``ProjectIndex``.
+        """
+        return self._declaration_revision_inventories
+
+    @property
+    def unit_reuse_kinds(self) -> Mapping[str, UnitReuseKind]:
+        """Union public view key -> how the unit's body reached the registry.
+
+        Filled by :meth:`resolve`, :meth:`resolve_many`, and
+        :meth:`resolve_shallow` from the executor outcomes after the registry
+        is named. Each entry classifies the unit as served from the AST cache,
+        assembled from cached fragments, or parsed fresh. For
+        :meth:`resolve_many` the keys are union view keys; per-target slices
+        with target-local view keys are on each :class:`LoadedTarget`.
+        """
+        return self._unit_reuse_kinds
+
+    def _compute_unit_reuse_kinds(
+        self,
+        registry: Mapping[str, SattLineProgram],
+        view_of_plan: Mapping[str, str],
+    ) -> Mapping[str, UnitReuseKind]:
+        """Classify each registry unit by how its body reached the load.
+
+        Reads the executor outcomes keyed by plan key: an outcome with
+        ``cached=True`` was served from the AST cache, an outcome with a
+        fragment state was assembled incrementally from cached fragments, and
+        any other successful outcome was parsed fresh. Plans absent from the
+        outcomes (failed assembly in a batch resolve) are skipped. Returns a
+        mapping from public view key to reuse kind.
+        """
+        kinds: dict[str, UnitReuseKind] = {}
+        for plan_key in registry:
+            view_key = view_of_plan.get(plan_key)
+            if view_key is None:
+                continue
+            outcome = self._executor.outcomes.get(plan_key)
+            if outcome is None:
+                continue
+            if outcome.cached:
+                kinds[view_key] = UnitReuseKind.AST_CACHE
+            elif outcome.fragment_state is not None:
+                kinds[view_key] = UnitReuseKind.FRAGMENT_CACHE
+            else:
+                kinds[view_key] = UnitReuseKind.FRESH_PARSE
+        return MappingProxyType(kinds)
+
     def _plan_source_snapshots(self, plan: Plan) -> tuple[SourceSnapshot, ...]:
         """Source proofs one planned unit contributed to the load."""
         snapshots: list[SourceSnapshot] = []
@@ -453,13 +623,32 @@ class ProjectLoader:
                 with self._stats.timed_phase("assembly"):
                     self._assembler.assemble(self._planner.plans, outcomes=outcomes)
                     self._assert_registry_post_order()
+                    _, view_of_plan = self._name_registry(self._registry)
+                    self._declaration_revision_inventories = reuse_declaration_revisions(
+                        cache=self._semantic_cache,
+                        plans=self._planner.plans,
+                        outcomes=outcomes,
+                        planner=self._planner,
+                        assembler=self._assembler,
+                        registry=self._registry,
+                        view_of_plan=view_of_plan,
+                        mode=self._session.mode,
+                        strict=self._session.strict,
+                        load_graphics=self._load_graphics,
+                        load_distribution=self._load_distribution,
+                        stats=self._stats,
+                    )
                 with self._stats.timed_phase("validation"):
                     self._validator.assert_no_moduletype_cycles()
                     if self._validate is LoadValidation.INVOKED:
                         self._validator.validate_invoked()
-                programs, view_of_plan = self._name_registry(self._registry)
+                # Validation replaces registry entries with copies that carry
+                # the appended diagnostics, so the public registry is rebuilt
+                # from the updated registry under the same view keys.
+                programs = {view_of_plan[key]: self._registry[key] for key in self._registry}
                 self._identity_views = self._identity_view_registry(self._registry, view_of_plan)
                 self._source_snapshots = self._proof_for(plan.key for plan in self._planner.plans)
+                self._unit_reuse_kinds = self._compute_unit_reuse_kinds(self._registry, view_of_plan)
                 return programs
         finally:
             self._finish_load()
@@ -504,6 +693,8 @@ class ProjectLoader:
                 unresolved = tuple(self._build_unresolved(item) for item in self._planner.unresolved_dependencies)
                 source_snapshots = self._proof_for(plan.key for plan in self._planner.plans)
                 self._source_snapshots = source_snapshots
+                unit_reuse_kinds = self._compute_unit_reuse_kinds(self._registry, view_of_plan)
+                self._unit_reuse_kinds = unit_reuse_kinds
                 return LoadedShallowTarget(
                     target=target,
                     programs=programs,
@@ -513,6 +704,7 @@ class ProjectLoader:
                     cache_info=self.cache_info,
                     load_stats=self._current_load_stats(),
                     source_snapshots=source_snapshots,
+                    unit_reuse_kinds=unit_reuse_kinds,
                 )
         finally:
             self._finish_load()
@@ -558,6 +750,34 @@ class ProjectLoader:
                 with self._stats.timed_phase("assembly"):
                     assembly_failures = self._assembler.assemble_collecting(self._planner.plans, outcomes=outcomes)
                     self._assert_registry_post_order()
+                    # Run the by-plan consumer once over the union registry
+                    # before per-target validation. Successfully assembled
+                    # units only: failed plans are absent from the registry,
+                    # and their dependents are skipped fail-closed through the
+                    # incomplete-closure check inside the consumer.
+                    _, union_view_of_plan = self._name_registry(self._registry)
+                    self._declaration_revision_inventories_by_plan = reuse_declaration_revisions_by_plan(
+                        cache=self._semantic_cache,
+                        plans=self._planner.plans,
+                        outcomes=outcomes,
+                        planner=self._planner,
+                        assembler=self._assembler,
+                        registry=self._registry,
+                        view_of_plan=union_view_of_plan,
+                        mode=self._session.mode,
+                        strict=self._session.strict,
+                        load_graphics=self._load_graphics,
+                        load_distribution=self._load_distribution,
+                        stats=self._stats,
+                    )
+                    self._declaration_revision_inventories = MappingProxyType(
+                        {
+                            union_view_of_plan[plan_key]: inventory
+                            for plan_key, inventory in self._declaration_revision_inventories_by_plan.items()
+                            if plan_key in union_view_of_plan
+                        }
+                    )
+                    self._unit_reuse_kinds = self._compute_unit_reuse_kinds(self._registry, union_view_of_plan)
                 for target, target_key in successes.items():
                     closure = self._closure(target_key)
                     failure = self._closure_failure(target, target_key, closure, assembly_failures)
@@ -681,6 +901,17 @@ class ProjectLoader:
         finally:
             self._stats.validation_seconds += time.perf_counter() - started
         programs, view_of_plan = self._name_registry(registry)
+        # Map only this closure's plan keys through the by-plan inventories
+        # into target-local view keys. The plan key is stable across union and
+        # target-local views; the view key is not, because a shared-casefold
+        # group that collides in the union view may be unambiguous inside one
+        # target's closure.
+        target_inventories: dict[str, DeclarationRevisionInventory] = {}
+        for plan_key, view_key in view_of_plan.items():
+            inventory = self._declaration_revision_inventories_by_plan.get(plan_key)
+            if inventory is not None:
+                target_inventories[view_key] = inventory
+        target_reuse_kinds = self._compute_unit_reuse_kinds(registry, view_of_plan)
         return LoadedTarget(
             programs=programs,
             identity_views=self._identity_view_registry(registry, view_of_plan),
@@ -688,6 +919,8 @@ class ProjectLoader:
             cache_info=self.cache_info,
             load_stats=self._current_load_stats(),
             source_snapshots=self._proof_for(closure),
+            declaration_revision_inventories=MappingProxyType(target_inventories),
+            unit_reuse_kinds=target_reuse_kinds,
         )
 
     def _diagnostics_for(self, closure: frozenset[str], target_key: str) -> tuple[LoadDiagnostic, ...]:

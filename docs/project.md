@@ -365,28 +365,50 @@ through their `partial_unit_keys` parameter.
 `SattLineProject.load`, `SattLineProject.load_many`,
 `SattLineProject.load_shallow`, and `ProjectLoader` accept `session=` for a
 `ProjectLoadSession`. A session holds one ordered `ProjectLookup` with its
-`SourceIndex`, one `CompanionIndex`, and optional lookup and AST cache handles,
-so several target loads in one run share directory listings, ordered
-resolutions, companion scans, and open cache handles. The entry points also
-accept direct `lookup=`, `companions=`, `lookup_cache=`, and `ast_cache=`
-arguments. `cache_dir` cannot be combined with injected cache handles, and a
-supplied lookup must match the session roots, mode, and strictness. A `session=`
-cannot be combined with direct handles or `cache_dir`.
+`SourceIndex`, one `CompanionIndex`, and optional lookup, whole-file AST,
+fragment, and semantic cache handles, so several target loads in one run share
+directory listings, ordered resolutions, companion scans, and open cache
+handles. A `cache_dir=` creates and owns the lookup, whole-file AST, fragment,
+and semantic cache handles; the fragment cache is created only when the
+whole-file AST cache is enabled, while the semantic cache is created
+independently of AST and fragment enablement. Injected `lookup_cache=`,
+`ast_cache=`, and `semantic_cache=` handles stay borrowed, and injected lookup
+and AST handles leave the fragment cache unset. The entry points also
+accept direct `lookup=`, `companions=`, `lookup_cache=`, `ast_cache=`, and
+`semantic_cache=` arguments. `cache_dir` cannot be combined with injected
+cache handles, and a supplied lookup must match the session roots, mode, and
+strictness. A `session=` cannot be combined with direct handles or `cache_dir`.
+
+The semantic cache handle is forwarded through every entry point:
+`SattLineProject.load`, `load_shallow`, `load_many`, `ProjectLoader`, and
+`plan_project` all accept `semantic_cache=`. `ProjectLoader.resolve` and
+`ProjectLoader.resolve_many` drive the handle through the pre-ProjectIndex
+declaration revision inventory consumer after assembly and before validation;
+`resolve_shallow` and `plan_project` bypass semantic reuse entirely and their
+counters stay zero. The per-load semantic counters in `LoadStats` report the
+handle's activity as deltas over the shared handle's lifetime counters. With
+no `cache_dir` and no injected semantic handle, the semantic cache is
+bypassed entirely. An injected `enabled=False` handle is an explicit bypass
+that never touches disk. Semantic enablement is separate from `CacheInfo`,
+which describes the lookup and AST
+caches only.
 
 A session's `close()` is idempotent: it flushes the lookup cache and closes cache
-handles the session created from `cache_dir=`. Injected cache handles are
-borrowed and stay open for their owner, although `close()` and the end of a
-loader still flush lookup cache mutations. Flush or close failures in
-session cleanup are suppressed because caches are optimizations, and every
-cleanup step is attempted even when one fails; the end of a loader likewise
-never turns a cache flush failure into a load failure. `flush()` writes pending
-lookup cache mutations. A closed session rejects further loads, flushes,
-invalidations, and context-manager entry with `RuntimeError`. Cache handle
-construction failures and privacy refusals disable that handle fail closed, as
-`CacheInfo` reports. `session.invalidate()` clears the cached root index and
-companion directory index so a workspace edit between loads on the same session
-is visible; a new session reopens the persisted cache entries.
-`session.lookup` is available for dependency path queries between loads.
+handles the session created from `cache_dir=`, including an owned semantic
+cache handle. Injected cache handles are borrowed and stay open for their
+owner, although `close()` and the end of a loader still flush lookup cache
+mutations. Flush or close failures in session cleanup are suppressed because
+caches are optimizations, and every cleanup step is attempted even when one
+fails; the end of a loader likewise never turns a cache flush failure into a
+load failure. `flush()` writes pending lookup cache mutations. A closed session
+rejects further loads, flushes, invalidations, and context-manager entry with
+`RuntimeError`. Cache handle construction failures and privacy refusals
+disable that handle fail closed, as `CacheInfo` reports.
+`session.invalidate()` clears the cached root index and companion directory
+index so a workspace edit between loads on the same session is visible; it
+never clears persistent cache entries, including semantic cache entries. A new
+session reopens the persisted cache entries. `session.lookup` is available for
+dependency path queries between loads.
 
 The thread-safety contract is explicit: one session and one `ProjectLoader` are
 single-threaded. Callers must serialize use of one session, and mutable session
@@ -487,6 +509,531 @@ digest not proven by the current load's bytes. The measured decision was that
 the memo would not justify that weaker proof, so a consumer keeps its own
 bounded manifest digest memo for non-source inputs and uses parser source proof
 for source artifacts.
+
+## Snapshot keys
+
+`project/snapshot_keys.py` defines pure deterministic identity for incremental
+project snapshots. It adds versioned snapshot revision and key models only; no
+loader or reuse behavior is wired to them yet.
+
+Every digest is a canonical domain-separated SHA-256 over a JSON payload. The
+domain prefix, a domain name, the schema version, and the payload length are
+all mixed into the hash, keeping fingerprint families domain-separated even
+when their payloads happen to match. Source paths, filesystem identities,
+Python object IDs, and declaration display spellings are excluded from every
+digest. Sidecar fingerprints intentionally retain written sidecar names and
+normalization facts so a sidecar revision remains visible. Unit identity uses
+language identity and exact content proofs, never a path, an inode, or an object
+address.
+
+Ordered inputs keep their meaning. Dependency lookup order, declaration
+ordinals, field and formal ordinals, and lookup candidate order are preserved
+in the payload. Set-like inputs are sorted before hashing, so the same
+collection hashes identically regardless of the order it was assembled in.
+
+The key models form a chain:
+
+| Model | What it identifies |
+| --- | --- |
+| `SidecarFingerprint` | Sidecar entries and their effective lookup order |
+| `DependencyEdgesFingerprint` | Resolved direct dependency edges |
+| `ExportFingerprint` | Exported declaration signatures and dependency precedence |
+| `ReferencedBoundaryFingerprint` | Only the definitions and lookup data a unit references, with explicit `missing_definition_keys` and `untrusted_definition_keys` |
+| `UnitSnapshotKey` | One canonical planned unit's source content proof plus its sidecar, dependency-edge, and export fingerprints |
+| `UnitAnalysisKey` | One unit snapshot paired with the exact referenced boundary used to analyze it, with an explicit `usable` flag and a persistent-record `digest` |
+| `ClosureSnapshotKey` | The sorted canonical unit keys and module type usage edges in one closure |
+| `ProjectSnapshotRevision` | An immutable project generation token over a closure key, a target unit set, and an explicit `SnapshotProofState`, defaulting to `UNPROVEN` |
+
+Closure keys deduplicate identical revisions of one canonical unit and reject
+conflicting revisions of that unit in the same closure. Every unit, dependency,
+usage-edge, definition, and target input must use its canonical planned identity
+after alias resolution. These pure functions do not infer aliases from paths,
+file identities, or content. `ModuleTypeUsageEdge.module_type_key` is a
+canonical project-index definition key preserved verbatim, not a display name.
+
+`compute_unit_snapshot_key` requires an exact `SourceSnapshot` proof and a
+canonical planned language identity; a caller with no exact source proof cannot
+build a unit key with a silent empty proof.
+`compute_referenced_boundary_fingerprint` selects only definitions used by
+references or name lookup, joining lookup candidates and selected keys
+automatically so shadowed and ambiguous alternatives retain their signatures.
+Definitions outside that selected set cannot affect the digest. Missing
+selected signatures are returned in `missing_definition_keys`, and selected
+signatures without explicit revision trust are returned in
+`untrusted_definition_keys`. Both tuples are included in the digest, and a later
+cache layer must treat either non-empty tuple as unusable input rather than a
+warm hit.
+
+`DeclarationSignature` carries the stable identity and export contract of one
+declaration: its canonical project-index `definition_key`, its parser revision
+`identity`, source-order occurrence `ordinal`, written and effective datecodes,
+privacy, modifiers, and sorted field and formal signatures. The separate
+project-index duplicate ordinal remains inside `definition_key`. Datecodes are
+revision inputs, not per-declaration content hashes. Field and formal ordinals
+must be unique within their signature so positional mappings cannot be reordered
+silently.
+
+`trust_state` defaults to `DeclarationTrustState.UNTRUSTED`, and `privacy`
+defaults to `DeclarationPrivacy.UNKNOWN`. Callers select `TRUSTED` only after
+revision and contract checks pass. `contract_complete` requires established
+privacy and a `TypeOwnerState` of `UNIT` or `BUILTIN` for every field and formal;
+`UNKNOWN` owners block trust. A unit owner requires a folded key, while builtin
+and unknown owners cannot carry one. No formal direction is invented because the
+language model does not provide one. A trusted signature cannot carry fallback
+reasons. `fallback_reasons` records the applicable `RevisionFallbackReason`
+values, including absent datecodes, conflicts, duplicates, and incomplete ranges.
+`NameLookupEntry` captures the candidates and outcome for one folded exported-name
+lookup with a `NameLookupState` of `RESOLVED`, `UNRESOLVED`, `SHADOWED`, or
+`AMBIGUOUS`.
+
+Project revisions default to `SnapshotProofState.UNPROVEN`. Callers select
+`PROVEN` only after every required source proof is present.
+
+All keys and fingerprints carry a `schema_version` (currently
+`SNAPSHOT_KEY_SCHEMA_VERSION` = 2), and nested fingerprints must share the
+same schema version as their parent key.
+
+`compute_unit_analysis_key` pairs one `UnitSnapshotKey` with the exact
+`ReferencedBoundaryFingerprint` used to analyze that unit, producing a
+`UnitAnalysisKey`. Its `usable` property is false when the boundary reports
+missing or untrusted definitions, so a later cache layer can fail closed
+instead of treating an incomplete boundary as a warm hit. Its `digest` is the
+canonical persistent-record key over the unit snapshot digest, the boundary
+digest, and the explicit missing and untrusted key tuples. The unit snapshot
+and referenced boundary schema versions must match the analysis key schema
+version.
+
+### Unit load proof keys
+
+`project/snapshot_keys.py` also defines the cheap pre-`ProjectIndex` load
+proof: versioned `UnitLoadProofKey` lookup identities with their own schema
+version (`UNIT_LOAD_PROOF_SCHEMA_VERSION` = 1) and digest domain
+(`unit-load-proof`), plus the immutable `UnitInputProof` mapping from
+canonical unit key to full proof digest. These pure models are now consumed by
+the version 2 record codec and semantic cache store. The existing
+`UnitSnapshotKey`, `UnitAnalysisKey`, and `SNAPSHOT_KEY_SCHEMA_VERSION` = 2
+are unchanged. No loader adapter computes load proofs during a load yet.
+
+A load proof covers the canonical unit identity after alias resolution, the
+exact own source SHA-256, the own sidecar fingerprint, the resolved direct
+dependency edges and their lookup order, the own graphics and distribution
+companion presence and content proofs, the load mode and strict and companion
+flags, the revision-context identity inputs, and the loaded-registry view and
+collision composition facts that can change definition keys. Source paths,
+filesystem artifact identities, Python object IDs, and display spellings are
+excluded from every digest, and no key graph is serialized. Display-varying
+revision context (owner and library display spellings, source file name, and
+library-qualified source key) is excluded from digests so it can be compared
+later as exact record-proof metadata.
+
+| Model | What it captures |
+| --- | --- |
+| `LoadProofMode` | `DRAFT` or `OFFICIAL`, mirroring the project `LoadMode` values |
+| `CompanionProof` | One own companion's explicit `present` flag and optional content `sha256`; an absent companion never carries a digest, and a present companion whose contents were not loaded carries presence without a digest |
+| `RevisionContextProof` | The folded identity inputs of one unit's revision context: `owner_key`, `library_key`, and `unit_kind`; display spellings and file provenance are dropped |
+| `LoadedUnitView` | One loaded unit's `unit_key` (canonical folded language identity) and registry `view_key`, normalized with `str.casefold` for collision proofing |
+| `RegistryViewCollision` | Distinct canonical unit identities sharing one normalized casefold registry view key, with at least two sorted unit keys |
+| `RegistryCompositionProof` | One unit's `view_key` plus the collision groups containing that unit; every collision must share the proof view key and contain the proven unit key |
+| `UnitLoadProofKey` | The full pre-index lookup identity: unit key, source SHA-256, sidecar and dependency-edge fingerprints (at `SNAPSHOT_KEY_SCHEMA_VERSION`), companion proofs, mode, revision context, registry composition, dependency lookup order, strict and companion load flags, and schema version |
+| `UnitInputProofEntry` | One canonical unit key and that unit's full load-proof digest |
+| `UnitInputProof` | An immutable mapping from canonical unit key to full load-proof digest, sorted by unit key, with identical revisions deduplicated and conflicting digests rejected; `proof_for(unit_key)` answers a lookup and `digest` hashes the whole mapping |
+
+`compute_companion_proof(snapshot, *, present)` builds a companion proof from
+an exact content snapshot and an explicit presence decision. Presence is
+always an explicit caller-attested input, not independent proof of absence:
+`None` can mean the companion is absent or that its presence was never proven,
+so the function never derives absence from a missing snapshot. The eventual
+loader adapter must establish presence from resolved artifact data. A snapshot
+proves presence and supplies the SHA-256 of the exact bytes read, so it must
+agree with `present=True`.
+
+`compute_revision_context_proof(context)` keeps only the folded identity
+inputs of a `RevisionUnitContext`, dropping display spellings and file
+provenance.
+
+`compute_registry_composition_proof(unit_key, loaded_units)` builds one
+unit's registry composition proof from the full loaded registry. The unit
+must be present; a missing unit fails closed, and one unit with two different
+view keys is rejected. Only collision groups containing the proven unit join
+the proof, so unrelated loaded-set additions leave existing proof keys
+unchanged while a collision addition changes only the affected units. The
+loader may register shared-casefold units under language identity rather than
+the ordinary casefold view; adapters supply that actual registry view, and the
+proof normalizes it only for collision comparison.
+
+`compute_unit_load_proof_key(...)` builds one unit's cheap pre-index lookup
+key from exact proof inputs. The source path and stat metadata are
+intentionally excluded. Every dependency edge must be one of the unit's own
+resolved direct edges. A caller with no exact source proof cannot build a
+silent empty proof, and companion proofs are required so a missing proof
+fails closed. Companion flag validation rejects a loaded companion without a
+content proof and a content proof without its load flag.
+
+`compute_unit_input_proof(keys)` maps every key's canonical unit key to its
+full load-proof digest. All keys must share the mapping schema version;
+identical revisions of one unit are deduplicated and conflicting digests
+raise `ValueError`.
+
+## Unit analysis records
+
+`project/unit_records.py` defines the strict versioned JSON codec for
+persisted unit analysis records at `UNIT_RECORD_SCHEMA_VERSION` = 2. A
+version 2 `UnitRecord` pairs one load-proof key digest with the exact source
+proof, the full revision unit context (including display metadata), the
+current input-proof mapping, an optional advisory analysis key digest, and
+the full declaration revision inventory the record was produced from. The
+payload is plain JSON with frozen schema names: every field is written
+explicitly, no key graph is serialized, and the store compares the proof key
+digest, the current input proofs, and the exact display context after
+decoding. Version 1 payloads are discarded; there is no compatibility shim.
+The codec is the payload format for the semantic cache handle, driven by the
+full single-target and batch resolve consumers documented under Semantic cache;
+shallow and planning paths perform no semantic reads or writes.
+
+The record-level `context` carries the full `RevisionUnitContext`, including
+display spellings, the source file name, and the source key. Those
+display-varying fields never enter a digest; they are serialized so the store
+can compare them later as exact record-proof metadata. Only the folded
+identity inputs of the context are validated against the load proof key at
+encode time, through `compute_revision_context_proof`.
+
+The `input_proof` mapping records the full load-proof digest of every current
+input unit, keyed by canonical unit key. Encoding requires the mapping to
+contain the proof key's own unit entry with the proof key's own digest, so a
+record never claims inputs it was not built from. The optional
+`analysis_key_digest` is advisory metadata only: it may be null for a
+pre-validation save and is never a serving gate.
+
+`encode_unit_record(proof_key, source, context, input_proof,
+analysis_key_digest, inventory)` requires a `UnitLoadProofKey`, a
+`SourceSnapshot` whose SHA-256 matches the proof key's own source digest, a
+`RevisionUnitContext` whose folded identity inputs match the proof key's
+revision context proof, a `UnitInputProof` whose schema version matches the
+proof key and whose own unit entry carries the proof key's digest, an optional
+advisory `analysis_key_digest` (null or a lowercase SHA-256 hexadecimal
+digest), and the full declaration inventory; any violation raises
+`ValueError`. The payload carries the record schema version, the proof key
+digest, the advisory analysis key digest, the exact source proof, the full
+revision unit context, the input-proof mapping, and the full declaration
+inventory. Before returning, the encoder validates the finished payload
+through `decode_unit_record`, so an invalid source proof, context, input
+proof, or inventory is refused with `ValueError` instead of being written as
+an entry that every later load would reject. Input is never normalized or
+repaired.
+
+`decode_unit_record(payload, *, expected_schema=UNIT_RECORD_SCHEMA_VERSION)`
+is strict at every nesting level. Unknown keys and missing required keys are
+rejected, optional nullable keys may be absent or null, every enumeration is
+rebuilt through its constructor, duplicate input-proof unit entries are
+rejected, and occurrence indices and counts, span shape, range completeness,
+and optional end positions are validated. The effective datecode is
+recomputed from the written datecode and a mismatch is rejected. The record
+context must exactly equal the inventory context, every revision context must
+exactly equal the record context, and each revision identity's owner,
+library, unit kind, and display spellings must exactly match that context.
+Any malformed input raises `JsonShapeError` (a `ValueError` subclass) and
+never yields a partial record. A payload written with a different schema
+version is rejected instead of being decoded into the current model.
+
+## Semantic cache
+
+`project/semantic_cache.py` defines `UnitSemanticCache`, a parser-owned signed
+semantic cache for version 2 unit declaration revision records. It is a peer
+of `FileASTCache` and `FragmentASTCache` under `<cache_dir>/semantic` with its
+own signed-envelope magic (`SATTLINE-PARSER-SEMANTIC-V2`), HMAC key file
+(`.semantic-hmac-key`), cache identity, and schema version
+(`SEMANTIC_CACHE_VERSION` = 2). It stores one record per `UnitLoadProofKey`:
+the full version 2 `UnitRecord` the analysis produced from that exact load
+proof, source proof, revision context, and input-proof mapping. Version 1
+entries are discarded, never decoded: the envelope magic, the identity
+material, and the record schema all changed, so a v1 entry is unreachable by
+name and unreadable by magic. The handle is forwarded through
+`ProjectLoadSession`, `ProjectLoader`, and every `SattLineProject` load entry
+point. `ProjectLoader.resolve` and `ProjectLoader.resolve_many` drive it
+through the pre-ProjectIndex declaration revision inventory consumer after
+assembly and before validation; `resolve_shallow` and `plan_project` bypass
+semantic reuse entirely. The per-load semantic counters in `LoadStats`
+report the handle's activity as deltas.
+
+The payload is the canonical JSON unit record from `project/unit_records.py`,
+never the AST codec and never a pickle. Entry names are the parser identity
+prefix plus `proof_key.digest`; source paths are proof metadata carried in
+the signed header and the record, never key input, so identical content at
+two paths shares one proof digest and the path proof is what keeps the two
+display contexts apart.
+
+Every entry is wrapped in the same signed, header-prefixed envelope shape as
+the sibling caches. The signed JSON header records the cache version, the
+record schema version, the load proof schema version, the proof key digest,
+the input-proof digest, the source path, and the source SHA-256, so a load
+can reject a stale, foreign, or wrong-version entry from its header before
+decoding the payload, and pruning can drop an entry whose recorded source
+path has vanished without decoding anything. The input-proof digest enables
+early stale rejection: a load whose current input proof hashes differently
+rejects the entry from its header without decoding the payload. The header is
+covered by its own HMAC and the payload signature covers both, so a header
+cannot be paired with a different payload. The cache, record, load-proof, and
+snapshot-key schema versions all join the identity, so a schema bump makes
+every older entry unreachable by name before its payload is ever inspected.
+
+A load first verifies the current proofs against the proof key: the current
+source SHA-256 against `proof_key.source_sha256`, the folded context identity
+via `compute_revision_context_proof` against `proof_key.revision_context`,
+the input-proof schema version, and the input proof's own unit digest against
+`proof_key.digest`. Any mismatch is an ordinary miss. It then decodes
+strictly and requires the record's proof key digest, the exact source path
+and SHA-256, the exact full `RevisionUnitContext` equality including display
+metadata, and the exact `UnitInputProof` equality. A same-path, well-formed
+existing entry whose current input proof or exact full context differs is
+counted in `stale_candidates`; missing entries, proof-key mismatches, and
+cross-path or source-proof mismatches are ordinary misses; corruption and
+version mismatches keep their own counters
+(`corrupt_records` and `version_mismatches`). The advisory
+`analysis_key_digest` is record metadata only: it is not a load parameter and
+never a serving gate. A hit returns the full `UnitRecord` so later validation
+can inspect the advisory metadata and proofs; a partial record is never
+returned.
+
+The cache root is opened through `PrivateDirectory` with the same privacy and
+revalidation rules as the sibling caches; a privacy refusal disables the
+handle fail-closed. A read-only handle (`read_only=True`, for worker
+processes) reads entries but never creates a directory or key, writes,
+touches, or prunes. A disabled handle (`enabled=False`) skips reads and
+writes entirely. Cache writes are best effort and atomic: `save` validates
+through `encode_unit_record` and returns `True` only after one durable atomic
+write; any validation, encoding, key, or filesystem failure returns `False`
+and never fails a project load, and a partial record is never exposed.
+`prune()` removes foreign-identity, vanished-source, temporary, and excess
+entries past `MAX_SEMANTIC_CACHE_ENTRIES` (1024); a disabled or read-only
+handle removes nothing.
+
+### Declaration revision inventory reuse
+
+`project/revision_reuse.py` is the loader-side consumer of the version 2
+semantic cache. It runs inside `ProjectLoader.resolve` and
+`ProjectLoader.resolve_many` after assembly and the registry post-order
+assertion, before validation, and reuses a cached `DeclarationRevisionInventory`
+when the current load proofs match the proofs a stored record was built from.
+It never builds a `ProjectIndex`: the inventory is derived from the assembled
+AST and the exact source bytes alone, so a warm hit attaches the stored
+inventory with no source re-read and no derivation, and a cold miss derives
+and saves without any index construction. `resolve_shallow` and `plan_project`
+bypass semantic reuse entirely and their semantic counters stay zero.
+
+The core entry point is `reuse_declaration_revisions_by_plan`, which returns
+inventories keyed by plan key. The registry composition proofs still need the
+actual union view, so the caller supplies `view_of_plan` even though the
+results are plan-keyed; target-local view keys can differ from the union view
+for shared-casefold groups, and only the plan key is stable across both.
+`reuse_declaration_revisions` is the view-keyed wrapper for full single-target
+resolve: it calls the by-plan core and re-keys the results through the
+supplied `view_of_plan`.
+
+In a batch resolve (`resolve_many`), the consumer runs once over the union
+registry before per-target validation. Successfully assembled units only:
+plans whose assembly failed are absent from the registry, and their dependents
+are skipped fail-closed through the incomplete-closure check. Each
+`LoadedTarget` then carries only its own closure's inventories, keyed by
+target-local public view keys, which can differ from the union view for
+shared-casefold groups that collide in the union view but are unambiguous
+inside one target's closure.
+
+For every planned unit the consumer builds the cheap pre-index
+`UnitLoadProofKey` from the canonical `UnitIdentity`, the executor outcome's
+exact source snapshot, the plan sidecar, the planner's lookup dependencies as
+canonical edges and lookup order, the assembler's per-role companion presence
+and content proofs (`CompanionFacts`), the load mode and strict and companion
+flags, the full `unit_revision_context` (now living in `ownership.py`) plus
+its `compute_revision_context_proof`, and the
+`compute_registry_composition_proof` over the full loaded registry view. It
+then computes the transitive-closure `UnitInputProof` so a change in any
+dependency invalidates every dependent record coarsely.
+
+A `None` or disabled cache handle returns an empty mapping immediately
+without proof work or counter changes. A proof construction failure skips the
+affected unit fail-closed: a loaded companion present without a content
+snapshot, a content proof without its load flag, a missing executor snapshot,
+or an inconsistency in the registry view all bypass semantic work for that
+unit without failing the project load.
+
+On a cache hit the stored record's inventory is attached directly. On a miss
+the consumer re-reads the source bytes, hashes them with `source_snapshot`,
+requires SHA equality with the executor outcome snapshot, decodes with
+`decode_source_bytes`, strips one leading BOM character exactly as
+`parse_source_text` does, derives the inventory from the assembled AST and
+the exact context, saves with `analysis_key_digest=None`, and attaches the
+derived inventory even when the save returns `False`. Any read, hash, decode,
+or derivation failure skips semantic work for that unit without failing the
+project load. The miss re-read increments the shared `LoadStatsTracker`
+`bytes_read` and `bytes_hashed` counters, so a cold resolve reports real
+source re-read bytes alongside the semantic misses and saves.
+
+`ProjectLoader.declaration_revision_inventories` exposes the union-view result
+as an immutable mapping from public view key to `DeclarationRevisionInventory`,
+filled by `resolve` and `resolve_many` when a semantic cache handle is
+attached. For `resolve_many` the keys are union view keys over every
+successfully assembled unit; per-target slices with target-local view keys are
+on each `LoadedTarget.declaration_revision_inventories`. The mapping is empty
+when no semantic cache is attached, when the handle is disabled, and after
+`resolve_shallow`.
+
+`SattLineProject.load` attaches the loader's inventories to the project as a
+read-only `declaration_revision_inventories` property keyed by public view
+key, and `declaration_revision_inventory(unit)` answers one unit's recording.
+`SattLineProject.load_many` attaches each successful target's own closure
+inventories the same way, keyed by that target's local public view keys; the
+`_attach` step filters the supplied mapping to keys that name an attached
+unit, so a broader mapping cannot leak extra-target or stale-view recordings.
+The property is a load-time snapshot: it is never revalidated against disk,
+and the accessor performs no freshness check. `from_programs`, `combine`, and
+`load_shallow` leave the mapping empty, as does a load with no semantic cache
+handle or a disabled handle. `project_declaration_revisions` still performs
+its full source proof on every call and reuses a recording only when the
+resolved context exactly equals the recorded context; any difference falls
+back to the ordinary derivation path.
+
+## Resolved-access cache
+
+`project/access_cache.py` defines `AccessCache`, a parser-owned signed store
+for one resolved-access record per project state, a peer of the semantic cache
+under `<cache_dir>/accesses` with its own envelope magic
+(`SATTLINE-PARSER-ACCESSES-V1`), HMAC key file (`.accesses-hmac-key`), cache
+identity, and schema versions (`ACCESS_CACHE_VERSION` = 1,
+`ACCESS_RECORD_SCHEMA_VERSION` = 1, `ACCESS_GATE_SCHEMA_VERSION` = 1). Both
+stores share the signed-envelope machinery in `project/_store_envelope.py`.
+Entry names join the parser cache identity with the gate listing digest, so a
+schema bump makes every older entry unreachable by name.
+
+The serving gate is exact equality of the ordered per-registry listing computed
+by `compute_access_gate_listing` in `project/access_gate.py`. Per unit the
+listing records the view key, canonical unit key, name spelling, load mode,
+exact source path string, body SHA-256 from the recorded source snapshot, the
+sidecar fingerprint of the loaded dependency declarations, file, library,
+source key, stem, the derived graphics origin triple or absence, the
+loaded-graphics flag, and the graphics companion content SHA-256 or absence.
+Beyond the per-unit entries the listing records the project's identity-to-view
+resolution map exactly (`SattLineProject.identity_views`), including
+planning-time alias spellings that `combine` merges, because dependency-name
+resolution reads that map and two projects with equal unit entries but
+different maps can derive different references. Identical listed inputs plus a
+deterministic parser imply identical derivation, so a match is sound by
+construction. Anything underivable post-load fails closed to an ordinary miss:
+projects built by `from_programs` or `combine` without recorded source
+snapshots, missing body or companion snapshots, and ambiguous companion
+fold-matching.
+
+Invalidation is coarse by design: any content or metadata change anywhere in
+the registry misses the whole record and derivation runs normally. Selective
+per-unit reuse remains deferred to the pre-index boundary revalidator.
+
+`ProjectSession` and `ProjectQuerySession` accept optional keyword-only
+`access_cache` (a borrowed handle that stays open) or `access_cache_dir` (an
+owned handle opened, used, and closed per operation; passing both raises
+`ValueError`). At session open the consumer in `project/access_reuse.py` looks
+up the record and, on a hit, attaches every unit's cached access tuples through
+`ProjectIndex.attach_unit_accesses` all-or-nothing, with no `ScopeBuilder`
+context construction and no reference derivation; `ProjectIndex.access_derivations`
+counts genuine derivations only, so a warm hit derives nothing. A miss derives
+lazily as today and saves the record opportunistically once every loaded unit's
+accesses are materialized, so index laziness is preserved. `refresh` resets the
+consumer state and runs it again. `ProjectSession.access_reuse_stats` exposes
+the frozen per-session counters. No handle is stored on `SattLineProject` and
+no module-level handle registry exists.
+
+Residual risk, recorded honestly: a project built by `combine` can merge
+recorded source snapshots from two different loads. When both loads recorded a
+graphics companion beside the same body, the gate computor fails closed on the
+ambiguous fold-matched pairing. But when the two loads read different companion
+content at the same path and the merge keeps one snapshot beside a graphics
+model parsed from the other load's bytes, the listing records a companion
+SHA-256 the loaded model was not derived from, and no post-load check detects
+the mis-attribution. The same hole exists for body snapshots: `combine` keeps
+the earliest program per identity but merges snapshots setdefault-by-path, so a
+combined unit's AST can be parsed from one load's bytes while the listing
+records another load's body SHA-256 at the same path. The ambiguity check,
+exact listing equality, and signed envelope bound the exposure; they do not
+eliminate it.
+
+## Snapshot adapter
+
+`project/snapshot_adapter.py` defines `SnapshotAdapter`, which builds the pure
+snapshot key inputs from a loaded `SattLineProject`. Construct it once per
+loaded project and call its methods per unit. Every unit and definition input
+uses its canonical folded language identity after alias resolution; filesystem
+identities, view keys, and display spellings never enter a digest. No loader
+wiring or persistent index serialization uses this adapter yet.
+
+| Method | Returns |
+| --- | --- |
+| `canonical_unit_key(unit)` | The canonical folded language identity (`UnitIdentity` key, CP1252 fold) of `unit` after alias resolution, never a filesystem identity or case-folded view key |
+| `dependency_edges_and_order(unit)` | `(edges, order)`: one `DependencyEdgeSignature` per resolved direct dependency in lookup order, plus the tuple of canonical target unit keys in the same order. Declared names that designate no loaded unit are skipped |
+| `sidecar_fingerprint(unit)` | The `SidecarFingerprint` of the unit's dependency declarations |
+| `revision_inventory(unit, *, unit_kind=UnitKind.UNKNOWN)` | The source-proven `DeclarationRevisionInventory` for the unit |
+| `exported_definitions(unit)` | The unit's own exported declaration signatures (records and module types) as `ExportedDefinition` values, each with `dependency_ordinal=0` |
+| `referenced_boundary(unit)` | The `ReferencedBoundaryFingerprint` from the unit's actual resolved references and ordered merge-view name lookup |
+| `unit_snapshot_key(unit)` | The `UnitSnapshotKey` for the unit |
+| `unit_analysis_key(unit)` | The `UnitAnalysisKey` pairing the unit snapshot with its referenced boundary |
+| `index` (property) | The project's resolved `ProjectIndex`, constructed on first access |
+
+Every method that needs source proof fails closed with `StaleProjectError`
+when the project's recorded source snapshot is missing, unreadable, or stale,
+rather than silently producing an empty proof. `exported_definitions` also
+fails closed when an index definition, a revision fact, and the AST node
+cannot be joined by source span, when a required span is missing, or when
+duplicate span starts make the join ambiguous. Omitting a definition would
+silently drop it from the export fingerprint, so these mismatches are reported
+instead of proceeding with incomplete data.
+
+Unavailable data stays explicit `UNKNOWN`; `NOT_APPLICABLE` is used only where
+the language genuinely has no marker. Records, modules, frame modules, base
+pictures, and module type instances carry no privacy marker, so their privacy
+is `NOT_APPLICABLE`; only module type definitions carry `PUBLIC` or `PRIVATE`
+(the `PRIVATE_` prefix). No formal direction is invented because the language
+model has no formal direction field.
+
+Type owner resolution for record fields and module-type formals uses only the
+`DATATYPE` namespace in the project index's ordered merge view: the
+requester's own records first, then direct dependencies in lookup order, with
+shadowing already applied. Module types are invoked rather than used as field
+or formal datatypes, so a same-named module type never becomes the owner.
+Scalar datatypes and builtin record specs are `BUILTIN`. The `PRIVATE_` marker
+is presentation metadata and adds no visibility skip. A type reachable only
+through a transitive dependency is `UNKNOWN`, because direct lookup never
+borrows through a transitive dependency. Anything the merge view does not
+resolve stays `UNKNOWN`; no owner is invented.
+
+`TRUSTED` requires both revision checks (complete range, present datecode, no
+conflict, no duplicate) and contract checks (privacy established, every field
+and formal type owner established) to pass. When either side fails, the
+signature stays `UNTRUSTED` and records the applicable `RevisionFallbackReason`
+values.
+
+`referenced_boundary` collects the definition keys the unit's resolved
+references actually selected, then builds name lookup entries from the ordered
+merge view. Every merge-view entry for a name joins its `candidate_keys` in
+merge order, so shadowed alternatives retain their signatures and an edit to a
+shadowed definition changes the boundary digest. Own-unit variables,
+parameters, fields, and program targets are covered by the unit source hash and
+do not become missing exports. Exported-namespace targets require signatures;
+external non-exported targets and unresolved target keys remain explicitly
+missing so the boundary fails closed. Signatures without explicit revision
+trust are also reported on the result.
+
+### Per-unit semantic-site composition
+
+The project index stores semantic call sites per unit in
+`_unit_semantic_sites` (keyed by stable unit identity) instead of a global
+append-only list. `_resolve_call` returns the resolved call together with its
+`SemanticCallSite`, and `_ensure_unit_calls` stores the sites under the unit
+key. Generic sites are composed in `_ordered_unit_keys` order for
+deterministic output, so repeated or scoped `semantic_facts` queries return
+identical results without duplicating sites. The access deduplication key is
+shared between per-unit and project-wide finalization through
+`_access_dedupe_key`, so the project-wide access tuple equals the deduped
+union of per-unit accesses. Declaration node-key mapping has a single writer:
+lazy declaration-key collection records only the owner mapping, and the full
+context build assigns `_definitions_by_node_id` directly, so lazy and full
+builds produce identical keys.
 
 ## Dependencies and direct visibility
 
@@ -783,6 +1330,37 @@ a library import. Ownership comes from the target set, not from discovery order,
 so a target that was first reached as a dependency still reports its own
 conflict in either target order.
 
+`SL-V057` message formatting and within-unit grouping share the pure helpers in
+`sattline_parser.revisions`, so project conflict reporting and revision facts
+agree on folded identity and effective datecodes while preserving the
+validation scope, report order, first-conflict span, and messages.
+
+### Declaration revision facts
+
+`sattline_parser.project` exposes source-proven declaration revision facts over
+a loaded project:
+
+| Name | Signature summary | Returns |
+| --- | --- | --- |
+| `unit_revision_context` | `(program, *, unit_kind=UnitKind.UNKNOWN, owner_key=None, owner_spelling=None)` | `RevisionUnitContext` from `program.identity` and the shared ownership helpers |
+| `project_declaration_revisions` | `(project, unit, *, source_text=None, unit_kind=UnitKind.UNKNOWN, context=None)` | source-proven `DeclarationRevisionInventory` for a loaded unit |
+
+The project helper looks up the unit's `SourceSnapshot` in
+`SattLineProject.source_snapshots`, reads the source bytes once, verifies the
+recorded size and SHA-256, and decodes them with `decode_source_bytes` so
+header, coded-stream, and UTF-8 BOM handling match the parse pipeline. A
+supplied `source_text` must equal that decoded text. A missing snapshot,
+unreadable path, changed bytes, or mismatched text raises `StaleProjectError`
+instead of returning facts for mismatched data. This proof runs on every
+call, including calls that reuse a recording. When the load recorded a
+declaration revision inventory for the unit and the resolved context exactly
+equals the recorded inventory's context, the recorded inventory is returned
+instead of deriving again; any difference in unit kind, owner or context
+overrides, or display metadata, a missing recording, or a project built
+without semantic reuse follows the ordinary derivation path. The core
+`declaration_revisions` function derives the same facts from an AST and exact
+text without that project proof.
+
 ## Models
 
 ```mermaid
@@ -854,6 +1432,12 @@ classDiagram
         lookup_misses: int
         lookup_queries: int
         lookup_remembered: int
+        semantic_hits: int
+        semantic_misses: int
+        semantic_saves: int
+        semantic_corrupt_records: int
+        semantic_version_mismatches: int
+        semantic_stale_candidates: int
         discovery_seconds: float
         parse_seconds: float
         ast_read_seconds: float
@@ -873,6 +1457,9 @@ classDiagram
         companions
         lookup_cache
         ast_cache
+        fragment_cache
+        semantic_cache
+        sidecar_cache
         closed
         flush()
         close()
@@ -1780,19 +2367,24 @@ presentation into the project layer.
 
 ## Caches
 
-Both project caches are opt-in: supply `cache_dir=` to create and own both
-handles, or inject `lookup_cache=` and `ast_cache=` handles directly or through
-a `ProjectLoadSession`. With no `cache_dir` and no injected handles, the project
-layer reads and writes neither project cache and shares no project cache state;
-the separate compiled Lark grammar cache is described below. Injected handles
-act without a `cache_dir`; `cache_dir` cannot be combined with injected cache
-handles. A supplied `cache_dir` must be a directory this user owns privately:
-the level itself and every directory above it, so no other user can rename the
-tree and replace it. A root-owned sticky directory such as the system temporary
-directory is an acceptable ancestor, because another user cannot rename an
-entry they do not own there. Never point `cache_dir` at a shared location; a
-location that cannot be proven private disables both caches instead of being
-tightened or followed.
+The project caches are opt-in: supply `cache_dir=` to create and own the
+lookup, whole-file AST, fragment, and semantic cache handles, or inject
+`lookup_cache=`, `ast_cache=`, and `semantic_cache=` handles directly or
+through a `ProjectLoadSession`. The fragment cache is created only when
+`cache_dir=` yields an enabled whole-file AST cache; the semantic cache is
+created independently of AST and fragment enablement. Injected handles act
+without a `cache_dir` and leave the fragment cache unset, so incremental
+fragment reuse requires `cache_dir=` and an enabled whole-file AST cache.
+With no `cache_dir` and no injected handles, the project layer reads and
+writes no project cache and shares no project cache state; the separate
+compiled Lark grammar cache is described below. `cache_dir` cannot be combined
+with injected cache handles. A supplied `cache_dir` must be a directory this
+user owns privately: the level itself and every directory above it, so no
+other user can rename the tree and replace it. A root-owned sticky directory
+such as the system temporary directory is an acceptable ancestor, because
+another user cannot rename an entry they do not own there. Never point
+`cache_dir` at a shared location; a location that cannot be proven private
+disables the caches instead of being tightened or followed.
 
 `FileLookupCache.close()` flushes pending mutations and releases the directory
 descriptor; a closed or disabled handle behaves as a cache miss and ignores
@@ -1804,6 +2396,58 @@ entry counts, signed entry and payload byte totals, and a `DecodeProfile` of
 per-class counts and exclusive decode time. It uses the validated directory
 handle and entry signatures, never touches or mutates entries, and supports
 cache-cost profiling without exposing the private envelope layout.
+
+### Incremental parser AST reuse
+
+When `cache_dir` supplies a secure private root and the whole-file
+`FileASTCache` is enabled, the session creates a `FragmentASTCache` under
+`<cache_dir>/fragments` beside the whole-file `FileASTCache` under
+`<cache_dir>/file_ast`. Both handles share the same privacy gating and close
+with the session. Injected `lookup_cache=` or `ast_cache=` handles, and a
+disabled whole-file AST cache, do not create a fragment cache.
+
+On a whole-file AST cache miss, the parser runs the incremental parse path over
+identity-decoded plain source. It scans header and footer shells, ordered
+sections, gap regions, and top-level declarations. A cached layout record stores
+the previous source snapshot, decode and parser identity, layout content checks,
+and references to cached section and declaration records. A declaration fragment
+reuses its cached node only when the canonical declaration identity, section
+layout, and effective datecode match. A changed declaration is reparsed as one
+fragment from its own source slice and its spans are rebased into the new file.
+Unchanged sibling declarations reuse cached fragments. Module type instances
+carry no datecode:
+they reuse only through an unchanged cached section, otherwise they are reparsed
+with their rebuilt section. Structural checks verify spans, bounds, source
+order, section homogeneity, node types, nesting depth, and container aggregates
+before the assembled picture is accepted. The result matches a full parse for
+the AST, spans, comments, diagnostics, and semantic query results.
+
+The whole-file `FileASTCache` keeps its own format and behavior. After a
+successful parse the parent stores the new fragment state and the whole-file
+AST. Fragment state is stored before the whole-file AST is frozen or written so
+shared nodes cannot be frozen in place first. With `workers > 1`, workers
+receive the parent's fragment-cache-enabled state and open read-only
+`FragmentASTCache` handles from the validated cache root only when the parent
+fragment cache is enabled, read layout and fragment state, and return the new
+state in their parse outcome. Disabled or injected parent handles never open a
+preexisting worker fragment store. Workers never write fragment files. The parent stores that state after the worker
+finishes, only when the outcome has a source snapshot that still matches disk
+and the parent fragment cache is enabled and writable. A disabled, read-only,
+or failing fragment cache never fails a load. Parent-side whole-file cache hits
+and prelookups neither read nor write fragment state.
+
+The incremental path falls back to a full parse whenever reuse cannot be proven:
+missing, corrupt, version-mismatched, or layout-mismatched cache state or
+fragments; coded streams; compressed or marker-mapped input; changes to the
+root header, footer, section order, section kinds, section count, gaps, or
+opaque sections; added, removed, renamed, reordered, or relocated declarations;
+a datecode-bearing declaration with a missing, conflicting, or duplicate
+datecode; missing declaration ranges; scanner ambiguity; fragment parse,
+transform, or depth-check failure; structural check failure; or tree-shape
+mismatch. A full parse returns fresh fragment state for plain identity source
+when its layout is safe. Layout and fragment records persist in the cache
+directory across process restarts, so a later load reuses unchanged fragments
+without an in-memory previous project.
 
 The compiled Lark grammar cache is separate: it lives under the temporary
 directory and may still be written on the first parse, as
@@ -1837,7 +2481,10 @@ proven private to this user. `UNAVAILABLE` means the directory could not be
 created or opened, a cache handle was disabled after construction, or injected
 handles do not provide both enabled caches (for example only one handle was
 supplied or one is disabled). A project built by `from_programs` reports
-`NOT_CONFIGURED` and zero counters.
+`NOT_CONFIGURED` and zero counters. The fragment cache is separate from these
+fields: a disabled fragment cache does not change `enabled`, and `ast_hits` and
+`ast_misses` count whole-file AST cache lookups only. A whole-file miss can
+still reuse fragments through the incremental path.
 
 The counters describe this load, using deltas from a shared handle's starting
 values when a load session is reused. A cold load reports AST misses; a warm
@@ -1911,6 +2558,11 @@ validation counts and timings in the parent's snapshot.
 | `lookup_hits`, `lookup_misses` | Lookup cache reads served from or attempted against the lookup cache |
 | `lookup_queries` | Ordered resolution requests |
 | `lookup_remembered` | Successful resolutions that changed the lookup cache |
+| `semantic_hits`, `semantic_misses` | Semantic cache loads that returned or found no usable inventory, as deltas over a shared handle |
+| `semantic_saves` | Semantic cache entries written, as deltas over a shared handle |
+| `semantic_corrupt_records` | Semantic cache loads that found a corrupt or tampered entry, as deltas over a shared handle |
+| `semantic_version_mismatches` | Semantic cache loads that found a cache, record, or load-proof schema version mismatch, as deltas over a shared handle |
+| `semantic_stale_candidates` | Semantic cache loads that found a same-path, well-formed entry whose current input proof or exact full context differs, as deltas over a shared handle |
 | `discovery_seconds` | Discovery phase duration |
 | `parse_seconds` | Parse phase duration |
 | `ast_read_seconds` | Signed AST envelope and source-revision validation time, excluding signature verification and payload decode |
@@ -1922,11 +2574,19 @@ validation counts and timings in the parent's snapshot.
 | `assembly_seconds` | Assembly phase duration |
 | `validation_seconds` | Validation phase duration |
 
-Counter semantics stay per load even when a session shares cache handles across
-loads: `CacheInfo` and `LoadStats` report the deltas from the load's start, not
-raw handle lifetime totals. `LoadStatsTracker` is the mutable accumulator shared
+Counter semantics stay per load or plan even when a session shares cache
+handles across operations: `CacheInfo` and `LoadStats` report the deltas from
+the operation's start, not raw handle lifetime totals. `LoadStatsTracker` is the mutable accumulator shared
 by the loader and session bindings; normal callers consume the immutable
-`LoadStats` snapshot.
+`LoadStats` snapshot. The six semantic counters (`semantic_hits`,
+`semantic_misses`, `semantic_saves`, `semantic_corrupt_records`,
+`semantic_version_mismatches`, `semantic_stale_candidates`) follow the same
+delta model over a shared `UnitSemanticCache` handle. `ProjectLoader.resolve`
+and `ProjectLoader.resolve_many` drive the handle through the declaration
+revision inventory consumer, so a cold resolve reports misses and saves and a
+warm resolve reports hits; `resolve_shallow` and `plan_project` bypass
+semantic reuse and their counters stay zero. Semantic cache enablement never
+changes `CacheInfo`, which describes the lookup and AST caches only.
 
 ### Lookup cache
 
@@ -1970,8 +2630,8 @@ temporary sibling, `fsync`, then `os.replace`.
 `FileASTCache` stores each parsed `BasePicture` in an HMAC-signed envelope: a
 small signed JSON metadata header followed by a compact typed AST codec
 payload. The envelope magic is `SATTLINE-PARSER-AST-V2`; the codec payload
-magic is `SATTLINE-AST-CODEC`, followed by codec version 2 and
-`FILE_AST_CACHE_VERSION` 19. The key includes:
+magic is `SATTLINE-AST-CODEC`, followed by codec version 3 and
+`FILE_AST_CACHE_VERSION` 20. The key includes:
 
 - the code path;
 - the load mode;

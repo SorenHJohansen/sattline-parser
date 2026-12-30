@@ -304,7 +304,12 @@ assembles the AST:
 - preserves section kind, order, and repetition in `sections` on
   `BasePicture`, `SingleModule`, `FrameModule`, and `ModuleTypeDef`, while the
   flattened fields keep their aggregate views where the container has them;
-- builds `SingleModule`, `FrameModule`, and `ModuleTypeInstance`;
+- builds `SingleModule`, `FrameModule`, and `ModuleTypeInstance`, storing each
+  declaration rule's Lark meta span on `full_range`;
+- stores the `base_picture_module` rule span, which excludes the quoted header
+  lines, on `BasePicture.full_range`; `DataType.declaration_span` and
+  `ModuleTypeDef.declaration_span` continue to hold the full rule span for those
+  declarations;
 - flattens each `module_options` group, accepts `Frame_Module` and
   `GroupConn =` in one shared parenthesised group or separate groups, marks a
   `(Frame_Module)` invocation with a marker, and excludes booleans from the
