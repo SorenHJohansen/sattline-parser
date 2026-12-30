@@ -19,6 +19,7 @@ from types import MappingProxyType
 
 import pytest
 
+from sattline_parser import source_io
 from sattline_parser.project import (
     CacheDisabledReason,
     CompanionIndex,
@@ -290,9 +291,28 @@ def test_privacy_refusal_leaves_no_semantic_cache(tmp_path: Path, monkeypatch: p
     loose = tmp_path / "loose"
     loose.mkdir()
     os.chmod(loose, 0o755)
+    # Windows ignores POSIX mode bits, so chmod cannot loosen a directory
+    # there. Refuse the loose path in the Windows privacy check, which stays
+    # inert on POSIX where the mode bits drive the same refusal.
+    loose_resolved = loose.resolve()
+    real_windows_check = source_io.windows_directory_is_private
+
+    def _refuse_loose(path: Path) -> bool:
+        try:
+            if path.expanduser().resolve() == loose_resolved:
+                return False
+        except (OSError, RuntimeError):
+            return False
+        return real_windows_check(path)
+
+    monkeypatch.setattr(source_io, "windows_directory_is_private", _refuse_loose)
+
     handle = UnitSemanticCache(loose)
     assert handle.enabled is False
-    assert stat.S_IMODE(loose.stat().st_mode) == 0o755
+    if os.name == "posix":
+        # Windows has no POSIX permission bits; chmod only toggles the
+        # read-only attribute there, so the mode is not asserted.
+        assert stat.S_IMODE(loose.stat().st_mode) == 0o755
     refused = ProjectLoadSession([root], LoadMode.DRAFT, cache_dir=loose)
     try:
         assert refused.semantic_cache is None

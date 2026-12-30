@@ -10,7 +10,7 @@ from types import TracebackType
 
 import pytest
 
-from sattline_parser import parse_source_text, semantic_fingerprint
+from sattline_parser import parse_source_text, semantic_fingerprint, source_io
 from sattline_parser.models.ast_model import BasePicture, CodeComment, ModuleSection, SourceSpan
 from sattline_parser.models.walk import walk
 from sattline_parser.project import (
@@ -562,10 +562,30 @@ def test_worker_fragment_cache_retries_disabled_and_bounds_table(
         FragmentASTCache(root).close()
     loose = roots[0]
     loose.chmod(0o755)
+    # Windows ignores POSIX mode bits, so chmod cannot loosen a directory
+    # there. Mirror the loose state in the Windows privacy check, which stays
+    # inert on POSIX where the mode bits drive the same refusal, and clear it
+    # when the directory is tightened again.
+    loose_resolved = loose.resolve()
+    real_windows_check = source_io.windows_directory_is_private
+    loose_refused = True
+
+    def _windows_privacy(path: Path) -> bool:
+        if loose_refused:
+            try:
+                if path.expanduser().resolve() == loose_resolved:
+                    return False
+            except (OSError, RuntimeError):
+                return False
+        return real_windows_check(path)
+
+    monkeypatch.setattr(source_io, "windows_directory_is_private", _windows_privacy)
+
     disabled = executor_module._worker_fragment_cache(str(loose))
     assert disabled.enabled is False
     assert str(loose) not in executor_module._WORKER_FRAGMENT_CACHES
     loose.chmod(0o700)
+    loose_refused = False
     assert executor_module._worker_fragment_cache(str(loose)).enabled is True
     for root in roots[1:]:
         assert executor_module._worker_fragment_cache(str(root)).enabled is True

@@ -236,8 +236,8 @@ def test_shared_casefold_units_keep_separate_recordings(tmp_path: Path, monkeypa
     root.mkdir(parents=True, exist_ok=True)
     sharp_body = "TYPEDEFINITIONS\n   RecSharp = RECORD DateCode_ 2\n      Value: integer;\n   ENDDEF (*RecSharp*);\n"
     upper_body = "TYPEDEFINITIONS\n   RecUpper = RECORD DateCode_ 7\n      Value: integer;\n   ENDDEF (*RecUpper*);\n"
-    (root / "Straße.s").write_text(_source("Sharp", sharp_body), encoding="cp1252")
-    (root / "STRASSE.s").write_text(_source("Upper", upper_body), encoding="cp1252")
+    (root / "Straße.s").write_text(_source("Sharp", sharp_body), encoding="cp1252", newline="\n")
+    (root / "STRASSE.s").write_text(_source("Upper", upper_body), encoding="cp1252", newline="\n")
 
     project = SattLineProject.load(
         [root],
@@ -312,9 +312,9 @@ def test_sidecar_alias_resolves_to_canonical_unit_recording(tmp_path: Path, monk
     root = tmp_path / "libs"
     root.mkdir(parents=True, exist_ok=True)
     body = "TYPEDEFINITIONS\n   BaseRec = RECORD DateCode_ 5\n      Value: integer;\n   ENDDEF (*BaseRec*);\n"
-    (root / "Base.s").write_text(_source("Base", body), encoding="cp1252")
-    (root / "Main.s").write_text(_source("Main"), encoding="cp1252")
-    (root / "Main.l").write_text("AliasBase\n", encoding="cp1252")
+    (root / "Base.s").write_text(_source("Base", body), encoding="cp1252", newline="\n")
+    (root / "Main.s").write_text(_source("Main"), encoding="cp1252", newline="\n")
+    (root / "Main.l").write_text("AliasBase\n", encoding="cp1252", newline="\n")
     try:
         (root / "AliasBase.s").symlink_to(root / "Base.s")
     except (OSError, NotImplementedError):
@@ -595,12 +595,12 @@ def test_batch_targets_receive_only_their_own_closure_recordings(
     root.mkdir(parents=True, exist_ok=True)
     lib_a_body = _record("RecA", 1)
     lib_b_body = _record("RecB", 2)
-    (root / "LibA.s").write_text(_source("LibA", lib_a_body), encoding="cp1252")
-    (root / "LibB.s").write_text(_source("LibB", lib_b_body), encoding="cp1252")
-    (root / "MainA.s").write_text(_source("MainA"), encoding="cp1252")
-    (root / "MainA.l").write_text("LibA\n", encoding="cp1252")
-    (root / "MainB.s").write_text(_source("MainB"), encoding="cp1252")
-    (root / "MainB.l").write_text("LibB\n", encoding="cp1252")
+    (root / "LibA.s").write_text(_source("LibA", lib_a_body), encoding="cp1252", newline="\n")
+    (root / "LibB.s").write_text(_source("LibB", lib_b_body), encoding="cp1252", newline="\n")
+    (root / "MainA.s").write_text(_source("MainA"), encoding="cp1252", newline="\n")
+    (root / "MainA.l").write_text("LibA\n", encoding="cp1252", newline="\n")
+    (root / "MainB.s").write_text(_source("MainB"), encoding="cp1252", newline="\n")
+    (root / "MainB.l").write_text("LibB\n", encoding="cp1252", newline="\n")
 
     projects = _load_many(root, ("MainA", "MainB"), cache_dir=tmp_path / "cache")
     project_a = projects["MainA"]
@@ -642,11 +642,11 @@ def test_batch_shared_dependency_reuses_one_recording(tmp_path: Path, monkeypatc
     root = tmp_path / "libs"
     root.mkdir(parents=True, exist_ok=True)
     shared_body = _record("SharedRec", 4)
-    (root / "Shared.s").write_text(_source("Shared", shared_body), encoding="cp1252")
-    (root / "MainA.s").write_text(_source("MainA"), encoding="cp1252")
-    (root / "MainA.l").write_text("Shared\n", encoding="cp1252")
-    (root / "MainB.s").write_text(_source("MainB"), encoding="cp1252")
-    (root / "MainB.l").write_text("Shared\n", encoding="cp1252")
+    (root / "Shared.s").write_text(_source("Shared", shared_body), encoding="cp1252", newline="\n")
+    (root / "MainA.s").write_text(_source("MainA"), encoding="cp1252", newline="\n")
+    (root / "MainA.l").write_text("Shared\n", encoding="cp1252", newline="\n")
+    (root / "MainB.s").write_text(_source("MainB"), encoding="cp1252", newline="\n")
+    (root / "MainB.l").write_text("Shared\n", encoding="cp1252", newline="\n")
 
     projects = _load_many(root, ("MainA", "MainB"), cache_dir=tmp_path / "cache")
     project_a = projects["MainA"]
@@ -690,12 +690,12 @@ def test_batch_shared_casefold_target_local_views_map_to_right_ast(
     root.mkdir(parents=True, exist_ok=True)
     sharp_body = _record("RecSharp", 2)
     upper_body = _record("RecUpper", 7)
-    (root / "Straße.s").write_text(_source("Sharp", sharp_body), encoding="cp1252")
-    (root / "STRASSE.s").write_text(_source("Upper", upper_body), encoding="cp1252")
-    (root / "MainBoth.s").write_text(_source("MainBoth"), encoding="cp1252")
-    (root / "MainBoth.l").write_text("Straße\nSTRASSE\n", encoding="cp1252")
-    (root / "MainUpper.s").write_text(_source("MainUpper"), encoding="cp1252")
-    (root / "MainUpper.l").write_text("STRASSE\n", encoding="cp1252")
+    (root / "Straße.s").write_text(_source("Sharp", sharp_body), encoding="cp1252", newline="\n")
+    (root / "STRASSE.s").write_text(_source("Upper", upper_body), encoding="cp1252", newline="\n")
+    (root / "MainBoth.s").write_text(_source("MainBoth"), encoding="cp1252", newline="\n")
+    (root / "MainBoth.l").write_text("Straße\nSTRASSE\n", encoding="cp1252", newline="\n")
+    (root / "MainUpper.s").write_text(_source("MainUpper"), encoding="cp1252", newline="\n")
+    (root / "MainUpper.l").write_text("STRASSE\n", encoding="cp1252", newline="\n")
 
     projects = _load_many(root, ("MainBoth", "MainUpper"), cache_dir=tmp_path / "cache")
     both = projects["MainBoth"]
