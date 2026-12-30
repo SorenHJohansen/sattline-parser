@@ -9,6 +9,16 @@ policy are documented in the README.
 
 ## [Unreleased]
 
+## [2026.12.4] - 2026-12-30
+
+### Added
+
+- **Datecode-based digest methods for cache keying.** Added `SnapshotAdapter.unit_datecode_digest()` and `SnapshotAdapter.boundary_datecode_digest()`. These hash the sorted effective datecodes of trusted declaration revisions instead of hashing source text or walking definition signatures. Revisions with `DatecodePresence.NOT_APPLICABLE` (module instances) are skipped. Same-named sibling modules are distinguished by occurrence index. Returns `None` (fail closed) on missing datecodes or incomplete source ranges. Measured 20x faster than `unit_snapshot_key` + `referenced_boundary` on a real 35-program project (49ms vs 995ms per program).
+
+### Fixed
+
+- **`referenced_boundary` fail-closed on real-world projects.** Builtin definitions (owner `<builtin>`) are now skipped instead of raising `KeyError`. Field and parameter targets that are children of an exported definition (marked by a `TypeDef:` path segment) are now skipped because the parent's `DeclarationSignature` already covers them via `FieldSignature` and `FormalSignature` entries. The `AnyType` generic is now recognized as a builtin type owner in `_find_type_owner`. Renamed `_BUILTIN_DEFINITION_OWNER` to `BUILTIN_DEFINITION_OWNER` (public).
+
 ## [2026.12.3] - 2026-12-30
 
 ### Added
