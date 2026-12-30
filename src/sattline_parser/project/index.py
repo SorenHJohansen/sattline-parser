@@ -133,6 +133,7 @@ from .storage import (
 )
 
 __all__ = [
+    "BUILTIN_DEFINITION_OWNER",
     "IndexFamily",
     "ProjectIndex",
     "TargetView",
@@ -151,7 +152,7 @@ _EXPRESSION_WITH_SPAN = (
 _MODULE_CONTAINERS = (BasePicture, SingleModule, FrameModule, ModuleTypeDef)
 _STRUCTURAL_CONTAINERS = (BasePicture, SingleModule, FrameModule, ModuleTypeDef, DataType, ModuleTypeInstance)
 _DECLARATION_WALK_CONTAINERS = (BasePicture, SingleModule, FrameModule, ModuleTypeDef, DataType, ModuleSection)
-_BUILTIN_DEFINITION_OWNER = "<builtin>"
+BUILTIN_DEFINITION_OWNER = "<builtin>"
 _WRITE_ACCESS_MODES = frozenset({AccessMode.WRITE, AccessMode.READ_WRITE})
 _READ_ACCESS_MODES = frozenset({AccessMode.READ, AccessMode.READ_WRITE})
 
@@ -1402,7 +1403,7 @@ class ProjectIndex:
         owner, separator, _rest = key.partition("|")
         if not separator:
             result: tuple[str, ...] = ()
-        elif owner == _BUILTIN_DEFINITION_OWNER:
+        elif owner == BUILTIN_DEFINITION_OWNER:
             result = tuple(sorted(self._ordered_unit_keys))
         elif owner not in self._program_by_unit:
             result = ()
@@ -1850,7 +1851,7 @@ class ProjectIndex:
         module_path = (record_name, f"TypeDef:{record_name}")
         field_path = (field_name,)
         key = _definition_key(
-            owner=_BUILTIN_DEFINITION_OWNER,
+            owner=BUILTIN_DEFINITION_OWNER,
             namespace=DefinitionNamespace.FIELD,
             kind=SymbolKind.FIELD,
             name=field_name,
@@ -1860,8 +1861,8 @@ class ProjectIndex:
         )
         definition = ResolvedDefinition(
             key=key,
-            owner=_BUILTIN_DEFINITION_OWNER,
-            program=_BUILTIN_DEFINITION_OWNER,
+            owner=BUILTIN_DEFINITION_OWNER,
+            program=BUILTIN_DEFINITION_OWNER,
             namespace=DefinitionNamespace.FIELD,
             name=field_name,
             kind=SymbolKind.FIELD,
@@ -1871,7 +1872,7 @@ class ProjectIndex:
             field_path=field_path,
             file=None,
             library=None,
-            source=_BUILTIN_DEFINITION_OWNER,
+            source=BUILTIN_DEFINITION_OWNER,
             span=None,
             initializer=None,
             modifiers=(),
