@@ -12,7 +12,7 @@ identical loads, and that the sidecar fingerprint joins the listing.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+import sys
 from pathlib import Path
 
 import pytest
@@ -34,7 +34,7 @@ from sattline_parser.project.access_gate import (
 )
 from sattline_parser.project.models import SattLineProgram
 from sattline_parser.project.snapshot_keys import compute_sidecar_fingerprint
-from sattline_parser.project.source_proof import SourceSnapshot, source_snapshot
+from sattline_parser.project.source_proof import source_snapshot
 
 from ._support import write_file
 
@@ -76,32 +76,6 @@ def _load(root: Path, targets: tuple[str, ...] = ("Main",)) -> SattLineProject:
         targets=targets,
         validate=LoadValidation.NONE,
     )
-
-
-class _ExactSpellingSnapshots(Mapping[Path, SourceSnapshot]):
-    """Recorded snapshots keyed by exact path spelling.
-
-    ``WindowsPath`` compares and hashes case-insensitively, so a plain dict
-    collapses two recorded spellings that differ only by case into one entry,
-    and a case-insensitive filesystem cannot hold them as two files either.
-    Keying by the exact path string keeps every recorded spelling distinct for
-    the gate's fold scan on every platform, which is the state a
-    case-sensitive filesystem records.
-    """
-
-    def __init__(self, entries: Iterable[tuple[Path, SourceSnapshot]]) -> None:
-        self._by_spelling: dict[str, tuple[Path, SourceSnapshot]] = {
-            str(path): (path, snapshot) for path, snapshot in entries
-        }
-
-    def __getitem__(self, path: Path) -> SourceSnapshot:
-        return self._by_spelling[str(path)][1]
-
-    def __iter__(self) -> Iterator[Path]:
-        return (path for path, _snapshot in self._by_spelling.values())
-
-    def __len__(self) -> int:
-        return len(self._by_spelling)
 
 
 def _write_project(root: Path) -> Path:
@@ -476,6 +450,10 @@ def test_computor_fold_variant_graphics_pairing(tmp_path: Path) -> None:
     assert entry.graphics_sha256 == companion.sha256
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="case-insensitive filesystem cannot hold Main.G and MAIN.g as distinct files",
+)
 def test_computor_ambiguous_graphics_pairing_returns_none(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -488,15 +466,16 @@ def test_computor_ambiguous_graphics_pairing_returns_none(
 
     # A second fold-matched companion snapshot beside the same body makes the
     # pairing ambiguous. A project combined from two loads of one directory
-    # can record exactly this state, and the gate cannot prove which content
-    # the loaded graphics model was parsed from. The snapshots are keyed by
-    # exact spelling so the case-variant companion stays a distinct entry on
-    # Windows, where WindowsPath dict keys would collapse it into MAIN.g.
+    # can record exactly this state on a case-sensitive filesystem, and the
+    # gate cannot prove which content the loaded graphics model was parsed
+    # from. Windows cannot create two files differing only by case, so this
+    # scenario is skipped there.
     extra_path = root / "Main.G"
     write_file(root, "Main.G", _GFX)
     extra = source_snapshot(extra_path)
     assert extra is not None
-    snapshots = _ExactSpellingSnapshots([*project.source_snapshots.items(), (extra_path, extra)])
+    snapshots = dict(project.source_snapshots)
+    snapshots[extra_path] = extra
     monkeypatch.setattr(project, "_source_snapshots", snapshots)
     assert compute_access_gate_listing(project) is None
 
