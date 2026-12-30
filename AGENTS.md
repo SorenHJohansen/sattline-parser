@@ -67,6 +67,11 @@
 | `src/sattline_parser/project/semantic_cache.py` | Signed per-proof-key semantic cache for version 2 unit records with stale-candidate detection, fail-closed misses, read-only and disabled handles, and path plus SHA-256 proof |
 | `src/sattline_parser/project/snapshot_adapter.py` | Adapters from a loaded `SattLineProject` to snapshot key inputs with fail-closed source proof and explicit trust states |
 | `src/sattline_parser/project/revision_reuse.py` | Loader-side pre-ProjectIndex declaration revision inventory reuse through the version 2 semantic cache, driven by resolve and resolve_many |
+| `src/sattline_parser/project/_store_envelope.py` | Shared signed-envelope machinery (magic and key-file binding, header parsing, signature verification, atomic entry IO) used by the semantic cache and the access cache |
+| `src/sattline_parser/project/access_gate.py` | Project-level exact content gate listing for the resolved-access cache: per-registry unit identity, content SHA-256, and display metadata with a strict codec and fail-closed post-load computor |
+| `src/sattline_parser/project/access_records.py` | Strict versioned JSON codec for the project-level resolved-access record pairing the gate listing with per-unit access tuples |
+| `src/sattline_parser/project/access_cache.py` | Signed project-level resolved-access store under `<cache_dir>/accesses` with fail-closed loads, read-only and disabled handles, and pruning |
+| `src/sattline_parser/project/access_reuse.py` | Session-layer consumer and opportunistic save for the resolved-access cache: all-or-nothing attach through the index attach seam, per-operation owned handles, and per-session counters |
 | `src/sattline_parser/project/revisions.py` | Source-proven project declaration revision facts; `unit_revision_context` now lives in `ownership.py` |
 | `src/sattline_parser/project/fragment_cache.py` | Signed per-path incremental layout and fragment AST cache with read-only worker handles |
 | `src/sattline_parser/project/incremental.py` | Incremental source assembly from cached declaration fragments with full-parse fallback |

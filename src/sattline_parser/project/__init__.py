@@ -22,6 +22,25 @@ from __future__ import annotations
 
 from sattline_parser.models.ast_model import GraphicsPayloadPosition, GraphicsPayloadPositionMap
 
+from .access_cache import ACCESS_CACHE_VERSION, MAX_ACCESS_CACHE_ENTRIES, AccessCache, AccessCacheStats
+from .access_gate import (
+    ACCESS_GATE_SCHEMA_VERSION,
+    AccessGateListing,
+    UnitAccessGateEntry,
+    compute_access_gate_listing,
+    decode_access_gate_listing,
+    encode_access_gate_listing,
+)
+from .access_records import ACCESS_RECORD_SCHEMA_VERSION, AccessRecord, decode_access_record, encode_access_record
+from .access_reuse import (
+    AccessConsumeOutcome,
+    AccessReuseStats,
+    AccessReuseTracker,
+    consume_access_cache,
+    consume_with_owned_cache,
+    save_access_record_if_complete,
+    save_with_owned_cache,
+)
 from .ast_cache import (
     FILE_AST_CACHE_VERSION,
     ASTCacheProfile,
@@ -453,6 +472,9 @@ from .targets import TargetDiscoveryError, discover_targets
 from .unit_records import UNIT_RECORD_SCHEMA_VERSION, UnitRecord, decode_unit_record, encode_unit_record
 
 __all__ = [
+    "ACCESS_CACHE_VERSION",
+    "ACCESS_GATE_SCHEMA_VERSION",
+    "ACCESS_RECORD_SCHEMA_VERSION",
     "DEFAULT_LOOKUP_CACHE_FLUSH_INTERVAL",
     "DEFAULT_STORAGE_BUDGET",
     "DEFAULT_UNRESOLVED_LIMIT",
@@ -470,6 +492,7 @@ __all__ = [
     "JOURNAL_DICTIONARY_TAG",
     "JOURNAL_TAG_KEY_BYTES",
     "LOOKUP_CACHE_VERSION",
+    "MAX_ACCESS_CACHE_ENTRIES",
     "MAX_DEPENDENCY_NAME_BYTES",
     "MAX_DISTRIBUTION_COMPANION_BYTES",
     "MAX_FRAGMENT_CACHE_ENTRIES",
@@ -482,7 +505,14 @@ __all__ = [
     "UNIT_LOAD_PROOF_SCHEMA_VERSION",
     "UNIT_RECORD_SCHEMA_VERSION",
     "ASTCacheProfile",
+    "AccessCache",
+    "AccessCacheStats",
+    "AccessConsumeOutcome",
+    "AccessGateListing",
     "AccessMode",
+    "AccessRecord",
+    "AccessReuseStats",
+    "AccessReuseTracker",
     "AccessRole",
     "ArgumentKind",
     "ArtifactIdentity",
@@ -775,6 +805,7 @@ __all__ = [
     "TargetLoadResult",
     "TargetView",
     "TypeOwnerState",
+    "UnitAccessGateEntry",
     "UnitAnalysisKey",
     "UnitIdentity",
     "UnitInputProof",
@@ -795,6 +826,7 @@ __all__ = [
     "code_ext_candidates",
     "companion_extensions_for_code",
     "compare_journal_layouts",
+    "compute_access_gate_listing",
     "compute_closure_snapshot_key",
     "compute_companion_proof",
     "compute_dependency_edges_fingerprint",
@@ -808,8 +840,12 @@ __all__ = [
     "compute_unit_input_proof",
     "compute_unit_load_proof_key",
     "compute_unit_snapshot_key",
+    "consume_access_cache",
+    "consume_with_owned_cache",
     "datatype_resolver",
     "declaration_identity",
+    "decode_access_gate_listing",
+    "decode_access_record",
     "decode_unit_record",
     "dependency_entries_from_pairs",
     "dependency_entries_from_programs",
@@ -820,6 +856,8 @@ __all__ = [
     "distribution_ext",
     "distribution_ext_candidates",
     "distribution_extensions_for_code",
+    "encode_access_gate_listing",
+    "encode_access_record",
     "encode_unit_record",
     "event_condition_name_fact",
     "find_companion_beside",
@@ -857,6 +895,8 @@ __all__ = [
     "resolve_distribution_companion_path",
     "resolve_graphics_companion_path",
     "resolve_program_key",
+    "save_access_record_if_complete",
+    "save_with_owned_cache",
     "search_structural",
     "source_snapshot",
     "structural_node_catalog",

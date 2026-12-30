@@ -892,6 +892,59 @@ its full source proof on every call and reuses a recording only when the
 resolved context exactly equals the recorded context; any difference falls
 back to the ordinary derivation path.
 
+## Resolved-access cache
+
+`project/access_cache.py` defines `AccessCache`, a parser-owned signed store
+for one resolved-access record per project state, a peer of the semantic cache
+under `<cache_dir>/accesses` with its own envelope magic
+(`SATTLINE-PARSER-ACCESSES-V1`), HMAC key file (`.accesses-hmac-key`), cache
+identity, and schema versions (`ACCESS_CACHE_VERSION` = 1,
+`ACCESS_RECORD_SCHEMA_VERSION` = 1, `ACCESS_GATE_SCHEMA_VERSION` = 1). Both
+stores share the signed-envelope machinery in `project/_store_envelope.py`.
+Entry names join the parser cache identity with the gate listing digest, so a
+schema bump makes every older entry unreachable by name.
+
+The serving gate is exact equality of the ordered per-registry listing computed
+by `compute_access_gate_listing` in `project/access_gate.py`. Per unit the
+listing records the view key, canonical unit key, name spelling, load mode,
+exact source path string, body SHA-256 from the recorded source snapshot, the
+sidecar fingerprint of the loaded dependency declarations, file, library,
+source key, stem, the derived graphics origin triple or absence, the
+loaded-graphics flag, and the graphics companion content SHA-256 or absence.
+Identical listed inputs plus a deterministic parser imply identical derivation,
+so a match is sound by construction. Anything underivable post-load fails
+closed to an ordinary miss: projects built by `from_programs` or `combine`
+without recorded source snapshots, missing body or companion snapshots, and
+ambiguous companion fold-matching.
+
+Invalidation is coarse by design: any content or metadata change anywhere in
+the registry misses the whole record and derivation runs normally. Selective
+per-unit reuse remains deferred to the pre-index boundary revalidator.
+
+`ProjectSession` and `ProjectQuerySession` accept optional keyword-only
+`access_cache` (a borrowed handle that stays open) or `access_cache_dir` (an
+owned handle opened, used, and closed per operation; passing both raises
+`ValueError`). At session open the consumer in `project/access_reuse.py` looks
+up the record and, on a hit, attaches every unit's cached access tuples through
+`ProjectIndex.attach_unit_accesses` all-or-nothing, with no `ScopeBuilder`
+context construction and no reference derivation; `ProjectIndex.access_derivations`
+counts genuine derivations only, so a warm hit derives nothing. A miss derives
+lazily as today and saves the record opportunistically once every loaded unit's
+accesses are materialized, so index laziness is preserved. `refresh` resets the
+consumer state and runs it again. `ProjectSession.access_reuse_stats` exposes
+the frozen per-session counters. No handle is stored on `SattLineProject` and
+no module-level handle registry exists.
+
+Residual risk, recorded honestly: a project built by `combine` can merge
+recorded source snapshots from two different loads. When both loads recorded a
+graphics companion beside the same body, the gate computor fails closed on the
+ambiguous fold-matched pairing. But when the two loads read different companion
+content at the same path and the merge keeps one snapshot beside a graphics
+model parsed from the other load's bytes, the listing records a companion
+SHA-256 the loaded model was not derived from, and no post-load check detects
+the mis-attribution. The ambiguity check, exact listing equality, and signed
+envelope bound the exposure; they do not eliminate it.
+
 ## Snapshot adapter
 
 `project/snapshot_adapter.py` defines `SnapshotAdapter`, which builds the pure
