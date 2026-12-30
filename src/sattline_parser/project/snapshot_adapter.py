@@ -49,7 +49,9 @@ from sattline_parser.revisions import (
     RevisionFallbackReason,
     UnitKind,
 )
+from sattline_parser.validation.typing import is_anytype_datatype
 
+from .index import BUILTIN_DEFINITION_OWNER
 from .introspection import OrderedMergeEntry, ResolvedDefinition
 from .models import SattLineProgram
 from .resolution import DefinitionNamespace, lookup_dependencies_from_programs
@@ -345,23 +347,26 @@ class SnapshotAdapter:
     ) -> tuple[TypeOwnerState, str | None]:
         """Resolve a datatype text to its type owner state and canonical key.
 
-        Scalar datatypes and builtin record specs are ``BUILTIN``. User-defined
-        record datatypes resolve through the project index's ordered merge
-        view restricted to the DATATYPE namespace, matching
-        ``TargetView.lookup_datatype`` semantics: the requester's own records
-        first, then direct dependencies in lookup order, with shadowing already
-        applied. Module-type definitions are never datatype owners: they are
-        invoked, not used as field or formal datatypes, so a same-named record
-        and module type always resolve to the record. The ``PRIVATE_`` marker
-        is presentation metadata and does not affect ordered direct visibility,
-        so no privacy-based skip is applied. Anything the merge view does not
-        resolve is ``UNKNOWN``; no owner is invented.
+        Scalar datatypes, builtin record specs, and the AnyType generic are
+        ``BUILTIN``. User-defined record datatypes resolve through the project
+        index's ordered merge view restricted to the DATATYPE namespace,
+        matching ``TargetView.lookup_datatype`` semantics: the requester's own
+        records first, then direct dependencies in lookup order, with shadowing
+        already applied. Module-type definitions are never datatype owners:
+        they are invoked, not used as field or formal datatypes, so a
+        same-named record and module type always resolve to the record. The
+        ``PRIVATE_`` marker is presentation metadata and does not affect
+        ordered direct visibility, so no privacy-based skip is applied.
+        Anything the merge view does not resolve is ``UNKNOWN``; no owner is
+        invented.
         """
         try:
             ScalarDatatype.from_any(datatype_text)
             return TypeOwnerState.BUILTIN, None
         except (ValueError, TypeError):
             pass
+        if is_anytype_datatype(datatype_text):
+            return TypeOwnerState.BUILTIN, None
         folded = fold_identifier(datatype_text)
         for canonical in BUILTIN_RECORD_SPECS:
             if fold_identifier(canonical) == folded:
@@ -613,9 +618,16 @@ class SnapshotAdapter:
         ``boundary_keys``: their signatures must be present in the visible
         pool. Own-unit non-exported targets (variables, parameters, fields,
         the program itself) are already covered by the unit source hash and
-        are not reported missing. External non-exported targets and keys that
-        resolve to no index definition stay explicitly missing so the boundary
-        fails closed rather than hiding a real external dependency.
+        are not reported missing. Targets that are children of an exported
+        definition (fields and parameters below a ``TypeDef:`` path segment)
+        are covered by the parent's exported signature, which includes
+        ``FieldSignature`` and ``FormalSignature`` entries for every child.
+        Builtin definitions (owner ``<builtin>``) are synthetic and stable
+        across runs, so they are skipped like own-unit targets. External
+        non-exported targets that are not children of an exported definition
+        and keys that resolve to no index definition stay explicitly missing
+        so the boundary fails closed rather than hiding a real external
+        dependency.
         """
         program = self._resolve_program(unit)
         all_definitions, dependency_order = self._all_visible_exported_definitions(program)
@@ -635,8 +647,21 @@ class SnapshotAdapter:
                 boundary_keys.add(reference.target_key)
                 continue
             # Non-exported namespace. Own-unit targets are covered by the unit
-            # source hash; external ones cannot be represented in the exported
-            # pool and stay explicitly missing.
+            # source hash. Targets that are children of an exported definition
+            # (record type or module type, marked by a TypeDef: path segment)
+            # are covered by the parent's exported signature, which includes
+            # FieldSignature and FormalSignature entries for every child.
+            # Builtin definitions are synthetic and stable across runs (their
+            # signatures derive from the parser's builtin tables, which change
+            # only with the parser version already in the cache key). All
+            # three cases are skipped. Other external non-exported targets
+            # (program-level variables, parameters, program references) cannot
+            # be represented in the exported pool and stay explicitly missing
+            # so the boundary fails closed rather than hiding a real dependency.
+            if target.program == BUILTIN_DEFINITION_OWNER:
+                continue
+            if any(segment.startswith("TypeDef:") for segment in target.module_path):
+                continue
             target_program = self._project.get(target.program)
             if target_program.identity.key == requester_key:
                 continue

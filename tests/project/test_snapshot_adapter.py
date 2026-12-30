@@ -1382,11 +1382,12 @@ def test_referenced_boundary_own_unit_field_access_not_missing(tmp_path: Path) -
     assert boundary.missing_definition_keys == ()
 
 
-def test_referenced_boundary_external_field_target_remains_missing(tmp_path: Path) -> None:
-    """A reference resolving to a non-exported definition owned by an external
-    unit cannot be represented in the DATATYPE/MODULETYPE export pool. It must
-    stay explicitly missing so the boundary fails closed rather than hiding a
-    real external dependency."""
+def test_referenced_boundary_external_field_target_covered_by_parent(tmp_path: Path) -> None:
+    """A reference resolving to a field of an external record type is covered
+    by the parent record type's exported signature. The parent DATATYPE's
+    DeclarationSignature includes FieldSignature entries for every field, so
+    an edit to any field changes the parent's signature and invalidates the
+    boundary. The field reference itself is not reported missing."""
     root = tmp_path / "libs"
     write_file(
         root,
@@ -1417,13 +1418,13 @@ def test_referenced_boundary_external_field_target_remains_missing(tmp_path: Pat
 
     boundary = adapter.referenced_boundary("Main")
 
-    # The external record (Outer) is exported and in the pool, but the
-    # external FIELD targets (Item.Data, Item.Data.Count) are non-exported
-    # definitions owned by Lib. They cannot be represented in the export pool
-    # and must stay explicitly missing.
-    assert len(boundary.missing_definition_keys) > 0
+    # The external record (Outer) is exported and in the pool. The external
+    # FIELD targets (Item.Data, Item.Data.Count) are children of exported
+    # record types (TypeDef: path segments), so they are covered by the
+    # parent's exported signature and are not reported missing.
+    assert boundary.missing_definition_keys == ()
     analysis = adapter.unit_analysis_key("Main")
-    assert not analysis.usable
+    assert analysis.usable
 
 
 def test_referenced_boundary_external_exported_target_in_pool(tmp_path: Path) -> None:
