@@ -975,7 +975,19 @@ wiring or persistent index serialization uses this adapter yet.
 | `referenced_boundary(unit)` | The `ReferencedBoundaryFingerprint` from the unit's actual resolved references and ordered merge-view name lookup |
 | `unit_snapshot_key(unit)` | The `UnitSnapshotKey` for the unit |
 | `unit_analysis_key(unit)` | The `UnitAnalysisKey` pairing the unit snapshot with its referenced boundary |
+| `unit_datecode_digest(unit)` | A SHA-256 over the sorted `(identity_key, effective_datecode)` pairs of every datecode-carrying declaration revision in the unit, or `None` when any such revision is not `trusted_for_reuse` (fail closed). Revisions with `DatecodePresence.NOT_APPLICABLE` (module instances) are skipped |
+| `boundary_datecode_digest(unit)` | A SHA-256 over the sorted `(definition_key, effective_datecode)` pairs of every visible exported definition from dependency units, or `None` when any such definition is not `trusted_for_reuse` (fail closed). Own-unit definitions are excluded; they are covered by `unit_datecode_digest` |
 | `index` (property) | The project's resolved `ProjectIndex`, constructed on first access |
+
+`unit_datecode_digest` and `boundary_datecode_digest` provide cheap
+datecode-based content digests that avoid hashing source text or walking
+definition signatures. Datecodes are the authoritative version token: an
+unchanged effective datecode proves unchanged content. `unit_datecode_digest`
+covers the unit's own declarations; `boundary_datecode_digest` covers the
+visible exported definitions from dependency units. Both return `None` (fail
+closed) when any contributing revision or definition is not `trusted_for_reuse`,
+and callers must treat `None` as "cache bypass" rather than computing a
+fallback digest.
 
 Every method that needs source proof fails closed with `StaleProjectError`
 when the project's recorded source snapshot is missing, unreadable, or stale,

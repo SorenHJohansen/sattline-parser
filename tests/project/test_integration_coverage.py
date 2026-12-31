@@ -13,7 +13,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-import sattline_parser.project.semantic_cache as sc_module
 import sattline_parser.project.session as session_module
 from sattline_parser.project import (
     LoadMode,
@@ -253,7 +252,7 @@ def test_code_fingerprint_skips_non_file_non_dir_entry() -> None:
         return iter([*entries, _FakeSpecialEntry()])
 
     _code_fingerprint.cache_clear()
-    with patch.object(sc_module.os, "scandir", side_effect=mock_scandir):
+    with patch.object(os, "scandir", side_effect=mock_scandir):
         result = _code_fingerprint()
     assert isinstance(result, str)
     assert len(result) == 64
@@ -272,7 +271,7 @@ def test_code_fingerprint_skips_excluded_suffix() -> None:
         return iter([*entries, _FakePycEntry()])
 
     _code_fingerprint.cache_clear()
-    with patch.object(sc_module.os, "scandir", side_effect=mock_scandir):
+    with patch.object(os, "scandir", side_effect=mock_scandir):
         result = _code_fingerprint()
     assert isinstance(result, str)
     assert len(result) == 64

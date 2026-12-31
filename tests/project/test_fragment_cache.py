@@ -1252,7 +1252,7 @@ def test_directory_key_branches_and_save_with_invalid_key(
     directory3 = cache3._directory
     assert directory3 is not None
     with monkeypatch.context() as context:
-        context.setattr(fc, "_load_or_create_key", _no_key)
+        context.setattr(fc._ENVELOPE, "load_or_create_key", _no_key)
         assert cache3._directory_key(directory3, create=True) is None
     cache3.close()
 
@@ -1260,7 +1260,7 @@ def test_directory_key_branches_and_save_with_invalid_key(
     directory4 = cache4._directory
     assert directory4 is not None
     with monkeypatch.context() as context:
-        context.setattr(fc, "_load_or_create_key", _some_key)
+        context.setattr(fc._ENVELOPE, "load_or_create_key", _some_key)
         assert cache4._directory_key(directory4, create=True) == key
     cache4.close()
 
