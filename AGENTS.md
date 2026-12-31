@@ -122,6 +122,13 @@
 - Generated files are never hand-edited: regenerate `builtins/catalogue.json` with
   `scripts/gen_builtin_catalogue.py`, refresh the rule table with
   `scripts/gen_rule_table.py`, and keep generated checks passing.
+- `scripts/check_typing_ratchet.py` enforces exact per-file allowlist maximums
+  for `cast`, `getattr`, `noqa`, `pyright_header`, and other escape hatches. If
+  you add a new suppression or cast, either remove an existing one from the same
+  file or update the allowlist entry in `scripts/check_typing_ratchet.py` with a
+  justified boundary comment. Run `python scripts/check_typing_ratchet.py` to
+  verify. The allowlist is intentionally strict: every entry names the boundary
+  that justifies the remaining occurrences.
 
 ## Documentation Rules
 
