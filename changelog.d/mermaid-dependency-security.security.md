@@ -1,1 +1,0 @@
-- Updated docs diagram rendering dependencies to resolve security advisories in transitive dev dependencies. dompurify is now >= 3.5.0 and katex is now >= 0.18.2, addressed through npm overrides in the Mermaid CLI package.

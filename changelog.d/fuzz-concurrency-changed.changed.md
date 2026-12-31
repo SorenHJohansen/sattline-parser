@@ -1,1 +1,0 @@
-- Changed the ClusterFuzzLite workflow concurrency to only cancel in-progress runs on pull_request events. Push-triggered fuzz runs on main now queue instead of being cancelled when rapid merges occur, preventing cancelled runs from appearing as failures in the Actions UI.
