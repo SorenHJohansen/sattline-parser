@@ -401,22 +401,27 @@ def _extract_meta(payload: object) -> dict[str, object]:
     return {key: value for key, value in meta.items() if isinstance(key, str)}
 
 
-def _entry_header(payload: object) -> bytes:
-    """The signed JSON metadata header for *payload*."""
-    return _ENVELOPE.entry_header(_extract_meta(payload))
-
-
 # Envelope operations delegate to the shared machinery bound above. These
 # module-level aliases keep the existing call sites and test seams unchanged.
 _signature_matches = _ENVELOPE.signature_matches
 _payload_signature_matches = _ENVELOPE.payload_signature_matches
 _read_key = _ENVELOPE.read_key
 _load_or_create_key = _ENVELOPE.load_or_create_key
+# pyright: reportPrivateUsage=false
 _install_key = _ENVELOPE._install_key
 _split_head = _ENVELOPE.split_head
 _parse_header_object = _ENVELOPE.parse_header_object
 _decode_header = _ENVELOPE.decode_header
 _read_entry_header = _ENVELOPE.read_entry_header
+
+
+# pyright: reportUnusedFunction=false
+def _encode_entry(payload: object, key: bytes) -> bytes:
+    """Encode a payload as a signed entry, raising _FragmentCacheError on failure."""
+    try:
+        return _ENVELOPE.encode_entry(_extract_meta(payload), _payload_body(payload), key)
+    except ValueError as exc:
+        raise _FragmentCacheError(str(exc)) from exc
 
 
 def _verified_source_snapshot(
@@ -467,13 +472,6 @@ def _payload_body(payload: object) -> bytes:
     if "record" not in data:
         raise TypeError("fragment cache payload must carry a record")
     return encode_payload(version, data.get("record"))
-
-
-def _encode_entry(payload: object, key: bytes) -> bytes:
-    try:
-        return _ENVELOPE.encode_entry(_extract_meta(payload), _payload_body(payload), key)
-    except ValueError as exc:
-        raise _FragmentCacheError(str(exc)) from exc
 
 
 def _write_entry(
