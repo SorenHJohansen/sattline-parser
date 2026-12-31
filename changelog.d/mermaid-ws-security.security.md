@@ -1,0 +1,1 @@
+- Updated the docs Mermaid CLI dependency tree to resolve ws DoS vulnerabilities by requiring ws >= 8.23.2 (Dependabot alerts #72, #73).
