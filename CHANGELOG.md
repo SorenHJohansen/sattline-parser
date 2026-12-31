@@ -9,7 +9,7 @@ policy are documented in the README.
 
 ## [Unreleased]
 
-## [2026.12.5] - 2026-12-31
+## [2026.12.6] - 2026-12-31
 
 ### Changed
 
