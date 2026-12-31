@@ -94,7 +94,7 @@ def test_cold_load_freezes_in_place_and_reports_split_cache_timings(tmp_path: Pa
     assert 0.0 < warm_stats.decode_seconds <= warm_stats.parse_seconds
     assert 0.0 < warm_stats.ast_read_seconds <= warm_stats.parse_seconds
     assert 0.0 < warm_stats.ast_signature_seconds <= warm_stats.parse_seconds
-    assert warm_stats.freeze_seconds < cold_stats.freeze_seconds
+    assert warm_stats.copy_freeze_seconds == 0.0
 
 
 def test_save_frozen_records_copy_freeze_and_save_timings(tmp_path: Path) -> None:
