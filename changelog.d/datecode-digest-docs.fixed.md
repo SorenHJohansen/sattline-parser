@@ -1,1 +1,0 @@
-- Documented `SnapshotAdapter.unit_datecode_digest` and `SnapshotAdapter.boundary_datecode_digest` in the project and API reference. Both methods return a SHA-256 over sorted datecode pairs for change detection, or `None` when any contributing revision or definition is untrusted (fail closed).

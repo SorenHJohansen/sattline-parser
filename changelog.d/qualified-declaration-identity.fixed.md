@@ -1,4 +1,0 @@
-- Fixed declaration identity collisions for repeated module names. Declaration revisions retain `path_key` for display and add `qualified_path_key` with per-parent occurrence indices. Repeated modules under same-named parents now have distinct identities, avoiding false duplicate and datecode-conflict flags and enabling guarded revision comparison, incremental reuse, and fragment caching.
-- Module revision grouping uses the full qualified occurrence path. Records and module types keep unit-wide duplicate grouping, and language validation rules are unchanged.
-- Unit datecode digests use qualified identities and fail closed again for genuine duplicate or conflicting declarations.
-- Cache schemas now use unit record version 3, snapshot key version 3, and fragment cache version 2. Older entries are invalidated without compatibility readers.

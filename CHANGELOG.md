@@ -9,6 +9,27 @@ policy are documented in the README.
 
 ## [Unreleased]
 
+## [2026.12.5] - 2026-12-31
+
+### Changed
+
+- Changed the ClusterFuzzLite workflow concurrency to only cancel in-progress runs on pull_request events. Push-triggered fuzz runs on main now queue instead of being cancelled when rapid merges occur, preventing cancelled runs from appearing as failures in the Actions UI.
+
+### Fixed
+
+- Documented `SnapshotAdapter.unit_datecode_digest` and `SnapshotAdapter.boundary_datecode_digest` in the project and API reference. Both methods return a SHA-256 over sorted datecode pairs for change detection, or `None` when any contributing revision or definition is untrusted (fail closed).
+
+- Fixed declaration identity collisions for repeated module names. Declaration revisions retain `path_key` for display and add `qualified_path_key` with per-parent occurrence indices. Repeated modules under same-named parents now have distinct identities, avoiding false duplicate and datecode-conflict flags and enabling guarded revision comparison, incremental reuse, and fragment caching.
+- Module revision grouping uses the full qualified occurrence path. Records and module types keep unit-wide duplicate grouping, and language validation rules are unchanged.
+- Unit datecode digests use qualified identities and fail closed again for genuine duplicate or conflicting declarations.
+- Cache schemas now use unit record version 3, snapshot key version 3, and fragment cache version 2. Older entries are invalidated without compatibility readers.
+
+### Security
+
+- Updated docs diagram rendering dependencies to resolve security advisories in transitive dev dependencies. dompurify is now >= 3.5.0 and katex is now >= 0.18.2, addressed through npm overrides in the Mermaid CLI package.
+
+- Updated the docs Mermaid CLI dependency tree to resolve ws DoS vulnerabilities by requiring ws >= 8.23.2 (Dependabot alerts #72, #73).
+
 ## [2026.12.4] - 2026-12-30
 
 ### Added
