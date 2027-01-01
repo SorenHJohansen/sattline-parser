@@ -220,5 +220,6 @@ python scripts/check_docs.py --mermaid-dir /tmp/sattline-mermaid
 - Do not silently widen validation or parsing fallbacks.
 - Do not edit generated files, build outputs, coverage reports, or `uv.lock` by
   hand.
-- Do not commit, push, tag, merge, or publish without explicit permission for
-  that action.
+- Do not commit directly to `main`; feature branches, commits, pushes, pull
+  requests, merges, and release tags follow the repository workflow. Only
+  destructive data deletion is approval-gated.
