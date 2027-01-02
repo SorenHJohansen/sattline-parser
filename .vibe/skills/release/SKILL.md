@@ -38,5 +38,6 @@ Checklist:
     in the running interpreter. The CI `build-package` job runs the same checks;
     if relying on CI, confirm that job passed for the release commit.
 
-Do not commit, push, tag, publish, or create a GitHub release without explicit
-permission for that specific action. Propose the exact commands, then wait.
+Feature-branch commits, pushes, and the pull request follow the repository
+workflow. Do not create the release tag or publish until the release version
+and artifacts are verified.
